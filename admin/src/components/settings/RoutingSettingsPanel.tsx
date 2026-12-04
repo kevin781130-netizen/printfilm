@@ -47,6 +47,7 @@ function buildReadiness(data: AdminRoutingSettings | null, hasKey: boolean) {
 export function RoutingSettingsPanel() {
   const [data, setData] = useState<AdminRoutingSettings | null>(null);
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [clearApiKey, setClearApiKey] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showKey, setShowKey] = useState(false);
@@ -78,6 +79,7 @@ export function RoutingSettingsPanel() {
         ),
       });
       setApiKeyInput("");
+      setClearApiKey(false);
       setReferenceDrafts({});
       setShowKey(false);
     } catch (err) {
@@ -131,6 +133,7 @@ export function RoutingSettingsPanel() {
               name: "TokenFree New API",
               base_url: TOKENFREE_BASE_URL,
               api_key: apiKeyInput.trim() || undefined,
+              clear_api_key: clearApiKey,
               api_format: "openai",
               protocol: "auto",
               models: allPresetChannelModels(),
@@ -147,6 +150,7 @@ export function RoutingSettingsPanel() {
       });
       setDefaultRemaps([]);
       setApiKeyInput("");
+      setClearApiKey(false);
       setReferenceDrafts({});
       setShowKey(false);
       toast.success("模型配置已保存");
@@ -215,11 +219,15 @@ export function RoutingSettingsPanel() {
               autoComplete="new-password" autoCapitalize="off" spellCheck={false}
               required={false} aria-invalid={Boolean(keyError)}
               placeholder={hasSavedKey ? "已保存，留空保留当前密钥" : "粘贴 API Key"}
-              value={apiKeyInput} onChange={(e) => setApiKeyInput(e.target.value)} />
+              value={apiKeyInput} onChange={(e) => { setApiKeyInput(e.target.value); setClearApiKey(false); }} />
             <button type="button" className="admin-btn admin-btn-secondary settings-mini-btn" aria-label={showKey ? "隐藏 API Key" : "显示 API Key"} aria-pressed={showKey} onClick={() => setShowKey((value) => !value)}>
               {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
-            {apiKeyInput ? <button type="button" className="admin-btn admin-btn-secondary settings-mini-btn" onClick={() => { setApiKeyInput(""); setShowKey(false); }}>撤销输入</button> : null}
+            {apiKeyInput ? <button type="button" className="admin-btn admin-btn-secondary settings-mini-btn" onClick={() => { setApiKeyInput(""); setShowKey(false); setClearApiKey(false); }}>撤销输入</button> : null}
+            {hasSavedKey ? <button type="button" className="admin-btn admin-btn-secondary settings-mini-btn"
+              onClick={() => { setApiKeyInput(""); setClearApiKey((value) => !value); setShowKey(false); }}>
+              {clearApiKey ? "取消清除" : "清除 TokenFree Key"}
+            </button> : null}
           </div>
         </LabeledControl>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--admin-muted)]">
