@@ -967,13 +967,14 @@ async def patch_admin_routing_settings(
             applied.append("system_channels")
         await db.flush()
     else:
-        # 仅改默认模型时也把渠道 models 纠到预设并集
+        # Keep the optional TokenFree catalog dormant until its own credential exists.
         from app.services.tokenfree_gateway import TOKENFREE_CHANNEL_ID
         from app.services.media_model_presets import all_preset_channel_models
 
         prev = existing_rows.get(TOKENFREE_CHANNEL_ID)
         if prev is not None:
-            preset = all_preset_channel_models()
+            current_key = _decrypt_secret(prev.api_key_ciphertext or "")
+            preset = all_preset_channel_models() if current_key else []
             if list(prev.models or []) != preset:
                 prev.models = preset
                 db.add(prev)
