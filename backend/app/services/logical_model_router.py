@@ -282,6 +282,8 @@ def _build_route(
     channel: SystemModelChannel,
     *, allow_unauthenticated: bool = False,
 ) -> ResolvedModelRoute | None:
+    from app.services.local_text import loopback_request
+    allow_unauthenticated = allow_unauthenticated or loopback_request(channel.base_url)
     api_key = channel.api_key or ""
     if not api_key and not allow_unauthenticated:
         return None

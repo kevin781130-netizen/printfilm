@@ -72,9 +72,16 @@ def infer_model_capability(model: str) -> LogicalModelCapability:
 
 # 判断渠道是否具备连接信息
 def channel_connection_ready(channel: SystemModelChannel) -> bool:
-    if not channel.enabled:
+    if not channel.enabled or not channel.base_url:
         return False
-    return bool(channel.base_url and channel.has_api_key)
+    if channel.has_api_key or bool(channel.api_key):
+        return True
+    from urllib.parse import urlsplit
+    try:
+        parsed = urlsplit(channel.base_url)
+        return parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"} and not parsed.username and not parsed.password
+    except ValueError:
+        return False
 
 
 # 判断渠道是否包含指定上游模型
@@ -99,6 +106,12 @@ def resolve_channel_model_capability(channel: SystemModelChannel, upstream_model
         return infer_model_capability(upstream_model)
     advanced = channel.advanced_config
     if advanced:
+        mapped = next((value for key, value in advanced.model_capabilities.items()
+                       if normalize_model_name(key) == normalize_model_name(upstream_model)), None)
+        if mapped:
+            return mapped
+        if len(advanced.supported_capabilities) == 1:
+            return advanced.supported_capabilities[0]
         if advanced.text_model and normalize_model_name(upstream_model) == normalize_model_name(advanced.text_model):
             return "text"
         if advanced.image_model and normalize_model_name(upstream_model) == normalize_model_name(advanced.image_model):
@@ -113,6 +126,11 @@ def synchronize_logical_models_with_channels(
     existing_models: list[LogicalModel],
     channels: list[SystemModelChannel],
 ) -> list[LogicalModel]:
+    """Sync catalog without merging identical model IDs across providers.
+
+    TokenFree keeps historical public model IDs. Other channels receive scoped
+    logical IDs so selecting one provider never silently falls through to another.
+    """
     catalog: dict[str, dict] = {}
     for channel_index, channel in enumerate(channels):
         if not channel.enabled:
@@ -121,15 +139,17 @@ def synchronize_logical_models_with_channels(
             raw = (upstream_model or "").strip()
             if not raw:
                 continue
-            key = normalize_model_name(raw)
-            entry = catalog.get(key)
+            model_key = normalize_model_name(raw)
+            scoped_key = model_key if channel.id == "tokenfree" else f"{channel.id}::{model_key}"
+            entry = catalog.get(scoped_key)
             if not entry:
                 entry = {
                     "upstream_model": raw,
                     "capability": resolve_channel_model_capability(channel, raw),
                     "bindings": [],
+                    "scope_channel_id": channel.id,
                 }
-                catalog[key] = entry
+                catalog[scoped_key] = entry
             if not any(item["channel"].id == channel.id for item in entry["bindings"]):
                 entry["bindings"].append(
                     {"channel": channel, "channel_index": channel_index, "upstream_model": raw}
@@ -138,26 +158,28 @@ def synchronize_logical_models_with_channels(
     used_existing_ids: set[str] = set()
     used_model_ids: set[str] = set()
     result: list[LogicalModel] = []
-    for model_key, catalog_model in sorted(catalog.items(), key=lambda item: item[0]):
+    for scoped_key, catalog_model in sorted(catalog.items(), key=lambda item: item[0]):
+        scope_channel_id = catalog_model["scope_channel_id"]
+        upstream_key = normalize_model_name(catalog_model["upstream_model"])
         matching = [
-            model
-            for model in existing_models
-            if any(
-                normalize_model_name(binding.upstream_model) == model_key
-                for binding in model.bindings
-            )
+            model for model in existing_models
+            if any(binding.channel_id == scope_channel_id
+                   and normalize_model_name(binding.upstream_model) == upstream_key
+                   for binding in model.bindings)
         ]
         existing = next(
-            (
-                model
-                for model in matching
-                if normalize_model_name(model.id) == model_key and model.id.lower() not in used_existing_ids
-            ),
+            (model for model in matching
+             if model.id.lower() not in used_existing_ids
+             and normalize_model_name(model.id) in {upstream_key, normalize_model_name(scoped_key.replace("::", ":"))}),
             None,
         ) or next((model for model in matching if model.id.lower() not in used_existing_ids), None)
         if existing:
             used_existing_ids.add(existing.id.lower())
-        logical_id = _unique_logical_model_id(existing.id if existing else catalog_model["upstream_model"], used_model_ids)
+        default_id = (
+            catalog_model["upstream_model"] if scope_channel_id == "tokenfree"
+            else f"{scope_channel_id}:{catalog_model['upstream_model']}"
+        )
+        logical_id = _unique_logical_model_id(existing.id if existing else default_id, used_model_ids)
         bindings: list[LogicalModelBinding] = []
         for item in catalog_model["bindings"]:
             channel: SystemModelChannel = item["channel"]
@@ -175,7 +197,6 @@ def synchronize_logical_models_with_channels(
             )
         bindings.sort(key=lambda binding: (binding.priority, binding.id))
         catalog_cap = catalog_model["capability"]
-        # 价目已给出图/视频/音频时，纠正历史上误标成 text 的逻辑模型
         if existing and existing.capability == "text" and catalog_cap in {"image", "video", "audio"}:
             synced_cap = catalog_cap
         else:
@@ -191,6 +212,7 @@ def synchronize_logical_models_with_channels(
             )
         )
     return result
+
 
 
 # 规范化默认模型 ID

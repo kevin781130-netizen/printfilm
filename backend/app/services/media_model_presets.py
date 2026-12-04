@@ -213,14 +213,9 @@ def is_preset_model(capability: LogicalModelCapability, model_id: str | None) ->
 def current_model_selection(capability: str, model_id: str | None, fallback: str | None = None) -> str:
     """Replace retired choices only at submission/default selection, never in history."""
     raw = (model_id or '').strip()
-    key = raw.lower()
     if capability == 'text':
-        from app.services.local_text import universal_text_active
-        if universal_text_active():
-            return raw
-    if capability == 'text' and (key.startswith('kimi-') or key == 'gpt-5.5'):
-        candidate = current_model_selection('text', fallback) if fallback and fallback != model_id else ''
-        return candidate or 'gpt-6.1-sol'
+        return raw
+    key = raw.lower()
     if capability == 'image':
         if resolve_preset_alias(raw) in {'seedream-5.0-pro', 'seedream-5.0-flash'}:
             return 'seedream-5.0'
@@ -231,6 +226,8 @@ def current_model_selection(capability: str, model_id: str | None, fallback: str
 
 def clamp_default_to_preset(capability: LogicalModelCapability, model_id: str | None) -> str:
     """非法或不空缺省时落到该能力第一项预设。"""
+    if capability == "text":
+        return current_model_selection(capability, model_id)
     raw = resolve_preset_alias(current_model_selection(capability, model_id))
     if is_preset_model(capability, raw):
         # 返回预设表里的规范写法

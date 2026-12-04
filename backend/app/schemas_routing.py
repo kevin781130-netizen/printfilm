@@ -51,6 +51,8 @@ class SystemChannelAdvancedConfig(BaseModel):
     image_model: str = ""
     video_model: str = ""
     create_path: str = ""
+    supported_capabilities: list[LogicalModelCapability] = Field(default_factory=list)
+    model_capabilities: dict[str, LogicalModelCapability] = Field(default_factory=dict)
     query_path: str = ""
 
 

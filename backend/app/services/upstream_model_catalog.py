@@ -63,8 +63,10 @@ async def _list_openai_compatible_models(
     """GET /models; configured text endpoints never consult TokenFree pricing."""
     if not base_url:
         raise RuntimeError("请先填写 Base URL")
-    if not api_key and not configured_text:
-        raise RuntimeError("请先填写 API Key，或使用已保存密钥的渠道")
+    from app.services.local_text import loopback_request
+    loopback = loopback_request(base_url)
+    if not api_key and not loopback:
+        raise RuntimeError("請為雲端渠道設定 API Key；免密僅允許本機 loopback")
 
     if not configured_text:
         try:
@@ -75,8 +77,7 @@ async def _list_openai_compatible_models(
 
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     url = f"{base_url.rstrip('/')}/models"
-    from app.services.local_text import loopback_request
-    options = {"trust_env": False} if configured_text and loopback_request(url) else {}
+    options = {"trust_env": False} if loopback else {}
     async with httpx.AsyncClient(timeout=60.0, **options) as client:
         resp = await client.get(url, headers=headers)
         if resp.status_code >= 400:
@@ -152,6 +153,20 @@ async def list_upstream_models(
             raise RuntimeError("Configured text channel is disabled")
         return await _list_openai_compatible_models(base_url=channel.base_url,
             api_key=channel.api_key, capability=capability, configured_text=True)
+    if db is not None and channel_id and channel_id != "tokenfree":
+        from app.services.model_settings import _load_channels
+        channels = await _load_channels(db, runtime=True)
+        channel = next((item for item in channels if item.id == channel_id), None)
+        if channel is not None and channel.advanced_config and "text" in channel.advanced_config.supported_capabilities:
+            if base_url.strip() or (api_key_override or "").strip():
+                raise RuntimeError("已儲存渠道不可在查詢時覆寫 Base URL 或 API Key")
+            if (capability or "all").strip().lower() not in {"all", "text"}:
+                raise RuntimeError("此渠道目前只開放文字模型目錄")
+            return await _list_openai_compatible_models(
+                base_url=channel.base_url, api_key=channel.api_key,
+                capability="text", configured_text=True,
+            )
+
     proto, base, key = await _resolve_channel_credentials(
         db,
         channel_id=channel_id,

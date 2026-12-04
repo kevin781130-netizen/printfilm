@@ -101,7 +101,8 @@ def get_routing_snapshot() -> RoutingSnapshot:
     original = [
         item for item in _routing_snapshot.logical_models
         if item.capability != "text" or (
-            include_tokenfree and item.id.casefold() not in keys
+            any(binding.channel_id != "tokenfree" for binding in item.bindings)
+            or (include_tokenfree and item.id.casefold() not in keys)
         )
     ]
     channel_ids = {channel.id for channel in configured}
@@ -447,9 +448,6 @@ async def _ensure_tokenfree_channel(db: AsyncSession, existing: list[SystemModel
     preset = all_preset_channel_models()
     if list(token_row.models or []) != preset:
         token_row.models = preset
-    for row in existing:
-        if row.id != TOKENFREE_CHANNEL_ID:
-            row.enabled = False
     await db.commit()
 
 
@@ -555,7 +553,6 @@ async def _compose_runtime_state(db: AsyncSession) -> tuple[list[SystemModelChan
     # 启动/读缓存时钳回预设（配音 gemini→qwen；非法图模→Seedream Pro 等）
     default_models = default_models.model_copy(
         update={
-            "text_model": clamp_default_to_preset("text", default_models.text_model),
             "image_model": clamp_default_to_preset("image", default_models.image_model),
             "video_model": clamp_default_to_preset("video", default_models.video_model),
             "audio_model": clamp_default_to_preset("audio", default_models.audio_model),
@@ -682,9 +679,7 @@ async def get_admin_routing_settings(db: AsyncSession) -> AdminRoutingSettingsOu
     from app.services.media_models.reference_limits import reference_limit_settings
 
     channels, logical_models, defaults, _, app_row = await _compose_runtime_state(db)
-    admin_channels = [
-        item for item in await _load_channels(db, runtime=False) if item.id == TOKENFREE_CHANNEL_ID
-    ]
+    admin_channels = await _load_channels(db, runtime=False)
     errors = model_routing_validation_errors(logical_models, admin_channels or channels, defaults)
     return AdminRoutingSettingsOut(
         system_channels=admin_channels,
@@ -876,47 +871,88 @@ async def patch_admin_routing_settings(
     }
 
     if body.system_channels is not None:
+        from urllib.parse import urlsplit
+        import re
         from app.services.tokenfree_gateway import (
-            TOKENFREE_BASE_URL,
-            TOKENFREE_CHANNEL_ID,
-            TOKENFREE_CHANNEL_NAME,
+            TOKENFREE_BASE_URL, TOKENFREE_CHANNEL_ID, TOKENFREE_CHANNEL_NAME,
             locked_tokenfree_channel,
         )
         from app.services.media_model_presets import all_preset_channel_models
 
-        incoming = next(
-            (item for item in body.system_channels if (item.id or "").strip() == TOKENFREE_CHANNEL_ID),
-            body.system_channels[0] if body.system_channels else None,
-        )
-        prev = existing_rows.get(TOKENFREE_CHANNEL_ID)
-        prev_key = _decrypt_secret(prev.api_key_ciphertext or "") if prev else ""
-        api_key = prev_key
-        if incoming is not None:
+        seen_channel_ids: set[str] = set()
+        for incoming in body.system_channels:
+            channel_id = (incoming.id or "").strip().lower()
+            if not channel_id or channel_id in seen_channel_ids:
+                raise ValueError("渠道 ID 不能为空且不得重复")
+            seen_channel_ids.add(channel_id)
+            prev = existing_rows.get(channel_id)
+            previous_key = _decrypt_secret(prev.api_key_ciphertext or "") if prev else ""
             if incoming.clear_api_key:
                 api_key = ""
             elif incoming.api_key is not None and str(incoming.api_key).strip():
                 api_key = str(incoming.api_key).strip()
-        # 渠道 models 固定为站点预设并集，忽略前端自由勾选
-        models = all_preset_channel_models()
-        locked = locked_tokenfree_channel(api_key=api_key, models=models, enabled=True)
-        row = prev or SystemModelChannelRow(id=TOKENFREE_CHANNEL_ID)
-        row.name = TOKENFREE_CHANNEL_NAME
-        row.base_url = TOKENFREE_BASE_URL
-        row.api_key_ciphertext = _encrypt_secret(locked.api_key) if locked.api_key else None
-        row.api_format = "openai"
-        row.protocol = "auto"
-        row.models = locked.models
-        row.enabled = True
-        row.sort_order = 0
-        row.advanced_config = None
-        db.add(row)
-        for cid, stale in existing_rows.items():
-            if cid == TOKENFREE_CHANNEL_ID:
+            else:
+                api_key = previous_key
+
+            if channel_id == TOKENFREE_CHANNEL_ID:
+                locked = locked_tokenfree_channel(
+                    api_key=api_key, models=all_preset_channel_models(), enabled=True
+                )
+                row = prev or SystemModelChannelRow(id=TOKENFREE_CHANNEL_ID)
+                row.name = TOKENFREE_CHANNEL_NAME
+                row.base_url = TOKENFREE_BASE_URL
+                row.api_key_ciphertext = _encrypt_secret(locked.api_key) if locked.api_key else None
+                row.api_format = "openai"
+                row.protocol = "auto"
+                row.models = locked.models
+                row.enabled = True
+                row.sort_order = 0
+                row.advanced_config = None
+                db.add(row)
+                applied.append("system_channels")
                 continue
-            stale.enabled = False
-            db.add(stale)
+
+            if channel_id in {"universal-local-text", "universal-cloud-text"}:
+                raise ValueError("此渠道 ID 保留給環境設定中的相容性路由")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,63}", channel_id):
+                raise ValueError(f"渠道 ID 格式無效：{channel_id}")
+            name = (incoming.name or "").strip()
+            base_url = (incoming.base_url or "").strip().rstrip("/")
+            if not name or len(name) > 128 or not base_url or len(base_url) > 512:
+                raise ValueError(f"渠道 {channel_id} 的名稱或 Base URL 無效")
+            try:
+                parsed = urlsplit(base_url)
+                _ = parsed.port
+                loopback = parsed.hostname in {"127.0.0.1", "::1", "localhost"}
+                valid_url = (
+                    parsed.scheme == "https" or (parsed.scheme == "http" and loopback)
+                ) and bool(parsed.hostname) and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment
+            except ValueError:
+                valid_url = False
+                loopback = False
+            if not valid_url:
+                raise ValueError(f"渠道 {channel_id} 必須使用 HTTPS；HTTP 僅允許 localhost")
+            if incoming.enabled and not api_key and not loopback:
+                raise ValueError(f"啟用中的雲端渠道 {channel_id} 必須設定獨立 API Key")
+            models = list(dict.fromkeys(
+                str(model).strip() for model in incoming.models
+                if isinstance(model, str) and model.strip()
+            ))
+            if len(models) > 500 or any(len(model) > 256 for model in models):
+                raise ValueError(f"渠道 {channel_id} 的模型清單超出限制")
+            row = prev or SystemModelChannelRow(id=channel_id)
+            row.name = name
+            row.base_url = base_url
+            row.api_key_ciphertext = _encrypt_secret(api_key) if api_key else None
+            row.api_format = "openai"
+            row.protocol = _coerce_channel_protocol(incoming.protocol)
+            row.models = models
+            row.enabled = bool(incoming.enabled)
+            row.sort_order = int(incoming.sort_order)
+            row.advanced_config = incoming.advanced_config.model_dump() if incoming.advanced_config else None
+            db.add(row)
+            applied.append("system_channels")
         await db.flush()
-        applied.append("system_channels")
     else:
         # 仅改默认模型时也把渠道 models 纠到预设并集
         from app.services.tokenfree_gateway import TOKENFREE_CHANNEL_ID
@@ -964,7 +1000,6 @@ async def patch_admin_routing_settings(
     # 四类默认强制落在预设内（配音仅 qwen-tts-2025-05-22）
     defaults = defaults.model_copy(
         update={
-            "text_model": clamp_default_to_preset("text", defaults.text_model),
             "image_model": clamp_default_to_preset("image", defaults.image_model),
             "video_model": clamp_default_to_preset("video", defaults.video_model),
             "audio_model": clamp_default_to_preset("audio", defaults.audio_model),
