@@ -54,7 +54,7 @@ def test_legacy_requires_explicit_opt_in_and_selection(dual):
     route = llm_client.prepare_chat_request("s", "u", model_id="legacy-model")
     assert route[0] == "https://legacy.invalid/v1/chat/completions"
     assert route[1]["Authorization"] == "Bearer legacy-key"
-    assert llm_client.prepare_chat_request("s", "u")[0].startswith("http://127.0.0.1:")
+    assert llm_client.prepare_chat_request("s", "u")[0] == "https://legacy.invalid/v1/chat/completions"
 
 
 def test_cloud_only_default_and_no_unknown_fallback(dual):

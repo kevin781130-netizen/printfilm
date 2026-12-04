@@ -111,13 +111,18 @@ def resolve_logical_model_candidates(
         else:
             # Custom logical names may bind a known upstream alias (for example Qwen/Omni).
             key = canonical_model_key(capability, requested)
+            matching_models = [
+                model for model in snapshot.logical_models
+                if model.enabled and model.capability == capability
+                and any(binding.enabled and canonical_model_key(capability, binding.upstream_model) == key
+                        for binding in model.bindings)
+            ]
+            # A raw upstream ID shared by multiple provider-scoped text models
+            # is ambiguous. Require the caller to select the provider-scoped ID.
+            if capability == "text" and len(matching_models) > 1:
+                return []
             routes = []
-            for model in snapshot.logical_models:
-                if not model.enabled or model.capability != capability:
-                    continue
-                if not any(binding.enabled and canonical_model_key(capability, binding.upstream_model) == key
-                           for binding in model.bindings):
-                    continue
+            for model in matching_models:
                 routes.extend(route for route in _routes_for_logical_model(
                     model, capability, snapshot.channels, preferred_channel_id=preferred_channel_id,
                 ) if canonical_model_key(capability, route.upstream_model) == key)
