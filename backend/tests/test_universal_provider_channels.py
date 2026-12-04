@@ -194,6 +194,12 @@ async def test_tokenfree_without_key_does_not_claim_models_or_block_direct_ark(p
 
 async def test_empty_enabled_text_provider_blocks_implicit_legacy_fallback(provider_db):
     from app.services.logical_model_router import resolve_upstream_model
+    tokenfree = (await provider_db.execute(
+        select(SystemModelChannelRow).where(SystemModelChannelRow.id == "tokenfree")
+    )).scalar_one()
+    tokenfree.api_key_ciphertext = None
+    await provider_db.commit()
+    await model_settings._ensure_bootstrapped_channels(provider_db)
     local = _text_channel(
         "lm-studio", "LM Studio", "http://127.0.0.1:1234/v1", []
     )

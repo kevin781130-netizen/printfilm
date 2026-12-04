@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { enabledPresetModels, normalizeRoutingDefaults, routingModelSettings, setRoutingModelEnabled } from '../src/lib/routingModels.ts'
+import { enabledModelOptions, enabledPresetModels, normalizeRoutingDefaults, routingModelSettings, setRoutingModelEnabled } from '../src/lib/routingModels.ts'
 import { CAPABILITY_ORDER, PRESET_MODELS } from '../src/lib/tokenfreeRecommendedModels.ts'
 
 function settings() {
@@ -57,4 +57,27 @@ test('历史别名可映射到启用的预设，但不会选中已停用模型',
   assert.equal(normalizeRoutingDefaults(defaults, original.logical_models).image_model, 'seedream-5.0-flash')
   const disabled = setRoutingModelEnabled(original, 'seedream-5.0-flash', false)
   assert.equal(normalizeRoutingDefaults(defaults, disabled.logical_models).image_model, 'seedream-5.0-pro')
+})
+
+
+test('自訂文字模型保留 provider-scoped ID，不會被靜態預設清單覆寫', () => {
+  const original = settings()
+  const localId = 'lm-studio:qwen3.6-27b'
+  const cloudId = 'cloud-openai:qwen3.6-27b'
+  const binding = (id, channel, upstream) => ({
+    id: `${channel}:${upstream}`, channel_id: channel,
+    upstream_model: upstream, enabled: true, priority: 1, weight: null,
+  })
+  original.logical_models.push(
+    { id: localId, name: 'Qwen 3.6 27B', capability: 'text', enabled: true,
+      strategy_id: null, bindings: [binding(localId, 'lm-studio', 'qwen3.6-27b')] },
+    { id: cloudId, name: 'Qwen 3.6 27B', capability: 'text', enabled: true,
+      strategy_id: null, bindings: [binding(cloudId, 'cloud-openai', 'qwen3.6-27b')] },
+  )
+  original.default_models.text_model = cloudId
+  assert.equal(normalizeRoutingDefaults(original.default_models, original.logical_models).text_model, cloudId)
+  assert.ok(enabledModelOptions('text', original.logical_models).some(({ id }) => id === localId))
+  assert.ok(enabledModelOptions('text', original.logical_models).some(({ id }) => id === cloudId))
+  const disabled = setRoutingModelEnabled(original, cloudId, false)
+  assert.notEqual(disabled.default_models.text_model, cloudId)
 })
