@@ -46,7 +46,7 @@ jobs:
           cache-dependency-path: backend/requirements-dev.txt
       - name: Install backend test dependencies
         run: pip install -r requirements-dev.txt
-      - name: Run focused UNI-01 regression suite
+      - name: Run focused UNI-01/UNI-02 regression suite
         run: >
           pytest -q
           tests/test_universal_local_text.py
@@ -56,6 +56,8 @@ jobs:
           tests/test_generic_text_model_routing.py
           tests/test_llm_model_availability.py
           tests/test_model_pack_discovery.py
+          tests/test_media_strategies.py
+          tests/test_media_strategy_registry.py
 
   admin:
     name: Admin model settings tests and production build

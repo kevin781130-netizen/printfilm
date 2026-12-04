@@ -159,12 +159,6 @@ class MediaStrategyRegistry:
         if not raw:
             raise MediaAdapterRequiredError("model", "model ID is empty")
         key = self._key(resolve_preset_alias(raw), field="model")
-        key = {
-            "doubao-seedance-2-0": "seedance-2.0",
-            "doubao-seedance-2-5": "seedance-2.5",
-            "ark-seedream": "seedream-5.0-pro",
-            "kie-seedream-5": "seedream-5.0",
-        }.get(key, key)
         canonical = self._aliases.get(key, key)
         strategy = self._strategies.get(canonical)
         if strategy is None:

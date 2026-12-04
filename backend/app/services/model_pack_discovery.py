@@ -289,7 +289,10 @@ def _scan_pack(pack_dir: Path) -> dict:
     }
     manifest_path = pack_dir / MODEL_PACK_MANIFEST
     if _is_link_or_reparse(manifest_path):
-        report.update(status="UNSAFE_PATH", errors=["manifest must not be a symlink or reparse point"])
+        report.update(
+            status="UNSAFE_PATH", discovery_status="UNSAFE_PATH",
+            errors=["manifest must not be a symlink or reparse point"],
+        )
         return report
 
     try:

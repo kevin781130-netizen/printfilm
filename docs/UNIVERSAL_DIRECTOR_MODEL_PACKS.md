@@ -75,10 +75,31 @@ Component dependencies must reference existing component IDs and form an
 acyclic graph. Unknown manifest fields are rejected. The scanner hashes only
 regular files declared by the manifest and reports their byte size and SHA-256.
 
+## UNI-02B — trusted strategy and architecture registry
+
+The nine existing image/video strategies are registered explicitly through
+MediaStrategyRegistry; aliases and dated provider IDs remain backward
+compatible. New strategies are added only by reviewed application code through
+register_strategy. Duplicate IDs and aliases are rejected.
+
+Local model architectures use a separate MediaModelAdapter contract. An
+adapter declares a stable adapter_id, exact architecture IDs, supported
+capabilities, and a create_strategy implementation. It must be imported and
+registered by trusted application code through register_architecture_adapter.
+The registry never imports modules or executes hooks named by a model pack.
+The create_strategy_for_pack helper checks the pack's declared capabilities
+and validates the returned strategy identity before use.
+
+No local model architecture adapter is registered yet. Existing MiniMax-H3,
+Seedream, and Seedance strategies describe the existing provider request and
+parameter contracts; they do not prove that local H3 or local image/video
+weights can be loaded or executed.
+
 ## Deterministic statuses
 
-- DISCOVERED: manifest is valid and every required component exists and can be hashed.
-- MISSING_COMPONENTS: at least one required component is missing.
+- DISCOVERED: manifest and required files are valid, and a trusted adapter is registered for the architecture and all declared capabilities.
+- ADAPTER_REQUIRED: manifest and required files are valid, but no trusted adapter supports the architecture/capabilities. discovery_status remains DISCOVERED.
+- MISSING_COMPONENTS: at least one required component is missing; adapter_status is reported independently.
 - UNSAFE_PATH: a component or manifest uses a symlink, reparse point, absolute path, or traversal path.
 - UNREADABLE_COMPONENT: a declared component cannot be safely read.
 - UNSTABLE_COMPONENT: a component changed while being hashed.
@@ -86,8 +107,9 @@ regular files declared by the manifest and reports their byte size and SHA-256.
 - Root-level errors are returned separately: ROOT_UNAVAILABLE, UNSAFE_ROOT,
   UNSAFE_PACK_DIRECTORY, ROOT_UNREADABLE, TOO_MANY_ROOTS.
 
-No status from this stage claims that a model can run on a particular backend,
-GPU, or driver. That requires UNI-02B/02C and later runtime verification.
+runtime_compatibility remains NOT_VERIFIED even when an adapter is registered;
+actual hardware and capability smoke tests are required before a model can be
+marked READY. A registered request strategy alone never enables local inference.
 
 
 ## UNI-02A validation evidence

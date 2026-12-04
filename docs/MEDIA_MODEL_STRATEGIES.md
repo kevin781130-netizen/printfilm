@@ -1,6 +1,6 @@
 # 图视频模型策略与站内定价
 
-模型能力由 `backend/app/services/media_models/` 内的九个策略定义。前台目录、参数校验、请求转换、报价和任务受理共用这些策略。图片按模型、分辨率、成功交付张数收费；视频按模型、分辨率、提交的生成秒数收费。每张/条向上取整到分后汇总，单价使用四位小数的 Decimal 元。
+模型能力由 `backend/app/services/media_models/` 内的显式策略注册表管理。前台目录、参数校验、请求转换、报价和任务受理共用这些策略。图片按模型、分辨率、成功交付张数收费；视频按模型、分辨率、提交的生成秒数收费。每张/条向上取整到分后汇总，单价使用四位小数的 Decimal 元。
 
 科普项目新增 `image_resolution`、`video_resolution`，可在风格配置页按模型选择。历史项目字段为空时仍使用原图像尺寸及站点视频清晰度规则；显式设置的视频分辨率优先于旧 `preview/hd` 推导。
 
@@ -60,3 +60,20 @@
 前端生成请求携带 `X-Media-Price-Version`（旧模式目录为 0）。价格或模式发生变化返回 409，在建任务、冻结资金、提交上游之前结束。刷新目录后由用户重新提交，不自动重发生成请求。
 
 站内图片生成按模型、分辨率和数量报价；视频按模型、分辨率和提交时长报价。模型不支持的组合返回字段错误，不自动降档。
+
+
+## Trusted strategy and architecture adapter registry (UNI-02B)
+
+- The nine existing image/video strategies are registered explicitly in
+  MediaStrategyRegistry. Existing aliases and dated Ark IDs are preserved.
+- Add a new provider/model strategy with register_strategy(...) from trusted
+  application code. Duplicate model IDs, aliases and dated prefixes are rejected.
+- A local architecture adapter subclasses MediaModelAdapter and declares
+  adapter_id, exact architectures, supported capabilities, and create_strategy(...).
+  Register it through register_architecture_adapter(...) from reviewed code.
+- Model-pack metadata cannot register or import an adapter. Unknown architecture
+  or capability combinations fail closed with ADAPTER_REQUIRED.
+- Existing MiniMax-H3 strategy is an existing provider/API request strategy; it
+  is not evidence that local H3 weights can be loaded or executed.
+- Even a registered adapter leaves runtime compatibility as NOT_VERIFIED until
+  capability-specific hardware smoke tests pass.
