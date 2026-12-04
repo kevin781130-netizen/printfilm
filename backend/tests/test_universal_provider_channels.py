@@ -1,5 +1,6 @@
 """UNI-01C: independent provider channels survive bootstrap and routing sync."""
 import pytest
+from functools import lru_cache
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -20,7 +21,10 @@ async def provider_db(monkeypatch):
     previous_snapshot = model_settings._routing_snapshot
     previous_overlay = model_settings.get_overlay_dict()
     settings = config.Settings(_env_file=None)
-    monkeypatch.setattr(config, "get_settings", lambda: settings)
+    @lru_cache
+    def cached_test_settings():
+        return settings
+    monkeypatch.setattr(config, "get_settings", cached_test_settings)
     monkeypatch.setattr(model_settings, "get_settings", lambda: settings)
 
     async def no_rates():

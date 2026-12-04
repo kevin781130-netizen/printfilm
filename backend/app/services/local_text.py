@@ -49,7 +49,7 @@ def local_text_channel() -> SystemModelChannel | None:
 
 def local_text_model(channel: SystemModelChannel) -> LogicalModel:
     model = channel.models[0]
-    logical_id = f"cloud:{model}" if channel.id == CLOUD_TEXT_CHANNEL_ID else f"local:{model}
+    logical_id = f"cloud:{model}" if channel.id == CLOUD_TEXT_CHANNEL_ID else f"local:{model}"
     return LogicalModel(
         id=logical_id, name=logical_id, capability="text",
         bindings=[LogicalModelBinding(
