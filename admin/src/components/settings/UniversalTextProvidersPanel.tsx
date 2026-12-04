@@ -27,6 +27,9 @@ function asTextProvider(channel: AdminRoutingChannel): boolean {
 export function UniversalTextProvidersPanel({ onSaved }: Props) {
   const [channels, setChannels] = useState<AdminRoutingChannel[]>([]);
   const [keys, setKeys] = useState<Record<string, string>>({});
+  const [clearKeys, setClearKeys] = useState<Record<string, boolean>>({});
+  const [savedIds, setSavedIds] = useState<string[]>([]);
+  const [dirtyIds, setDirtyIds] = useState<Record<string, boolean>>({});
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [discovered, setDiscovered] = useState<Record<string, DiscoveryModel[]>>({});
   const [selected, setSelected] = useState<Record<string, string[]>>({});
@@ -38,8 +41,12 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
     setLoading(true);
     try {
       const result = await api<AdminRoutingSettings>("/api/admin/settings/routing");
-      setChannels(result.system_channels.filter(asTextProvider));
+      const providers = result.system_channels.filter(asTextProvider);
+      setChannels(providers);
+      setSavedIds(providers.map((channel) => channel.id));
+      setDirtyIds({});
       setKeys({});
+      setClearKeys({});
       setDiscovered({});
       setSelected({});
     } catch (error) {
@@ -50,6 +57,15 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  function markDirty(id: string) {
+    setDirtyIds((current) => ({ ...current, [id]: true }));
+  }
+
+  function updateChannel(id: string, patch: Partial<AdminRoutingChannel>) {
+    setChannels((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item));
+    markDirty(id);
+  }
 
   function addProvider() {
     const id = draft.id.trim().toLowerCase();
@@ -76,6 +92,7 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
       advanced_config: { protocol: "openai", supported_capabilities: ["text"], model_capabilities: {} },
     };
     setChannels((current) => [...current, channel]);
+    setDirtyIds((current) => ({ ...current, [id]: true }));
     if (apiKey) setKeys((current) => ({ ...current, [id]: apiKey }));
     setDraft(EMPTY_DRAFT);
     toast.success("渠道已加入草稿；儲存後才會生效");
@@ -104,6 +121,7 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
     setChannels((current) => current.map((item) => {
       if (item.id !== channel.id) return item;
       const models = [...new Set([...item.models, ...ids])];
+      markDirty(channel.id);
       return {
         ...item,
         models,
@@ -133,6 +151,7 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
             name: channel.name,
             base_url: channel.base_url,
             api_key: keys[channel.id]?.trim() || undefined,
+            clear_api_key: Boolean(clearKeys[channel.id]),
             api_format: "openai",
             protocol: "openai",
             models: channel.models,
@@ -216,32 +235,47 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
             <div className="flex items-center gap-2 text-xs">
               <span>{channel.enabled ? "啟用" : "停用"}</span>
               <Switch checked={channel.enabled} aria-label={`${channel.name} 啟用`}
-                onCheckedChange={(enabled) => setChannels((items) => items.map((item) => item.id === channel.id ? { ...item, enabled } : item))} />
+                onCheckedChange={(enabled) => updateChannel(channel.id, { enabled })} />
             </div>
           </div>
           <div className="grid gap-2 md:grid-cols-2">
             <label className="space-y-1 text-xs">
               <span>名稱</span>
               <input className="settings-input" value={channel.name}
-                onChange={(event) => setChannels((items) => items.map((item) => item.id === channel.id ? { ...item, name: event.target.value } : item))} />
+                onChange={(event) => updateChannel(channel.id, { name: event.target.value })} />
             </label>
             <label className="space-y-1 text-xs">
               <span>Base URL</span>
               <input className="settings-input" value={channel.base_url}
-                onChange={(event) => setChannels((items) => items.map((item) => item.id === channel.id ? { ...item, base_url: event.target.value } : item))} />
+                onChange={(event) => updateChannel(channel.id, { base_url: event.target.value })} />
             </label>
             <label className="space-y-1 text-xs md:col-span-2">
               <span>API Key {channel.has_api_key ? "（已保存；留空保留）" : "（本地 loopback 可留空）"}</span>
               <input className="settings-input" type="password" autoComplete="new-password" value={keys[channel.id] ?? ""}
-                onChange={(event) => setKeys((items) => ({ ...items, [channel.id]: event.target.value }))} />
+                onChange={(event) => {
+                  setKeys((items) => ({ ...items, [channel.id]: event.target.value }));
+                  setClearKeys((items) => ({ ...items, [channel.id]: false }));
+                  markDirty(channel.id);
+                }} />
+              {channel.has_api_key ? (
+                <button type="button" className="admin-btn admin-btn-secondary mt-2"
+                  onClick={() => {
+                    setKeys((items) => ({ ...items, [channel.id]: "" }));
+                    setClearKeys((items) => ({ ...items, [channel.id]: !clearKeys[channel.id] }));
+                    markDirty(channel.id);
+                  }}>
+                  {clearKeys[channel.id] ? "取消清除 API Key" : "清除此渠道 API Key"}
+                </button>
+              ) : null}
             </label>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-[var(--admin-muted)]">已選模型：{channel.models.length} 個</span>
-            <button type="button" className="admin-btn admin-btn-secondary" disabled={busyId === channel.id}
+            <button type="button" className="admin-btn admin-btn-secondary"
+              disabled={busyId === channel.id || !savedIds.includes(channel.id) || Boolean(dirtyIds[channel.id])}
               onClick={() => void refreshModels(channel)}>
               <RefreshCw className={`mr-1 h-3.5 w-3.5 ${busyId === channel.id ? "animate-spin" : ""}`} />
-              {busyId === channel.id ? "讀取中…" : "讀取 /models"}
+              {busyId === channel.id ? "讀取中…" : dirtyIds[channel.id] || !savedIds.includes(channel.id) ? "先儲存渠道" : "讀取 /models"}
             </button>
           </div>
           {discovered[channel.id]?.length ? (

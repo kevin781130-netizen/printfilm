@@ -35,7 +35,7 @@ const MEDIA_LABELS: Record<MediaField, string> = { images: "参考图片", video
 function buildReadiness(data: AdminRoutingSettings | null, hasKey: boolean) {
   const defaults = data?.default_models;
   return [
-    { id: "secret", label: "API Key", ready: hasKey },
+    { id: "secret", label: "TokenFree（選用）", ready: hasKey },
     { id: "text", label: "文本模型", ready: Boolean(defaults?.text_model) },
     { id: "image", label: "图像模型", ready: Boolean(defaults?.image_model) },
     { id: "video", label: "视频模型", ready: Boolean(defaults?.video_model) },
