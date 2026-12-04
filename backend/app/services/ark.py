@@ -545,22 +545,9 @@ class ArkGateway:
     def settings(self) -> Settings:
         return self._settings_override or get_settings()
 
-    # 优先后台 TokenFree / 方舟渠道 Key，env 仅作空渠道时的兜底
+    # Generic text-provider credentials must never be reused for Ark media requests.
+    # A selected media route carries its own key through _route_headers().
     def _ark_api_key(self) -> str:
-        try:
-            from app.services.model_settings import get_routing_snapshot
-            from app.services.tokenfree_gateway import TOKENFREE_CHANNEL_ID
-
-            channels = get_routing_snapshot().channels
-        except Exception:  # noqa: BLE001
-            channels = []
-            TOKENFREE_CHANNEL_ID = "tokenfree"
-        enabled = [ch for ch in channels if ch.enabled and (ch.api_key or "").strip()]
-        preferred = next((ch for ch in enabled if ch.id == TOKENFREE_CHANNEL_ID), None)
-        if preferred is None:
-            preferred = enabled[0] if enabled else None
-        if preferred is not None:
-            return (preferred.api_key or "").strip()
         return (self.settings.ark_api_key or "").strip()
 
     @property

@@ -69,3 +69,19 @@ def test_tokenfree_media_overlay_only_fills_an_unconfigured_ark_slot():
     assert result["openai_base_url"] == "https://api.openai.com/v1"
     assert result["ark_api_key"] == "tokenfree-secret"
     assert result["ark_base_url"] == TOKENFREE_BASE_URL
+
+
+def test_ark_gateway_never_borrows_a_text_provider_key(monkeypatch):
+    from app.services.ark import ArkGateway
+
+    settings = Settings(_env_file=None, ark_api_key="", openai_api_key="openai-secret")
+    monkeypatch.setattr(model_settings, "get_routing_snapshot", lambda: model_settings.RoutingSnapshot(
+        channels=[SystemModelChannel(
+            id="cloud-text", name="Cloud Text", base_url="https://api.example.test/v1",
+            api_key="cloud-text-secret", has_api_key=True, models=["text-model"],
+        )], logical_models=[], default_models=model_settings.DefaultModels(),
+    ))
+    gateway = ArkGateway(settings)
+    assert gateway._ark_api_key() == ""
+    settings.ark_api_key = "ark-secret"
+    assert gateway._ark_api_key() == "ark-secret"
