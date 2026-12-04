@@ -58,6 +58,7 @@ jobs:
           tests/test_model_pack_discovery.py
           tests/test_media_strategies.py
           tests/test_media_strategy_registry.py
+          tests/test_provider_adapter_protocol.py
 
   admin:
     name: Admin model settings tests and production build
