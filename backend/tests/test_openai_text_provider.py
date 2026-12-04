@@ -215,3 +215,98 @@ def test_openai_text_adapter_declares_text_only_capability(configured_text):
     assert features.supports_streaming is True
     with pytest.raises(Exception):
         resolve_provider_adapter("openai", "openai", "video")
+
+@pytest.mark.asyncio
+async def test_agent_tool_cycle_runs_through_selected_provider_sse_adapter(configured_text, monkeypatch):
+    """The real SSE adapter feeds a tool call, tool result, and second model turn."""
+    from functools import partial
+
+    from app.printfilm_studio.agent.runtime import iter_agent_turn
+    from app.printfilm_studio.integration.llm_stream import chat_completions_stream
+
+    class MemoryCanvas:
+        def __init__(self):
+            self.document = {"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 1}}
+            self.version = 1
+
+        async def load(self):
+            return self.document, self.version
+
+        async def save(self, document):
+            self.document = document
+            self.version += 1
+            return self.version
+
+    def sse_response(content):
+        frames = []
+        for offset in range(0, len(content), 13):
+            event = {
+                "choices": [{
+                    "index": 0,
+                    "delta": {"content": content[offset:offset + 13]},
+                    "finish_reason": None,
+                }]
+            }
+            frames.append("data: " + json.dumps(event, ensure_ascii=False))
+        frames.append("data: " + json.dumps({
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+        }))
+        frames.append("data: [DONE]")
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content="\n\n".join(frames) + "\n\n",
+        )
+
+    tool_call = json.dumps({
+        "tool": "add_canvas_node",
+        "input": {
+            "type": "script",
+            "label": "整合測試劇本",
+            "text": "第一場：角色進入房間。",
+        },
+    }, ensure_ascii=False)
+    calls = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        calls.append((request, body))
+        assert body["stream"] is True
+        assert body["model"] == "qwen-local"
+        if len(calls) == 1:
+            return sse_response(tool_call)
+        if len(calls) == 2:
+            return sse_response("劇本節點已建立。")
+        raise AssertionError("Agent made an unexpected extra provider request")
+
+    _mock_client(monkeypatch, respond)
+    canvas = MemoryCanvas()
+    events = [
+        event async for event in iter_agent_turn(
+            view={"id": 1, "title": "Provider E2E", "description": "", "workflow": "canvas"},
+            canvas=canvas,
+            prompt="在畫布新增一個劇本節點",
+            enabled_tools=["add_canvas_node"],
+            stream=partial(
+                chat_completions_stream,
+                model_id="cloud:qwen-local",
+                timeout=10,
+            ),
+        )
+    ]
+
+    assert len(calls) == 2
+    assert str(calls[0][0].url) == "https://cloud.example.test/v1/chat/completions"
+    assert calls[0][0].headers.get("authorization") == "Bearer cloud-secret"
+    assert "在畫布新增一個劇本節點" in calls[0][1]["messages"][1]["content"]
+    assert "工具 add_canvas_node 结果" in calls[1][1]["messages"][1]["content"]
+
+    lifecycle = [event for event in events if event["type"] in {"tool_start", "tool_result", "canvas_updated"}]
+    assert [event["type"] for event in lifecycle] == ["tool_start", "tool_result", "canvas_updated"]
+    assert lifecycle[1]["ok"] is True
+    assert canvas.version == 2
+    assert canvas.document["nodes"][0]["data"]["text"] == "第一場：角色進入房間。"
+
+    visible = "".join(event.get("content", "") for event in events if event["type"] == "message_delta")
+    assert visible == "劇本節點已建立。"
+    assert '"tool"' not in visible and '"input"' not in visible
