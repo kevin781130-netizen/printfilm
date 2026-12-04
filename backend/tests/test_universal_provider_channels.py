@@ -19,8 +19,6 @@ from app.services.tokenfree_gateway import locked_tokenfree_channel
 async def provider_db(monkeypatch):
     previous_snapshot = model_settings._routing_snapshot
     previous_overlay = model_settings.get_overlay_dict()
-    original_config_get_settings = config.get_settings
-    original_model_get_settings = model_settings.get_settings
     settings = config.Settings(_env_file=None)
     monkeypatch.setattr(config, "get_settings", lambda: settings)
     monkeypatch.setattr(model_settings, "get_settings", lambda: settings)
@@ -54,10 +52,7 @@ async def provider_db(monkeypatch):
         finally:
             model_settings._routing_snapshot = previous_snapshot
             model_settings._refresh_overlay({"flat": previous_overlay})
-            # reload_settings requires the original lru-cached accessor.
-            monkeypatch.setattr(config, "get_settings", original_config_get_settings)
-            monkeypatch.setattr(model_settings, "get_settings", original_model_get_settings)
-            config.reload_settings()
+            # The monkeypatch fixture restores cached settings accessors after this fixture.
     await engine.dispose()
 
 

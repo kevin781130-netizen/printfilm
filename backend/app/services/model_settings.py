@@ -98,18 +98,28 @@ def get_routing_snapshot() -> RoutingSnapshot:
     if len(keys) != len(set(keys)):
         raise ValueError("Configured text logical model IDs collide")
     include_tokenfree = get_settings().universal_text_include_tokenfree
-    original = [
-        item for item in _routing_snapshot.logical_models
-        if item.capability != "text" or (
-            any(binding.channel_id != "tokenfree" for binding in item.bindings)
-            or (include_tokenfree and item.id.casefold() not in keys)
-        )
-    ]
+    original = []
+    for item in _routing_snapshot.logical_models:
+        if item.capability != "text":
+            original.append(item)
+            continue
+        # TokenFree must not remain as an implicit failover binding when its
+        # private channel was not explicitly opted in.
+        bindings = [
+            binding for binding in item.bindings
+            if include_tokenfree or binding.channel_id != "tokenfree"
+        ]
+        if bindings:
+            original.append(item.model_copy(update={"bindings": bindings}))
     channel_ids = {channel.id for channel in configured}
+    available_models = original + models
+    saved_default = _routing_snapshot.default_models.text_model
+    available_ids = {item.id for item in available_models if item.enabled and item.capability == "text"}
+    text_default = saved_default if saved_default in available_ids else models[0].id
     return RoutingSnapshot(
         channels=[item for item in _routing_snapshot.channels if item.id not in channel_ids] + configured,
-        logical_models=original + models,
-        default_models=_routing_snapshot.default_models.model_copy(update={"text_model": models[0].id}),
+        logical_models=available_models,
+        default_models=_routing_snapshot.default_models.model_copy(update={"text_model": text_default}),
         media_reference_limits=_routing_snapshot.media_reference_limits,
     )
 

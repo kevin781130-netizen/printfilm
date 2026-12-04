@@ -30,9 +30,9 @@ def local_text(monkeypatch):
 def test_overlay_does_not_mutate_saved_snapshot(local_text):
     settings, old = local_text
     snapshot = model_settings.get_routing_snapshot()
-    assert snapshot.default_models.text_model == settings.local_text_model
-    # The runtime overlay is immutable and preserves separately configured cloud routes.
-    assert {m.id for m in snapshot.logical_models} == {settings.local_text_model, "cloud-model"}
+    assert snapshot.default_models.text_model == "cloud-model"
+    # Provider-scoped local IDs avoid collisions with an existing cloud model ID.
+    assert {m.id for m in snapshot.logical_models} == {f"local:{settings.local_text_model}", "cloud-model"}
     assert old.default_models.text_model == "cloud-model"
     assert len(old.channels) == 1
     cloud = resolve_logical_model_candidates("text", "cloud-model")
@@ -59,9 +59,11 @@ async def test_local_request_never_uses_cloud_credentials(local_text, monkeypatc
     monkeypatch.setattr(httpx, "AsyncClient", client)
     if streaming:
         from app.printfilm_studio.integration.llm_stream import chat_completions_stream
-        result = "".join([chunk async for chunk in chat_completions_stream("system", "user")])
+        result = "".join([chunk async for chunk in chat_completions_stream(
+            "system", "user", model_id=f"local:{settings.local_text_model}")])
     else:
-        result = await llm_client.chat_completions("system", "user")
+        result = await llm_client.chat_completions(
+            "system", "user", model_id=f"local:{settings.local_text_model}")
     assert result == "ok"
     assert len(requests) == 1
     assert str(requests[0].url) == "http://127.0.0.1:1234/v1/chat/completions"

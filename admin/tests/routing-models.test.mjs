@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { enabledModelOptions, enabledPresetModels, normalizeRoutingDefaults, routingModelSettings, setRoutingModelEnabled } from '../src/lib/routingModels.ts'
+import { enabledModelOptions, enabledPresetModels, isTextProviderChannel, normalizeRoutingDefaults, routingModelSettings, setRoutingModelEnabled } from '../src/lib/routingModels.ts'
 import { CAPABILITY_ORDER, PRESET_MODELS } from '../src/lib/tokenfreeRecommendedModels.ts'
 
 function settings() {
@@ -80,4 +80,17 @@ test('自訂文字模型保留 provider-scoped ID，不會被靜態預設清單�
   assert.ok(enabledModelOptions('text', original.logical_models).some(({ id }) => id === cloudId))
   const disabled = setRoutingModelEnabled(original, cloudId, false)
   assert.notEqual(disabled.default_models.text_model, cloudId)
+})
+
+
+test('文字渠道管理可识别舊版無 advanced_config 的既有供應商', () => {
+  const legacy = { id: 'openai-default', name: 'OpenAI Compatible', base_url: 'https://api.example.test/v1',
+    api_key: '', has_api_key: true, api_format: 'openai', protocol: 'openai',
+    models: ['deepseek-chat'], enabled: true, sort_order: 1, advanced_config: null }
+  const models = [{ id: 'openai-default:deepseek-chat', name: 'DeepSeek Chat', capability: 'text',
+    enabled: true, bindings: [{ id: 'b', channel_id: 'openai-default', upstream_model: 'deepseek-chat',
+      enabled: true, priority: 1 }] }]
+  assert.equal(isTextProviderChannel(legacy, models), true)
+  assert.equal(isTextProviderChannel({ ...legacy, id: 'image-only' }, models), false)
+  assert.equal(isTextProviderChannel({ ...legacy, id: 'tokenfree' }, models), false)
 })

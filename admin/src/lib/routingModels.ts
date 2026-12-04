@@ -1,5 +1,12 @@
-import type { AdminDefaultModels, AdminLogicalModel, AdminRoutingSettings } from "../api/types/settings.ts";
+import type { AdminDefaultModels, AdminLogicalModel, AdminRoutingChannel, AdminRoutingSettings } from "../api/types/settings.ts";
 import { clampDefaultToPreset, PRESET_MODELS, type ModelCapability } from "./tokenfreeRecommendedModels.ts";
+
+export function isTextProviderChannel(channel: AdminRoutingChannel, models: readonly AdminLogicalModel[]): boolean {
+  if (channel.id === "tokenfree") return false;
+  if (channel.advanced_config?.supported_capabilities?.includes("text")) return true;
+  return models.some((model) => model.capability === "text"
+    && model.bindings.some((binding) => binding.channel_id === channel.id));
+}
 
 export function enabledPresetModels(capability: ModelCapability, models: readonly AdminLogicalModel[]) {
   return PRESET_MODELS[capability].filter((preset) => models.some((model) =>

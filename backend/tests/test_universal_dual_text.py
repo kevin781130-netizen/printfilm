@@ -33,8 +33,8 @@ def dual(monkeypatch):
 def test_default_local_explicit_cloud_same_upstream_id(dual):
     settings, snapshot = dual
     runtime = model_settings.get_routing_snapshot()
-    assert runtime.default_models.text_model == "kimi-local"
-    assert {m.id for m in runtime.logical_models} == {"kimi-local", "cloud:kimi-local"}
+    assert runtime.default_models.text_model == "local:kimi-local"
+    assert {m.id for m in runtime.logical_models} == {"local:kimi-local", "cloud:kimi-local"}
     assert snapshot.default_models.text_model == "legacy-model"
     assert current_model_selection("text", "kimi-local") == "kimi-local"
     local = llm_client.prepare_chat_request("system", "user")

@@ -3,6 +3,7 @@ import { Plus, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { Switch } from "@/components/ui/switch";
 import { api, type AdminRoutingChannel, type AdminRoutingSettings } from "@/api/client";
+import { isTextProviderChannel } from "@/lib/routingModels";
 
 type DiscoveryModel = { id: string; label: string; capability: string; verification?: string };
 type Draft = { id: string; name: string; base_url: string; api_key: string };
@@ -18,10 +19,6 @@ function isLoopbackHttp(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-function asTextProvider(channel: AdminRoutingChannel): boolean {
-  return channel.advanced_config?.supported_capabilities?.includes("text") ?? false;
 }
 
 export function UniversalTextProvidersPanel({ onSaved }: Props) {
@@ -42,7 +39,7 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
     setLoading(true);
     try {
       const result = await api<AdminRoutingSettings>("/api/admin/settings/routing");
-      const providers = result.system_channels.filter(asTextProvider);
+      const providers = result.system_channels.filter((channel) => isTextProviderChannel(channel, result.logical_models));
       setChannels(providers);
       setExistingIds(result.system_channels.map((channel) => channel.id));
       setSavedIds(providers.map((channel) => channel.id));
