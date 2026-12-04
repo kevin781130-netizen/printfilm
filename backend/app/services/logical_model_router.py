@@ -263,6 +263,13 @@ def resolve_upstream_model(
             raise ValueError(f"model: {logical_id} has no explicitly configured text route")
         if model_id and has_managed_models("text", snapshot.logical_models):
             raise ValueError(f"model: {logical_id} is not a configured text model")
+        has_explicit_text_provider = any(
+            channel.enabled and channel.advanced_config
+            and "text" in channel.advanced_config.supported_capabilities
+            for channel in snapshot.channels
+        )
+        if has_explicit_text_provider:
+            raise ValueError("no registered model route for the configured text providers")
     if is_managed_model(capability, logical_id, snapshot.logical_models):
         raise ValueError(f"model: {logical_id} 没有启用的可用渠道绑定")
     fallback = _legacy_upstream_fallback(capability, model_id, snapshot.default_models)

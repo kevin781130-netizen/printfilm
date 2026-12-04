@@ -186,3 +186,16 @@ async def test_tokenfree_without_key_does_not_claim_models_or_block_direct_ark(p
     route = media_runtime.pin_route("image", "seedream-5.0")
     assert route["channel_id"] == "__runtime__"
     assert route["base_url"] == DEFAULT_ARK_BASE_URL
+
+
+async def test_empty_enabled_text_provider_blocks_implicit_legacy_fallback(provider_db):
+    from app.services.logical_model_router import resolve_upstream_model
+    local = _text_channel(
+        "lm-studio", "LM Studio", "http://127.0.0.1:1234/v1", []
+    )
+    await model_settings.patch_admin_routing_settings(
+        provider_db, AdminRoutingSettingsPatch(system_channels=[local])
+    )
+    await model_settings.load_model_settings_cache(provider_db)
+    with pytest.raises(ValueError, match="no registered model route"):
+        resolve_upstream_model("text", None)
