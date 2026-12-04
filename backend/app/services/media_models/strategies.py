@@ -299,29 +299,14 @@ class MiniMaxH3Strategy(VideoModelStrategy):
     max_reference_videos = 0
 
 
-_STRATEGIES = tuple(cls() for cls in (Seedream50ProStrategy, Seedream50Strategy, Seedream50FlashStrategy,
-                                    GptImage2Strategy, GptImage25Strategy, Seedance25Strategy,
-                                    Seedance20Strategy, Seedance20FastStrategy, MiniMaxH3Strategy))
+def get_strategy(model_id: str) -> MediaModelStrategy:
+    """Backward-compatible lazy wrapper; the registry owns model resolution."""
+    from .registry import get_strategy as resolve
+    return resolve(model_id)
 
 
 def strategies() -> tuple[MediaModelStrategy, ...]:
-    return _STRATEGIES
+    """Backward-compatible lazy wrapper; the registry owns built-in registrations."""
+    from .registry import strategies as list_strategies
+    return list_strategies()
 
-
-def get_strategy(model_id: str) -> MediaModelStrategy:
-    from app.services.media_model_presets import resolve_preset_alias
-    raw = resolve_preset_alias(model_id).lower()
-    raw = {"doubao-seedance-2-0": "seedance-2.0", "doubao-seedance-2-5": "seedance-2.5",
-           "ark-seedream": "seedream-5.0-pro", "kie-seedream-5": "seedream-5.0"}.get(raw, raw)
-    for strategy in _STRATEGIES:
-        if raw == strategy.model_id.lower():
-            return strategy
-    # Known dated Ark IDs; unknown families do not receive guessed capabilities.
-    for prefix, canonical in (("doubao-seedance-2-5-", "seedance-2.5"),
-                               ("doubao-seedance-2-0-fast-", "seedance-2.0-fast"),
-                               ("doubao-seedance-2-0-", "seedance-2.0"),
-                               ("doubao-seedream-5-0-pro-", "seedream-5.0-pro"),
-                               ("doubao-seedream-5-0-", "seedream-5.0")):
-        if raw.startswith(prefix) and raw[len(prefix):].isdigit():
-            return get_strategy(canonical)
-    raise MediaValidationError("model", f"未注册模型策略：{model_id}")

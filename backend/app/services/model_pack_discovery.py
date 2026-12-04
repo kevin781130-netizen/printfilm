@@ -16,6 +16,7 @@ from typing import Iterable, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.config import get_settings
+from app.services.media_models import MediaAdapterRequiredError, resolve_architecture_adapter
 
 
 MODEL_PACK_MANIFEST = "modelpack.json"
@@ -278,6 +279,9 @@ def _scan_pack(pack_dir: Path) -> dict:
         "directory": pack_dir.name,
         "manifest": MODEL_PACK_MANIFEST,
         "status": "INVALID_MANIFEST",
+        "discovery_status": "INVALID_MANIFEST",
+        "adapter_status": "ADAPTER_REQUIRED",
+        "adapter_id": None,
         "runtime_compatibility": "NOT_VERIFIED",
         "model": None,
         "components": [],
@@ -315,24 +319,36 @@ def _scan_pack(pack_dir: Path) -> dict:
         "capabilities": list(manifest.capabilities),
         "description": manifest.description,
     }
+    try:
+        adapter = resolve_architecture_adapter(manifest.architecture, manifest.capabilities)
+        report["adapter_status"] = "REGISTERED"
+        report["adapter_id"] = adapter.adapter_id
+    except MediaAdapterRequiredError as error:
+        report["adapter_status"] = "ADAPTER_REQUIRED"
+        report["adapter_error"] = str(error)
     components = [_scan_component(pack_dir, item) for item in manifest.components]
     report["components"] = components
 
     statuses = {item["status"] for item in components}
     if "UNSAFE_PATH" in statuses:
-        report["status"] = "UNSAFE_PATH"
+        report["status"] = report["discovery_status"] = "UNSAFE_PATH"
         report["errors"] = ["one or more component paths are unsafe"]
     elif "UNREADABLE_COMPONENT" in statuses:
-        report["status"] = "UNREADABLE_COMPONENT"
+        report["status"] = report["discovery_status"] = "UNREADABLE_COMPONENT"
         report["errors"] = ["one or more components could not be read"]
     elif "UNSTABLE_COMPONENT" in statuses:
-        report["status"] = "UNSTABLE_COMPONENT"
+        report["status"] = report["discovery_status"] = "UNSTABLE_COMPONENT"
         report["errors"] = ["one or more components changed while being hashed"]
     elif "MISSING" in statuses:
-        report["status"] = "MISSING_COMPONENTS"
+        report["status"] = report["discovery_status"] = "MISSING_COMPONENTS"
         report["errors"] = ["one or more required components are missing"]
     else:
-        report["status"] = "DISCOVERED"
+        report["discovery_status"] = "DISCOVERED"
+        if report["adapter_status"] == "REGISTERED":
+            report["status"] = "DISCOVERED"
+        else:
+            report["status"] = "ADAPTER_REQUIRED"
+            report["errors"] = [report.get("adapter_error", "no trusted architecture adapter is registered")]
     return report
 
 

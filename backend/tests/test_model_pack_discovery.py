@@ -51,7 +51,10 @@ def test_valid_pack_reports_explicit_capabilities_size_hash_and_unverified_runti
     report = first["packs"][0]
     component = report["components"][0]
     expected = hashlib.sha256(b"model-weights").hexdigest()
-    assert report["status"] == "DISCOVERED"
+    assert report["status"] == "ADAPTER_REQUIRED"
+    assert report["discovery_status"] == "DISCOVERED"
+    assert report["adapter_status"] == "ADAPTER_REQUIRED"
+    assert report["adapter_id"] is None
     assert report["runtime_compatibility"] == "NOT_VERIFIED"
     assert report["model"]["architecture"] == "qwen-image-transformer"
     assert report["model"]["capabilities"] == ["image", "vision"]
@@ -141,7 +144,8 @@ def test_optional_missing_component_does_not_block_discovery(tmp_path):
         ]),
     )
     report = discovery.scan_model_pack_roots([tmp_path])["packs"][0]
-    assert report["status"] == "DISCOVERED"
+    assert report["status"] == "ADAPTER_REQUIRED"
+    assert report["discovery_status"] == "DISCOVERED"
     assert report["components"][1]["status"] == "MISSING_OPTIONAL"
 
 
@@ -173,7 +177,8 @@ def test_valid_component_dependency_is_preserved_in_report(tmp_path):
         files={"weights/model.gguf": b"base", "adapter.safetensors": b"lora"},
     )
     report = discovery.scan_model_pack_roots([tmp_path])["packs"][0]
-    assert report["status"] == "DISCOVERED"
+    assert report["status"] == "ADAPTER_REQUIRED"
+    assert report["discovery_status"] == "DISCOVERED"
     assert report["components"][1]["depends_on"] == ["base"]
 
 
@@ -188,7 +193,8 @@ def test_python_component_is_hashed_as_data_never_executed(tmp_path):
         files={"payload.py": script.encode("utf-8")},
     )
     report = discovery.scan_model_pack_roots([tmp_path])["packs"][0]
-    assert report["status"] == "DISCOVERED"
+    assert report["status"] == "ADAPTER_REQUIRED"
+    assert report["discovery_status"] == "DISCOVERED"
     assert report["components"][0]["sha256"] == hashlib.sha256(script.encode("utf-8")).hexdigest()
     assert not sentinel.exists()
 
@@ -234,3 +240,18 @@ def test_root_limit_is_enforced(tmp_path):
     report = discovery.scan_model_pack_roots(roots)
     assert report["root_errors"][0]["code"] == "TOO_MANY_ROOTS"
     assert report["roots_scanned"] == []
+
+
+def test_pack_with_registered_architecture_adapter_is_discovered_but_not_runtime_verified(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _write_pack(tmp_path)
+    adapter = SimpleNamespace(adapter_id="test.qwen-image.v1")
+    monkeypatch.setattr(discovery, "resolve_architecture_adapter", lambda architecture, capabilities: adapter)
+
+    report = discovery.scan_model_pack_roots([tmp_path])["packs"][0]
+    assert report["status"] == "DISCOVERED"
+    assert report["discovery_status"] == "DISCOVERED"
+    assert report["adapter_status"] == "REGISTERED"
+    assert report["adapter_id"] == "test.qwen-image.v1"
+    assert report["runtime_compatibility"] == "NOT_VERIFIED"
