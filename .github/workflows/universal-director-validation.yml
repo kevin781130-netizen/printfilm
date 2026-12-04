@@ -1,0 +1,63 @@
+name: Universal Director focused validation
+
+on:
+  push:
+    branches:
+      - universal-director
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: universal-director-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend routing and credential isolation
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DATABASE_URL: sqlite+aiosqlite:///./universal-director-ci.db
+      SECRET_KEY: universal-director-ci-only-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install backend test dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Run focused UNI-01 regression suite
+        run: >
+          pytest -q
+          tests/test_universal_local_text.py
+          tests/test_universal_dual_text.py
+          tests/test_universal_provider_channels.py
+          tests/test_tokenfree_credential_isolation.py
+          tests/test_generic_text_model_routing.py
+          tests/test_llm_model_availability.py
+
+  admin:
+    name: Admin model settings tests and production build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+      - name: Install admin dependencies
+        run: npm ci
+      - name: Run admin tests
+        run: npm test
+      - name: Build admin
+        run: npm run build
