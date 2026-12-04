@@ -141,6 +141,10 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
 
   async function save() {
     if (saving) return;
+    if (channels.some((channel) => clearKeys[channel.id] && channel.enabled && !isLoopbackHttp(channel.base_url))) {
+      toast.error("清除雲端 API Key 前，請先停用該渠道");
+      return;
+    }
     setSaving(true);
     try {
       await api("/api/admin/settings/routing", {
