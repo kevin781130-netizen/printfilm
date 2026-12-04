@@ -55,6 +55,7 @@ jobs:
           tests/test_tokenfree_credential_isolation.py
           tests/test_generic_text_model_routing.py
           tests/test_llm_model_availability.py
+          tests/test_model_pack_discovery.py
 
   admin:
     name: Admin model settings tests and production build
