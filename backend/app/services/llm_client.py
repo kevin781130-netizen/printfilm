@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import httpx as httpx  # Backward-compatible monkeypatch seam for existing integrations.
 from typing import Any
 
 from app.config import get_settings
