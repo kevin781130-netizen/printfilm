@@ -35,22 +35,15 @@ A cloud API key can be rotated independently. To clear a remote channel key, dis
 
 ## Acceptance status
 
-Code and focused regression tests have been added, but tests and production builds have NOT_RUN in this remote-edit session. Before UNI-01 is accepted, run:
+Focused GitHub Actions validation passed on 2026-12-04:
+- Backend UNI-01 routing / credential isolation suite: **47 passed**.
+- Admin model settings tests: **passed**.
+- Admin production build: **passed**.
+- Workflow: [Universal Director focused validation, run 6](https://github.com/kevin781130-netizen/printfilm/actions/runs/47359566338).
 
-```bash
-cd backend
-pip install -r requirements-dev.txt
-pytest -q tests/test_universal_local_text.py tests/test_universal_dual_text.py tests/test_universal_provider_channels.py tests/test_tokenfree_credential_isolation.py tests/test_generic_text_model_routing.py tests/test_llm_model_availability.py
-```
+Still NOT_RUN: live LM Studio streaming/non-streaming, a real Agent tool-loop run, and one independent HTTPS cloud API smoke test. UNI-01 remains IN_PROGRESS until those real-provider checks pass.
 
-```bash
-cd admin
-npm ci
-npm test
-npm run build
-```
-
-Then perform live LM Studio streaming/non-streaming and Agent-tool smoke tests, plus one independent HTTPS cloud API smoke test. UNI-01 remains IN_PROGRESS until these checks pass.
+The local and environment-configured cloud text model IDs are provider-scoped (`local:<model-id>` and `cloud:<model-id>`). Existing database-managed providers use `<channel-id>:<upstream-model-id>`. An explicitly saved valid default is preserved; TokenFree-only bindings are removed from runtime text routing unless `UNIVERSAL_TEXT_INCLUDE_TOKENFREE=true`.
 
 - When TokenFree has no own credential, its bootstrap channel remains dormant with an empty model list. This keeps direct OpenAI/Ark credentials usable instead of creating an unavailable managed route that blocks legacy direct APIs.
 - Media fallback checks now consider only configured channels that actually advertise the requested media capability; a text-only provider no longer blocks direct Ark media routing.
