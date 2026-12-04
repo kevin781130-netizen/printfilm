@@ -1,0 +1,163 @@
+# PrintFilm Universal Director — 開發企劃與待修清單（備份）
+
+> 最後整理：2026-12-05（Asia/Taipei）
+> Repository：\`kevin781130-netizen/printfilm\`
+> 開發分支：\`universal-director\`
+> 備份時分支 HEAD：\`8e7fc2cfac51e553b10356ceaee4bb347926e4e8\`
+> 備份時 upstream main HEAD：\`82a8539fdc6db1dc27075f959d33e16158c0b4c2\`
+> 本文件是跨階段的產品企劃與待辦備份；具體實作契約仍以本目錄各 UNI 文件及程式碼為準。
+
+## 1. 產品目標
+
+以 PrintFilm Fork 為通用導演台的產品底座，最大化沿用原有成熟能力，避免重新開發已存在的功能。主線創作流程固定為：
+
+**生圖 → 分鏡 → 3D 預演 → 影片生成**
+
+目標是讓文字 Agent 可以透過受控工具鏈操作整個創作流程，讓本地模型、雲端 API、原生生成引擎及未來新模型都能接入同一套導演台。
+
+目前以 **MiniMax H3** 作為優先開發與驗收參考模型；H3 是當前第一個目標，不是永久架構鎖定。未來 MiniMax H4 或其他模型推出時，應優先透過模型包替換或新增受信任 Adapter 接入，不應重做導演台 UI、專案系統或 Agent 核心。
+
+## 2. 已確認的架構原則
+
+1. **Fork 優先、最大化復用**：PrintFilm 現有專案/資產儲存、畫布、Agent 工具註冊、分鏡、模型路由、任務執行、生成歷史及媒體交付能沿用就沿用，只做必要微調。
+2. **模型與引擎解耦**：模型權重、模型家族、推理引擎、API 協定、產品 UI 分層；模型包是資料，不是可執行外掛。
+3. **ComfyUI 非必要底座**：保留 ComfyUI 作為可選 Workflow Adapter；同時允許原生本地引擎、官方 SDK、OpenAI-compatible API 及其他受信任 Provider Adapter。不能要求使用者為了換模型而操作複雜 ComfyUI 介面。
+4. **本地優先、雲端保留**：支援 LM Studio 等本地 OpenAI-compatible 文字模型；保留明確設定的雲端 API 能力。不得把系統綁死在私人 TokenFree 帳號或單一供應商，也不得在本地失敗時暗中改走雲端。
+5. **H3 優先但不綁死 H3**：先以 H3 完成第一個端到端生成與驗收；H4 或其他模型以模型包、能力描述及必要 Adapter 擴充。
+6. **單一責任來源**：不另建第二套 Scheduler、Agent Engine、Canvas、Logical Model Router、Task Runtime、GPU Owner 或資產資料庫。
+7. **Agent 受權限約束**：文字模型只可呼叫已註冊、已授權、經參數驗證的工具；不執行模型包提供的任意程式碼。
+8. **可驗收而非只看介面**：Mock 測試、API 可連線、模型實際推理、GPU 實機生成、檔案交付是不同驗收層級，不能互相冒充。
+9. **保護上游同步能力**：在 Fork 開發分支實作；先同步 upstream main，再在開發分支整合與驗收。禁止 force push，不直接改 upstream main。
+
+## 3. 主工作流規格
+
+| 階段 | 主要工作 | 必須保留的資料與驗收 |
+|---|---|---|
+| 1. 生圖 | 文字/參考圖生成角色、場景、道具及視覺素材 | 模型包、提示詞、參考素材、生成參數、版本及輸出檔案 |
+| 2. 分鏡 | 把故事與資產組成鏡頭、場景、角色及連續性設定 | Shot ID、角色/場景/資產引用、順序、時長、提示詞及版本 |
+| 3. 3D 預演 | 以場景、角色/道具、鏡頭、動作及攝影機建立可檢視的預演 | 可重開的 3D 場景/預演產物、鏡頭參數、資產映射及版本 |
+| 4. 影片 | 將分鏡及預演資料送到選定的影片生成 Provider | 任務 ID、模型/Adapter 版本、輸入引用、輸出影片、媒體驗證及重試紀錄 |
+
+- 依使用者指定的主流程串接，不把 3D 預演當成孤立展示頁。
+- 每個階段都要保存可追溯的輸入、輸出及版本；上游資產變更時，標記下游結果過期，不能假裝仍然有效。
+- 允許單鏡重生成、續跑及重新開啟專案；不得因單鏡失敗而無條件重跑整個專案。
+- 先沿用 PrintFilm 現有畫布、Shot/Asset 工具及 scene3d 能力；只有實際缺口才增加 3D 功能。
+- 3D 軟體或渲染器採可替換整合，不讓單一 Blender、Godot、Three.js 或其他工具成為整個產品的硬依賴。
+
+## 4. 模型資料夾與模型包規格
+
+模型按能力分類，沿用既有 Model Pack Discovery，不讓使用者每次換模型都重新設定複雜介面。
+
+建議的模型根目錄分類：
+
+~~~text
+models/
+├── LLM/
+├── Image/
+├── Video/
+├── 3D/
+├── Audio/
+├── Vision/
+├── Components/
+│   ├── LoRA/
+│   ├── VAE/
+│   ├── TextEncoders/
+│   ├── ControlNet/
+│   ├── Tokenizers/
+│   ├── Embeddings/
+│   └── Adapters/
+├── Upscale/
+└── Interpolation/
+~~~
+
+- 模型根目錄必須可設定；可直接引用既有模型磁碟路徑，不複製大型權重。
+- 每個模型包以 \`modelpack.json\` 描述 schema version、model ID/revision、family、architecture、capabilities、元件相對路徑、必要性、相依關係及檔案 hash。
+- LoRA、VAE、Text Encoder、ControlNet 等是元件，不應錯誤地當成可獨立推理的完整底模。
+- 同架構且 Adapter 相容時，換模型包/權重及設定即可；遇到新架構或新協定時，只增加受信任 Adapter，不重做 UI 或主工作流。**不能保證所有新模型都只換單一權重檔就能運行**，必要元件與推理引擎仍須符合模型規格。
+- 模型包不得載入或執行任意 Python/JS 程式碼；不自動下載大型權重、不自動信任遠端程式碼。
+- 狀態至少區分：DISCOVERED、ADAPTER_REQUIRED、MISSING_COMPONENTS、UNSAFE_PATH、INCOMPATIBLE、NOT_VERIFIED、READY。只有完成能力專屬實機 Smoke Test 才可標記 READY。
+
+詳細規格：[\`UNIVERSAL_DIRECTOR_MODEL_PACKS.md\`](./UNIVERSAL_DIRECTOR_MODEL_PACKS.md)。
+
+## 5. Provider / 推理引擎接入策略
+
+使用統一 Provider Adapter 邊界，依精確的 \`protocol + api_format + capability\` 選擇實作。
+
+| Provider 類型 | 定位 | 狀態 |
+|---|---|---|
+| LM Studio / OpenAI-compatible 本地文字模型 | 本地 Agent 文字推理 | Adapter 已接入；實機推理待驗收 |
+| 雲端 OpenAI-compatible 文字 API | 保留雲端模型選擇能力 | Adapter 已接入；真實 API 驗收待完成 |
+| MiniMax H3 | 第一個優先生成/整合目標 | 現有策略/契約可沿用；本地或 API 實際生成路徑仍須逐項驗證 |
+| MiniMax H4 / 未來模型 | 後續模型替換目標 | 尚未接入；依相容架構換包，否則新增 Adapter |
+| 本地 Image / Video 引擎 | 不經 ComfyUI 的直接生成路徑 | Adapter 尚待開發及實機驗收 |
+| ComfyUI | 可選 Workflow Adapter，不是產品必要底座 | 保留相容接入，不綁定主架構 |
+| 其他雲端 Provider | 依能力新增 Adapter | 尚待逐項接入 |
+
+Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果正規化；既有 PrintFilm Task Runtime、排程、計費、GPU Lease、專案/資產身份及交付流程仍是唯一權威。
+
+詳細規格：[\`UNIVERSAL_DIRECTOR_PROVIDER_PROTOCOL.md\`](./UNIVERSAL_DIRECTOR_PROVIDER_PROTOCOL.md) 及 [\`UNIVERSAL_DIRECTOR_OPENAI_TEXT_ADAPTER.md\`](./UNIVERSAL_DIRECTOR_OPENAI_TEXT_ADAPTER.md)。
+
+## 6. Agent 與 MCP 控制規格
+
+- 優先沿用 PrintFilm 現有 Agent Runtime、Tool Registry、權限檢查、參數驗證及多輪工具執行流程。
+- 預期循環：文字模型輸出工具呼叫 → PrintFilm 驗證權限與參數 → 執行既有工具 → 回傳工具結果 → 模型繼續推理 → 完成任務。
+- LM Studio 本地文字模型及雲端文字模型應共用同一套工具執行權限與任務生命週期。
+- MCP 作為可選的外部工具接入/暴露協定：預設唯讀，寫入操作必須明確授權並限制在專案範圍；內部 Agent 與 MCP Client 共用相同服務及權限來源。
+- 不因 MCP 再建第二套 Agent、Task Runtime 或權限系統。
+- 目前 Provider Adapter + Agent 多輪 Mock SSE 整合測試已通過；真實 LM Studio 驅動工具操作及 MCP 外部 Client 驗收仍未完成。
+
+## 7. 分階段開發與待修清單
+
+狀態：\`DONE\` 已完成程式/測試；\`CI_PASS\` CI 通過但不代表實機；\`PENDING\` 待開發或驗收；\`NOT_RUN\` 尚未執行。
+
+| ID | 項目 | 狀態 | 待辦/驗收 |
+|---|---|---|---|
+| UNI-01 | 本地文字模型與雲端文字路由解耦 | CI_PASS | LM Studio 真實推理、雲端 API 真實呼叫、重啟後設定持久化及 Agent 實機驗收 |
+| UNI-02A | Model Pack Discovery | DONE | 保持 manifest、安全路徑、元件檢查與 hash 驗證 |
+| UNI-02B | Trusted Strategy / Architecture Adapter Registry | DONE | 尚無本地 H3 Image/Video Adapter；模型 runtime 相容性不能只靠註冊宣告 |
+| UNI-02C | Provider Adapter Protocol | DONE | 維持精確匹配、Fail Closed、憑證隔離及既有 Task Runtime 權責 |
+| UNI-02D | OpenAI-compatible 文字 Provider | CI_PASS | Mock 路由/串流測試已通過；LM Studio 與真實雲端 API 待實機驗收 |
+| UNI-02E-A | Agent ↔ Provider 多輪工具循環 | CI_PASS | Mock SSE Tool Call → Tool Result → Second Turn 已通過；真實模型工具循環待驗收 |
+| UNI-03A | 本地 Image Adapter | PENDING | 先以 H3/相容本地模型為第一候選；確認模型格式、元件、引擎、RTX 5090 VRAM 及實際圖片輸出 |
+| UNI-03B | 本地 Video Adapter | PENDING | 完成真實影片生成、任務追蹤、取消/恢復、媒體檢查及 GPU Lease；ComfyUI 不得成為必要條件 |
+| UNI-03C | GPU Residency / Engine Handoff | PENDING | 沿用單一 GPU Owner；驗證模型載入/釋放、顯存交接、取消與失敗清理 |
+| UNI-04A | 生圖 → 分鏡 | PENDING | 生成資產能被 Shot/Character/Scene 工具穩定引用，保存版本及來源 |
+| UNI-04B | 分鏡 → 3D 預演 | PENDING | 沿用 scene3d/既有畫布；保存場景、鏡頭、資產映射與可重開預演結果 |
+| UNI-04C | 3D 預演 → 影片 | PENDING | 將 Shot/Camera/Character/Reference 綁定到影片 Provider，保存可追蹤任務與輸出 |
+| UNI-04D | 四階段完整串接 | PENDING | 專案重開/續跑、上游變更失效、單鏡重生成及最終影片交付 |
+| UNI-05 | 角色/場景一致性、QC、重拍 | PENDING | 版本鎖定、媒體 Probe、輸出完整性、錯誤資產拒絕、定向 Retake |
+| UNI-06A | MCP Server/Client 整合 | PENDING | 內外部共用既有工具、專案權限及 Task Runtime；預設唯讀 |
+| UNI-06B | 未來模型與上游同步 | PENDING | 新模型先做 capability/adapter 相容性檢查；保留 upstream Sync Fork 流程及回歸證據 |
+| UAT-01 | Windows RTX 5090 實機驗收 | NOT_RUN | 本地文字、生圖、影片、GPU 交接及四階段完整流程 |
+| UAT-02 | macOS 遠端控制/前端 | NOT_RUN | 驗證控制與檔案交付；不假設本機可跑所有大型模型 |
+| UAT-03 | 無 ComfyUI 主流程驗收 | NOT_RUN | 直接使用原生引擎完成 Image/Video；ComfyUI 僅做選配相容性測試 |
+| UAT-04 | 新模型替換驗收 | NOT_RUN | 以第二個不同模型/版本驗證模型包替換；新架構僅新增 Adapter，不重做 UI |
+
+## 8. 目前已知驗收證據
+
+- 開發分支：\`universal-director\`。
+- 備份時 HEAD：\`8e7fc2cfac51e553b10356ceaee4bb347926e4e8\`。
+- 上游 main：\`82a8539fdc6db1dc27075f959d33e16158c0b4c2\`；本次只會新增文件，不修改 main。
+- UNI-02E-A 的相容性修復已恢復 \`MAX_RESPONSE_CHARS\` 匯出，避免 Agent streaming 匯入失敗。
+- GitHub Actions：[run 47387990167](https://github.com/kevin781130-netizen/printfilm/actions/runs/47387990167) 通過：Backend focused regression **125 passed**；Admin tests **PASS**；Production build **PASS**。
+- 這是 Mock/CI 驗證，不等於真實模型推理、RTX 5090 生圖/影片或 MCP 實機驗收。
+
+## 9. 開發執行順序
+
+1. 完成 UNI-01 / UNI-02 的真實 LM Studio、雲端 API 與 Agent Tool Loop Smoke Test。
+2. 實作第一個本地 Image Adapter，使用模型包與明確元件檢查；在 Windows RTX 5090 產生可驗證圖片。
+3. 實作第一個本地 Video Adapter，完成 GPU Lease、任務恢復、取消與媒體驗證。
+4. 串接既有資產/分鏡到 3D 預演，再到影片生成，確保資料及版本可追溯。
+5. 完成角色/場景一致性、QC、定向重拍。
+6. 接入 MCP，讓外部 Client 與內部 Agent 共用同一套權限及工具執行鏈。
+7. 用第二個不同模型/版本做替換驗收，證明新模型可透過模型包/Adapter 擴充。
+
+## 10. 明確不做
+
+- 不重寫 PrintFilm 已成熟的專案、畫布、Agent、任務、資產及計費系統。
+- 不強制安裝或使用 ComfyUI。
+- 不把 MiniMax H3 寫死成唯一模型，不假設 H4 可直接以同一權重格式載入。
+- 不為每個新模型重做 UI、專案流程或 Agent。
+- 不建立第二套 Scheduler、Agent Engine、Router、Task Runtime 或 GPU Manager。
+- 不提交模型權重、API Key、私人 Token、私有程式碼、個人機器路徑或未授權第三方資產。
+- 不把 Mock 測試、CI 通過或 API Probe 宣稱為實機生成成功。

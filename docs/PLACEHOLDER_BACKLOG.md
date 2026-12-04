@@ -3,6 +3,8 @@
 > 扫描日期：2026-10-23
 > 依据：前端 `ComingSoon` / `disabled` 入口、[`PRINTFILM_UI_ROADMAP.md`](./PRINTFILM_UI_ROADMAP.md)、近期线上流水线问题。
 > 状态标记：`待开发` | `部分完成` | `已完成待部署` | `工程债`
+>
+> **通用導演台／H3 導演台專項企劃與待修清單：** 請見 [UNIVERSAL_DIRECTOR_BACKLOG.md](./UNIVERSAL_DIRECTOR_BACKLOG.md)。本檔保留 PrintFilm 一般產品占位功能；導演台專項開發狀態以該文件為準。
 
 ---
 
