@@ -154,7 +154,12 @@ def _bootstrap_channels_from_env(settings: Settings | None = None) -> list[Syste
     from app.services.tokenfree_pricing import canonicalize_channel_models
 
     src = settings or get_settings()
-    key = (src.openai_api_key or src.ark_api_key or "").strip()
+    key = (src.tokenfree_api_key or "").strip()
+    # Migrate only an explicitly TokenFree-addressed legacy configuration.
+    if not key and "tokenfree.com" in (src.openai_base_url or "").lower():
+        key = (src.openai_api_key or "").strip()
+    if not key and "tokenfree.com" in (src.ark_base_url or "").lower():
+        key = (src.ark_api_key or "").strip()
     models = canonicalize_channel_models(
         [
             src.model_llm,
@@ -424,8 +429,13 @@ async def _ensure_tokenfree_channel(db: AsyncSession, existing: list[SystemModel
         TOKENFREE_CHANNEL_NAME,
     )
 
-    # Never copy a different provider's secret into the TokenFree channel.
-    migrated_key = ""
+    # Only migrate an explicitly named TokenFree secret; never borrow generic OpenAI/Ark keys.
+    settings = get_settings()
+    migrated_key = (settings.tokenfree_api_key or "").strip()
+    if not migrated_key and "tokenfree.com" in (settings.openai_base_url or "").lower():
+        migrated_key = (settings.openai_api_key or "").strip()
+    if not migrated_key and "tokenfree.com" in (settings.ark_base_url or "").lower():
+        migrated_key = (settings.ark_api_key or "").strip()
     token_row = next((row for row in existing if row.id == TOKENFREE_CHANNEL_ID), None)
     if token_row is None:
         token_row = SystemModelChannelRow(id=TOKENFREE_CHANNEL_ID)

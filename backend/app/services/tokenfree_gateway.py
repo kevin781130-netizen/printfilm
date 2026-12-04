@@ -1,4 +1,4 @@
-"""开源版固定对接 TokenFree New API，不允许切换其它上游。"""
+"""Optional TokenFree compatibility gateway; other providers keep independent credentials."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ TOKENFREE_CHANNEL_NAME = "TokenFree New API"
 # New API OpenAI 兼容根路径（/channels 是控制台，不是接口）
 TOKENFREE_BASE_URL = "https://www.tokenfree.com/v1"
 TOKENFREE_CONSOLE_URL = "https://www.tokenfree.com/channels"
+DEFAULT_ARK_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 # New API 内部额度：500000 quota = 1 USD
 TOKENFREE_QUOTA_PER_USD = 500_000
 
@@ -37,7 +38,14 @@ def resolve_tokenfree_api_key() -> str:
     from app.config import get_settings
 
     s = get_settings()
-    return (s.openai_api_key or s.ark_api_key or "").strip()
+    key = (s.tokenfree_api_key or "").strip()
+    if key:
+        return key
+    if "tokenfree.com" in (s.openai_base_url or "").lower():
+        return (s.openai_api_key or "").strip()
+    if "tokenfree.com" in (s.ark_base_url or "").lower():
+        return (s.ark_api_key or "").strip()
+    return ""
 
 
 def locked_tokenfree_channel(
@@ -77,15 +85,18 @@ def pick_migratable_api_key(channels: list[SystemModelChannel]) -> str:
 
 
 def apply_tokenfree_flat_overlay(flat: dict[str, Any], channels: list[SystemModelChannel]) -> dict[str, Any]:
-    """运行时把 TokenFree Key / Base 同步到 LLM 与方舟客户端共用字段。"""
+    """Expose TokenFree to legacy media calls only when no independent Ark key is configured."""
     channel = next((item for item in channels if item.id == TOKENFREE_CHANNEL_ID), None)
     if channel is None:
         return flat
-    out = dict(flat)
-    out["openai_base_url"] = TOKENFREE_BASE_URL
-    out["ark_base_url"] = TOKENFREE_BASE_URL
     key = (channel.api_key or "").strip()
-    if key:
-        out["openai_api_key"] = key
+    if not key:
+        return flat
+    out = dict(flat)
+    ark_key = (out.get("ark_api_key") or "").strip()
+    ark_base = (out.get("ark_base_url") or "").strip().rstrip("/")
+    if not ark_key and ark_base in {"", DEFAULT_ARK_BASE_URL, TOKENFREE_BASE_URL}:
+        out["ark_base_url"] = TOKENFREE_BASE_URL
         out["ark_api_key"] = key
+    # Never rewrite OpenAI-compatible text credentials or endpoint.
     return out

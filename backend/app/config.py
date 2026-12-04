@@ -47,10 +47,11 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
 
     ark_api_key: str = ""
-    ark_base_url: str = "https://www.tokenfree.com/v1"
-    # 文字模型：开源版固定 TokenFree New API，后台选模型
+    ark_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
+    # OpenAI-compatible text API is independent from the optional TokenFree gateway.
     openai_api_key: str = ""
-    openai_base_url: str = "https://www.tokenfree.com/v1"
+    openai_base_url: str = "https://api.openai.com/v1"
+    tokenfree_api_key: str = Field("", repr=False)
     # Universal Director: explicit, independent local text route (restart to change).
     local_text_enabled: bool = False
     local_text_base_url: str = "http://127.0.0.1:1234/v1"
