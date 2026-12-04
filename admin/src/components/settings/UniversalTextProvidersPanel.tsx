@@ -29,6 +29,7 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [clearKeys, setClearKeys] = useState<Record<string, boolean>>({});
   const [savedIds, setSavedIds] = useState<string[]>([]);
+  const [existingIds, setExistingIds] = useState<string[]>([]);
   const [dirtyIds, setDirtyIds] = useState<Record<string, boolean>>({});
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [discovered, setDiscovered] = useState<Record<string, DiscoveryModel[]>>({});
@@ -43,6 +44,7 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
       const result = await api<AdminRoutingSettings>("/api/admin/settings/routing");
       const providers = result.system_channels.filter(asTextProvider);
       setChannels(providers);
+      setExistingIds(result.system_channels.map((channel) => channel.id));
       setSavedIds(providers.map((channel) => channel.id));
       setDirtyIds({});
       setKeys({});
@@ -77,7 +79,7 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
       toast.error("渠道 ID 需為 2–64 位小寫英數字、底線或連字號");
       return;
     }
-    if (!name || !baseUrl || channels.some((channel) => channel.id === id)) {
+    if (!name || !baseUrl || existingIds.includes(id) || channels.some((channel) => channel.id === id)) {
       toast.error("請填寫名稱、Base URL，且渠道 ID 不可重複");
       return;
     }
@@ -92,6 +94,7 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
       advanced_config: { protocol: "openai", supported_capabilities: ["text"], model_capabilities: {} },
     };
     setChannels((current) => [...current, channel]);
+    setExistingIds((current) => [...current, id]);
     setDirtyIds((current) => ({ ...current, [id]: true }));
     if (apiKey) setKeys((current) => ({ ...current, [id]: apiKey }));
     setDraft(EMPTY_DRAFT);

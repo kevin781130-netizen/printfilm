@@ -148,7 +148,7 @@ def _refresh_routing_snapshot(
     )
 
 
-# 从 env 构建默认渠道（开源版仅 TokenFree）
+# 从环境配置构建可选 TokenFree 兼容渠道
 def _bootstrap_channels_from_env(settings: Settings | None = None) -> list[SystemModelChannel]:
     from app.services.tokenfree_gateway import locked_tokenfree_channel
     from app.services.tokenfree_pricing import canonicalize_channel_models
@@ -422,7 +422,7 @@ async def _ensure_bootstrapped_channels(db: AsyncSession) -> list[SystemModelCha
 
 
 async def _ensure_tokenfree_channel(db: AsyncSession, existing: list[SystemModelChannelRow]) -> None:
-    """锁定唯一 TokenFree 渠道：固定 Base URL，其它渠道停用。"""
+    """Ensure the optional TokenFree compatibility channel without touching other providers."""
     from app.services.tokenfree_gateway import (
         TOKENFREE_BASE_URL,
         TOKENFREE_CHANNEL_ID,
@@ -943,6 +943,8 @@ async def patch_admin_routing_settings(
                 raise ValueError(f"渠道 {channel_id} 必須使用 HTTPS；HTTP 僅允許 localhost")
             if incoming.enabled and not api_key and not loopback:
                 raise ValueError(f"啟用中的雲端渠道 {channel_id} 必須設定獨立 API Key")
+            if len(api_key) > 512 or any(ord(char) < 32 for char in api_key):
+                raise ValueError(f"渠道 {channel_id} 的 API Key 格式無效")
             models = list(dict.fromkeys(
                 str(model).strip() for model in incoming.models
                 if isinstance(model, str) and model.strip()
