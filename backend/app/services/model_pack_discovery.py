@@ -280,7 +280,7 @@ def _scan_pack(pack_dir: Path) -> dict:
         "manifest": MODEL_PACK_MANIFEST,
         "status": "INVALID_MANIFEST",
         "discovery_status": "INVALID_MANIFEST",
-        "adapter_status": "ADAPTER_REQUIRED",
+        "adapter_status": "NOT_EVALUATED",
         "adapter_id": None,
         "runtime_compatibility": "NOT_VERIFIED",
         "model": None,
