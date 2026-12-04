@@ -38,12 +38,14 @@ Code and focused regression tests have been added, but tests and production buil
 
 ```bash
 cd backend
+pip install -r requirements-dev.txt
 pytest -q tests/test_universal_local_text.py tests/test_universal_dual_text.py tests/test_universal_provider_channels.py tests/test_tokenfree_credential_isolation.py tests/test_generic_text_model_routing.py tests/test_llm_model_availability.py
 ```
 
 ```bash
 cd admin
-npm test -- --run
+npm ci
+npm test
 npm run build
 ```
 
