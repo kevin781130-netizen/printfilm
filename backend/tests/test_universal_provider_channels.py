@@ -138,12 +138,14 @@ async def test_non_tokenfree_key_is_never_migrated_into_tokenfree(provider_db):
                          "model_capabilities": {"text-model": "text"}},
     )
     provider_db.add(row)
-    await provider_db.commit()
-    await model_settings._ensure_bootstrapped_channels(provider_db)
     tokenfree = (await provider_db.execute(
         select(SystemModelChannelRow).where(SystemModelChannelRow.id == "tokenfree")
     )).scalar_one()
-    assert model_settings._decrypt_secret(tokenfree.api_key_ciphertext or "") == "tokenfree-secret"
+    tokenfree.api_key_ciphertext = None
+    await provider_db.commit()
+    await model_settings._ensure_bootstrapped_channels(provider_db)
+    assert model_settings._decrypt_secret(tokenfree.api_key_ciphertext or "") == ""
+    assert tokenfree.models == []
 
 
 async def test_identical_upstream_ids_resolve_to_distinct_provider_routes(provider_db):
