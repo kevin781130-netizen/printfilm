@@ -48,3 +48,6 @@ npm run build
 ```
 
 Then perform live LM Studio streaming/non-streaming and Agent-tool smoke tests, plus one independent HTTPS cloud API smoke test. UNI-01 remains IN_PROGRESS until these checks pass.
+
+- When TokenFree has no own credential, its bootstrap channel remains dormant with an empty model list. This keeps direct OpenAI/Ark credentials usable instead of creating an unavailable managed route that blocks legacy direct APIs.
+- Media fallback checks now consider only configured channels that actually advertise the requested media capability; a text-only provider no longer blocks direct Ark media routing.

@@ -178,6 +178,7 @@ async def test_tokenfree_without_key_does_not_claim_models_or_block_direct_ark(p
     await provider_db.commit()
     await model_settings._ensure_bootstrapped_channels(provider_db)
     assert tokenfree.models == []
+    await model_settings.load_model_settings_cache(provider_db)
 
     settings = config.Settings(_env_file=None, ark_api_key="direct-ark-key",
                                ark_base_url=DEFAULT_ARK_BASE_URL)
