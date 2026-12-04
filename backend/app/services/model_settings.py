@@ -87,7 +87,19 @@ def _decrypt_secret(value: str) -> str:
 
 # 返回当前路由快照
 def get_routing_snapshot() -> RoutingSnapshot:
-    return _routing_snapshot
+    # The operator-owned local text route is a runtime overlay only. Do not
+    # persist it into TokenFree's DB bootstrap or overwrite media defaults.
+    from app.services.local_text import local_text_channel, local_text_model
+    channel = local_text_channel()
+    if channel is None:
+        return _routing_snapshot
+    model = local_text_model(channel)
+    return RoutingSnapshot(
+        channels=[item for item in _routing_snapshot.channels if item.id != channel.id] + [channel],
+        logical_models=[item for item in _routing_snapshot.logical_models if item.capability != "text"] + [model],
+        default_models=_routing_snapshot.default_models.model_copy(update={"text_model": model.id}),
+        media_reference_limits=_routing_snapshot.media_reference_limits,
+    )
 
 
 # 返回 flat overlay

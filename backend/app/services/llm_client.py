@@ -115,9 +115,10 @@ def prepare_chat_request(
     if response_format:
         payload["response_format"] = response_format
 
-    return f"{base}/chat/completions", {
-        "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-    }, payload
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return f"{base}/chat/completions", headers, payload
 
 
 # 调用 OpenAI 兼容 chat/completions
@@ -145,7 +146,9 @@ async def chat_completions(
         len(user or ""),
         max_tokens,
     )
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    from app.services.local_text import loopback_request
+    options = {"trust_env": False} if loopback_request(url) else {}
+    async with httpx.AsyncClient(timeout=timeout, **options) as client:
         res = await observed_request(client, "POST",
             url,
             headers=headers,

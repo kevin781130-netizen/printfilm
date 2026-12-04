@@ -57,6 +57,16 @@ def resolve_logical_model_candidates(
     """按请求 ID 解析；不可用时回落到同能力任一可解析逻辑模型（通用模型）。"""
     snapshot = get_routing_snapshot()
     requested = (requested_model_id or "").strip()
+    if capability == "text":
+        from app.services.local_text import local_text_channel
+        local = local_text_channel()
+        if local is not None:
+            # Explicit local mode never falls back to a different model or cloud.
+            selected = local.models[0]
+            if (requested and requested != selected) or (preferred_channel_id and preferred_channel_id != local.id):
+                return []
+            route = _build_route(capability, selected, selected, local, allow_unauthenticated=True)
+            return [route] if route else []
     if not requested:
         requested = _default_model_id(snapshot.default_models, capability)
         if not requested and has_managed_models(capability, snapshot.logical_models):
@@ -230,6 +240,10 @@ def resolve_upstream_model(
     route = resolve_logical_model(capability, logical_id)
     if route:
         return route.upstream_model
+    if capability == "text":
+        from app.services.local_text import local_text_channel
+        if local_text_channel() is not None:
+            raise ValueError(f"model: {logical_id} is not the configured local text model")
     if is_managed_model(capability, logical_id, snapshot.logical_models):
         raise ValueError(f"model: {logical_id} 没有启用的可用渠道绑定")
     fallback = _legacy_upstream_fallback(capability, model_id, snapshot.default_models)
@@ -252,9 +266,10 @@ def _build_route(
     logical_model_id: str,
     upstream_model: str,
     channel: SystemModelChannel,
+    *, allow_unauthenticated: bool = False,
 ) -> ResolvedModelRoute | None:
     api_key = channel.api_key or ""
-    if not api_key:
+    if not api_key and not allow_unauthenticated:
         return None
     protocol = channel.protocol if channel.protocol != "auto" else _auto_protocol(channel, upstream_model)
     return ResolvedModelRoute(

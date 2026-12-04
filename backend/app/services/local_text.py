@@ -1,0 +1,61 @@
+"""Trusted operator configuration for the first local text channel.
+
+No database mutations, cloud credential reuse, model guessing or remote hosts.
+Media routing is deliberately unchanged in UNI-01A.
+"""
+from __future__ import annotations
+
+from urllib.parse import urlsplit
+
+from app.schemas_routing import LogicalModel, LogicalModelBinding, SystemModelChannel
+
+LOCAL_TEXT_CHANNEL_ID = "universal-local-text"
+
+
+def local_text_channel() -> SystemModelChannel | None:
+    from app.config import get_settings
+
+    settings = get_settings()
+    if not settings.local_text_enabled:
+        return None
+    base = settings.local_text_base_url.strip().rstrip("/")
+    try:
+        url = urlsplit(base)
+        port = url.port
+        valid = (
+            url.scheme in {"http", "https"}
+            and url.hostname in {"127.0.0.1", "::1", "localhost"}
+            and url.username is None and url.password is None
+            and url.path == "/v1"
+            and not url.query and not url.fragment
+            and (port is None or 0 < port <= 65535)
+            and not any(c.isspace() or ord(c) < 32 for c in base)
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("LOCAL_TEXT_BASE_URL must be a loopback HTTP(S) /v1 endpoint")
+    model = settings.local_text_model.strip()
+    if not model or len(model) > 128 or any(ord(c) < 32 for c in model):
+        raise ValueError("LOCAL_TEXT_MODEL must be the exact configured model ID (1–128 characters)")
+    key = settings.local_text_api_key.strip()
+    return SystemModelChannel(
+        id=LOCAL_TEXT_CHANNEL_ID, name="Local text (LM Studio)",
+        base_url=base, api_key=key, has_api_key=bool(key),
+        protocol="openai", models=[model], enabled=True,
+    )
+
+
+def local_text_model(channel: SystemModelChannel) -> LogicalModel:
+    model = channel.models[0]
+    return LogicalModel(
+        id=model, name=model, capability="text",
+        bindings=[LogicalModelBinding(
+            id=channel.id + ":" + model, channel_id=channel.id,
+            upstream_model=model, priority=1,
+        )],
+    )
+
+
+def loopback_request(url: str) -> bool:
+    return urlsplit(url).hostname in {"127.0.0.1", "::1", "localhost"}

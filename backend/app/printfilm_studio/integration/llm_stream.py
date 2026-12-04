@@ -54,7 +54,9 @@ async def _chat_completions_stream(
         system, user, model_id=model_id, temperature=temperature, max_tokens=max_tokens,
     )
     payload['stream'] = True
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    from app.services.local_text import loopback_request
+    options = {"trust_env": False} if loopback_request(url) else {}
+    async with httpx.AsyncClient(timeout=timeout, **options) as client:
         async with client.stream('POST', url, headers=headers, json=payload) as response:
             if response.status_code >= 400:
                 raise RuntimeError(f'LLM 流式服务错误 HTTP {response.status_code}')
