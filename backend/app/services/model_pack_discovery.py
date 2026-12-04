@@ -73,6 +73,7 @@ class ModelPackManifest(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     version: str = Field(min_length=1, max_length=80)
     family: str = Field(min_length=1, max_length=100)
+    architecture: str = Field(min_length=1, max_length=100)
     capabilities: list[ModelPackCapability] = Field(min_length=1, max_length=7)
     components: list[ModelPackComponent] = Field(min_length=1, max_length=MAX_COMPONENTS)
     description: str = Field(default="", max_length=1000)
@@ -310,6 +311,7 @@ def _scan_pack(pack_dir: Path) -> dict:
         "name": manifest.name,
         "version": manifest.version,
         "family": manifest.family,
+        "architecture": manifest.architecture,
         "capabilities": list(manifest.capabilities),
         "description": manifest.description,
     }

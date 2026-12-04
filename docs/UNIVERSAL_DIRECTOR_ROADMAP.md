@@ -49,4 +49,4 @@ Gate: LM Studio local agent and external MCP client exercise same four-stage wor
 
 ## Current status
 
-UNI-01 text-provider decoupling and management code is implemented on `universal-director`; focused CI passed (47 backend tests, admin tests, and production build). Live LM Studio, real cloud API, and Agent-tool smoke tests remain NOT_RUN, so UNI-01 is not fully accepted. UNI-02 through UNI-06 remain NOT_STARTED. This document is a roadmap, not proof of compatibility.
+UNI-01 text-provider decoupling and management code is implemented on `universal-director`; focused CI passed (47 backend tests, admin tests, and production build). Live LM Studio, real cloud API, and Agent-tool smoke tests remain NOT_RUN, so UNI-01 is not fully accepted. UNI-02A Model Pack Discovery is implemented; its focused GitHub Actions run passed (65 backend tests, admin tests, and production build). Model runtime compatibility remains NOT_VERIFIED. UNI-02B through UNI-06 remain NOT_STARTED. This document is a roadmap, not proof of compatibility.

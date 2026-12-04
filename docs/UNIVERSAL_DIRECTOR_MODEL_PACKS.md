@@ -14,7 +14,7 @@ Discovery is disabled by default. Configure only the directories that should
 be scanned through MODEL_PACK_ROOTS, encoded as a JSON array:
 
 ~~~dotenv
-MODEL_PACK_ROOTS=["E:/FRAXORYN/models/llm","E:/FRAXORYN/models/image","E:/FRAXORYN/models/video"]
+MODEL_PACK_ROOTS=["E:/FRAXORYN/models/LLM","E:/FRAXORYN/models/Image","E:/FRAXORYN/models/Video","E:/FRAXORYN/models/3D","E:/FRAXORYN/models/Audio","E:/FRAXORYN/models/Vision","E:/FRAXORYN/models/Components"]
 ~~~
 
 Each configured directory may itself be one pack, or may contain immediate
@@ -34,6 +34,7 @@ Place one modelpack.json in each pack directory:
   "name": "Qwen Image Q6",
   "version": "Q6_K",
   "family": "qwen-image",
+  "architecture": "qwen-image-transformer",
   "capabilities": ["image", "vision"],
   "components": [
     {
@@ -60,6 +61,10 @@ Place one modelpack.json in each pack directory:
 }
 ~~~
 
+The family identifies the model line; architecture identifies the execution-relevant
+model architecture that a future trusted adapter must explicitly support. Both are
+metadata only and do not prove runtime compatibility.
+
 Capabilities are explicit declarations, not guesses from model names:
 llm, text, image, video, 3d, audio, vision. Component kinds are versioned in
 the schema and include GGUF, ONNX, Safetensors, checkpoint, UNet, LoRA, VAE,
@@ -83,3 +88,8 @@ regular files declared by the manifest and reports their byte size and SHA-256.
 
 No status from this stage claims that a model can run on a particular backend,
 GPU, or driver. That requires UNI-02B/02C and later runtime verification.
+
+
+## UNI-02A validation evidence
+
+GitHub Actions on the implementation branch passed: backend focused suite **65 passed** (including the model-pack discovery tests); admin tests and production build **passed**. This validates schema and scanner behavior only; no local model was loaded and no inference compatibility is claimed.

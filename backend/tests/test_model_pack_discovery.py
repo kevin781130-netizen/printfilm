@@ -17,6 +17,7 @@ def _manifest(*, components=None, **overrides):
         "name": "Qwen Image Q6",
         "version": "Q6_K",
         "family": "qwen-image",
+        "architecture": "qwen-image-transformer",
         "capabilities": ["image", "vision"],
         "components": components or [
             {"id": "weights", "kind": "gguf", "path": "weights/model.gguf"},
@@ -52,6 +53,7 @@ def test_valid_pack_reports_explicit_capabilities_size_hash_and_unverified_runti
     expected = hashlib.sha256(b"model-weights").hexdigest()
     assert report["status"] == "DISCOVERED"
     assert report["runtime_compatibility"] == "NOT_VERIFIED"
+    assert report["model"]["architecture"] == "qwen-image-transformer"
     assert report["model"]["capabilities"] == ["image", "vision"]
     assert component["status"] == "PRESENT"
     assert component["size_bytes"] == len(b"model-weights")
