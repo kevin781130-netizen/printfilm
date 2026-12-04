@@ -115,3 +115,8 @@ marked READY. A registered request strategy alone never enables local inference.
 ## UNI-02A validation evidence
 
 GitHub Actions on the implementation branch passed: backend focused suite **65 passed** (including the model-pack discovery tests); admin tests and production build **passed**. This validates schema and scanner behavior only; no local model was loaded and no inference compatibility is claimed.
+
+
+## UNI-02B validation evidence
+
+GitHub Actions run [47377484723](https://github.com/kevin781130-netizen/printfilm/actions/runs/47377484723) passed: backend focused regression suite **100 passed**; admin tests and production build **passed**. The tests cover existing strategy compatibility, alias resolution, duplicate-registration rejection, trusted adapter registration, capability matching, unknown-architecture fail-closed behavior, and model-pack adapter status. This does not claim that a local model runtime or GPU inference has been validated.
