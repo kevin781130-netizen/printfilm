@@ -165,3 +165,23 @@ async def test_identical_upstream_ids_resolve_to_distinct_provider_routes(provid
     assert local_routes[0].channel_id == "lm-studio"
     assert cloud_routes[0].channel_id == "cloud-openai"
     assert local_routes[0].upstream_model == cloud_routes[0].upstream_model == "same-model"
+
+
+async def test_tokenfree_without_key_does_not_claim_models_or_block_direct_ark(provider_db, monkeypatch):
+    from app.services.media_models import runtime as media_runtime
+    from app.services.tokenfree_gateway import DEFAULT_ARK_BASE_URL
+
+    tokenfree = (await provider_db.execute(
+        select(SystemModelChannelRow).where(SystemModelChannelRow.id == "tokenfree")
+    )).scalar_one()
+    tokenfree.api_key_ciphertext = None
+    await provider_db.commit()
+    await model_settings._ensure_bootstrapped_channels(provider_db)
+    assert tokenfree.models == []
+
+    settings = config.Settings(_env_file=None, ark_api_key="direct-ark-key",
+                               ark_base_url=DEFAULT_ARK_BASE_URL)
+    monkeypatch.setattr(media_runtime, "get_settings", lambda: settings)
+    route = media_runtime.pin_route("image", "seedream-5.0")
+    assert route["channel_id"] == "__runtime__"
+    assert route["base_url"] == DEFAULT_ARK_BASE_URL

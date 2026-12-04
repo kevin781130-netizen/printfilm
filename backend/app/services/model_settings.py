@@ -169,7 +169,7 @@ def _bootstrap_channels_from_env(settings: Settings | None = None) -> list[Syste
             src.model_video_2,
             src.model_audio,
         ]
-    )
+    ) if key else []
     return [locked_tokenfree_channel(api_key=key, models=models, enabled=True)]
 
 
@@ -453,8 +453,8 @@ async def _ensure_tokenfree_channel(db: AsyncSession, existing: list[SystemModel
         current_key = migrated_key
     from app.services.media_model_presets import all_preset_channel_models
 
-    # 渠道 models 固定为站点预设并集（含 gpt-image-2 / gpt-image-2.5 / 仅 qwen-tts）
-    preset = all_preset_channel_models()
+    # Without its own key, TokenFree is dormant and must not claim models or block direct APIs.
+    preset = all_preset_channel_models() if current_key else []
     if list(token_row.models or []) != preset:
         token_row.models = preset
     await db.commit()
@@ -905,7 +905,9 @@ async def patch_admin_routing_settings(
 
             if channel_id == TOKENFREE_CHANNEL_ID:
                 locked = locked_tokenfree_channel(
-                    api_key=api_key, models=all_preset_channel_models(), enabled=True
+                    api_key=api_key,
+                    models=all_preset_channel_models() if api_key else [],
+                    enabled=True,
                 )
                 row = prev or SystemModelChannelRow(id=TOKENFREE_CHANNEL_ID)
                 row.name = TOKENFREE_CHANNEL_NAME

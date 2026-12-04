@@ -41,8 +41,14 @@ def pin_route(capability: str, model_id: str) -> dict:
         return _public_route(route.model_dump(exclude={"api_key"}))
     if is_managed_model(capability, model_id, models):
         raise ValueError(f"route: {model_id} 没有启用的可用渠道绑定")
-    if snapshot.channels and not (settings.ark_mock or settings.local_media_mock):
-        raise ValueError(f"route: {model_id} 没有可用渠道，不会自动切换模型")
+    from app.services.model_routing_config import channel_connection_ready, resolve_channel_model_capability
+    has_capability_channel = any(
+        channel_connection_ready(channel)
+        and any(resolve_channel_model_capability(channel, upstream) == capability for upstream in channel.models)
+        for channel in snapshot.channels
+    )
+    if has_capability_channel and not (settings.ark_mock or settings.local_media_mock):
+        raise ValueError(f"route: {model_id} 没有可用渠道，不會自動切換模型")
     return _public_route({"capability": capability, "logical_model_id": model_id,
             "upstream_model": resolve_strategy(model_id).model_id,
             "channel_id": "__runtime__", "channel_name": "Runtime",

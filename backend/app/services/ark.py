@@ -586,7 +586,14 @@ class ArkGateway:
         route = resolve_logical_model(capability, logical_id)
         if route is None:
             from app.services.model_settings import get_routing_snapshot
-            if get_routing_snapshot().channels:
+            from app.services.model_routing_config import channel_connection_ready, resolve_channel_model_capability
+            channels = get_routing_snapshot().channels
+            has_capability_channel = any(
+                channel_connection_ready(channel)
+                and any(resolve_channel_model_capability(channel, upstream) == capability for upstream in channel.models)
+                for channel in channels
+            )
+            if has_capability_channel:
                 raise RuntimeError(f"固定模型 {logical_id} 没有可用渠道，不会自动切换路由")
         return route
 
