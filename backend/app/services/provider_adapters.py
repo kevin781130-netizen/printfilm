@@ -10,7 +10,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -241,6 +241,11 @@ class ProviderAdapter(ABC):
     ) -> ProviderSubmission:
         """Submit exactly one already-admitted operation; honor idempotency_key."""
 
+    def stream(
+        self, connection: ProviderConnection, request: ProviderRequest
+    ) -> AsyncIterator[str]:
+        raise ProviderOperationUnsupportedError(self.adapter_id, "stream")
+
     async def poll(
         self, connection: ProviderConnection, provider_task_id: str
     ) -> ProviderResult:
@@ -339,6 +344,8 @@ class ProviderAdapterRegistry:
             raise ValueError("adapter claims polling support but does not implement poll()")
         if features.supports_cancel and type(adapter).cancel is ProviderAdapter.cancel:
             raise ValueError("adapter claims cancellation support but does not implement cancel()")
+        if features.supports_streaming and type(adapter).stream is ProviderAdapter.stream:
+            raise ValueError("adapter claims streaming support but does not implement stream()")
         return adapter, features
 
     def adapters(self) -> tuple[ProviderAdapter, ...]:

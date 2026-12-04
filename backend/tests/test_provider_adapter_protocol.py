@@ -80,6 +80,16 @@ class FakeUnimplementedPollingAdapter(FakeOpenAITextAdapter):
         )
 
 
+class FakeStreamingClaimAdapter(FakeOpenAITextAdapter):
+    adapter_id = "test.openai.text.streaming-claim.v1"
+
+    def capabilities(self, connection, model_id):
+        return ProviderCapabilities(
+            supported_capabilities=frozenset({"text"}),
+            supports_streaming=True,
+        )
+
+
 class FakeSyncAdapter(ProviderAdapter):
     adapter_id = "test.openai.sync.v1"
     protocols = ("openai-sync",)
@@ -183,6 +193,16 @@ def test_adapter_capabilities_cannot_exceed_reviewed_declaration():
         )
 
 
+def test_adapter_cannot_claim_streaming_without_a_stream_implementation():
+    registry = ProviderAdapterRegistry()
+    registry.register(FakeStreamingClaimAdapter())
+    with pytest.raises(ValueError, match="streaming support"):
+        registry.resolve_request(
+            _connection(),
+            ProviderRequest(operation_id="op-stream", capability="text", model_id="qwen-local"),
+        )
+
+
 def test_request_must_match_pinned_upstream_model():
     registry = ProviderAdapterRegistry()
     registry.register(FakeOpenAITextAdapter())
@@ -234,11 +254,13 @@ def test_async_adapter_lifecycle_submit_poll_cancel_and_deliver():
     assert cancelled.status == "cancelled"
 
 
-def test_default_registry_does_not_claim_unimplemented_production_adapters():
+def test_default_registry_registers_only_the_implemented_text_adapter():
+    from app.services import llm_client  # noqa: F401
     from app.services.provider_adapters import resolve_provider_adapter
 
+    assert resolve_provider_adapter("openai", "openai", "text").adapter_id == "openai-compatible.text.v1"
     with pytest.raises(ProviderAdapterRequiredError):
-        resolve_provider_adapter("openai", "openai", "text")
+        resolve_provider_adapter("openai", "openai", "video")
 
 
 def test_unsupported_optional_lifecycle_operations_fail_closed():

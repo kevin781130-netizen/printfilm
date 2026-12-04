@@ -59,6 +59,7 @@ jobs:
           tests/test_media_strategies.py
           tests/test_media_strategy_registry.py
           tests/test_provider_adapter_protocol.py
+          tests/test_openai_text_provider.py
 
   admin:
     name: Admin model settings tests and production build
