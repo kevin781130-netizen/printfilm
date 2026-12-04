@@ -66,7 +66,7 @@ async def agent_config(user: User = Depends(get_current_user)):
     from app.services.media_model_presets import preset_display_meta
     snapshot = get_routing_snapshot()
     models = [{'id': model.id, 'label': preset_display_meta(model.id)['label'] or model.id} for model in snapshot.logical_models if model.enabled and model.capability == 'text']
-    default = get_settings().model_llm
+    default = snapshot.default_models.text_model or get_settings().model_llm
     if not models and default:
         models = [{'id': default, 'label': default}]
     return {'models': models, 'tools': list(TOOL_NAMES), 'default_model': default if any(model['id'] == default for model in models) else models[0]['id'] if models else ''}

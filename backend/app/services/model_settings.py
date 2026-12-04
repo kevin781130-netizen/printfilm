@@ -87,20 +87,30 @@ def _decrypt_secret(value: str) -> str:
 
 # 返回当前路由快照
 def get_routing_snapshot() -> RoutingSnapshot:
-    # The operator-owned local text route is a runtime overlay only. Do not
-    # persist it into TokenFree's DB bootstrap or overwrite media defaults.
-    from app.services.local_text import local_text_channel, local_text_model
-    channel = local_text_channel()
-    if channel is None:
+    # Operator-owned text channels overlay the original snapshot. Keep the
+    # cloud/media DB configuration and existing generation history untouched.
+    from app.services.local_text import configured_text_channels, local_text_model
+    configured = configured_text_channels()
+    if not configured:
         return _routing_snapshot
-    model = local_text_model(channel)
+    models = [local_text_model(channel) for channel in configured]
+    keys = [model.id.casefold() for model in models]
+    if len(keys) != len(set(keys)):
+        raise ValueError("Configured text logical model IDs collide")
+    include_tokenfree = get_settings().universal_text_include_tokenfree
+    original = [
+        item for item in _routing_snapshot.logical_models
+        if item.capability != "text" or (
+            include_tokenfree and item.id.casefold() not in keys
+        )
+    ]
+    channel_ids = {channel.id for channel in configured}
     return RoutingSnapshot(
-        channels=[item for item in _routing_snapshot.channels if item.id != channel.id] + [channel],
-        logical_models=[item for item in _routing_snapshot.logical_models if item.capability != "text"] + [model],
-        default_models=_routing_snapshot.default_models.model_copy(update={"text_model": model.id}),
+        channels=[item for item in _routing_snapshot.channels if item.id not in channel_ids] + configured,
+        logical_models=original + models,
+        default_models=_routing_snapshot.default_models.model_copy(update={"text_model": models[0].id}),
         media_reference_limits=_routing_snapshot.media_reference_limits,
     )
-
 
 # 返回 flat overlay
 def get_overlay_dict() -> dict[str, Any]:

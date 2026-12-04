@@ -214,6 +214,10 @@ def current_model_selection(capability: str, model_id: str | None, fallback: str
     """Replace retired choices only at submission/default selection, never in history."""
     raw = (model_id or '').strip()
     key = raw.lower()
+    if capability == 'text':
+        from app.services.local_text import universal_text_active
+        if universal_text_active():
+            return raw
     if capability == 'text' and (key.startswith('kimi-') or key == 'gpt-5.5'):
         candidate = current_model_selection('text', fallback) if fallback and fallback != model_id else ''
         return candidate or 'gpt-6.1-sol'

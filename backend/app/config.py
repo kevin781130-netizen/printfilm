@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     local_text_base_url: str = "http://127.0.0.1:1234/v1"
     local_text_model: str = ""
     local_text_api_key: str = Field("", repr=False)
+    cloud_text_enabled: bool = False
+    cloud_text_base_url: str = ""
+    cloud_text_model: str = ""
+    cloud_text_api_key: str = Field("", repr=False)
+    universal_text_include_tokenfree: bool = False
     # 默认示例为 kimi；实际以后台渠道 models + 默认定稿为准，可改为 deepseek-chat 等
     model_llm: str = "kimi-k2.6"
     model_image: str = "doubao-seedream-5-0-260128"

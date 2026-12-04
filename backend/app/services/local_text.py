@@ -1,7 +1,7 @@
 """Trusted operator configuration for the first local text channel.
 
-No database mutations, cloud credential reuse, model guessing or remote hosts.
-Media routing is deliberately unchanged in UNI-01A.
+No database mutations, cross-channel credential reuse, or model guessing.
+Media routing is deliberately unchanged in UNI-01B.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from app.schemas_routing import LogicalModel, LogicalModelBinding, SystemModelChannel
 
 LOCAL_TEXT_CHANNEL_ID = "universal-local-text"
+CLOUD_TEXT_CHANNEL_ID = "universal-cloud-text"
 
 
 def local_text_channel() -> SystemModelChannel | None:
@@ -48,13 +49,60 @@ def local_text_channel() -> SystemModelChannel | None:
 
 def local_text_model(channel: SystemModelChannel) -> LogicalModel:
     model = channel.models[0]
+    logical_id = f"cloud:{model}" if channel.id == CLOUD_TEXT_CHANNEL_ID else model
     return LogicalModel(
-        id=model, name=model, capability="text",
+        id=logical_id, name=logical_id, capability="text",
         bindings=[LogicalModelBinding(
             id=channel.id + ":" + model, channel_id=channel.id,
             upstream_model=model, priority=1,
         )],
     )
+
+
+def cloud_text_channel() -> SystemModelChannel | None:
+    """Operator-configured, separate OpenAI-compatible cloud credentials."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    if not settings.cloud_text_enabled:
+        return None
+    base = settings.cloud_text_base_url.strip().rstrip("/")
+    try:
+        url = urlsplit(base)
+        port = url.port
+        valid = (
+            url.scheme == "https" and bool(url.hostname)
+            and url.username is None and url.password is None
+            and not url.query and not url.fragment
+            and (port is None or 0 < port <= 65535)
+            and not any(c.isspace() or ord(c) < 32 for c in base)
+            and "\\" not in base
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("CLOUD_TEXT_BASE_URL must be an explicit HTTPS API endpoint")
+    model = settings.cloud_text_model.strip()
+    key = settings.cloud_text_api_key.strip()
+    if not model or len(model) > 122 or any(ord(c) < 32 for c in model):
+        raise ValueError("CLOUD_TEXT_MODEL must be the exact configured upstream model ID")
+    if not key or any(ord(c) < 32 for c in key):
+        raise ValueError("CLOUD_TEXT_API_KEY must be configured separately")
+    return SystemModelChannel(
+        id=CLOUD_TEXT_CHANNEL_ID, name="Custom cloud text",
+        base_url=base, api_key=key, has_api_key=True,
+        protocol="openai", models=[model], enabled=True,
+    )
+
+
+def universal_text_active() -> bool:
+    from app.config import get_settings
+    settings = get_settings()
+    return settings.local_text_enabled or settings.cloud_text_enabled
+
+
+def configured_text_channels() -> list[SystemModelChannel]:
+    return [channel for channel in (local_text_channel(), cloud_text_channel()) if channel is not None]
 
 
 def loopback_request(url: str) -> bool:

@@ -58,15 +58,29 @@ def resolve_logical_model_candidates(
     snapshot = get_routing_snapshot()
     requested = (requested_model_id or "").strip()
     if capability == "text":
-        from app.services.local_text import local_text_channel
-        local = local_text_channel()
-        if local is not None:
-            # Explicit local mode never falls back to a different model or cloud.
-            selected = local.models[0]
-            if (requested and requested != selected) or (preferred_channel_id and preferred_channel_id != local.id):
+        from app.services.local_text import LOCAL_TEXT_CHANNEL_ID, universal_text_active
+        if universal_text_active():
+            # Exact logical selection: local by default, cloud only when explicitly
+            # selected (or when it is the sole configured text provider).
+            selected = requested or snapshot.default_models.text_model
+            logical = next((m for m in snapshot.logical_models
+                            if m.enabled and m.capability == "text" and m.id == selected), None)
+            if logical is None:
                 return []
-            route = _build_route(capability, selected, selected, local, allow_unauthenticated=True)
-            return [route] if route else []
+            local_binding = next((binding for binding in logical.bindings
+                                  if binding.enabled and binding.channel_id == LOCAL_TEXT_CHANNEL_ID), None)
+            if local_binding is not None:
+                if preferred_channel_id and preferred_channel_id != LOCAL_TEXT_CHANNEL_ID:
+                    return []
+                channel = next((c for c in snapshot.channels if c.id == LOCAL_TEXT_CHANNEL_ID), None)
+                if channel is None or not channel.enabled or local_binding.upstream_model not in channel.models:
+                    return []
+                route = _build_route(capability, logical.id, local_binding.upstream_model,
+                                     channel, allow_unauthenticated=True)
+                return [route] if route else []
+            routes = _routes_for_logical_model(logical, capability, snapshot.channels,
+                                               preferred_channel_id=preferred_channel_id)
+            return [route for route in routes if not preferred_channel_id or route.channel_id == preferred_channel_id]
     if not requested:
         requested = _default_model_id(snapshot.default_models, capability)
         if not requested and has_managed_models(capability, snapshot.logical_models):
@@ -241,9 +255,9 @@ def resolve_upstream_model(
     if route:
         return route.upstream_model
     if capability == "text":
-        from app.services.local_text import local_text_channel
-        if local_text_channel() is not None:
-            raise ValueError(f"model: {logical_id} is not the configured local text model")
+        from app.services.local_text import universal_text_active
+        if universal_text_active():
+            raise ValueError(f"model: {logical_id} has no explicitly configured text route")
     if is_managed_model(capability, logical_id, snapshot.logical_models):
         raise ValueError(f"model: {logical_id} 没有启用的可用渠道绑定")
     fallback = _legacy_upstream_fallback(capability, model_id, snapshot.default_models)

@@ -58,24 +58,26 @@ async def _list_openai_compatible_models(
     base_url: str,
     api_key: str,
     capability: str = "all",
+    configured_text: bool = False,
 ) -> list[dict[str, str]]:
-    """GET {base}/models，按 OpenAI 兼容响应解析；能力优先 TokenFree /api/pricing。"""
+    """GET /models; configured text endpoints never consult TokenFree pricing."""
     if not base_url:
         raise RuntimeError("请先填写 Base URL")
-    if not api_key:
+    if not api_key and not configured_text:
         raise RuntimeError("请先填写 API Key，或使用已保存密钥的渠道")
 
-    # 价目含 tags / supported_endpoint_types，供 infer_model_capability 使用
-    try:
-        from app.services.tokenfree_pricing import ensure_official_rates
+    if not configured_text:
+        try:
+            from app.services.tokenfree_pricing import ensure_official_rates
+            await ensure_official_rates()
+        except Exception:  # noqa: BLE001
+            logger.info("TokenFree 价目预热失败，模型能力回退名字规则", exc_info=True)
 
-        await ensure_official_rates()
-    except Exception:  # noqa: BLE001
-        logger.info("TokenFree 价目预热失败，模型能力回退名字规则", exc_info=True)
-
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     url = f"{base_url.rstrip('/')}/models"
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    from app.services.local_text import loopback_request
+    options = {"trust_env": False} if configured_text and loopback_request(url) else {}
+    async with httpx.AsyncClient(timeout=60.0, **options) as client:
         resp = await client.get(url, headers=headers)
         if resp.status_code >= 400:
             raise RuntimeError(f"拉取模型目录失败 HTTP {resp.status_code}: {resp.text[:300]}")
@@ -93,6 +95,15 @@ async def _list_openai_compatible_models(
             continue
         model_id = _model_id(item)
         if not model_id:
+            continue
+        if configured_text:
+            # /models is a discovery list, not evidence of generation capability.
+            # The operator must choose and test an exact model ID separately.
+            if cap_filter not in {"", "all", "text"} or model_id in seen:
+                continue
+            seen.add(model_id)
+            out.append({"id": model_id, "label": str(item.get("display_name") or model_id),
+                        "capability": "text", "verification": "UNVERIFIED"})
             continue
         # 列表项偶发自带 tags / endpoints 时优先用；否则走价目缓存 + 名字规则
         item_cap = None
@@ -127,6 +138,20 @@ async def list_upstream_models(
     capability: str = "all",
 ) -> list[dict[str, str]]:
     """按渠道协议拉取可用模型。"""
+    from app.services.local_text import (CLOUD_TEXT_CHANNEL_ID, LOCAL_TEXT_CHANNEL_ID,
+                                         configured_text_channels)
+    if channel_id in {LOCAL_TEXT_CHANNEL_ID, CLOUD_TEXT_CHANNEL_ID}:
+        # Do not allow an override to redirect a configured provider's secret.
+        if base_url.strip() or (api_key_override or "").strip() or protocol not in {"auto", "openai"}:
+            raise RuntimeError("Configured text channel does not accept endpoint or credential overrides")
+        try:
+            channel = next((c for c in configured_text_channels() if c.id == channel_id), None)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        if channel is None:
+            raise RuntimeError("Configured text channel is disabled")
+        return await _list_openai_compatible_models(base_url=channel.base_url,
+            api_key=channel.api_key, capability=capability, configured_text=True)
     proto, base, key = await _resolve_channel_credentials(
         db,
         channel_id=channel_id,
