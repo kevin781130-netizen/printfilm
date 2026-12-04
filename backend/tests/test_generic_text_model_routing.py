@@ -48,8 +48,8 @@ def test_sync_drops_stale_kimi_when_channel_switches_to_deepseek():
         synced,
         channels,
     )
-    assert [m.id for m in synced] == ["deepseek-chat"]
-    assert defaults.text_model == "deepseek-chat"
+    assert [m.id for m in synced] == ["openai-default:deepseek-chat"]
+    assert defaults.text_model == "openai-default:deepseek-chat"
 
 
 def test_sync_keeps_binding_prefs_for_matching_upstream():

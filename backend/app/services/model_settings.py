@@ -524,14 +524,16 @@ async def _compose_runtime_state(db: AsyncSession) -> tuple[list[SystemModelChan
     """组装运行时路由：始终按渠道 models 同步逻辑模型，默认文字模型随可用上游回落。"""
     app_row = await _get_or_create_app_row(db)
     await _ensure_bootstrapped_channels(db)
-    # 同步能力前预热 TokenFree 价目（tags / endpoints）
-    try:
-        from app.services.tokenfree_pricing import ensure_official_rates
-
-        await ensure_official_rates()
-    except Exception:  # noqa: BLE001
-        pass
     channels = await _load_channels(db, runtime=True)
+    # TokenFree is optional. Do not make an unauthenticated public pricing
+    # request on every settings/bootstrap read when its private channel is unused.
+    tokenfree = next((item for item in channels if item.id == "tokenfree"), None)
+    if tokenfree and tokenfree.enabled and (tokenfree.api_key or "").strip():
+        try:
+            from app.services.tokenfree_pricing import ensure_official_rates
+            await ensure_official_rates()
+        except Exception:  # noqa: BLE001
+            pass
     config = dict(app_row.config_json or {})
     logical_models = [LogicalModel.model_validate(item) for item in config.get("logical_models") or []]
     default_models = default_models_from_dict(config.get("default_models"))
@@ -991,12 +993,13 @@ async def patch_admin_routing_settings(
         applied.append("logical_models")
 
     # 无论前端是否提交逻辑模型，最终都以渠道 models 为准同步（通用 OpenAI 兼容）
-    try:
-        from app.services.tokenfree_pricing import ensure_official_rates
-
-        await ensure_official_rates()
-    except Exception:  # noqa: BLE001
-        pass
+    tokenfree = next((item for item in channels_after if item.id == "tokenfree"), None)
+    if tokenfree and tokenfree.enabled and tokenfree.has_api_key:
+        try:
+            from app.services.tokenfree_pricing import ensure_official_rates
+            await ensure_official_rates()
+        except Exception:  # noqa: BLE001
+            pass
     synced = synchronize_logical_models_with_channels(logical_models, channels_after)
     bootstrapped, boot_defaults = _bootstrap_logical_from_channels(channels_after)
     alias_ids = {"seedance-2.5", "seedance-2.0", "seedance-2", "seedance-2.0-mini", "seedance-2.0-fast"}

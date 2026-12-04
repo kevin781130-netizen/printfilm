@@ -20,6 +20,7 @@
 - TokenFree has its own optional `TOKENFREE_API_KEY` or encrypted TokenFree channel key.
 - Legacy OPENAI/ARK credentials migrate to TokenFree only when their corresponding legacy Base URL explicitly points at `tokenfree.com`.
 - TokenFree's legacy media overlay fills the Ark slot only when no independent Ark key is configured. It never rewrites OpenAI text credentials.
+- TokenFree public pricing is fetched only when its own channel credential is active; with no TokenFree key, settings/bootstrap do not make TokenFree network calls.
 - Generic provider secrets are never copied into TokenFree.
 
 ## Admin workflow

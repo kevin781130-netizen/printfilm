@@ -19,6 +19,8 @@ from app.services.tokenfree_gateway import locked_tokenfree_channel
 async def provider_db(monkeypatch):
     previous_snapshot = model_settings._routing_snapshot
     previous_overlay = model_settings.get_overlay_dict()
+    original_config_get_settings = config.get_settings
+    original_model_get_settings = model_settings.get_settings
     settings = config.Settings(_env_file=None)
     monkeypatch.setattr(config, "get_settings", lambda: settings)
     monkeypatch.setattr(model_settings, "get_settings", lambda: settings)
@@ -52,6 +54,9 @@ async def provider_db(monkeypatch):
         finally:
             model_settings._routing_snapshot = previous_snapshot
             model_settings._refresh_overlay({"flat": previous_overlay})
+            # reload_settings requires the original lru-cached accessor.
+            monkeypatch.setattr(config, "get_settings", original_config_get_settings)
+            monkeypatch.setattr(model_settings, "get_settings", original_model_get_settings)
             config.reload_settings()
     await engine.dispose()
 
@@ -209,3 +214,17 @@ async def test_empty_enabled_text_provider_blocks_implicit_legacy_fallback(provi
     await model_settings.load_model_settings_cache(provider_db)
     with pytest.raises(ValueError, match="no registered model route"):
         resolve_upstream_model("text", None)
+
+
+async def test_unused_tokenfree_does_not_fetch_public_pricing(provider_db, monkeypatch):
+    tokenfree = (await provider_db.execute(
+        select(SystemModelChannelRow).where(SystemModelChannelRow.id == "tokenfree")
+    )).scalar_one()
+    tokenfree.api_key_ciphertext = None
+    await provider_db.commit()
+
+    async def unexpected_rates(*args, **kwargs):
+        pytest.fail("TokenFree pricing must remain dormant without its own credential")
+
+    monkeypatch.setattr("app.services.tokenfree_pricing.ensure_official_rates", unexpected_rates)
+    await model_settings._compose_runtime_state(provider_db)

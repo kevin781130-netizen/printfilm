@@ -31,10 +31,13 @@ def test_overlay_does_not_mutate_saved_snapshot(local_text):
     settings, old = local_text
     snapshot = model_settings.get_routing_snapshot()
     assert snapshot.default_models.text_model == settings.local_text_model
-    assert [m.id for m in snapshot.logical_models] == [settings.local_text_model]
+    # The runtime overlay is immutable and preserves separately configured cloud routes.
+    assert {m.id for m in snapshot.logical_models} == {settings.local_text_model, "cloud-model"}
     assert old.default_models.text_model == "cloud-model"
     assert len(old.channels) == 1
-    assert not resolve_logical_model_candidates("text", "cloud-model")
+    cloud = resolve_logical_model_candidates("text", "cloud-model")
+    assert len(cloud) == 1
+    assert cloud[0].channel_id == "cloud"
 
 
 @pytest.mark.parametrize("streaming", [False, True])
@@ -78,7 +81,7 @@ def test_invalid_endpoint_fails_closed(local_text, base):
 def test_wrong_or_empty_model_fails_closed(local_text):
     settings, _ = local_text
     with pytest.raises(llm_client.LlmUnavailableError):
-        llm_client.prepare_chat_request("system", "user", model_id="cloud-model")
+        llm_client.prepare_chat_request("system", "user", model_id="not-configured-model")
     settings.local_text_model = ""
     with pytest.raises(llm_client.LlmUnavailableError):
         llm_client.prepare_chat_request("system", "user")
