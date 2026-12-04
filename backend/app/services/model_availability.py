@@ -72,6 +72,10 @@ def direct_binding_enabled(
     matches = _matching_models(capability, model_id, logical_models)
     if not matches:
         return True
+    # If the same upstream ID exists behind multiple provider-scoped logical
+    # models, raw-ID routing is ambiguous. Require the namespaced logical ID.
+    if len(matches) > 1:
+        return False
     key = canonical_model_key(capability, model_id)
     return any(model.enabled and binding.enabled and binding.channel_id == channel_id
                and canonical_model_key(capability, binding.upstream_model) == key

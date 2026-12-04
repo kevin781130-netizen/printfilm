@@ -165,6 +165,8 @@ async def test_identical_upstream_ids_resolve_to_distinct_provider_routes(provid
     assert local_routes[0].channel_id == "lm-studio"
     assert cloud_routes[0].channel_id == "cloud-openai"
     assert local_routes[0].upstream_model == cloud_routes[0].upstream_model == "same-model"
+    # An unqualified upstream ID must not become an implicit two-provider fallback.
+    assert resolve_logical_model_candidates("text", "same-model") == []
 
 
 async def test_tokenfree_without_key_does_not_claim_models_or_block_direct_ark(provider_db, monkeypatch):
