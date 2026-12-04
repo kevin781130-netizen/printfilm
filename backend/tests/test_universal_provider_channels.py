@@ -144,3 +144,24 @@ async def test_non_tokenfree_key_is_never_migrated_into_tokenfree(provider_db):
         select(SystemModelChannelRow).where(SystemModelChannelRow.id == "tokenfree")
     )).scalar_one()
     assert model_settings._decrypt_secret(tokenfree.api_key_ciphertext or "") == "tokenfree-secret"
+
+
+async def test_identical_upstream_ids_resolve_to_distinct_provider_routes(provider_db):
+    from app.services.logical_model_router import resolve_logical_model_candidates
+    local = _text_channel(
+        "lm-studio", "LM Studio", "http://127.0.0.1:1234/v1", ["same-model"]
+    )
+    cloud = _text_channel(
+        "cloud-openai", "Cloud", "https://api.example.test/v1", ["same-model"], "cloud-secret"
+    )
+    await model_settings.patch_admin_routing_settings(
+        provider_db, AdminRoutingSettingsPatch(system_channels=[local, cloud])
+    )
+    await model_settings.load_model_settings_cache(provider_db)
+    local_routes = resolve_logical_model_candidates("text", "lm-studio:same-model")
+    cloud_routes = resolve_logical_model_candidates("text", "cloud-openai:same-model")
+    assert len(local_routes) == 1
+    assert len(cloud_routes) == 1
+    assert local_routes[0].channel_id == "lm-studio"
+    assert cloud_routes[0].channel_id == "cloud-openai"
+    assert local_routes[0].upstream_model == cloud_routes[0].upstream_model == "same-model"

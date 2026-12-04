@@ -54,7 +54,7 @@ def resolve_logical_model_candidates(
     *,
     preferred_channel_id: str = "",
 ) -> list[ResolvedModelRoute]:
-    """按请求 ID 解析；不可用时回落到同能力任一可解析逻辑模型（通用模型）。"""
+    """Resolve exact text provider selections; media/text must not silently change models."""
     snapshot = get_routing_snapshot()
     requested = (requested_model_id or "").strip()
     if capability == "text":
@@ -138,8 +138,11 @@ def resolve_logical_model_candidates(
 
     if requested and is_managed_model(capability, requested, snapshot.logical_models):
         return []
+    if requested and capability == "text":
+        # A misspelled or stale text model must not silently switch provider/model.
+        return []
 
-    # 默认/请求模型失效时，回落到同能力第一个可解析模型（DeepSeek / Kimi / 其它兼容均可）
+    # Media compatibility fallback only; text model selection is always explicit.
     if capability in {"image", "video"}:
         # Media requests never switch model, including when the requested route is unavailable.
         return []
@@ -258,6 +261,8 @@ def resolve_upstream_model(
         from app.services.local_text import universal_text_active
         if universal_text_active():
             raise ValueError(f"model: {logical_id} has no explicitly configured text route")
+        if model_id and has_managed_models("text", snapshot.logical_models):
+            raise ValueError(f"model: {logical_id} is not a configured text model")
     if is_managed_model(capability, logical_id, snapshot.logical_models):
         raise ValueError(f"model: {logical_id} 没有启用的可用渠道绑定")
     fallback = _legacy_upstream_fallback(capability, model_id, snapshot.default_models)

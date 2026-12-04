@@ -82,3 +82,13 @@ async def test_enabled_managed_text_uses_channel_credentials(text_client):
     assert len(requests) == 1
     assert str(requests[0].url) == "https://channel.test/v1/chat/completions"
     assert requests[0].headers["Authorization"] == "Bearer channel-key"
+
+
+async def test_unknown_text_model_never_falls_back_to_another_provider(text_client):
+    configure, requests = text_client
+    configure()
+
+    with pytest.raises(llm_client.LlmUnavailableError):
+        await llm_client.chat_completions("system", "user", model_id="not-configured")
+
+    assert requests == []
