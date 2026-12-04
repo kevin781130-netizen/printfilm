@@ -19,7 +19,8 @@ import {
   PRESET_MODELS,
   type ModelCapability,
 } from "@/lib/tokenfreeRecommendedModels";
-import { enabledPresetModels, normalizeRoutingDefaults, routingModelSettings, setRoutingModelEnabled } from "@/lib/routingModels";
+import { enabledModelOptions, normalizeRoutingDefaults, routingModelSettings, setRoutingModelEnabled } from "@/lib/routingModels";
+import { UniversalTextProvidersPanel } from "@/components/settings/UniversalTextProvidersPanel";
 import { cn } from "@/lib/utils";
 
 const TOKENFREE_CHANNEL_ID = "tokenfree";
@@ -102,7 +103,7 @@ export function RoutingSettingsPanel() {
     });
   });
   const referenceErrorCount = Object.values(referenceErrors).reduce((total, fields) => total + Object.keys(fields).length, 0);
-  const keyError = hasKey ? undefined : "请填写 API Key，保存后即可调用模型。";
+  const keyError: string | undefined = undefined;
 
   function setDefaultModel(key: (typeof DEFAULT_KEYS)[number], value: string) {
     const cap = key.replace("_model", "") as ModelCapability;
@@ -110,7 +111,7 @@ export function RoutingSettingsPanel() {
       prev
         ? {
             ...prev,
-            default_models: { ...prev.default_models, [key]: enabledPresetModels(cap, prev.logical_models).find((model) => model.id === value)?.id ?? "" },
+            default_models: { ...prev.default_models, [key]: enabledModelOptions(cap, prev.logical_models).find((model) => model.id === value)?.id ?? "" },
           }
         : prev,
     );
@@ -203,9 +204,11 @@ export function RoutingSettingsPanel() {
         </SettingsSurface>
       ) : null}
 
-      <SettingsPanel title="连接模型服务" description="使用 TokenFree API Key 连接上游。接口地址已预设，完成授权后再选择默认模型。">
-        <LabeledControl label="TokenFree API Key" required={!hasSavedKey} optional={hasSavedKey} error={keyError}
-          hint={hasSavedKey ? "已保存密钥。留空会保留原值；输入新密钥将在保存后替换。" : "在 TokenFree 控制台创建密钥并粘贴到此处。"}>
+      <UniversalTextProvidersPanel onSaved={() => void load()} />
+
+      <SettingsPanel title="TokenFree（可选渠道）" description="保留原有 TokenFree 兼容能力；不再要求配置，也不会限制其他本地或云端渠道。">
+        <LabeledControl label="TokenFree API Key" required={false} optional={true} error={keyError}
+          hint={hasSavedKey ? "已保存密钥。留空会保留原值；输入新密钥将在保存后替换。" : "可留空；只有使用 TokenFree 渠道時才需要提供。"}>
           <div className="settings-secret-row">
             <input className="settings-input is-secret" type={showKey ? "text" : "password"}
               autoComplete="new-password" autoCapitalize="off" spellCheck={false}
@@ -219,7 +222,7 @@ export function RoutingSettingsPanel() {
           </div>
         </LabeledControl>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--admin-muted)]">
-          <span>连接地址 <code className="ml-1 text-[var(--admin-text)]">{TOKENFREE_BASE_URL}</code></span>
+          <span>TokenFree 地址 <code className="ml-1 text-[var(--admin-text)]">{TOKENFREE_BASE_URL}</code></span>
           <a className="inline-flex items-center gap-1.5 font-medium text-[var(--admin-forest)] hover:underline" href={TOKENFREE_CONSOLE_URL} target="_blank" rel="noreferrer">打开 TokenFree 控制台<ExternalLink className="h-3.5 w-3.5" /></a>
         </div>
       </SettingsPanel>
@@ -228,21 +231,24 @@ export function RoutingSettingsPanel() {
         <div className="settings-field-grid settings-field-grid--2">
           {CAPABILITY_ORDER.map((cap) => {
             const key = `${cap}_model` as (typeof DEFAULT_KEYS)[number];
-            const options = enabledPresetModels(cap, data.logical_models);
-            const hints: Record<ModelCapability, string> = { text: "用于脚本、摘要与分镜规划。", image: "用于角色、场景、道具等参考图生成。", video: "用于分镜视频生成。", audio: "用于角色配音；当前提供一款预设模型。" };
+            const options = enabledModelOptions(cap, data.logical_models);
+            const rows = cap === "text" ? data.logical_models.filter((model) => model.capability === "text") : PRESET_MODELS[cap];
+            const hints: Record<ModelCapability, string> = { text: "使用通用渠道中的本地或雲端模型；每個模型保留獨立渠道。", image: "用于角色、场景、道具等参考图生成。", video: "用于分镜视频生成。", audio: "用于角色配音；当前提供一款预设模型。" };
             return (
               <section key={cap} className="min-w-0 space-y-4 rounded-xl border border-[var(--admin-border)] p-4" aria-label={`${CAPABILITY_LABELS[cap]}模型使用设置`}>
                 <div className="flex items-center justify-between gap-3">
                   <h4 className="text-sm font-semibold">{CAPABILITY_LABELS[cap]}模型</h4>
-                  <span className="text-xs text-[var(--admin-muted)]">已启用 {options.length} / {PRESET_MODELS[cap].length}</span>
+                  <span className="text-xs text-[var(--admin-muted)]">已启用 {options.length} / {rows.length}</span>
                 </div>
                 <p className="text-xs text-[var(--admin-muted)]">{hints[cap]}</p>
                 <div className="space-y-2">
-                  {PRESET_MODELS[cap].map((row) => {
+                  {rows.map((row) => {
                     const model = data.logical_models.find((item) => item.capability === cap && item.id === row.id);
                     const enabled = Boolean(model?.enabled);
+                    const label = "name" in row ? row.name || row.id : row.label;
+                    const providerName = model?.bindings.map((binding) => data.system_channels.find((item) => item.id === binding.channel_id)?.name).filter(Boolean).join(", ");
                     return <div key={row.id} className="settings-toggle-row">
-                      <div className="min-w-0"><strong>{row.label}</strong><span className="block break-all">{row.id}</span></div>
+                      <div className="min-w-0"><strong>{label}</strong><span className="block break-all">{row.id}</span>{providerName ? <span className="block text-[10px] text-[var(--admin-muted)]">{providerName}</span> : null}</div>
                       <div className="flex shrink-0 items-center gap-2">
                         <span>{enabled ? "已启用" : "已停用"}</span>
                         <Switch aria-label={`${row.label} 使用`} checked={enabled} disabled={!model}

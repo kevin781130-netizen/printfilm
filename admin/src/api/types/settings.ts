@@ -149,6 +149,16 @@ export type AdminRoutingChannel = {
   models: string[];
   enabled: boolean;
   sort_order: number;
+  advanced_config?: {
+    protocol?: "auto" | "openai";
+    text_model?: string;
+    image_model?: string;
+    video_model?: string;
+    create_path?: string;
+    query_path?: string;
+    supported_capabilities?: Array<"text" | "image" | "video" | "audio">;
+    model_capabilities?: Record<string, "text" | "image" | "video" | "audio">;
+  } | null;
 };
 
 export type AdminLogicalModelBinding = {

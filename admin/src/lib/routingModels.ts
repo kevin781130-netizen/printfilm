@@ -7,10 +7,20 @@ export function enabledPresetModels(capability: ModelCapability, models: readonl
   ));
 }
 
+export function enabledModelOptions(capability: ModelCapability, models: readonly AdminLogicalModel[]) {
+  if (capability === "text") {
+    return models.filter((model) => model.capability === "text" && model.enabled);
+  }
+  return enabledPresetModels(capability, models)
+    .map((preset) => models.find((model) => model.capability === capability && model.id === preset.id))
+    .filter((model): model is AdminLogicalModel => Boolean(model));
+}
+
 export function normalizeRoutingDefaults(raw: Partial<AdminDefaultModels> | undefined, models: readonly AdminLogicalModel[]): AdminDefaultModels {
   function defaultFor(capability: ModelCapability) {
-    const options = enabledPresetModels(capability, models);
-    const selected = clampDefaultToPreset(capability, raw?.[`${capability}_model`]);
+    const options = enabledModelOptions(capability, models);
+    const rawSelected = raw?.[`${capability}_model`]?.trim() ?? "";
+    const selected = capability === "text" ? rawSelected : clampDefaultToPreset(capability, rawSelected);
     return options.find((model) => model.id === selected)?.id ?? options[0]?.id ?? "";
   }
   return {
