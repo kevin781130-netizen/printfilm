@@ -422,11 +422,10 @@ async def _ensure_tokenfree_channel(db: AsyncSession, existing: list[SystemModel
         TOKENFREE_BASE_URL,
         TOKENFREE_CHANNEL_ID,
         TOKENFREE_CHANNEL_NAME,
-        pick_migratable_api_key,
     )
 
-    runtime = [_channel_row_to_runtime(row) for row in existing]
-    migrated_key = pick_migratable_api_key(runtime)
+    # Never copy a different provider's secret into the TokenFree channel.
+    migrated_key = ""
     token_row = next((row for row in existing if row.id == TOKENFREE_CHANNEL_ID), None)
     if token_row is None:
         token_row = SystemModelChannelRow(id=TOKENFREE_CHANNEL_ID)
