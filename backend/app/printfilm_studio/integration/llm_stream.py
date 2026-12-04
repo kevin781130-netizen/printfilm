@@ -8,6 +8,7 @@ from contextlib import aclosing
 from collections.abc import AsyncIterator
 
 from app.services.llm_client import DEFAULT_MAX_TOKENS, prepare_provider_request
+from app.services.openai_text_provider import MAX_RESPONSE_CHARS as MAX_RESPONSE_CHARS
 from app.services.provider_adapters import (
     ProviderOperationUnsupportedError,
     resolve_provider_request,
