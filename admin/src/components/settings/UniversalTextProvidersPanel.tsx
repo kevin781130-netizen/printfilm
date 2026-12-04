@@ -118,10 +118,10 @@ export function UniversalTextProvidersPanel({ onSaved }: Props) {
   function applyDiscovered(channel: AdminRoutingChannel) {
     const ids = selected[channel.id] ?? [];
     if (!ids.length) return;
+    markDirty(channel.id);
     setChannels((current) => current.map((item) => {
       if (item.id !== channel.id) return item;
       const models = [...new Set([...item.models, ...ids])];
-      markDirty(channel.id);
       return {
         ...item,
         models,
