@@ -922,9 +922,9 @@ async def patch_admin_routing_settings(
             try:
                 parsed = urlsplit(base_url)
                 _ = parsed.port
-                loopback = parsed.hostname in {"127.0.0.1", "::1", "localhost"}
+                loopback = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}
                 valid_url = (
-                    parsed.scheme == "https" or (parsed.scheme == "http" and loopback)
+                    parsed.scheme == "https" or loopback
                 ) and bool(parsed.hostname) and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment
             except ValueError:
                 valid_url = False

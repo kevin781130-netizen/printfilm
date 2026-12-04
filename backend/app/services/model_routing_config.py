@@ -101,9 +101,6 @@ def channel_supports_model(channel: SystemModelChannel, upstream_model: str) -> 
 # 解析渠道下单模型的能力
 def resolve_channel_model_capability(channel: SystemModelChannel, upstream_model: str) -> LogicalModelCapability:
     protocol = (channel.protocol or "auto").lower()
-    # TokenFree / New API 也标 openai，不能整渠道路径判成 text；走价目+名字推断
-    if protocol in {"openai", "auto"}:
-        return infer_model_capability(upstream_model)
     advanced = channel.advanced_config
     if advanced:
         mapped = next((value for key, value in advanced.model_capabilities.items()
@@ -118,6 +115,9 @@ def resolve_channel_model_capability(channel: SystemModelChannel, upstream_model
             return "image"
         if advanced.video_model and normalize_model_name(upstream_model) == normalize_model_name(advanced.video_model):
             return "video"
+    # Explicit per-model metadata wins over ID heuristics for every protocol.
+    if protocol in {"openai", "auto"}:
+        return infer_model_capability(upstream_model)
     return infer_model_capability(upstream_model)
 
 

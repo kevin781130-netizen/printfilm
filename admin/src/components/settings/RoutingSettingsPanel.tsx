@@ -65,6 +65,7 @@ export function RoutingSettingsPanel() {
       const res = await api<AdminRoutingSettings>("/api/admin/settings/routing");
       const defaults = normalizeRoutingDefaults(res.default_models, res.logical_models);
       setDefaultRemaps(detectDefaultRemaps(res.default_models)
+        .filter((item) => item.capability !== "text")
         .map((item) => ({ ...item, to: defaults[`${item.capability}_model`] }))
         .filter((item) => Boolean(item.to)));
       setData({
@@ -212,7 +213,7 @@ export function RoutingSettingsPanel() {
           <div className="settings-secret-row">
             <input className="settings-input is-secret" type={showKey ? "text" : "password"}
               autoComplete="new-password" autoCapitalize="off" spellCheck={false}
-              required={!hasSavedKey} aria-invalid={Boolean(keyError)}
+              required={false} aria-invalid={Boolean(keyError)}
               placeholder={hasSavedKey ? "已保存，留空保留当前密钥" : "粘贴 API Key"}
               value={apiKeyInput} onChange={(e) => setApiKeyInput(e.target.value)} />
             <button type="button" className="admin-btn admin-btn-secondary settings-mini-btn" aria-label={showKey ? "隐藏 API Key" : "显示 API Key"} aria-pressed={showKey} onClick={() => setShowKey((value) => !value)}>
@@ -251,7 +252,7 @@ export function RoutingSettingsPanel() {
                       <div className="min-w-0"><strong>{label}</strong><span className="block break-all">{row.id}</span>{providerName ? <span className="block text-[10px] text-[var(--admin-muted)]">{providerName}</span> : null}</div>
                       <div className="flex shrink-0 items-center gap-2">
                         <span>{enabled ? "已启用" : "已停用"}</span>
-                        <Switch aria-label={`${row.label} 使用`} checked={enabled} disabled={!model}
+                        <Switch aria-label={`${label} 使用`} checked={enabled} disabled={!model}
                           onCheckedChange={(value) => setData((prev) => prev ? setRoutingModelEnabled(prev, row.id, value) : prev)} />
                       </div>
                     </div>;
@@ -261,7 +262,7 @@ export function RoutingSettingsPanel() {
                   hint={options.length === 0 ? "当前无可用模型，请开启模型后再使用该功能。" : "仅从已启用的模型中选择。"}>
                   <Select className="settings-select" value={data.default_models[key]} required={options.length > 0} disabled={options.length === 0}
                     aria-label={`${CAPABILITY_LABELS[cap]}默认模型`} onChange={(e) => setDefaultModel(key, e.target.value)}>
-                    {options.length === 0 ? <option value="">无可用模型</option> : options.map((row) => <option key={row.id} value={row.id}>{row.label}</option>)}
+                    {options.length === 0 ? <option value="">无可用模型</option> : options.map((row) => <option key={row.id} value={row.id}>{row.name || row.id}</option>)}
                   </Select>
                 </LabeledControl>
               </section>
