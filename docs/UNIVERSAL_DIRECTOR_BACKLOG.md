@@ -118,7 +118,7 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 | UNI-02C | Provider Adapter Protocol | DONE | 維持精確匹配、Fail Closed、憑證隔離及既有 Task Runtime 權責 |
 | UNI-02D | OpenAI-compatible 文字 Provider | CI_PASS | Mock 路由/串流測試已通過；LM Studio 與真實雲端 API 待實機驗收 |
 | UNI-02E-A | Agent ↔ Provider 多輪工具循環 | CI_PASS | Mock SSE Tool Call → Tool Result → Second Turn 已通過；真實模型工具循環待驗收 |
-| UNI-03A | LocalAI 本地 Image Adapter | CI_PENDING / RUNTIME_NOT_RUN | 已接入 OpenAI Images API、LocalAI 模型策略、Model Pack 架構 Adapter、既有資產生圖與儲存；實際模型、RTX 5090 VRAM、參考圖能力及輸出品質留待最終 UAT |
+| UNI-03A | LocalAI 本地 Image Adapter | CI_PASS / RUNTIME_NOT_RUN | 已接入 OpenAI Images API、LocalAI 模型策略、Model Pack 架構 Adapter、既有資產生圖與儲存；實際模型、RTX 5090 VRAM、參考圖能力及輸出品質留待最終 UAT |
 | UNI-03B | 本地 Video Adapter | PENDING | 完成真實影片生成、任務追蹤、取消/恢復、媒體檢查及 GPU Lease；ComfyUI 不得成為必要條件 |
 | UNI-03C | GPU Residency / Engine Handoff | PENDING | 沿用單一 GPU Owner；驗證模型載入/釋放、顯存交接、取消與失敗清理 |
 | UNI-04A | 生圖 → 分鏡 | PENDING | 生成資產能被 Shot/Character/Scene 工具穩定引用，保存版本及來源 |
@@ -151,6 +151,7 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 - UNI-02E-A 的相容性修復已恢復 \`MAX_RESPONSE_CHARS\` 匯出，避免 Agent streaming 匯入失敗。
 - GitHub Actions：[run 47387990167](https://github.com/kevin781130-netizen/printfilm/actions/runs/47387990167) 通過：Backend focused regression **125 passed**；Admin tests **PASS**；Production build **PASS**。
 - 這是 Mock/CI 驗證，不等於真實模型推理、RTX 5090 生圖/影片或 MCP 實機驗收。
+- UNI-03A LocalAI Image Adapter：commit `580b0f85950ba3318109a054ae70fa9717943518`，修正 commit `28d84ddee2cf56bc69c3af1e908f78df1e77aeda`；GitHub Actions [run 47563662920](https://github.com/kevin781130-netizen/printfilm/actions/runs/47563662920) 通過：Backend **136 passed, 1 skipped**；Admin tests 與 production build **PASS**。唯一 skip 為真實 LM Studio/本地推理驗收，依使用者要求延後至全部工程完成後。
 
 ## 9. 開發執行順序
 

@@ -100,7 +100,9 @@ test succeeds.
 - Provider probe, request payload, credentials isolation, URL/base64 response:
   covered by HTTP MockTransport tests.
 - ArkGateway dispatch and project storage delivery: covered by integration test.
-- GitHub CI: pending.
-- Real LocalAI model load, RTX 5090 VRAM, image quality, reference-image support,
-  cancellation/queue behavior and GPU residency: **NOT RUN**, intentionally
-  deferred until all engineering phases are complete.
+- GitHub CI: **PASS** — backend focused suite 136 passed, 1 skipped; Admin tests and production build passed. [Run 47563662920](https://github.com/kevin781130-netizen/printfilm/actions/runs/47563662920).
+- Real LocalAI model load, RTX 5090 VRAM, image quality, model-specific reference-image
+  mode, cancellation/queue behavior and GPU residency: **NOT RUN**, intentionally
+  deferred until all engineering phases are complete. LocalAI documents `ref_images`
+  for Flux Kontext; Diffusers image-to-image uses a different input form, so the
+  PrintFilm reference-input mapping remains a follow-up compatibility item.
