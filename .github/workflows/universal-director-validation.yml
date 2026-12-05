@@ -60,6 +60,7 @@ jobs:
           tests/test_media_strategy_registry.py
           tests/test_provider_adapter_protocol.py
           tests/test_openai_text_provider.py
+          tests/test_live_local_agent_acceptance.py
 
   admin:
     name: Admin model settings tests and production build
