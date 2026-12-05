@@ -203,11 +203,7 @@ class MediaModelStrategy:
         model = route.get("upstream_model") if isinstance(route, dict) else route.upstream_model
         if self.capability == "image":
             from app.services.drama.seedream_options import SEEDREAM_SIZE_MAP
-            if p["aspect_ratio"] == "auto":
-            edge = 1024 if p["resolution"] == "1K" else 2048
-            size = f"{edge}x{edge}"
-        else:
-            size = SEEDREAM_SIZE_MAP[p["resolution"]][p["aspect_ratio"]]
+            size = SEEDREAM_SIZE_MAP[p["resolution"]].get(p["aspect_ratio"], p["resolution"])
             return {"model": model, "prompt": p.get("prompt", ""), "size": size,
                     "resolution": p["resolution"], "aspect_ratio": p["aspect_ratio"],
                     "ref_urls": p["reference_images"], "style_ref_urls": p.get("style_ref_urls", [])}
@@ -294,7 +290,11 @@ class LocalAIImageStrategy(ImageModelStrategy):
         model = route.get("upstream_model") if isinstance(route, dict) else route.upstream_model
         from app.services.drama.seedream_options import SEEDREAM_SIZE_MAP
 
-        size = SEEDREAM_SIZE_MAP[p["resolution"]].get(p["aspect_ratio"], p["resolution"])
+        if p["aspect_ratio"] == "auto":
+            edge = 1024 if p["resolution"] == "1K" else 2048
+            size = f"{edge}x{edge}"
+        else:
+            size = SEEDREAM_SIZE_MAP[p["resolution"]][p["aspect_ratio"]]
         return {
             "model": model,
             "prompt": p.get("prompt", ""),
