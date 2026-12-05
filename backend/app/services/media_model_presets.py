@@ -224,11 +224,32 @@ def current_model_selection(capability: str, model_id: str | None, fallback: str
     return raw
 
 
-def clamp_default_to_preset(capability: LogicalModelCapability, model_id: str | None) -> str:
-    """非法或不空缺省时落到该能力第一项预设。"""
+def clamp_default_to_preset(
+    capability: LogicalModelCapability,
+    model_id: str | None,
+    *,
+    logical_models=None,
+) -> str:
+    """Keep registered provider-scoped strategies; otherwise clamp legacy defaults."""
+    selected = current_model_selection(capability, model_id)
     if capability == "text":
-        return current_model_selection(capability, model_id)
-    raw = resolve_preset_alias(current_model_selection(capability, model_id))
+        return selected
+    if logical_models:
+        logical = next(
+            (item for item in logical_models
+             if item.id.casefold() == selected.casefold()
+             and item.capability == capability and item.enabled),
+            None,
+        )
+        if logical:
+            try:
+                from app.services.media_models import get_strategy
+                strategy = get_strategy(logical.strategy_id or logical.id)
+                if strategy.capability == capability:
+                    return selected
+            except ValueError:
+                pass
+    raw = resolve_preset_alias(selected)
     if is_preset_model(capability, raw):
         # 返回预设表里的规范写法
         for mid in preset_ids(capability):
@@ -239,9 +260,9 @@ def clamp_default_to_preset(capability: LogicalModelCapability, model_id: str | 
 
 
 def model_generation_options(model_id: str | None) -> dict[str, Any]:
-    """Compatibility facade; model capabilities are owned by registered strategies."""
-    from app.services.media_models import get_strategy
+    """Compatibility facade; logical models may pin a provider-specific strategy ID."""
+    from app.services.media_models.prices import resolve_strategy
     try:
-        return get_strategy(model_id or "").describe()
+        return resolve_strategy(model_id or "").describe()
     except ValueError:
         return {}

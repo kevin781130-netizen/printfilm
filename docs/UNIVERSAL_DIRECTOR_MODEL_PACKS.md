@@ -90,10 +90,12 @@ The registry never imports modules or executes hooks named by a model pack.
 The create_strategy_for_pack helper checks the pack's declared capabilities
 and validates the returned strategy identity before use.
 
-No local model architecture adapter is registered yet. Existing MiniMax-H3,
-Seedream, and Seedance strategies describe the existing provider request and
-parameter contracts; they do not prove that local H3 or local image/video
-weights can be loaded or executed.
+A trusted LocalAI image architecture adapter is registered for `localai.diffusers`
+and `localai.stablediffusion-ggml`, with the `image` capability only. It creates
+a strategy from validated metadata and never loads weights or executes pack code.
+The runtime compatibility status remains NOT_VERIFIED until a real engine/model
+smoke test succeeds. Existing MiniMax-H3, Seedream, and Seedance strategies do
+not prove that local video weights can be loaded or executed.
 
 ## Deterministic statuses
 
@@ -120,3 +122,29 @@ GitHub Actions on the implementation branch passed: backend focused suite **65 p
 ## UNI-02B validation evidence
 
 GitHub Actions run [47377484723](https://github.com/kevin781130-netizen/printfilm/actions/runs/47377484723) passed: backend focused regression suite **100 passed**; admin tests and production build **passed**. The tests cover existing strategy compatibility, alias resolution, duplicate-registration rejection, trusted adapter registration, capability matching, unknown-architecture fail-closed behavior, and model-pack adapter status. This does not claim that a local model runtime or GPU inference has been validated.
+
+
+## UNI-03A — LocalAI image integration
+
+The first local image route uses LocalAI's OpenAI-compatible
+`POST /v1/images/generations` endpoint. PrintFilm does not import LocalAI
+internals or duplicate its inference pipeline.
+
+- Dedicated admin channel ID: `localai-image`
+- Protocol / API format: `openai` / `openai`
+- Example base URL: `http://127.0.0.1:8080/v1`
+- The channel must explicitly declare `supported_capabilities: ["image"]`
+- The channel model alias must match the LocalAI model name and the model-pack ID.
+- The trusted architecture IDs are `localai.stablediffusion-ggml` and
+  `localai.diffusers`; declared model-pack capability must be `["image"]`.
+- The provider adapter accepts URL or `b64_json` image results, stores the image
+  through PrintFilm's existing project storage, and reports zero upstream API cost.
+- `ref_images` is passed only when references are supplied; support depends on
+  the selected LocalAI model/pipeline. Unsupported reference modes fail explicitly.
+
+Official references:
+- https://localai.io/docs/models/capabilities/vision/image-generation/
+- https://localai.io/docs/features/image-generation/
+
+This is an adapter/CI milestone only. No model weights have been loaded, no GPU
+compatibility is claimed, and runtime_compatibility remains NOT_VERIFIED.

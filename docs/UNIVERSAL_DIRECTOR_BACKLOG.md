@@ -118,7 +118,7 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 | UNI-02C | Provider Adapter Protocol | DONE | 維持精確匹配、Fail Closed、憑證隔離及既有 Task Runtime 權責 |
 | UNI-02D | OpenAI-compatible 文字 Provider | CI_PASS | Mock 路由/串流測試已通過；LM Studio 與真實雲端 API 待實機驗收 |
 | UNI-02E-A | Agent ↔ Provider 多輪工具循環 | CI_PASS | Mock SSE Tool Call → Tool Result → Second Turn 已通過；真實模型工具循環待驗收 |
-| UNI-03A | 本地 Image Adapter | PENDING | 先以 H3/相容本地模型為第一候選；確認模型格式、元件、引擎、RTX 5090 VRAM 及實際圖片輸出 |
+| UNI-03A | LocalAI 本地 Image Adapter | CI_PENDING / RUNTIME_NOT_RUN | 已接入 OpenAI Images API、LocalAI 模型策略、Model Pack 架構 Adapter、既有資產生圖與儲存；實際模型、RTX 5090 VRAM、參考圖能力及輸出品質留待最終 UAT |
 | UNI-03B | 本地 Video Adapter | PENDING | 完成真實影片生成、任務追蹤、取消/恢復、媒體檢查及 GPU Lease；ComfyUI 不得成為必要條件 |
 | UNI-03C | GPU Residency / Engine Handoff | PENDING | 沿用單一 GPU Owner；驗證模型載入/釋放、顯存交接、取消與失敗清理 |
 | UNI-04A | 生圖 → 分鏡 | PENDING | 生成資產能被 Shot/Character/Scene 工具穩定引用，保存版本及來源 |
@@ -133,6 +133,16 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 | UAT-03 | 無 ComfyUI 主流程驗收 | NOT_RUN | 直接使用原生引擎完成 Image/Video；ComfyUI 僅做選配相容性測試 |
 | UAT-04 | 新模型替換驗收 | NOT_RUN | 以第二個不同模型/版本驗證模型包替換；新架構僅新增 Adapter，不重做 UI |
 
+### UNI-03A 技術選型與接線
+
+- 第一個本地圖片執行服務採用 **LocalAI**，PrintFilm 只接它的 OpenAI-compatible `/v1/images/generations` API；不把 ComfyUI、Docker 或 TokenFree 設成必要依賴。
+- LocalAI 官方文件列出 Stable Diffusion.cpp（`stablediffusion-ggml`）與 Diffusers 兩種圖片後端；參考圖欄位 `ref_images` 依模型能力而定，Flux Kontext 是官方示例之一。
+- PrintFilm 專用路由：channel ID `localai-image`、protocol/api_format `openai/openai`、capability `image`。必須由管理員明確建立，沒有本地失敗轉雲端的隱式 fallback。
+- Model Pack 受信任架構 ID：`localai.stablediffusion-ggml`、`localai.diffusers`；僅建立策略，不載入權重、不執行模型包程式碼。
+- CI/Mock 通過不代表本地引擎可載入模型。Runtime compatibility 維持 `NOT_VERIFIED`，直到最後 RTX 5090 實機測試。
+
+官方技術文件：[LocalAI Image Generation](https://localai.io/docs/models/capabilities/vision/image-generation/)；[LocalAI Diffusers / Image Generation](https://localai.io/docs/features/image-generation/)。
+
 ## 8. 目前已知驗收證據
 
 - 開發分支：\`universal-director\`。
@@ -144,13 +154,14 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 
 ## 9. 開發執行順序
 
-1. 完成 UNI-01 / UNI-02 的真實 LM Studio、雲端 API 與 Agent Tool Loop Smoke Test。
-2. 實作第一個本地 Image Adapter，使用模型包與明確元件檢查；在 Windows RTX 5090 產生可驗證圖片。
-3. 實作第一個本地 Video Adapter，完成 GPU Lease、任務恢復、取消與媒體驗證。
+1. 完成 UNI-03A LocalAI Image Adapter 的 CI 與既有資產/畫布交付整合。
+2. 實作本地 Video Adapter，完成 durable task submit/poll/cancel/resume、媒體 Probe 與失敗清理。
+3. 完成單一 GPU Owner、GPU Lease、模型載入/釋放與 Image/Video handoff。
 4. 串接既有資產/分鏡到 3D 預演，再到影片生成，確保資料及版本可追溯。
 5. 完成角色/場景一致性、QC、定向重拍。
 6. 接入 MCP，讓外部 Client 與內部 Agent 共用同一套權限及工具執行鏈。
 7. 用第二個不同模型/版本做替換驗收，證明新模型可透過模型包/Adapter 擴充。
+8. **最後統一執行實機 UAT**：LM Studio、LocalAI Image、Local Video、GPU handoff、Windows RTX 5090、macOS 遠端控制、無 ComfyUI 與第二模型替換。
 
 ## 10. 明確不做
 

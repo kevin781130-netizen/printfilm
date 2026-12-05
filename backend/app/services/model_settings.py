@@ -574,8 +574,8 @@ async def _compose_runtime_state(db: AsyncSession) -> tuple[list[SystemModelChan
     # 启动/读缓存时钳回预设（配音 gemini→qwen；非法图模→Seedream Pro 等）
     default_models = default_models.model_copy(
         update={
-            "image_model": clamp_default_to_preset("image", default_models.image_model),
-            "video_model": clamp_default_to_preset("video", default_models.video_model),
+            "image_model": clamp_default_to_preset("image", default_models.image_model, logical_models=logical_models),
+            "video_model": clamp_default_to_preset("video", default_models.video_model, logical_models=logical_models),
             "audio_model": clamp_default_to_preset("audio", default_models.audio_model),
         }
     )
@@ -1027,8 +1027,8 @@ async def patch_admin_routing_settings(
     # 四类默认强制落在预设内（配音仅 qwen-tts-2025-05-22）
     defaults = defaults.model_copy(
         update={
-            "image_model": clamp_default_to_preset("image", defaults.image_model),
-            "video_model": clamp_default_to_preset("video", defaults.video_model),
+            "image_model": clamp_default_to_preset("image", defaults.image_model, logical_models=logical_models),
+            "video_model": clamp_default_to_preset("video", defaults.video_model, logical_models=logical_models),
             "audio_model": clamp_default_to_preset("audio", defaults.audio_model),
         }
     )
@@ -1036,7 +1036,7 @@ async def patch_admin_routing_settings(
     image_default = _TOKENFREE_IMAGE_IDS.get(image_default.lower(), image_default)
     if image_default:
         defaults = defaults.model_copy(
-            update={"image_model": clamp_default_to_preset("image", image_default)}
+            update={"image_model": clamp_default_to_preset("image", image_default, logical_models=logical_models)}
         )
     defaults = normalize_default_models(defaults, logical_models, channels_after)
     # An empty default means this capability has no enabled route. Keep it empty

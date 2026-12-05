@@ -17,6 +17,7 @@ def _row(
     recommended: bool,
     description: str = "",
     capability: LogicalModelCapability | None = None,
+    provider: str = "tokenfree",
 ) -> dict[str, Any]:
     """组装前台一条模型选项（含按模型参数白名单与展示文案）。"""
     from app.services.media_model_presets import preset_display_meta
@@ -40,7 +41,7 @@ def _row(
         "description": (description or meta.get("note") or "").strip(),
         "pricing_hint": (meta.get("pricing_hint") or "").strip(),
         "eta_hint": (meta.get("eta_hint") or "").strip(),
-        "provider": "tokenfree",
+        "provider": provider,
         "recommended": recommended,
     }
 
@@ -105,6 +106,7 @@ def build_media_catalog(
         model_id: str,
         label: str,
         capability: LogicalModelCapability,
+        provider: str = "tokenfree",
     ) -> None:
         mid = _canon(model_id)
         if not mid or not is_model_enabled(capability, mid, logical_models):
@@ -120,6 +122,7 @@ def build_media_catalog(
                     label=label,
                     recommended=normalize_model_name(mid) == normalize_model_name(default_image),
                     capability="image",
+                    provider=provider,
                 )
             )
         elif capability == "video":
@@ -132,6 +135,7 @@ def build_media_catalog(
                     label=label,
                     recommended=normalize_model_name(mid) == normalize_model_name(default_video),
                     capability="video",
+                    provider=provider,
                 )
             )
 
@@ -148,13 +152,16 @@ def build_media_catalog(
         if not mid:
             continue
         label = (model.name or mid).strip() or mid
+        provider = "localai" if any(
+            binding.channel_id == "localai-image" for binding in model.bindings
+        ) else "tokenfree"
         if model.capability == "image":
-            _append(model_id=mid, label=label, capability="image")
+            _append(model_id=mid, label=label, capability="image", provider=provider)
         elif model.capability == "video":
-            _append(model_id=mid, label=label, capability="video")
+            _append(model_id=mid, label=label, capability="video", provider=provider)
 
     for channel in channels:
-        if not channel.enabled:
+        if not channel.enabled or channel.id == "localai-image":
             continue
         for raw in channel.models:
             mid = (raw or "").strip()
@@ -183,7 +190,21 @@ def build_media_catalog(
             return
         bucket.insert(
             0,
-            _row(model_id=did, label=did, recommended=True, capability=capability),
+            _row(
+                model_id=did,
+                label=did,
+                recommended=True,
+                capability=capability,
+                provider=(
+                    "localai"
+                    if any(
+                        item.id.casefold() == did.casefold()
+                        and any(binding.channel_id == "localai-image" for binding in item.bindings)
+                        for item in logical_models
+                    )
+                    else "tokenfree"
+                ),
+            ),
         )
 
     _ensure_default_in_list(default_image, images, capability="image")

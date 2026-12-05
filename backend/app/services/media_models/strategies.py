@@ -203,7 +203,11 @@ class MediaModelStrategy:
         model = route.get("upstream_model") if isinstance(route, dict) else route.upstream_model
         if self.capability == "image":
             from app.services.drama.seedream_options import SEEDREAM_SIZE_MAP
-            size = SEEDREAM_SIZE_MAP[p["resolution"]].get(p["aspect_ratio"], p["resolution"])
+            if p["aspect_ratio"] == "auto":
+            edge = 1024 if p["resolution"] == "1K" else 2048
+            size = f"{edge}x{edge}"
+        else:
+            size = SEEDREAM_SIZE_MAP[p["resolution"]][p["aspect_ratio"]]
             return {"model": model, "prompt": p.get("prompt", ""), "size": size,
                     "resolution": p["resolution"], "aspect_ratio": p["aspect_ratio"],
                     "ref_urls": p["reference_images"], "style_ref_urls": p.get("style_ref_urls", [])}
@@ -266,6 +270,41 @@ class GptImage2Strategy(ImageModelStrategy):
 class GptImage25Strategy(ImageModelStrategy):
     model_id = "gpt-image-2.5"
     resolutions = ("1K", "2K", "4K")
+
+
+class LocalAIImageStrategy(ImageModelStrategy):
+    """Dynamic strategy for an explicitly configured LocalAI model alias."""
+
+    def __init__(self, model_id: str):
+        raw = (model_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", raw):
+            raise MediaValidationError("model_id", "LocalAI model alias must be a simple model ID")
+        self.model_id = raw
+        self.max_count = 1
+
+    def describe(self) -> dict[str, Any]:
+        result = super().describe()
+        result["engine"] = "localai"
+        result["defaults"]["resolution"] = "1K"
+        result["modes"] = ["text_to_image", "image_to_image"]
+        return result
+
+    def build_provider_request(self, params: dict[str, Any], route: Any) -> dict[str, Any]:
+        p = self.normalize_and_validate(params)
+        model = route.get("upstream_model") if isinstance(route, dict) else route.upstream_model
+        from app.services.drama.seedream_options import SEEDREAM_SIZE_MAP
+
+        size = SEEDREAM_SIZE_MAP[p["resolution"]].get(p["aspect_ratio"], p["resolution"])
+        return {
+            "model": model,
+            "prompt": p.get("prompt", ""),
+            "negative_prompt": p.get("negative_prompt") or p.get("negative") or "",
+            "size": size,
+            "resolution": p["resolution"],
+            "aspect_ratio": p["aspect_ratio"],
+            "ref_urls": p["reference_images"],
+            "style_ref_urls": p.get("style_ref_urls", []),
+        }
 
 
 class VideoModelStrategy(MediaModelStrategy):

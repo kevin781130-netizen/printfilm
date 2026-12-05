@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .strategies import (
-    GptImage2Strategy, GptImage25Strategy, MediaModelStrategy, MediaValidationError,
+    GptImage2Strategy, GptImage25Strategy, LocalAIImageStrategy, MediaModelStrategy, MediaValidationError,
     MiniMaxH3Strategy, Seedance20FastStrategy, Seedance20Strategy, Seedance25Strategy,
     Seedream50FlashStrategy, Seedream50ProStrategy, Seedream50Strategy,
 )
@@ -39,6 +39,24 @@ class MediaModelAdapter(ABC):
         self, *, model_id: str, capability: str, manifest: Mapping[str, Any]
     ) -> MediaModelStrategy:
         """Create a strategy from validated metadata; do not load model weights."""
+
+
+class LocalAIImageModelAdapter(MediaModelAdapter):
+    """Trusted LocalAI model-pack adapter; it creates metadata strategy only."""
+
+    adapter_id = "localai.image.v1"
+    architectures = ("localai.diffusers", "localai.stablediffusion-ggml")
+    capabilities = ("image",)
+
+    def create_strategy(
+        self, *, model_id: str, capability: str, manifest: Mapping[str, Any]
+    ) -> MediaModelStrategy:
+        if capability != "image" or "image" not in (manifest.get("capabilities") or ()):
+            raise MediaAdapterRequiredError(
+                "capability", "LocalAI image adapter supports image capability only",
+                architecture=str(manifest.get("architecture") or ""),
+            )
+        return LocalAIImageStrategy(model_id)
 
 
 class MediaStrategyRegistry:
@@ -201,6 +219,21 @@ def _register_builtin_strategies() -> None:
 
 
 _register_builtin_strategies()
+_DEFAULT_REGISTRY.register_adapter(LocalAIImageModelAdapter())
+
+
+def register_localai_image_strategy(model_id: str) -> MediaModelStrategy:
+    """Register a generic image strategy only for an explicitly trusted LocalAI channel."""
+    existing = None
+    try:
+        existing = _DEFAULT_REGISTRY.resolve_strategy(model_id)
+    except MediaAdapterRequiredError:
+        pass
+    if existing is not None:
+        if existing.capability != "image":
+            raise ValueError(f"LocalAI image model ID collides with non-image strategy: {model_id}")
+        return existing
+    return _DEFAULT_REGISTRY.register_strategy(LocalAIImageStrategy(model_id))
 
 
 def get_strategy(model_id: str) -> MediaModelStrategy:

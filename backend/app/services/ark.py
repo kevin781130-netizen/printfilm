@@ -79,7 +79,10 @@ from app.services.content_expansion import expansion_messages, fallback_expansio
 from app.services import seedance_segments as segplan
 from app.services.storyboard_language import storyboard_language_rule, validate_storyboard_language
 
+from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID, register_openai_image_adapter
+
 logger = logging.getLogger(__name__)
+register_openai_image_adapter()
 # 画布生图在本地媒体模拟开启时仍走真实上游；视频和配音继续模拟。
 _force_real_image: contextvars.ContextVar[bool] = contextvars.ContextVar("force_real_image", default=False)
 
@@ -1028,6 +1031,88 @@ class ArkGateway:
                 raise
         raise RuntimeError(str(last_err) if last_err else "Seedream failed")
 
+    async def _localai_image_once(
+        self,
+        route: ResolvedModelRoute,
+        provider_request: dict[str, Any],
+        *,
+        project_id: int | None,
+        shot_no: int | None,
+    ) -> ImageResult:
+        """Execute one LocalAI image request through the shared provider contract."""
+        import base64
+        import binascii
+
+        from app.services.provider_adapters import (
+            ProviderConnection,
+            ProviderRequest,
+            resolve_provider_request,
+        )
+
+        connection = ProviderConnection.from_route(route)
+        operation = current_operation.get() or {}
+        operation_id = str(operation.get("operation_id") or f"localai-image:{uuid.uuid4().hex}")
+        request = ProviderRequest(
+            operation_id=operation_id,
+            capability="image",
+            model_id=connection.upstream_model,
+            idempotency_key=operation_id,
+            parameters={
+                "prompt": provider_request.get("prompt") or "",
+                "size": provider_request.get("size") or "",
+                "negative_prompt": provider_request.get("negative_prompt") or "",
+                "reference_images": provider_request.get("ref_urls") or [],
+                "style_ref_urls": provider_request.get("style_ref_urls") or [],
+                "timeout": IMAGE_GEN_READ_SEC,
+            },
+        )
+        adapter, _ = resolve_provider_request(connection, request)
+        submission = await adapter.submit(connection, request)
+        if submission.status != "succeeded" or submission.result is None:
+            raise RuntimeError("LocalAI image provider did not complete synchronously")
+        delivery = await adapter.deliver(connection, submission.result)
+        if not delivery.assets:
+            raise RuntimeError("LocalAI image provider returned no deliverable image")
+        asset = delivery.assets[0]
+        mime = (asset.media_type or "image/png").split(";", 1)[0].lower()
+        extension = {"image/jpeg": "jpg", "image/webp": "webp"}.get(mime, "png")
+        destination_dir = storage.project_dir(project_id or 0)
+        destination = destination_dir / f"shot_{(shot_no or 0):03d}_localai_{uuid.uuid4().hex[:12]}.{extension}"
+        is_data_uri = asset.uri.startswith("data:")
+        if is_data_uri:
+            header, separator, encoded = asset.uri.partition(",")
+            if not separator or not header.startswith("data:image/") or ";base64" not in header:
+                raise RuntimeError("LocalAI returned an unsupported image data URI")
+            try:
+                image_bytes = base64.b64decode(encoded, validate=True)
+            except (binascii.Error, ValueError):
+                raise RuntimeError("LocalAI returned invalid base64 image data") from None
+            if not image_bytes or len(image_bytes) > 32 * 1024 * 1024:
+                raise RuntimeError("LocalAI image is empty or exceeds the 32 MiB limit")
+            await asyncio.to_thread(destination.write_bytes, image_bytes)
+        else:
+            from urllib.parse import urlsplit
+
+            headers = None
+            if connection.api_key and (urlsplit(asset.uri).hostname or "").casefold() == (
+                urlsplit(connection.base_url).hostname or ""
+            ).casefold():
+                headers = {
+                    "Authorization": f"Bearer {connection.api_key}",
+                    "Content-Type": "application/json",
+                }
+            await storage.download_to(asset.uri, destination, headers=headers)
+        if not destination.is_file() or destination.stat().st_size <= 0:
+            raise RuntimeError("LocalAI image delivery produced an empty file")
+        usage = dict(submission.result.usage or {})
+        usage.update(provider_id=connection.provider_id, model_id=connection.upstream_model)
+        return ImageResult(
+            local_url=storage.publish_local(destination, sync=True),
+            remote_url=None if is_data_uri else asset.uri,
+            raw_usage=stamp_usage(usage, delivery=str(destination)),
+            upstream_cost_fen=0,
+        )
+
     async def _seedream_once(
         self,
         full_prompt: str,
@@ -1049,6 +1134,13 @@ class ArkGateway:
         route = pinned_route or self._resolve_ark_route("image", model)
         upstream_model = route.upstream_model if route else strategy.model_id
         request = strategy.build_provider_request(normalized, {"upstream_model": upstream_model})
+        if route and route.channel_id == LOCALAI_IMAGE_CHANNEL_ID:
+            return await self._localai_image_once(
+                route,
+                request,
+                project_id=project_id,
+                shot_no=shot_no,
+            )
         resolved_size = request["size"]
         subject_refs, style_refs = request["ref_urls"], request["style_ref_urls"]
         chosen = upstream_model
