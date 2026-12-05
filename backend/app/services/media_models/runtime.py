@@ -61,9 +61,12 @@ def restore_route(saved: dict) -> ResolvedModelRoute:
         key = settings.ark_api_key
     else:
         channel = next((x for x in get_routing_snapshot().channels if x.id == saved["channel_id"]), None)
-        if not channel or not channel.enabled or not channel.api_key:
+        if not channel or not channel.enabled:
             raise RuntimeError("固定渠道已停用或凭证不可用，不会自动切换路由")
-        key = channel.api_key
+        from app.services.model_routing_config import channel_connection_ready
+        if not channel_connection_ready(channel):
+            raise RuntimeError("固定渠道已停用或凭证不可用，不会自动切换路由")
+        key = channel.api_key or ""
     return ResolvedModelRoute(**saved, api_key=key or "")
 
 
