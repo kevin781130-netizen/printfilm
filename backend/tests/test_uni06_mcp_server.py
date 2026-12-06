@@ -180,3 +180,220 @@ async def test_mcp_external_client_runs_four_stage_workflow_and_checks_unknown_a
     # Credentials never appear in discover_models output
     discovered = await server.call_tool(rw_auth, "discover_models", {})
     assert "api_key" not in str(discovered).lower()
+
+
+async def test_admin_mcp_http_route_auth_scope_errors_and_db_backed_write(tmp_path, monkeypatch):
+    """Verify POST /api/admin/mcp HTTP transport: auth, admin role, write guard, project scope, JSON-RPC errors, DB failure, and real DB-backed read/write."""
+    import httpx
+    from fastapi import FastAPI
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.api.admin import router as admin_router
+    from app.config import Settings
+    from app.database import Base, get_db
+    import app.models_printfilm_studio  # noqa: F401
+    from app.models import User
+    from app.models_drama import DramaProject
+    from app.services.auth import create_access_token, hash_password
+
+    enabled_settings = Settings(_env_file=None, printfilm_studio_enabled=True)
+    monkeypatch.setattr("app.printfilm_studio.get_settings", lambda: enabled_settings)
+
+    db_file = tmp_path / "mcp_http.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}", future=True)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+
+    async with SessionLocal() as db:
+        admin_user = User(
+            email="mcp-admin@example.com",
+            hashed_password=hash_password("AdminPass123!"),
+            role="admin",
+        )
+        normal_user = User(
+            email="mcp-user@example.com",
+            hashed_password=hash_password("UserPass123!"),
+            role="user",
+        )
+        db.add_all([admin_user, normal_user])
+        await db.flush()
+        proj = DramaProject(user_id=admin_user.id, title="MCP Test Drama")
+        db.add(proj)
+        await db.commit()
+        admin_id, user_id, proj_id = admin_user.id, normal_user.id, proj.id
+
+    admin_token = create_access_token(str(admin_id))
+    user_token = create_access_token(str(user_id))
+
+    test_app = FastAPI()
+    test_app.include_router(admin_router, prefix="/api")
+
+    async def _override_get_db():
+        async with SessionLocal() as session:
+            yield session
+
+    test_app.dependency_overrides[get_db] = _override_get_db
+
+    try:
+        transport = httpx.ASGITransport(app=test_app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1) Unauthenticated -> 401/403
+            r_no_auth = await client.post("/api/admin/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+            assert r_no_auth.status_code in {401, 403}
+
+            # 2) Non-admin user -> 403
+            r_non_admin = await client.post(
+                "/api/admin/mcp",
+                headers={"Authorization": f"Bearer {user_token}"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            )
+            assert r_non_admin.status_code == 403
+
+            admin_headers = {"Authorization": f"Bearer {admin_token}"}
+
+            # 3) Invalid JSON-RPC version -> 422
+            r_bad_rpc = await client.post(
+                "/api/admin/mcp",
+                headers=admin_headers,
+                json={"jsonrpc": "1.0", "id": 1, "method": "initialize"},
+            )
+            assert r_bad_rpc.status_code == 422
+
+            # 4) Unknown method -> 400 (-32601)
+            r_bad_method = await client.post(
+                "/api/admin/mcp",
+                headers=admin_headers,
+                json={"jsonrpc": "2.0", "id": 2, "method": "bogus/method"},
+            )
+            assert r_bad_method.status_code == 400
+            assert r_bad_method.json()["detail"]["code"] == -32601
+
+            # 5) Unknown tool -> 400 (-32602)
+            r_bad_tool = await client.post(
+                "/api/admin/mcp",
+                headers=admin_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "nonexistent_tool", "arguments": {}},
+                },
+            )
+            assert r_bad_tool.status_code == 400
+            assert "UNKNOWN_TOOL" in r_bad_tool.json()["detail"]["message"]
+
+            # 6) Unknown model -> ADAPTER_REQUIRED (200 JSON-RPC 2.0 envelope)
+            r_unknown_model = await client.post(
+                "/api/admin/mcp",
+                headers=admin_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "check_model_adapter",
+                        "arguments": {"architecture": "unknown.future.arch", "capabilities": ["video"]},
+                    },
+                },
+            )
+            assert r_unknown_model.status_code == 200
+            payload_u = r_unknown_model.json()
+            assert payload_u["jsonrpc"] == "2.0" and payload_u["id"] == 4
+            assert payload_u["result"]["content"][0]["json"]["status"] == "ADAPTER_REQUIRED"
+
+            # 7) Unauthorized write (default allow_write=false) -> 403
+            r_ro_write = await client.post(
+                f"/api/admin/mcp?project_id={proj_id}",
+                headers=admin_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "production_upsert_asset",
+                        "arguments": {
+                            "project_id": proj_id,
+                            "asset_id": "char-1",
+                            "kind": "character",
+                            "name": "Hero",
+                            "media_url": "http://127.0.0.1:8000/static/h.png",
+                        },
+                    },
+                },
+            )
+            assert r_ro_write.status_code == 403
+            assert r_ro_write.json()["detail"]["data"]["code"] == "MCP_WRITE_FORBIDDEN"
+
+            # 8) Project scope mismatch -> 403
+            r_wrong_proj = await client.post(
+                f"/api/admin/mcp?project_id={proj_id}&allow_write=true",
+                headers=admin_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {"name": "get_production_status", "arguments": {"project_id": proj_id + 999}},
+                },
+            )
+            assert r_wrong_proj.status_code == 403
+            assert r_wrong_proj.json()["detail"]["data"]["code"] == "MCP_PROJECT_FORBIDDEN"
+
+            # 9) Authorized DB-backed write -> 200 and persisted in SQLite canvas document!
+            r_write = await client.post(
+                f"/api/admin/mcp?project_id={proj_id}&allow_write=true",
+                headers=admin_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "production_upsert_asset",
+                        "arguments": {
+                            "project_id": proj_id,
+                            "asset_id": "char-db-1",
+                            "kind": "character",
+                            "name": "DB Hero",
+                            "media_url": "http://127.0.0.1:8000/static/db_hero.png",
+                        },
+                    },
+                },
+            )
+            assert r_write.status_code == 200, r_write.text
+            assert r_write.json()["result"]["content"][0]["json"]["asset"]["asset_id"] == "char-db-1"
+
+            # 10) Authorized DB-backed read observes persisted asset
+            r_read = await client.post(
+                f"/api/admin/mcp?project_id={proj_id}",
+                headers=admin_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 8,
+                    "method": "tools/call",
+                    "params": {"name": "get_production_status", "arguments": {"project_id": proj_id}},
+                },
+            )
+            assert r_read.status_code == 200
+            assert "char-db-1" in r_read.json()["result"]["content"][0]["json"]["unconfirmed_assets"]
+
+            # 11) DB failure -> 500 without leaking credentials
+            from app.api.admin import mcp as mcp_route
+
+            async def _boom_load(self):
+                raise RuntimeError("postgresql://admin:super_secret_pw@127.0.0.1:5432/printfilm connection lost")
+
+            monkeypatch.setattr(mcp_route._DbCanvasPort, "load", _boom_load)
+            r_db_err = await client.post(
+                f"/api/admin/mcp?project_id={proj_id}",
+                headers=admin_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 9,
+                    "method": "tools/call",
+                    "params": {"name": "get_production_status", "arguments": {"project_id": proj_id}},
+                },
+            )
+            assert r_db_err.status_code == 500
+            assert "super_secret_pw" not in r_db_err.text
+    finally:
+        await engine.dispose()

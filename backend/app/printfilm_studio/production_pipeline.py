@@ -154,7 +154,7 @@ def upsert_asset(
             "position": {"x": 80, "y": 80 + len(assets) * 180},
             "data": {
                 "label": record["name"],
-                "assetId": aid,
+                "productionAssetId": aid,
                 "assetRevision": new_rev,
                 "mediaUrl": url,
                 "status": "draft",

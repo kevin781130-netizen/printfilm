@@ -3,9 +3,12 @@
 Exposes the UniversalDirectorMcpServer over a single POST endpoint:
     POST /api/admin/mcp
 
-Authentication reuses the existing admin session/JWT mechanism (get_current_admin).
-The MCP server defaults to read-only; write tools require an explicit
-`allow_write=true` query parameter AND admin authentication.
+Security invariants:
+- Admin authentication required via existing get_current_admin dependency.
+- Read-only by default (`allow_write=false`); write tools require explicit `allow_write=true`.
+- Project-scoped authorization: pass `project_id` query parameter to grant access ONLY to
+  that specific project (empty scope by default for non-project discovery tools).
+- Credentials and DB connection details are never leaked in responses or errors.
 """
 from __future__ import annotations
 
@@ -34,7 +37,7 @@ class McpJsonRpcRequest(BaseModel):
 
     jsonrpc: str = Field(default="2.0", pattern=r"^2\.0$")
     id: int | str | None = None
-    method: str
+    method: str = Field(..., min_length=1, max_length=128)
     params: dict[str, Any] | None = None
 
 
@@ -58,7 +61,7 @@ class _DbCanvasPort:
         return self._doc, self._version
 
     async def save(self, document: dict[str, Any]) -> int:
-        from app.printfilm_studio.canvas.service import get_or_create, get_project, save as canvas_save
+        from app.printfilm_studio.canvas.service import get_project, save as canvas_save
 
         project = await get_project(self._db, self._project_id, self._user)
         row = await canvas_save(self._db, project, self._user, document, self._version)
@@ -80,23 +83,31 @@ def _build_mcp_server(db: AsyncSession, user: User) -> UniversalDirectorMcpServe
     summary="MCP JSON-RPC 2.0 endpoint (Universal Director)",
     description=(
         "Admin-authenticated MCP transport. Send initialize, tools/list, or tools/call "
-        "requests. Defaults to read-only; pass allow_write=true for mutating tools."
+        "requests. Defaults to read-only and empty project scope; pass project_id for "
+        "project-scoped operations and allow_write=true for mutating tools."
     ),
 )
 async def admin_mcp_jsonrpc(
     body: McpJsonRpcRequest,
     allow_write: bool = Query(default=False, description="Enable write-permitted MCP tools"),
+    project_id: int | None = Query(
+        default=None, ge=1, description="Explicit project ID scope for project-scoped tools"
+    ),
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(get_current_admin),
-):
+) -> dict[str, Any]:
+    allowed_projects = frozenset({project_id}) if project_id is not None else frozenset()
     auth = McpAuthContext(
         principal_id=f"admin:{_admin.id}",
-        allowed_project_ids=frozenset(range(1, 2**31)),  # admin has access to all projects
+        allowed_project_ids=allowed_projects,
         allow_write=allow_write,
     )
 
     server = _build_mcp_server(db, _admin)
-    payload: dict[str, Any] = {"method": body.method}
+    payload: dict[str, Any] = {
+        "jsonrpc": body.jsonrpc,
+        "method": body.method,
+    }
     if body.params is not None:
         payload["params"] = body.params
     if body.id is not None:
@@ -104,14 +115,18 @@ async def admin_mcp_jsonrpc(
 
     try:
         result = await server.handle_jsonrpc(auth, payload)
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001
-        logger.exception("MCP JSON-RPC handler error")
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("MCP JSON-RPC handler error: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail={"code": -32603, "message": f"Internal MCP server error ({type(exc).__name__})"},
+        ) from None
 
     if "error" in result and isinstance(result["error"], dict):
         code = result["error"].get("code", -32603)
-        # Map MCP error codes to HTTP status for proper REST semantics.
         http_status = 403 if code == -32003 else 400 if code in (-32601, -32602) else 500
         raise HTTPException(status_code=http_status, detail=result["error"])
 
-    return result.get("result", result)
+    return result
