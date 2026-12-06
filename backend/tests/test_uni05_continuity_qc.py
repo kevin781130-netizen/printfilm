@@ -109,13 +109,63 @@ def test_media_probe_rejects_wrong_media_and_accepts_valid_image_and_video(tmp_p
     empty.write_bytes(b"")
     assert probe_media_file(empty, expected_kind="video").error_code == "EMPTY_FILE"
 
-    # Real FFmpeg-encoded MP4 passes full ffprobe verification when ffmpeg is installed
+    # Real FFmpeg-encoded MP4 passes full ffprobe + codec + fps + frame decode verification when ffmpeg is installed
     real_mp4 = tmp_path / "real.mp4"
     if _make_real_mp4(real_mp4):
         vid_res = probe_media_file(real_mp4, expected_kind="video")
         assert vid_res.valid is True
         assert vid_res.mime_type == "video/mp4"
         assert vid_res.width == 160 and vid_res.height == 90
+        assert vid_res.codec == "h264"
+        assert vid_res.frame_rate is not None and vid_res.frame_rate > 0
+        assert vid_res.frame_decoded is True
+        assert vid_res.qc_status == "PASS"
+
+    # JPEG disguised with require_png_signature=True fails PNG signature verification
+    jpg = tmp_path / "fake.png"
+    Image.new("RGB", (32, 32), "#335577").save(jpg, format="JPEG")
+    bad_sig = probe_media_file(jpg, expected_kind="image", require_png_signature=True)
+    assert bad_sig.valid is False
+    assert bad_sig.error_code == "INVALID_PNG_SIGNATURE"
+    assert bad_sig.qc_status == "FAIL"
+
+
+def test_qc_distinguishes_pass_fail_not_run_and_external_blocked(tmp_path, monkeypatch):
+    """QC must explicitly distinguish PASS, FAIL, NOT_RUN, and EXTERNAL_BLOCKED — never mark NOT_RUN as PASS."""
+    doc = _base_canvas()
+    doc, _, _ = upsert_asset(
+        doc, project_id=11, asset_id="char-q", kind="character",
+        name="Q", media_url="http://127.0.0.1:8000/static/q.png",
+    )
+    doc, _ = confirm_asset(doc, project_id=11, asset_id="char-q")
+    doc, _ = create_storyboard_shot(
+        doc, project_id=11, shot_id="shot-1", order=1, title="S1", prompt="p1", asset_ids=["char-q"]
+    )
+    doc, _ = render_previs_3d(doc, project_id=11, shot_id="shot-1", output_dir=tmp_path)
+    doc, _ = record_video_output(
+        doc, project_id=11, shot_id="shot-1", task_id="t1", output_url="http://x/s1.mp4", model_id="wan2.1"
+    )
+
+    # 1) No media_path with require_media_probe=True -> NOT_RUN (passed=False)
+    not_run = evaluate_shot_qc(doc, shot_id="shot-1", media_path=None, expected_kind="video", require_media_probe=True)
+    assert not_run.status == "NOT_RUN"
+    assert not_run.passed is False
+
+    # 2) Valid MP4 header but ffprobe/ffmpeg unavailable -> EXTERNAL_BLOCKED (passed=False)
+    mp4_stub = tmp_path / "stub.mp4"
+    mp4_stub.write_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2")
+    monkeypatch.setattr("app.printfilm_studio.continuity_qc.shutil.which", lambda _name: None)
+    blocked = evaluate_shot_qc(doc, shot_id="shot-1", media_path=mp4_stub, expected_kind="video")
+    assert blocked.status == "EXTERNAL_BLOCKED"
+    assert blocked.passed is False
+
+    # 3) Valid PNG -> PASS (passed=True)
+    png = tmp_path / "ok.png"
+    Image.new("RGB", (64, 64), "#112233").save(png, format="PNG")
+    passed = evaluate_shot_qc(doc, shot_id="shot-1", media_path=png, expected_kind="image")
+    assert passed.status == "PASS"
+    assert passed.passed is True
+    assert passed.probe is not None and passed.probe.png_signature_valid is True
 
 
 def test_targeted_retake_preserves_original_output_and_enforces_retake_bound(tmp_path):

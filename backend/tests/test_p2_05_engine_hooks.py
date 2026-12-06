@@ -43,11 +43,12 @@ from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID
 from app.services.model_routing_config import synchronize_logical_models_with_channels
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
-_TINY_PNG_B64 = base64.b64encode(
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
-    b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
-).decode("ascii")
+import io
+from PIL import Image as _PilImage
+
+_png_buf = io.BytesIO()
+_PilImage.new("RGB", (4, 4), "#224466").save(_png_buf, format="PNG")
+_TINY_PNG_B64 = base64.b64encode(_png_buf.getvalue()).decode("ascii")
 
 
 def test_unconfigured_hooks_fail_closed_and_never_fabricate_residency(tmp_path, monkeypatch):

@@ -1052,6 +1052,27 @@ class ArkGateway:
                 raise
         raise RuntimeError(str(last_err) if last_err else "Seedream failed")
 
+    async def ensure_local_model_available(
+        self, route: ResolvedModelRoute
+    ) -> Any:
+        """Fail-closed preflight check verifying the local provider is reachable and exposes the pinned model."""
+        from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
+
+        connection = ProviderConnection.from_route(route)
+        adapter = resolve_provider_adapter(connection.protocol, connection.api_format, route.capability)
+        probe = await adapter.probe(connection)
+        if not probe.reachable:
+            raise RuntimeError(
+                f"LOCAL_PROVIDER_UNREACHABLE ({probe.readiness_state}): "
+                f"{route.channel_id} at {connection.base_url} is unreachable ({probe.error_code or probe.message})"
+            )
+        if probe.model_found is False or probe.readiness_state not in {"AVAILABLE", "READY"}:
+            raise RuntimeError(
+                f"LOCAL_MODEL_UNAVAILABLE ({probe.readiness_state}): "
+                f"model {connection.upstream_model!r} is not available on {route.channel_id} ({probe.error_code or probe.message})"
+            )
+        return probe
+
     async def _localai_image_once(
         self,
         route: ResolvedModelRoute,
@@ -1059,17 +1080,21 @@ class ArkGateway:
         *,
         project_id: int | None,
         shot_no: int | None,
+        verify_readiness: bool = False,
     ) -> ImageResult:
         """Execute one LocalAI image request through the shared provider contract."""
         import base64
         import binascii
 
+        from app.printfilm_studio.continuity_qc import probe_media_file
         from app.services.provider_adapters import (
             ProviderConnection,
             ProviderRequest,
             resolve_provider_request,
         )
 
+        if verify_readiness:
+            await self.ensure_local_model_available(route)
         connection = ProviderConnection.from_route(route)
         operation = current_operation.get() or {}
         operation_id = str(operation.get("operation_id") or f"localai-image:{uuid.uuid4().hex}")
@@ -1132,9 +1157,29 @@ class ArkGateway:
                 }
             await storage.download_to(asset.uri, destination, headers=headers)
         if not destination.is_file() or destination.stat().st_size <= 0:
+            destination.unlink(missing_ok=True)
             raise RuntimeError("LocalAI image delivery produced an empty file")
+        probe = await asyncio.to_thread(
+            probe_media_file,
+            destination,
+            expected_kind="image",
+            require_png_signature=(extension == "png"),
+        )
+        if not probe.valid:
+            destination.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"CORRUPT_IMAGE_ARTIFACT ({probe.error_code}): {probe.error_message}"
+            )
         usage = dict(submission.result.usage or {})
-        usage.update(provider_id=connection.provider_id, model_id=connection.upstream_model)
+        usage.update(
+            provider_id=connection.provider_id,
+            model_id=connection.upstream_model,
+            artifact_sha256=probe.sha256,
+            artifact_width=probe.width,
+            artifact_height=probe.height,
+            artifact_mime=probe.mime_type,
+            artifact_bytes=probe.size_bytes,
+        )
         return ImageResult(
             local_url=storage.publish_local(destination, sync=True),
             remote_url=None if is_data_uri else asset.uri,
@@ -2606,6 +2651,28 @@ class ArkGateway:
             stamp = int(time.time())
             dest = storage.project_dir(project_id) / f"shot_{shot_no:03d}_{stamp}.mp4"
             await self.download_result_media(result.url, dest)
+            if (result.provider_task_id or "").startswith(LOCAL_VIDEO_TASK_PREFIX):
+                from app.printfilm_studio.continuity_qc import QC_STATUS_FAIL, probe_media_file
+
+                probe = await asyncio.to_thread(probe_media_file, dest, expected_kind="video")
+                if not probe.valid or probe.qc_status == QC_STATUS_FAIL:
+                    dest.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f"CORRUPT_VIDEO_ARTIFACT ({probe.error_code}): {probe.error_message}"
+                    )
+                usage_meta = dict(result.raw_usage or {})
+                usage_meta.update(
+                    artifact_sha256=probe.sha256,
+                    artifact_bytes=probe.size_bytes,
+                    artifact_codec=probe.codec,
+                    artifact_width=probe.width,
+                    artifact_height=probe.height,
+                    artifact_duration_sec=probe.duration_sec,
+                    artifact_frame_rate=probe.frame_rate,
+                    artifact_frame_decoded=probe.frame_decoded,
+                    artifact_qc_status=probe.qc_status,
+                )
+                result.raw_usage = usage_meta
             video_local = storage.publish_local(dest)
 
         last_local: str | None = None
