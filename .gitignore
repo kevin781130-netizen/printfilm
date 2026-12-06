@@ -75,6 +75,7 @@ backend/*.db
 backend/.celery_autoscale/
 backend/static/generated/
 backend/static/voice_previews/
+backend/static/.gpu_leases.json*
 backend/frontend/
 
 # Frontend build

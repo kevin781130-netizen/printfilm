@@ -354,12 +354,17 @@ def _pid_alive_windows(pid: int) -> bool:
 
 def _pid_alive_posix(pid: int) -> bool:
     """POSIX non-destructive process liveness check via signal 0."""
+    # os.kill() raises OverflowError for PIDs exceeding the C signed int range.
+    if pid > 2**31 - 1:
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    except OverflowError:
+        return False
     except OSError as exc:
         if exc.errno == errno.ESRCH:
             return False
@@ -1046,18 +1051,26 @@ class GpuLeaseManager:
         self._append_audit_record_durable(record)
 
     def _load_all_audit_records_unlocked(self) -> list[dict[str, Any]]:
+        """Load all audit WAL records; fail-closed on any corrupt or non-dict line."""
         if self._audit_file is not None and self._audit_file.exists():
             lines = self._audit_file.read_text(encoding="utf-8").splitlines()
             parsed: list[dict[str, Any]] = []
-            for line in lines:
+            for lineno, line in enumerate(lines, start=1):
                 if not line.strip():
                     continue
                 try:
                     item = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(item, dict):
-                    parsed.append(item)
+                except ValueError as exc:
+                    raise GpuLeaseError(
+                        f"Corrupt GPU audit WAL at {self._audit_file} line {lineno}: "
+                        f"invalid JSON ({type(exc).__name__})"
+                    ) from exc
+                if not isinstance(item, dict):
+                    raise GpuLeaseError(
+                        f"Corrupt GPU audit WAL at {self._audit_file} line {lineno}: "
+                        f"expected JSON object, got {type(item).__name__}"
+                    )
+                parsed.append(item)
             return parsed
         return list(self._audit_records)
 

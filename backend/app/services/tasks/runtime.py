@@ -35,16 +35,39 @@ _STARTUP_RECOVERY_GENERATION_ID: str | None = None
 
 
 def _current_startup_generation_id(explicit: str | None = None) -> str:
+    """Resolve the startup recovery generation ID shared by all workers in one boot batch.
+
+    Priority:
+    1. Explicit argument (caller-supplied).
+    2. FILMPRINT_RECOVERY_GENERATION_ID environment variable.
+    3. Existing recovery state's generation_id (adopted from a peer worker that already
+       wrote the authoritative state file — ensures multi-worker convergence without env var).
+    4. Process-local fallback (last resort for single-worker or first-boot scenarios).
+    """
     global _STARTUP_RECOVERY_GENERATION_ID
     if explicit and explicit.strip():
         return explicit.strip()
     import os
-    import uuid
 
     env_gen = (os.environ.get("FILMPRINT_RECOVERY_GENERATION_ID") or "").strip()
     if env_gen:
         return env_gen
+    # Adopt an existing generation from the authoritative recovery state file so that
+    # multiple workers starting concurrently converge on one generation without requiring
+    # the FILMPRINT_RECOVERY_GENERATION_ID environment variable.
+    try:
+        from app.services.gpu_lease import get_gpu_lease_manager
+
+        existing = get_gpu_lease_manager().read_recovery_state()
+        if existing:
+            adopted = str(existing.get("generation_id") or "").strip()
+            if adopted:
+                return adopted
+    except Exception:  # noqa: BLE001
+        pass
     if not _STARTUP_RECOVERY_GENERATION_ID:
+        import uuid
+
         _STARTUP_RECOVERY_GENERATION_ID = f"boot-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     return _STARTUP_RECOVERY_GENERATION_ID
 

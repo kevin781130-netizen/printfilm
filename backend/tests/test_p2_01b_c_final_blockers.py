@@ -730,3 +730,108 @@ asyncio.run(main())
             if proc is not None and proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
+
+
+# ---------------------------------------------------------------------------
+# P2-01B-C Security Audit Blocker Regression Tests
+# ---------------------------------------------------------------------------
+
+
+async def test_wal_corrupt_line_fails_closed_and_blocks_release(tmp_path, monkeypatch):
+    """[Audit HIGH #1] Corrupt JSON line in .audit.jsonl must raise GpuLeaseError (fail-closed),
+    not silently skip — preventing duplicate COMMITTED writes or missed dedup checks."""
+    engine = _ControlledEngine()
+    gateway, manager, _ = _setup(tmp_path, monkeypatch, engine)
+    task_id = await asyncio.wait_for(_submit(gateway), timeout=5.0)
+    lease = manager.lease_for_task(task_id)
+    assert lease is not None
+
+    # Write a valid PREPARED record then corrupt the WAL with a truncated JSON line.
+    audit_file = tmp_path / "gpu_leases.json.audit.jsonl"
+    audit_file.write_text(
+        json.dumps({"tx_id": "audit-tx-test001", "phase": "PREPARED", "lease_id": lease.lease_id}) + "\n"
+        + '{"tx_id": "audit-tx-corrupt", "phase": "COMMIT',  # truncated / invalid JSON
+        encoding="utf-8",
+    )
+
+    # _load_all_audit_records_unlocked must now raise GpuLeaseError on corrupt line.
+    with pytest.raises(GpuLeaseError, match="Corrupt GPU audit WAL"):
+        manager.reconcile_audit_transactions()
+
+    # manual_release_lease also fails closed (reconcile runs first inside the transaction).
+    engine.tasks["job-1"]["status"] = "cancelled"
+    evidence = await gateway.verify_engine_termination(lease)
+    with pytest.raises(GpuLeaseError, match="Corrupt GPU audit WAL"):
+        await manager.manual_release_lease(
+            lease_id=lease.lease_id,
+            operator_id="admin:1",
+            reason="corrupt wal test",
+            termination_evidence=evidence,
+            device_id=lease.device_id,
+            operation_id=lease.operation_id,
+            expected_task_id=task_id,
+        )
+    # Lease is still intact — no silent release.
+    assert manager.lease_for_task(task_id) is not None
+
+    # Repair the WAL and verify recovery works.
+    audit_file.write_text(
+        json.dumps({"tx_id": "audit-tx-test001", "phase": "PREPARED", "lease_id": lease.lease_id}) + "\n",
+        encoding="utf-8",
+    )
+    recovered = manager.reconcile_audit_transactions()
+    assert any(r.get("tx_id") == "audit-tx-test001" and r.get("phase") == "ABORTED" for r in recovered)
+
+
+async def test_wal_non_dict_line_fails_closed(tmp_path, monkeypatch):
+    """[Audit HIGH #1] A valid JSON line that is not a dict (e.g. a bare array) must also fail-closed."""
+    engine = _ControlledEngine()
+    gateway, manager, _ = _setup(tmp_path, monkeypatch, engine)
+
+    audit_file = tmp_path / "gpu_leases.json.audit.jsonl"
+    audit_file.write_text('[1, 2, 3]\n', encoding="utf-8")
+
+    with pytest.raises(GpuLeaseError, match="expected JSON object"):
+        manager.reconcile_audit_transactions()
+
+
+async def test_multi_worker_generation_convergence_without_env_var(tmp_path, monkeypatch):
+    """[Audit HIGH #2] When FILMPRINT_RECOVERY_GENERATION_ID is unset, workers adopt the existing
+    recovery state's generation_id instead of generating per-PID IDs."""
+    from app.services.tasks import runtime as task_runtime
+
+    manager = GpuLeaseManager(state_file=tmp_path / "gpu_leases.json", default_ttl_sec=60.0)
+    monkeypatch.setattr("app.services.gpu_lease.get_gpu_lease_manager", lambda: manager)
+
+    # Ensure env var is NOT set.
+    monkeypatch.delenv("FILMPRINT_RECOVERY_GENERATION_ID", raising=False)
+    # Reset the module-level cache.
+    monkeypatch.setattr(task_runtime, "_STARTUP_RECOVERY_GENERATION_ID", None)
+
+    # Worker A writes recovery state with a known generation.
+    gen_a = "rec-gen-shared-boot-001"
+    manager.mark_startup_recovery_pending(generation_id=gen_a)
+    state = manager.read_recovery_state()
+    assert state is not None and state["generation_id"] == gen_a
+
+    # Worker B (simulated: same process, fresh call) must adopt the existing generation.
+    gen_b = task_runtime._current_startup_generation_id()
+    assert gen_b == gen_a, f"Worker B should adopt '{gen_a}' but got '{gen_b}'"
+
+
+async def test_multi_worker_generation_fallback_when_no_state_exists(tmp_path, monkeypatch):
+    """[Audit HIGH #2] When no recovery state exists yet and env var is unset, the fallback
+    generates a process-local ID (single-worker or first-boot scenario)."""
+    from app.services.tasks import runtime as task_runtime
+
+    manager = GpuLeaseManager(state_file=tmp_path / "gpu_leases.json", default_ttl_sec=60.0)
+    monkeypatch.setattr("app.services.gpu_lease.get_gpu_lease_manager", lambda: manager)
+    monkeypatch.delenv("FILMPRINT_RECOVERY_GENERATION_ID", raising=False)
+    monkeypatch.setattr(task_runtime, "_STARTUP_RECOVERY_GENERATION_ID", None)
+
+    # No recovery state file exists yet.
+    assert manager.read_recovery_state() is None
+
+    gen = task_runtime._current_startup_generation_id()
+    assert gen.startswith("boot-")
+    assert str(os.getpid()) in gen

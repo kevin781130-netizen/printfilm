@@ -180,8 +180,11 @@ async def on_startup() -> None:
     """限时完成数据库和附属服务。任何一步失败或超时都继续监听，避免健康检查把预发判死。"""
     import asyncio
     from app.services.gpu_lease import get_gpu_lease_manager
+    from app.services.tasks.runtime import _current_startup_generation_id
 
-    get_gpu_lease_manager().mark_startup_recovery_pending()
+    get_gpu_lease_manager().mark_startup_recovery_pending(
+        generation_id=_current_startup_generation_id()
+    )
 
     database_steps = (_load_startup_model_settings,)
     seed_steps: tuple = ()
@@ -216,6 +219,9 @@ async def on_startup() -> None:
     except Exception:  # noqa: BLE001
         logger.exception("OSS CORS 设置失败")
     from app.marketplace.app_bootstrap import start_app_services
+    from app.services.engine_hooks import register_production_engine_hooks
+
+    register_production_engine_hooks()
     await run_step("GPU 视频租约启动恢复", run_startup_gpu_lease_recovery(), 15)
     await run_step("App 服务启动", start_app_services(), 15)
     await run_step("任务运行时启动", start_task_runtime(), 15)

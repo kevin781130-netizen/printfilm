@@ -285,7 +285,11 @@ def test_real_subprocess_exited_with_259_still_active_code_is_reconciled(tmp_pat
     )
     try:
         exit_code = proc.wait(timeout=10)
-        assert exit_code == 259
+        # Windows preserves the full 32-bit exit code (259); Linux masks to 8 bits (259 & 0xFF = 3).
+        if os.name == "nt":
+            assert exit_code == 259
+        else:
+            assert exit_code == 259 & 0xFF
     finally:
         if proc.poll() is None:
             proc.kill()
