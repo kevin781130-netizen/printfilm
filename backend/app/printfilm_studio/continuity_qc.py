@@ -57,9 +57,11 @@ class MediaProbeResult:
     duration_sec: float | None = None
     codec: str = ""
     frame_rate: float | None = None
+    frame_count: int | None = None
+    container_format: str = ""
     frame_decoded: bool | None = None
     png_signature_valid: bool | None = None
-    qc_status: str = QC_STATUS_PASS  # PASS | FAIL | NOT_RUN | EXTERNAL_BLOCKED
+    qc_status: str = QC_STATUS_NOT_RUN  # PASS | FAIL | NOT_RUN | EXTERNAL_BLOCKED
     error_code: str = ""
     error_message: str = ""
 
@@ -76,10 +78,10 @@ class QcIssue:
 class QcReport:
     shot_id: str
     passed: bool
-    status: str = QC_STATUS_PASS  # PASS | FAIL | NOT_RUN | EXTERNAL_BLOCKED
+    status: str = QC_STATUS_NOT_RUN  # PASS | FAIL | NOT_RUN | EXTERNAL_BLOCKED
     issues: list[QcIssue] = field(default_factory=list)
     probe: MediaProbeResult | None = None
-    recommended_action: str = "accept"  # accept | targeted_retake | confirm_upstream | external_blocked | run_media_probe
+    recommended_action: str = "run_media_probe"  # accept | targeted_retake | confirm_upstream | external_blocked | run_media_probe
 
 
 def configure_character_nine_slots(
@@ -164,11 +166,11 @@ def _parse_frame_rate(raw: Any) -> float | None:
 
 def _ffprobe_video(
     path: Path,
-) -> tuple[int | None, int | None, float | None, str, float | None, bool]:
-    """Run ffprobe when installed to verify codec, resolution, duration, and frame rate."""
+) -> tuple[int | None, int | None, float | None, str, float | None, int | None, str, bool]:
+    """Run ffprobe when installed to verify codec, container, resolution, duration, frame rate, and frame count."""
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
-        return None, None, None, "", None, False
+        return None, None, None, "", None, None, "", False
     try:
         proc = subprocess.run(
             [
@@ -178,9 +180,9 @@ def _ffprobe_video(
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=codec_name,width,height,duration,r_frame_rate,avg_frame_rate",
+                "stream=codec_name,width,height,duration,r_frame_rate,avg_frame_rate,nb_frames",
                 "-show_entries",
-                "format=duration",
+                "format=duration,format_name",
                 "-of",
                 "json",
                 str(path),
@@ -191,27 +193,36 @@ def _ffprobe_video(
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
-        return None, None, None, "", None, False
+        return None, None, None, "", None, None, "", False
     if proc.returncode != 0:
-        return None, None, None, "", None, True
+        return None, None, None, "", None, None, "", True
     try:
         payload = json.loads(proc.stdout or "{}")
     except ValueError:
-        return None, None, None, "", None, True
+        return None, None, None, "", None, None, "", True
     streams = payload.get("streams") or []
     if not streams:
-        return None, None, None, "", None, True
+        return None, None, None, "", None, None, "", True
     stream = streams[0]
+    fmt_info = payload.get("format") or {}
     width = int(stream["width"]) if stream.get("width") else None
     height = int(stream["height"]) if stream.get("height") else None
     codec = str(stream.get("codec_name") or "").strip()
+    container_format = str(fmt_info.get("format_name") or "").strip()
     fps = _parse_frame_rate(stream.get("avg_frame_rate")) or _parse_frame_rate(stream.get("r_frame_rate"))
-    raw_dur = stream.get("duration") or (payload.get("format") or {}).get("duration")
+    raw_frames = stream.get("nb_frames")
+    try:
+        frame_count = int(raw_frames) if raw_frames not in (None, "", "N/A") else None
+    except (TypeError, ValueError):
+        frame_count = None
+    raw_dur = stream.get("duration") or fmt_info.get("duration")
     try:
         duration = float(raw_dur) if raw_dur is not None else None
     except (TypeError, ValueError):
         duration = None
-    return width, height, duration, codec, fps, True
+    if frame_count is None and duration is not None and fps is not None and duration > 0 and fps > 0:
+        frame_count = max(1, int(round(duration * fps)))
+    return width, height, duration, codec, fps, frame_count, container_format, True
 
 
 def _ffmpeg_decode_first_frame(path: Path) -> bool | None:
@@ -319,11 +330,12 @@ def probe_media_file(
                 error_code="WRONG_MEDIA_TYPE",
                 error_message="file header does not match a supported video container (MP4/WebM)",
             )
-        width, height, duration, codec, fps, probed = _ffprobe_video(file_path)
+        width, height, duration, codec, fps, frame_count, container_format, probed = _ffprobe_video(file_path)
         if probed and (width is None or height is None):
             return MediaProbeResult(
                 valid=False, kind="video", mime_type=mime, size_bytes=len(raw), sha256=digest,
-                codec=codec, frame_rate=fps, qc_status=QC_STATUS_FAIL,
+                codec=codec, frame_rate=fps, frame_count=frame_count, container_format=container_format,
+                qc_status=QC_STATUS_FAIL,
                 error_code="CORRUPT_VIDEO_STREAM",
                 error_message="ffprobe found no valid video stream in output file",
             )
@@ -334,6 +346,7 @@ def probe_media_file(
                 return MediaProbeResult(
                     valid=False, kind="video", mime_type=mime, size_bytes=len(raw), sha256=digest,
                     width=width, height=height, duration_sec=duration, codec=codec, frame_rate=fps,
+                    frame_count=frame_count, container_format=container_format,
                     frame_decoded=False, qc_status=QC_STATUS_FAIL,
                     error_code="FRAME_DECODE_FAILED",
                     error_message="ffmpeg failed to decode a video frame from output file",
@@ -342,7 +355,8 @@ def probe_media_file(
             return MediaProbeResult(
                 valid=True, kind="video", mime_type=mime,
                 size_bytes=len(raw), sha256=digest, width=width, height=height,
-                duration_sec=duration, codec=codec, frame_rate=fps, frame_decoded=decoded,
+                duration_sec=duration, codec=codec, frame_rate=fps,
+                frame_count=frame_count, container_format=container_format, frame_decoded=decoded,
                 qc_status=QC_STATUS_EXTERNAL_BLOCKED,
                 error_code="FFMPEG_NOT_AVAILABLE",
                 error_message="ffprobe/ffmpeg not available for full stream & frame decode verification",
@@ -350,7 +364,8 @@ def probe_media_file(
         return MediaProbeResult(
             valid=True, kind="video", mime_type=mime,
             size_bytes=len(raw), sha256=digest, width=width, height=height,
-            duration_sec=duration, codec=codec, frame_rate=fps, frame_decoded=decoded,
+            duration_sec=duration, codec=codec, frame_rate=fps,
+            frame_count=frame_count, container_format=container_format, frame_decoded=decoded,
             qc_status=QC_STATUS_PASS,
         )
 
@@ -446,7 +461,7 @@ def evaluate_shot_qc(
     shot_id: str,
     media_path: Path | str | None = None,
     expected_kind: str = "video",
-    require_media_probe: bool = False,
+    require_media_probe: bool = True,
 ) -> QcReport:
     """Run continuity + media probe QC for a single shot with explicit PASS/FAIL/NOT_RUN/EXTERNAL_BLOCKED status."""
     doc = decode_canvas_document(document)

@@ -209,3 +209,67 @@ def test_targeted_retake_preserves_original_output_and_enforces_retake_bound(tmp
     doc, _ = execute_targeted_retake(doc, project_id=9, shot_id="shot-1", reason="retry2", max_retakes=2)
     with pytest.raises(ProductionPipelineError, match="RETAKE_LIMIT_EXCEEDED"):
         execute_targeted_retake(doc, project_id=9, shot_id="shot-1", reason="retry3", max_retakes=2)
+
+
+def test_f3_formal_pipeline_qc_wiring_defaults_and_rejection(tmp_path):
+    """F-3: QC defaults are NOT_RUN (never PASS), record_video_output enforces real QC, and corrupt files are rejected."""
+    from app.printfilm_studio.continuity_qc import (
+        QC_STATUS_NOT_RUN,
+        MediaProbeResult,
+        QcReport,
+    )
+    from app.printfilm_studio.production_pipeline import resume_production
+
+    # 1) Dataclass defaults must NEVER be PASS.
+    default_probe = MediaProbeResult(valid=False, kind="unknown", mime_type="", size_bytes=0, sha256="")
+    assert default_probe.qc_status == QC_STATUS_NOT_RUN
+    default_report = QcReport(shot_id="shot-1", passed=False)
+    assert default_report.status == QC_STATUS_NOT_RUN
+
+    doc = _base_canvas()
+    doc, _, _ = upsert_asset(
+        doc, project_id=21, asset_id="char-f3", kind="character",
+        name="F3", media_url="http://127.0.0.1:8000/static/f3.png",
+    )
+    doc, _ = confirm_asset(doc, project_id=21, asset_id="char-f3")
+    doc, _ = create_storyboard_shot(
+        doc, project_id=21, shot_id="shot-1", order=1, title="S1", prompt="walk", asset_ids=["char-f3"]
+    )
+    doc, _ = render_previs_3d(doc, project_id=21, shot_id="shot-1", output_dir=tmp_path)
+
+    # 2) URL-only record without media_path records qc_status=NOT_RUN (never PASS) and qc_complete=False.
+    doc, rec_no_probe = record_video_output(
+        doc, project_id=21, shot_id="shot-1", task_id="t0", output_url="http://x/unprobed.mp4", model_id="wan2.1"
+    )
+    assert rec_no_probe["qc_status"] == QC_STATUS_NOT_RUN
+    assert resume_production(doc)["qc_complete"] is False
+    assert resume_production(doc)["qc_pending_shots"] == ["shot-1"]
+
+    # 3) evaluate_shot_qc default require_media_probe=True returns NOT_RUN when media_path is omitted.
+    default_eval = evaluate_shot_qc(doc, shot_id="shot-1")
+    assert default_eval.status == QC_STATUS_NOT_RUN
+    assert default_eval.passed is False
+
+    # 4) Passing corrupt video to record_video_output raises VIDEO_QC_FAILED and preserves prior record!
+    corrupt = tmp_path / "corrupt.mp4"
+    corrupt.write_bytes(b"not-a-valid-mp4-stream")
+    with pytest.raises(ProductionPipelineError, match="VIDEO_QC_FAILED"):
+        record_video_output(
+            doc, project_id=21, shot_id="shot-1", task_id="t-bad",
+            output_url="http://x/bad.mp4", model_id="wan2.1", media_path=corrupt,
+        )
+    assert doc["production"]["shots"]["shot-1"]["video"]["task_id"] == "t0"
+
+    # 5) Passing real FFmpeg-encoded MP4 passes full ffprobe (including frame_count & container) + frame decode.
+    real_mp4 = tmp_path / "real_f3.mp4"
+    if _make_real_mp4(real_mp4):
+        doc, rec_pass = record_video_output(
+            doc, project_id=21, shot_id="shot-1", task_id="t-good",
+            output_url="http://x/good.mp4", model_id="wan2.1", media_path=real_mp4,
+        )
+        assert rec_pass["qc_status"] == "PASS"
+        assert rec_pass["probe"]["frame_count"] is not None and rec_pass["probe"]["frame_count"] >= 1
+        assert rec_pass["probe"]["container_format"]
+        assert rec_pass["probe"]["frame_decoded"] is True
+        assert resume_production(doc)["qc_complete"] is True
+        assert resume_production(doc)["qc_passed_shots"] == ["shot-1"]

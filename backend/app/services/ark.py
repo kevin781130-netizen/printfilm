@@ -2779,10 +2779,12 @@ class ArkGateway:
                     artifact_sha256=probe.sha256,
                     artifact_bytes=probe.size_bytes,
                     artifact_codec=probe.codec,
+                    artifact_container=probe.container_format,
                     artifact_width=probe.width,
                     artifact_height=probe.height,
                     artifact_duration_sec=probe.duration_sec,
                     artifact_frame_rate=probe.frame_rate,
+                    artifact_frame_count=probe.frame_count,
                     artifact_frame_decoded=probe.frame_decoded,
                     artifact_qc_status=probe.qc_status,
                 )

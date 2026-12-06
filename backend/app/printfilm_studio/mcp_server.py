@@ -22,6 +22,7 @@ from typing import Any, Awaitable, Callable
 from app.printfilm_studio.agent.executor import CanvasPort
 from app.printfilm_studio.continuity_qc import (
     audit_project_continuity,
+    evaluate_shot_qc,
     execute_targeted_retake,
 )
 from app.printfilm_studio.production_pipeline import (
@@ -142,6 +143,21 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             "type": "object",
             "required": ["project_id"],
             "properties": {"project_id": {"type": "integer"}},
+        },
+    ),
+    McpToolSpec(
+        name="evaluate_shot_qc",
+        description="Run formal continuity + media probe QC for a shot (never marks NOT_RUN as PASS).",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "expected_kind": {"type": "string", "enum": ["video", "image"]},
+            },
         },
     ),
     McpToolSpec(
@@ -361,6 +377,57 @@ class UniversalDirectorMcpServer:
                     {"code": i.code, "severity": i.severity, "shot_id": i.shot_id, "message": i.message}
                     for i in issues
                 ],
+            }
+
+        if name == "evaluate_shot_qc":
+            shot_id = str(args.get("shot_id") or "").strip()
+            if not shot_id:
+                raise ValueError("MISSING_SHOT_ID: shot_id is required")
+            expected_kind = str(args.get("expected_kind") or "video").strip().lower()
+            shot = ((doc.get("production") or {}).get("shots") or {}).get(shot_id) or {}
+            media_path: str | None = None
+            if expected_kind == "video" and isinstance(shot.get("video"), dict):
+                media_path = str(shot["video"].get("media_path") or "").strip() or None
+            elif expected_kind == "image" and isinstance(shot.get("previs"), dict):
+                media_path = str(shot["previs"].get("artifact_path") or "").strip() or None
+            report = evaluate_shot_qc(
+                doc,
+                shot_id=shot_id,
+                media_path=media_path,
+                expected_kind=expected_kind,
+                require_media_probe=True,
+            )
+            return {
+                "project_id": project_id,
+                "shot_id": report.shot_id,
+                "passed": report.passed,
+                "status": report.status,
+                "recommended_action": report.recommended_action,
+                "issues": [
+                    {"code": i.code, "severity": i.severity, "shot_id": i.shot_id, "message": i.message}
+                    for i in report.issues
+                ],
+                "probe": (
+                    {
+                        "valid": report.probe.valid,
+                        "kind": report.probe.kind,
+                        "mime_type": report.probe.mime_type,
+                        "size_bytes": report.probe.size_bytes,
+                        "sha256": report.probe.sha256,
+                        "width": report.probe.width,
+                        "height": report.probe.height,
+                        "duration_sec": report.probe.duration_sec,
+                        "codec": report.probe.codec,
+                        "frame_rate": report.probe.frame_rate,
+                        "frame_count": report.probe.frame_count,
+                        "container_format": report.probe.container_format,
+                        "frame_decoded": report.probe.frame_decoded,
+                        "qc_status": report.probe.qc_status,
+                        "error_code": report.probe.error_code,
+                    }
+                    if report.probe is not None
+                    else None
+                ),
             }
 
         if name == "production_upsert_asset":

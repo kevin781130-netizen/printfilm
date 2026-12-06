@@ -510,12 +510,69 @@ def record_video_output(
     task_id: str,
     output_url: str,
     model_id: str,
+    media_path: Path | str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Persist stage-4 video task output on the shot and canvas node while preserving history."""
+    """Persist stage-4 video task output on the shot and canvas node while enforcing real QC when media_path is provided."""
+    from app.printfilm_studio.continuity_qc import (
+        QC_STATUS_FAIL,
+        QC_STATUS_NOT_RUN,
+        QC_STATUS_PASS,
+        evaluate_shot_qc,
+    )
+
     doc = _ensure_production_state(document, project_id)
     shot = doc["production"]["shots"].get(shot_id)
     if not shot:
         raise ProductionPipelineError("SHOT_NOT_FOUND", f"shot {shot_id!r} does not exist")
+
+    qc_status = QC_STATUS_NOT_RUN
+    qc_summary: dict[str, Any] = {
+        "status": QC_STATUS_NOT_RUN,
+        "passed": False,
+        "recommended_action": "run_media_probe",
+        "issues": [],
+    }
+    probe_meta: dict[str, Any] = {}
+    if media_path is not None:
+        report = evaluate_shot_qc(
+            doc,
+            shot_id=shot_id,
+            media_path=media_path,
+            expected_kind="video",
+            require_media_probe=True,
+        )
+        qc_status = report.status
+        qc_summary = {
+            "status": report.status,
+            "passed": report.passed,
+            "recommended_action": report.recommended_action,
+            "issues": [
+                {"code": i.code, "severity": i.severity, "message": i.message}
+                for i in report.issues
+            ],
+        }
+        if report.probe is not None:
+            probe_meta = {
+                "sha256": report.probe.sha256,
+                "size_bytes": report.probe.size_bytes,
+                "mime_type": report.probe.mime_type,
+                "width": report.probe.width,
+                "height": report.probe.height,
+                "duration_sec": report.probe.duration_sec,
+                "codec": report.probe.codec,
+                "frame_rate": report.probe.frame_rate,
+                "frame_count": report.probe.frame_count,
+                "container_format": report.probe.container_format,
+                "frame_decoded": report.probe.frame_decoded,
+                "error_code": report.probe.error_code,
+            }
+        if report.status == QC_STATUS_FAIL:
+            first_msg = report.issues[0].message if report.issues else "video artifact failed QC"
+            raise ProductionPipelineError(
+                "VIDEO_QC_FAILED",
+                f"shot {shot_id!r} output failed QC ({first_msg})",
+            )
+
     if isinstance(shot.get("video"), dict) and shot["video"].get("output_url"):
         shot.setdefault("video_history", []).append(deepcopy(shot["video"]))
 
@@ -525,15 +582,20 @@ def record_video_output(
         "task_id": task_id,
         "model_id": model_id,
         "output_url": output_url,
+        "media_path": str(media_path) if media_path is not None else "",
         "storyboard_revision": int(shot["revision"]),
         "asset_revisions": dict(shot["asset_revisions"]),
         "previs_sha256": (shot.get("previs") or {}).get("sha256", ""),
+        "qc_status": qc_status,
+        "qc_report": qc_summary,
+        "probe": probe_meta,
         "stale": False,
         "stale_reason": "",
         "completed_at": time.time(),
     }
     shot["video"] = video_record
     video_node_id = f"video:{shot_id}"
+    node_status = "completed" if qc_status in {QC_STATUS_PASS, QC_STATUS_NOT_RUN} else "qc_blocked"
     _upsert_canvas_node(
         doc,
         {
@@ -546,7 +608,8 @@ def record_video_output(
                 "taskId": task_id,
                 "mediaUrl": output_url,
                 "assetRevisions": dict(shot["asset_revisions"]),
-                "status": "completed",
+                "qcStatus": qc_status,
+                "status": node_status,
             },
         },
     )
@@ -607,6 +670,14 @@ def resume_production(document: dict[str, Any]) -> dict[str, Any]:
         and not s["video"].get("stale")
         and bool(s["video"].get("output_url"))
     ]
+    qc_passed_shots = [
+        sid for sid in completed_shots
+        if (shots[sid].get("video") or {}).get("qc_status") == "PASS"
+    ]
+    qc_pending_shots = [
+        sid for sid in completed_shots
+        if (shots[sid].get("video") or {}).get("qc_status") != "PASS"
+    ]
     return {
         "project_id": prod.get("project_id"),
         "unconfirmed_assets": sorted(unconfirmed_assets),
@@ -614,5 +685,8 @@ def resume_production(document: dict[str, Any]) -> dict[str, Any]:
         "needs_previs": sorted(needs_previs),
         "needs_video": sorted(needs_video),
         "completed_shots": sorted(completed_shots),
+        "qc_passed_shots": sorted(qc_passed_shots),
+        "qc_pending_shots": sorted(qc_pending_shots),
         "complete": not (unconfirmed_assets or stale_shots or needs_previs or needs_video) and bool(completed_shots),
+        "qc_complete": not (unconfirmed_assets or stale_shots or needs_previs or needs_video or qc_pending_shots) and bool(qc_passed_shots),
     }
