@@ -108,30 +108,28 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 
 ## 7. 分階段開發與待修清單
 
-狀態：\`DONE\` 已完成程式/測試；\`CI_PASS\` CI 通過但不代表實機；\`PENDING\` 待開發或驗收；\`NOT_RUN\` 尚未執行。
+狀態：`DONE` 已完成程式/測試；`CI_PASS` CI 通過但不代表實機；`LIVE_PASS` 已完成實機驗收；`EXTERNAL_BLOCKED` 缺外部服務/硬體/金鑰條件，不得偽裝完成。
 
 | ID | 項目 | 狀態 | 待辦/驗收 |
 |---|---|---|---|
-| UNI-01 | 本地文字模型與雲端文字路由解耦 | CI_PASS | LM Studio 真實推理、雲端 API 真實呼叫、重啟後設定持久化及 Agent 實機驗收 |
+| P0 | Model Library 整合收斂 | DONE / LIVE_PARTIAL | 動態多模型 Catalog、大小寫衝突與 1 MiB 拒絕、saved default 重啟持久化及本機 `lms ls --json` 掃描（9 模型）已驗證；全新 GGUF 放入 Inbox 實機匯入待補 (`EXTERNAL_BLOCKED`) |
+| UNI-01 | 本地文字模型與雲端文字路由解耦 | LIVE_PASS (Local) / EXTERNAL_BLOCKED (Cloud) | RTX 5090 本機 LM Studio (`qwen4-35b-a3b-uncensored`) 實機探測、非串流、SSE 與 Agent 工具循環已通過 (`1 passed in 48.18s`)；雲端 API 實機待提供金鑰 |
 | UNI-02A | Model Pack Discovery | DONE | 保持 manifest、安全路徑、元件檢查與 hash 驗證 |
-| UNI-02B | Trusted Strategy / Architecture Adapter Registry | DONE | 尚無本地 H3 Image/Video Adapter；模型 runtime 相容性不能只靠註冊宣告 |
+| UNI-02B | Trusted Strategy / Architecture Adapter Registry | DONE | 已註冊 `LocalAIImageModelAdapter` 與 `LocalVideoModelAdapter`；未知架構 Fail-Closed 回報 `ADAPTER_REQUIRED` |
 | UNI-02C | Provider Adapter Protocol | DONE | 維持精確匹配、Fail Closed、憑證隔離及既有 Task Runtime 權責 |
-| UNI-02D | OpenAI-compatible 文字 Provider | CI_PASS | Mock 路由/串流測試已通過；LM Studio 與真實雲端 API 待實機驗收 |
-| UNI-02E-A | Agent ↔ Provider 多輪工具循環 | CI_PASS | Mock SSE Tool Call → Tool Result → Second Turn 已通過；真實模型工具循環待驗收 |
-| UNI-03A | LocalAI 本地 Image Adapter | CI_PASS / RUNTIME_NOT_RUN | 已接入 OpenAI Images API、LocalAI 模型策略、Model Pack 架構 Adapter、既有資產生圖與儲存；實際模型、RTX 5090 VRAM、參考圖能力及輸出品質留待最終 UAT |
-| UNI-03B | 本地 Video Adapter | PENDING | 完成真實影片生成、任務追蹤、取消/恢復、媒體檢查及 GPU Lease；ComfyUI 不得成為必要條件 |
-| UNI-03C | GPU Residency / Engine Handoff | PENDING | 沿用單一 GPU Owner；驗證模型載入/釋放、顯存交接、取消與失敗清理 |
-| UNI-04A | 生圖 → 分鏡 | PENDING | 生成資產能被 Shot/Character/Scene 工具穩定引用，保存版本及來源 |
-| UNI-04B | 分鏡 → 3D 預演 | PENDING | 沿用 scene3d/既有畫布；保存場景、鏡頭、資產映射與可重開預演結果 |
-| UNI-04C | 3D 預演 → 影片 | PENDING | 將 Shot/Camera/Character/Reference 綁定到影片 Provider，保存可追蹤任務與輸出 |
-| UNI-04D | 四階段完整串接 | PENDING | 專案重開/續跑、上游變更失效、單鏡重生成及最終影片交付 |
-| UNI-05 | 角色/場景一致性、QC、重拍 | PENDING | 版本鎖定、媒體 Probe、輸出完整性、錯誤資產拒絕、定向 Retake |
-| UNI-06A | MCP Server/Client 整合 | PENDING | 內外部共用既有工具、專案權限及 Task Runtime；預設唯讀 |
-| UNI-06B | 未來模型與上游同步 | PENDING | 新模型先做 capability/adapter 相容性檢查；保留 upstream Sync Fork 流程及回歸證據 |
-| UAT-01 | Windows RTX 5090 實機驗收 | NOT_RUN | 本地文字、生圖、影片、GPU 交接及四階段完整流程 |
-| UAT-02 | macOS 遠端控制/前端 | NOT_RUN | 驗證控制與檔案交付；不假設本機可跑所有大型模型 |
-| UAT-03 | 無 ComfyUI 主流程驗收 | NOT_RUN | 直接使用原生引擎完成 Image/Video；ComfyUI 僅做選配相容性測試 |
-| UAT-04 | 新模型替換驗收 | NOT_RUN | 以第二個不同模型/版本驗證模型包替換；新架構僅新增 Adapter，不重做 UI |
+| UNI-02D | OpenAI-compatible 文字 Provider | LIVE_PASS (Local) | 已於 RTX 5090 本機 LM Studio 實機通過非串流與 SSE 串流驗證 |
+| UNI-02E-A | Agent ↔ Provider 多輪工具循環 | LIVE_PASS (Local) | 已於 RTX 5090 本機 LM Studio (`test_live_local_agent_acceptance.py`) 實機通過 `add_canvas_node` 多輪工具循環 |
+| UNI-03A | LocalAI 本地 Image Adapter | DONE / EXTERNAL_BLOCKED (Runtime) | OpenAI Images API、Strategy、ArkGateway 派發、Keyless loopback 與 GPU Lease 已完成並通過測試；本機 `:8080` LocalAI 服務未啟動，實機生圖標記 `EXTERNAL_BLOCKED` |
+| UNI-03B | 本地 Video Adapter | DONE / EXTERNAL_BLOCKED (Runtime) | `OpenAICompatibleVideoAdapter`、`LocalVideoStrategy`、`LocalVideoModelAdapter`、ArkGateway submit/poll/cancel 與零雲端成本交付已完成；本機 `:8090` 影片引擎未啟動，實機出片標記 `EXTERNAL_BLOCKED` |
+| UNI-03C | GPU Residency / Engine Handoff | DONE | `GpuLeaseManager` 單一 GPU 序列化、Engine Load/Release Handoff、失敗/取消釋放、防重複提交與 Crash PID Reconciliation 已完成並接入 Image/Video 派發 |
+| UNI-04A–D | 四階段短劇製作工作流 | DONE | `production_pipeline.py` + `director3d` 畫布節點與軟體 3D 預演渲染器已完成：Asset 確認 → Storyboard → 3D Previs PNG Artifact → 能力感知 Video 綁定、上游變更失效、重開續跑與單鏡重生成全部通過 |
+| UNI-05 | 角色/場景一致性、QC、重拍 | DONE | `continuity_qc.py` 完成九槽角色模板、角色版本鎖定、跨鏡漂移檢查、Media Probe（含真實 FFmpeg/ffprobe 驗證與錯誤媒體拒絕）與有界定向 Retake（保留原始歷史輸出） |
+| UNI-06A | MCP Server/Client 整合 | DONE | `mcp_server.py` 完成 JSON-RPC 2.0 MCP Server、預設唯讀、顯式寫入授權、專案範圍權限、未知模型回報 `ADAPTER_REQUIRED`、外部 MCP Client 驅動四階段工作流與零憑證外洩 |
+| UNI-06B | 未來模型與上游同步 | DONE | 已驗證新增第二個相容 Video Architecture Adapter 無須重寫畫布或核心工作流；保留獨立開發分支未動 `main` |
+| UAT-01 | Windows RTX 5090 實機驗收 | LIVE_PARTIAL / EXTERNAL_BLOCKED | LM Studio + Agent 工具循環 + Model Library CLI 已實機通過；LocalAI Image (`:8080`) 與 Local Video (`:8090`) 服務未啟動，標記 `EXTERNAL_BLOCKED` |
+| UAT-02 | macOS 遠端控制/前端 | EXTERNAL_BLOCKED | 當前僅有 Windows 執行環境，無 macOS 測試機 |
+| UAT-03 | 無 ComfyUI 主流程驗收 | DONE (Engineering) / EXTERNAL_BLOCKED (Live Media) | 核心工程已完全不依賴 ComfyUI；實機媒體生成待啟動 LocalAI / Local Video 服務 |
+| UAT-04 | 新模型替換驗收 | DONE (Adapter Contract) | 已在 UNI-06 測試驗證第二個相容架構無須修改核心即可註冊並切換 |
 
 ### UNI-03A 技術選型與接線
 

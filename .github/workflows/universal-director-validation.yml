@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - universal-director
+      - universal-director-resume
+  pull_request:
+    branches:
+      - universal-director
   workflow_dispatch:
 
 permissions:
