@@ -45,6 +45,21 @@ class GpuLeaseTimeoutError(GpuLeaseError):
     code = "GPU_LEASE_TIMEOUT"
 
 
+ENGINE_HOOK_NOT_CONFIGURED = "ENGINE_HOOK_NOT_CONFIGURED"
+
+
+class EngineHookError(GpuLeaseError):
+    """Raised when an engine load/unload hook fails during GPU residency handoff."""
+
+    code = "ENGINE_HOOK_ERROR"
+
+
+class EngineHookNotConfiguredError(EngineHookError):
+    """Raised fail-closed when real GPU engine load/unload hooks are not configured."""
+
+    code = ENGINE_HOOK_NOT_CONFIGURED
+
+
 MANUAL_RECOVERY_REQUIRED = "MANUAL_RECOVERY_REQUIRED"
 TERMINAL_VERIFIED_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 VALID_AUDIT_PHASES = frozenset({"PREPARED", "COMMITTED", "ABORTED", "REJECTED"})
@@ -312,6 +327,8 @@ class ResidencyState:
     model_id: str = ""
     updated_at: float = 0.0
     handoff_count: int = 0
+    verified: bool = False
+    status: str = "UNVERIFIED"  # LOADED | UNLOADED | UNVERIFIED | ENGINE_HOOK_NOT_CONFIGURED
 
 
 _WIN_SYNCHRONIZE = 0x00100000
@@ -685,11 +702,24 @@ class GpuLeaseManager:
         for raw in data["residency"]:
             if not isinstance(raw, dict) or not isinstance(raw.get("device_id"), str) or not raw["device_id"].strip():
                 raise GpuLeaseError("Invalid GPU residency")
-            state = ResidencyState(**raw)
+            allowed_keys = {"device_id", "engine", "model_id", "updated_at", "handoff_count", "verified", "status"}
+            if not set(raw.keys()).issubset(allowed_keys):
+                raise GpuLeaseError("Invalid GPU residency fields")
+            state = ResidencyState(
+                device_id=raw["device_id"],
+                engine=raw.get("engine", ""),
+                model_id=raw.get("model_id", ""),
+                updated_at=raw.get("updated_at", 0.0),
+                handoff_count=raw.get("handoff_count", 0),
+                verified=bool(raw.get("verified", False)),
+                status=str(raw.get("status") or ("LOADED" if raw.get("verified") else "UNVERIFIED")),
+            )
             if (state.device_id in residency or not isinstance(state.engine, str)
                     or not isinstance(state.model_id, str) or type(state.handoff_count) is not int
                     or state.handoff_count < 0 or type(state.updated_at) not in (float, int)
-                    or not math.isfinite(state.updated_at)):
+                    or not math.isfinite(state.updated_at)
+                    or ("verified" in raw and not isinstance(raw["verified"], bool))
+                    or ("status" in raw and not isinstance(raw["status"], str))):
                 raise GpuLeaseError("Invalid GPU residency fields")
             residency[state.device_id] = state
         self._active_leases = active_leases
@@ -712,6 +742,8 @@ class GpuLeaseManager:
                     "model_id": state.model_id,
                     "updated_at": state.updated_at,
                     "handoff_count": state.handoff_count,
+                    "verified": state.verified,
+                    "status": state.status,
                 }
                 for state in self._residency.values()
             ],
@@ -1513,14 +1545,19 @@ class GpuLeaseManager:
         engine_key = engine.strip().casefold()
         prev_engine, prev_model = previous_residency
         switched = bool(prev_engine and (prev_engine != engine_key or prev_model != model_id))
+        needs_load = prev_engine != engine_key or prev_model != model_id
+        release_executed = False
+        load_executed = False
         if switched:
             prev_release = self._release_hooks.get(prev_engine)
             if prev_release is not None:
                 await prev_release(prev_engine, prev_model)
-        if prev_engine != engine_key or prev_model != model_id:
+                release_executed = True
+        if needs_load:
             load_hook = self._load_hooks.get(engine_key)
             if load_hook is not None:
                 await load_hook(engine_key, model_id)
+                load_executed = True
         async with self._async_transaction():
             self._load_state_from_disk()
             lease = self._active_leases.get(device_id)
@@ -1532,11 +1569,22 @@ class GpuLeaseManager:
                 state = ResidencyState(device_id=device_id)
                 self._residency[device_id] = state
             if switched:
-                state.handoff_count += 1
-            if state.engine != engine_key or state.model_id != model_id:
-                state.engine = engine_key
-                state.model_id = model_id
-                state.updated_at = time.time()
+                if release_executed and load_executed:
+                    state.handoff_count += 1
+            if needs_load:
+                if load_executed and (not switched or release_executed):
+                    state.engine = engine_key
+                    state.model_id = model_id
+                    state.verified = True
+                    state.status = "LOADED"
+                    state.updated_at = time.time()
+                else:
+                    # Never fabricate verified residency or completed handoff when real hooks did not execute.
+                    state.engine = engine_key
+                    state.model_id = model_id
+                    state.verified = False
+                    state.status = ENGINE_HOOK_NOT_CONFIGURED
+                    state.updated_at = time.time()
             self._persist_state_unlocked()
             return lease
 
@@ -1696,8 +1744,11 @@ class GpuLeaseManager:
         try:
             if unload_engine:
                 hook = self._release_hooks.get(hook_engine)
-                if hook is not None:
-                    await hook(hook_engine, hook_model)
+                if hook is None:
+                    raise EngineHookNotConfiguredError(
+                        f"{ENGINE_HOOK_NOT_CONFIGURED}: no release/unload hook registered for engine={hook_engine!r}"
+                    )
+                await hook(hook_engine, hook_model)
             async with self._async_transaction():
                 self._load_state_from_disk()
                 lease = self._active_leases.get(target_device)
@@ -1710,6 +1761,8 @@ class GpuLeaseManager:
                     if state is not None and state.engine == lease.engine:
                         state.engine = ""
                         state.model_id = ""
+                        state.verified = True
+                        state.status = "UNLOADED"
                         state.updated_at = time.time()
                 lease.status = status
                 lease.released_at = time.time()
@@ -1846,8 +1899,17 @@ class GpuLeaseManager:
                         "model_id": state.model_id,
                         "handoff_count": state.handoff_count,
                         "updated_at": state.updated_at,
+                        "verified": state.verified,
+                        "status": state.status,
                     }
                     for dev, state in self._residency.items()
+                },
+                "registered_hooks": {
+                    eng: {
+                        "on_load": eng in self._load_hooks,
+                        "on_release": eng in self._release_hooks,
+                    }
+                    for eng in sorted(set(self._load_hooks) | set(self._release_hooks))
                 },
                 "history_count": len(self._history),
             }

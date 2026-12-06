@@ -88,11 +88,13 @@ async def admin_list_gpu_leases(
     audit_limit: int = Query(default=20, ge=1, le=100),
     _admin: User = Depends(get_current_admin),
 ) -> dict:
+    from app.services.engine_hooks import engine_hooks_status
     from app.services.gpu_lease import get_gpu_lease_manager
 
     manager = get_gpu_lease_manager()
     snap = manager.snapshot()
     snap["recovery_readiness"] = manager.read_recovery_state()
+    snap["engine_hooks"] = engine_hooks_status()
     snap["audit_records"] = manager.audit_records(limit=audit_limit)
     return snap
 
