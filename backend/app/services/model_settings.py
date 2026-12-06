@@ -89,11 +89,11 @@ def _decrypt_secret(value: str) -> str:
 def get_routing_snapshot() -> RoutingSnapshot:
     # Operator-owned text channels overlay the original snapshot. Keep the
     # cloud/media DB configuration and existing generation history untouched.
-    from app.services.local_text import configured_text_channels, local_text_model
+    from app.services.local_text import configured_text_channels, channel_text_models
     configured = configured_text_channels()
     if not configured:
         return _routing_snapshot
-    models = [local_text_model(channel) for channel in configured]
+    models = [model for channel in configured for model in channel_text_models(channel)]
     keys = [model.id.casefold() for model in models]
     if len(keys) != len(set(keys)):
         raise ValueError("Configured text logical model IDs collide")

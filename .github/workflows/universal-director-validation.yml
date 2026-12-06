@@ -60,6 +60,7 @@ jobs:
           tests/test_media_strategy_registry.py
           tests/test_provider_adapter_protocol.py
           tests/test_openai_text_provider.py
+          tests/test_local_model_library.py
           tests/test_localai_image_provider.py
           tests/test_localai_image_strategy.py
           tests/test_ark_localai_image_dispatch.py

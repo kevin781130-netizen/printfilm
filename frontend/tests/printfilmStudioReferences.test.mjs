@@ -19,7 +19,7 @@ test('explicit modes preserve upload roles and reject incompatible inputs before
   assert.equal(videoFileReferences(['image'], false, 'omni_reference').references[0].role, 'reference_image')
   assert.equal(videoFileReferences(['image', 'image'], false, 'first_last_frame').references[1].role, 'last_frame')
   assert.match(videoReferenceError(['video'], 'image_to_video'), /一张首帧/)
-  assert.match(videoReferenceError(['image'], 'first_last_frame'), /两张图片/)
+  assert.match(videoReferenceError(['image'], 'first_last_frame'), /一张首帧.*一张尾帧/)
   assert.match(videoReferenceError(['image'], 'text_to_video'), /不使用媒体/)
   assert.match(videoReferenceError(['video'], 'omni_reference', { images: 2, videos: 0, audios: 0 }), /0 份视频/)
   assert.equal(videoReferenceError(['image', 'image'], 'first_last_frame', { images: 2, videos: 0, audios: 0 }), undefined)
