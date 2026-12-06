@@ -80,10 +80,10 @@ _STATUS_MAP = {
     "succeeded": "succeeded",
     "completed": "succeeded",
     "done": "succeeded",
+    # Fail-closed: only explicit job-level terminal states release GPU leases.
+    # Ambiguous gateway/proxy statuses such as "error", "timeout", or "timed_out"
+    # intentionally map to "unknown" so active GPU work is never preempted.
     "failed": "failed",
-    "error": "failed",
-    "timeout": "failed",
-    "timed_out": "failed",
     "cancelled": "cancelled",
     "canceled": "cancelled",
 }

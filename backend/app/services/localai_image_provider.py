@@ -317,6 +317,60 @@ class OpenAICompatibleImageAdapter(ProviderAdapter):
             metadata={"provider_id": connection.provider_id},
         )
 
+    async def cancel(
+        self, connection: ProviderConnection, provider_task_id: str
+    ) -> ProviderResult:
+        """Forward image cancellation when supported by upstream; fail closed as unknown otherwise."""
+        task_id = (provider_task_id or "").strip()
+        if not task_id:
+            raise ValueError("provider_task_id must be non-empty")
+        from app.services.tasks.upstream import observed_request
+
+        try:
+            async with httpx.AsyncClient(timeout=15.0, **_client_options(connection)) as client:
+                response = await observed_request(
+                    client,
+                    "POST",
+                    _url(connection, f"images/generations/{task_id}/cancel"),
+                    provider=connection.provider_id,
+                    headers=_headers(connection),
+                    json={},
+                )
+        except Exception as exc:  # noqa: BLE001
+            return ProviderResult(
+                status="unknown",
+                provider_task_id=task_id,
+                error_code=type(exc).__name__,
+                error_message=f"Image cancel forwarding failed: {type(exc).__name__}",
+                metadata={"provider_id": connection.provider_id},
+            )
+        if response.is_success:
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            if isinstance(data, Mapping):
+                raw_status = str(data.get("status") or "").strip().casefold()
+                if raw_status in {"cancelled", "canceled"}:
+                    return ProviderResult(
+                        status="cancelled",
+                        provider_task_id=task_id,
+                        metadata={"provider_id": connection.provider_id, "raw_status": raw_status},
+                    )
+                if raw_status in {"failed", "succeeded"}:
+                    return ProviderResult(
+                        status=raw_status,  # type: ignore[arg-type]
+                        provider_task_id=task_id,
+                        metadata={"provider_id": connection.provider_id, "raw_status": raw_status},
+                    )
+        return ProviderResult(
+            status="unknown",
+            provider_task_id=task_id,
+            error_code=f"HTTP_{response.status_code}",
+            error_message=f"Unconfirmed image cancellation status (HTTP {response.status_code})",
+            metadata={"provider_id": connection.provider_id, "http_status": response.status_code},
+        )
+
     async def deliver(
         self, connection: ProviderConnection, result: ProviderResult
     ) -> ProviderDelivery:

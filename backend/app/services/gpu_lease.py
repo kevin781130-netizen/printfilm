@@ -8,6 +8,7 @@ reconcile interrupted leases after crashes.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import ctypes
 import errno
 import json
@@ -46,6 +47,16 @@ class GpuLeaseTimeoutError(GpuLeaseError):
 
 
 ENGINE_HOOK_NOT_CONFIGURED = "ENGINE_HOOK_NOT_CONFIGURED"
+ENGINE_NOT_CONFIGURED = "ENGINE_NOT_CONFIGURED"
+
+_CURRENT_HOOK_CONTEXT: contextvars.ContextVar[dict[str, str]] = contextvars.ContextVar(
+    "gpu_engine_hook_context", default={}
+)
+
+
+def current_hook_context() -> dict[str, str]:
+    """Return the active GPU lease context (device_id, operation_id, lease_id) during hook execution."""
+    return dict(_CURRENT_HOOK_CONTEXT.get() or {})
 
 
 class EngineHookError(GpuLeaseError):
@@ -57,7 +68,7 @@ class EngineHookError(GpuLeaseError):
 class EngineHookNotConfiguredError(EngineHookError):
     """Raised fail-closed when real GPU engine load/unload hooks are not configured."""
 
-    code = ENGINE_HOOK_NOT_CONFIGURED
+    code = ENGINE_NOT_CONFIGURED
 
 
 MANUAL_RECOVERY_REQUIRED = "MANUAL_RECOVERY_REQUIRED"
@@ -198,6 +209,8 @@ class GpuLease:
     last_reconciliation_at: float | None = None
     recovery_status: str = ""
     state_revision: int = 0
+    upstream_protocol: str = ""
+    upstream_api_format: str = ""
 
     @property
     def is_upstream_tracked(self) -> bool:
@@ -276,6 +289,8 @@ class GpuLease:
             "last_reconciliation_at": self.last_reconciliation_at,
             "recovery_status": self.recovery_status,
             "state_revision": self.state_revision,
+            "upstream_protocol": self.upstream_protocol,
+            "upstream_api_format": self.upstream_api_format,
         }
 
     @classmethod
@@ -315,6 +330,8 @@ class GpuLease:
             ),
             recovery_status=str(data.get("recovery_status") or ""),
             state_revision=int(data.get("state_revision") or 0),
+            upstream_protocol=str(data.get("upstream_protocol") or ""),
+            upstream_api_format=str(data.get("upstream_api_format") or ""),
         )
 
 
@@ -765,6 +782,8 @@ class GpuLeaseManager:
         *,
         upstream_state: str = "submitted",
         retention_reason: str = "upstream_submitted",
+        protocol: str = "",
+        api_format: str = "",
     ) -> GpuLease:
         """Pin remote execution to this lease until its upstream task is terminal."""
         async with self._async_transaction():
@@ -780,6 +799,10 @@ class GpuLeaseManager:
             current.upstream_endpoint = endpoint
             current.upstream_state = upstream_state
             current.retention_reason = retention_reason
+            if protocol:
+                current.upstream_protocol = str(protocol).strip().casefold()
+            if api_format:
+                current.upstream_api_format = str(api_format).strip().casefold()
             current.last_upstream_confirmed_at = now
             current.upstream_unknown_since = None
             current.state_revision += 1
@@ -1533,31 +1556,128 @@ class GpuLeaseManager:
             self._load_state_from_disk()
             return self._reconcile_unlocked(now=now)
 
+    def invalidate_residency_after_restart(self) -> dict[str, dict[str, Any]]:
+        """Downgrade any persisted residency to UNKNOWN on restart so stale disk LOADED is never trusted blindly."""
+        with self._state_transaction():
+            self._load_state_from_disk()
+            changed = False
+            now = time.time()
+            for state in self._residency.values():
+                if state.verified or state.status == "LOADED":
+                    state.verified = False
+                    state.status = "UNKNOWN"
+                    state.updated_at = now
+                    changed = True
+            if changed:
+                self._persist_state_unlocked()
+            return {
+                dev: {
+                    "engine": st.engine,
+                    "model_id": st.model_id,
+                    "verified": st.verified,
+                    "status": st.status,
+                }
+                for dev, st in self._residency.items()
+            }
+
+    async def reconcile_residency_with_controller(
+        self,
+        probe_fn: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
+        *,
+        device_id: str = "gpu:0",
+    ) -> dict[str, Any]:
+        """Mark stale disk residency UNKNOWN on restart, then verify authoritative state from Engine Controller.
+
+        Never releases active GPU leases and never assumes LOADED when controller cannot verify.
+        """
+        self.invalidate_residency_after_restart()
+        if probe_fn is None:
+            return {"device_id": device_id, "verified": False, "status": "UNKNOWN", "engine": "", "model_id": ""}
+        try:
+            obs = await probe_fn(device_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Controller residency verification failed for %s: %s", device_id, exc)
+            return {
+                "device_id": device_id,
+                "verified": False,
+                "status": "UNKNOWN",
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        async with self._async_transaction():
+            self._load_state_from_disk()
+            state = self._residency.get(device_id)
+            if state is None:
+                state = ResidencyState(device_id=device_id)
+                self._residency[device_id] = state
+            now = time.time()
+            obs_status = str((obs or {}).get("status") or "").strip().upper()
+            obs_verified = bool((obs or {}).get("verified") is True)
+            if obs_verified and obs_status == "LOADED":
+                eng = str(obs.get("engine") or "").strip().casefold()
+                mid = str(obs.get("model_id") or "").strip()
+                if eng and mid:
+                    state.engine = eng
+                    state.model_id = mid
+                    state.verified = True
+                    state.status = "LOADED"
+                    state.updated_at = now
+                else:
+                    state.verified = False
+                    state.status = "UNKNOWN"
+                    state.updated_at = now
+            elif obs_verified and obs_status in {"UNLOADED", "RELEASED", "IDLE"}:
+                state.engine = ""
+                state.model_id = ""
+                state.verified = True
+                state.status = "UNLOADED"
+                state.updated_at = now
+            else:
+                state.verified = False
+                state.status = "UNKNOWN"
+                state.updated_at = now
+            self._persist_state_unlocked()
+            return {
+                "device_id": device_id,
+                "engine": state.engine,
+                "model_id": state.model_id,
+                "verified": state.verified,
+                "status": state.status,
+            }
+
     async def _handoff_residency(
         self,
         device_id: str,
         lease_id: str,
+        operation_id: str,
         ttl: float,
         engine: str,
         model_id: str,
-        previous_residency: tuple[str, str],
+        previous_residency: tuple[str, str, bool, str],
     ) -> GpuLease:
         engine_key = engine.strip().casefold()
-        prev_engine, prev_model = previous_residency
+        prev_engine, prev_model, prev_verified, prev_status = previous_residency
+        prev_is_verified_loaded = bool(prev_engine and prev_verified and prev_status == "LOADED")
         switched = bool(prev_engine and (prev_engine != engine_key or prev_model != model_id))
-        needs_load = prev_engine != engine_key or prev_model != model_id
+        # If prior residency is unverified/UNKNOWN (e.g., after restart), NEVER skip load_hook!
+        needs_load = (not prev_is_verified_loaded) or (prev_engine != engine_key or prev_model != model_id)
         release_executed = False
         load_executed = False
-        if switched:
-            prev_release = self._release_hooks.get(prev_engine)
-            if prev_release is not None:
-                await prev_release(prev_engine, prev_model)
-                release_executed = True
-        if needs_load:
-            load_hook = self._load_hooks.get(engine_key)
-            if load_hook is not None:
-                await load_hook(engine_key, model_id)
-                load_executed = True
+        ctx_token = _CURRENT_HOOK_CONTEXT.set(
+            {"device_id": device_id, "lease_id": lease_id, "operation_id": operation_id}
+        )
+        try:
+            if switched:
+                prev_release = self._release_hooks.get(prev_engine)
+                if prev_release is not None:
+                    await prev_release(prev_engine, prev_model)
+                    release_executed = True
+            if needs_load:
+                load_hook = self._load_hooks.get(engine_key)
+                if load_hook is not None:
+                    await load_hook(engine_key, model_id)
+                    load_executed = True
+        finally:
+            _CURRENT_HOOK_CONTEXT.reset(ctx_token)
         async with self._async_transaction():
             self._load_state_from_disk()
             lease = self._active_leases.get(device_id)
@@ -1599,7 +1719,7 @@ class GpuLeaseManager:
         owner_id: str,
         device_id: str,
         deadline: float,
-    ) -> tuple[GpuLease | None, tuple[str, str]]:
+    ) -> tuple[GpuLease | None, tuple[str, str, bool, str]]:
         """Attempt one atomic ownership check + reconcile + claim + persist transaction."""
         async with self._async_transaction(deadline):
             self._load_state_from_disk()
@@ -1610,13 +1730,13 @@ class GpuLeaseManager:
                 rec.get("device_id") == device_id
                 for rec in self._pending_audit_commits.values()
             ):
-                return None, ("", "")
+                return None, ("", "", False, "UNVERIFIED")
             if operation_id in self._leases_by_operation:
                 raise DuplicateGpuLeaseError(
                     f"GPU lease already active for operation_id={operation_id}"
                 )
             if device_id in self._active_leases:
-                return None, ("", "")
+                return None, ("", "", False, "UNVERIFIED")
             now = time.time()
             task_id = task_id.strip() or operation_id
             if task_id in self._leases_by_task:
@@ -1636,7 +1756,11 @@ class GpuLeaseManager:
                 status="active",
             )
             prev_state = self._residency.get(device_id)
-            prev_residency = (prev_state.engine, prev_state.model_id) if prev_state else ("", "")
+            prev_residency = (
+                (prev_state.engine, prev_state.model_id, prev_state.verified, prev_state.status)
+                if prev_state
+                else ("", "", False, "UNVERIFIED")
+            )
             self._active_leases[device_id] = lease
             self._leases_by_operation[operation_id] = lease.lease_id
             self._leases_by_task[lease.task_id] = lease.lease_id
@@ -1666,7 +1790,7 @@ class GpuLeaseManager:
 
         deadline = time.monotonic() + max(0.01, float(wait_timeout_sec))
         lease: GpuLease | None = None
-        prev_residency = ("", "")
+        prev_residency: tuple[str, str, bool, str] = ("", "", False, "UNVERIFIED")
 
         while True:
             lease, prev_residency = await self._try_acquire_atomic(
@@ -1689,7 +1813,9 @@ class GpuLeaseManager:
             await asyncio.sleep(min(0.02, remaining))
 
         try:
-            owned = await self._handoff_residency(device_id, lease.lease_id, ttl, engine, model_id, prev_residency)
+            owned = await self._handoff_residency(
+                device_id, lease.lease_id, op_key, ttl, engine, model_id, prev_residency
+            )
             return owned
         except asyncio.CancelledError:
             await self._release_lease(
@@ -1721,6 +1847,7 @@ class GpuLeaseManager:
         hook_model = ""
         target_device: str | None = None
 
+        hook_operation_id = ""
         async with self._async_transaction():
             self._load_state_from_disk()
             for dev, active in self._active_leases.items():
@@ -1730,6 +1857,7 @@ class GpuLeaseManager:
                     target_device = dev
                     hook_engine = active.engine
                     hook_model = active.model_id
+                    hook_operation_id = active.operation_id
                     if unload_engine:
                         # The process executing the hook owns the reservation,
                         # even when it is releasing another process's lease.
@@ -1748,7 +1876,13 @@ class GpuLeaseManager:
                     raise EngineHookNotConfiguredError(
                         f"{ENGINE_HOOK_NOT_CONFIGURED}: no release/unload hook registered for engine={hook_engine!r}"
                     )
-                await hook(hook_engine, hook_model)
+                ctx_token = _CURRENT_HOOK_CONTEXT.set(
+                    {"device_id": target_device, "lease_id": lease_id, "operation_id": hook_operation_id}
+                )
+                try:
+                    await hook(hook_engine, hook_model)
+                finally:
+                    _CURRENT_HOOK_CONTEXT.reset(ctx_token)
             async with self._async_transaction():
                 self._load_state_from_disk()
                 lease = self._active_leases.get(target_device)

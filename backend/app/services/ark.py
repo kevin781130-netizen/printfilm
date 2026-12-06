@@ -1114,14 +1114,90 @@ class ArkGateway:
         )
         adapter, _ = resolve_provider_request(connection, request)
         gpu_manager = get_gpu_lease_manager()
-        async with gpu_manager.lease(
+        lease = await gpu_manager.acquire_lease(
             task_id=operation_id,
             operation_id=operation_id,
             engine=LOCALAI_IMAGE_CHANNEL_ID,
             model_id=connection.upstream_model,
             capability="image",
-        ):
+        )
+        endpoint = connection.base_url.rstrip("/")
+        await gpu_manager.bind_upstream_task(
+            lease,
+            operation_id,
+            endpoint,
+            upstream_state="submitted",
+            retention_reason="image_submit_inflight",
+            protocol=connection.protocol,
+            api_format=connection.api_format,
+        )
+        try:
             submission = await adapter.submit(connection, request)
+        except ValueError as exc:
+            # Local validation failed before any upstream HTTP request was sent.
+            await gpu_manager.release_lease(
+                lease.lease_id,
+                status="failed",
+                reason=f"image_validation_error:{type(exc).__name__}",
+            )
+            raise
+        except asyncio.CancelledError:
+            # Image generation may still be executing on the GPU: forward cancel and only release on confirmed terminal state.
+            cancel_confirmed = False
+            try:
+                cancel_res = await asyncio.shield(adapter.cancel(connection, operation_id))
+                if cancel_res.status in TERMINAL_TASK_RESULT_STATUSES:
+                    cancel_confirmed = True
+                    await asyncio.shield(
+                        gpu_manager.release_lease(
+                            lease.lease_id,
+                            status=cancel_res.status if cancel_res.status != "succeeded" else "released",
+                            reason=f"image_cancel_{cancel_res.status}",
+                        )
+                    )
+            except BaseException as cancel_exc:  # noqa: BLE001
+                logger.warning(
+                    "Local image cancel forwarding failed op=%s: %s",
+                    operation_id,
+                    type(cancel_exc).__name__,
+                )
+            if not cancel_confirmed:
+                await asyncio.shield(
+                    self._safe_renew_upstream_lease(
+                        gpu_manager,
+                        lease,
+                        upstream_state="unknown",
+                        retention_reason="image_cancel_unconfirmed",
+                        confirmed_alive=False,
+                        recovery_status=MANUAL_RECOVERY_REQUIRED,
+                    )
+                )
+            raise
+        except (httpx.TimeoutException, httpx.RequestError) as exc:
+            # Transport timeout or disconnect: upstream engine may still be generating -> retain lease fail-closed.
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state="unknown",
+                retention_reason=f"image_request_unconfirmed:{type(exc).__name__}",
+                confirmed_alive=False,
+                recovery_status=MANUAL_RECOVERY_REQUIRED,
+            )
+            raise
+        except RuntimeError as exc:
+            # Upstream returned a definitive HTTP 4xx/5xx or malformed completed response.
+            await gpu_manager.release_lease(
+                lease.lease_id,
+                status="failed",
+                reason=f"image_provider_error:{type(exc).__name__}",
+            )
+            raise
+        else:
+            await gpu_manager.release_lease(
+                lease.lease_id,
+                status="released",
+                reason="completed",
+            )
         if submission.status != "succeeded" or submission.result is None:
             raise RuntimeError("LocalAI image provider did not complete synchronously")
         delivery = await adapter.deliver(connection, submission.result)
@@ -1920,6 +1996,8 @@ class ArkGateway:
             endpoint,
             upstream_state=VideoTaskState.SUBMITTED.value,
             retention_reason="upstream_submit_inflight",
+            protocol=connection.protocol,
+            api_format=connection.api_format,
         )
         try:
             # After POST starts the server can accept work even if the reply is lost.
@@ -1966,6 +2044,8 @@ class ArkGateway:
                 endpoint,
                 upstream_state=initial_state,
                 retention_reason="upstream_active",
+                protocol=connection.protocol,
+                api_format=connection.api_format,
             )
         return scoped_task_id
 
@@ -2273,12 +2353,21 @@ class ArkGateway:
     ) -> ResolvedModelRoute | None:
         if route is not None:
             return route
-        candidate = self._poll_route()
+        candidate = None
+        try:
+            candidate = self._poll_route()
+        except Exception:  # noqa: BLE001
+            candidate = None
         if candidate is None or candidate.channel_id != LOCAL_VIDEO_CHANNEL_ID:
-            candidate = self._resolve_ark_route("video", None)
+            try:
+                candidate = self._resolve_ark_route("video", None)
+            except Exception:  # noqa: BLE001
+                candidate = None
         if candidate is not None and candidate.channel_id == LOCAL_VIDEO_CHANNEL_ID:
             return candidate
         if lease.upstream_endpoint:
+            proto = lease.upstream_protocol or "openai"
+            fmt = lease.upstream_api_format or proto
             return ResolvedModelRoute(
                 capability="video",
                 logical_model_id=f"{LOCAL_VIDEO_CHANNEL_ID}:{lease.model_id}",
@@ -2286,8 +2375,8 @@ class ArkGateway:
                 channel_name="Local Video",
                 base_url=lease.upstream_endpoint,
                 api_key="",
-                protocol="openai",
-                api_format="openai",
+                protocol=proto,
+                api_format=fmt,
                 upstream_model=lease.model_id or "local-video",
                 binding_id=f"{LOCAL_VIDEO_CHANNEL_ID}:{lease.model_id}",
             )

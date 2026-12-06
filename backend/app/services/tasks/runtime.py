@@ -90,7 +90,19 @@ async def run_startup_gpu_lease_recovery(
             or (os.environ.get("FILMPRINT_RECOVERY_GENERATION_ID") or "").strip()
             or None
         )
-        get_gpu_lease_manager().mark_startup_recovery_pending(generation_id=explicit_gen)
+        manager = get_gpu_lease_manager()
+        manager.mark_startup_recovery_pending(generation_id=explicit_gen)
+        # Reconcile stale disk residency against live engine controller (defaults to UNKNOWN if unreachable/unconfigured).
+        hook_url = (os.environ.get("FILMPRINT_ENGINE_HOOK_URL") or "").strip()
+        hook_token = (os.environ.get("FILMPRINT_ENGINE_HOOK_TOKEN") or "").strip()
+        if hook_url:
+            from app.services.engine_hooks import query_controller_residency
+
+            await manager.reconcile_residency_with_controller(
+                lambda dev: query_controller_residency(hook_url, device_id=dev, token=hook_token)
+            )
+        else:
+            manager.invalidate_residency_after_restart()
         barrier = await get_ark().recover_local_video_leases_barrier(
             generation_id=explicit_gen,
             wait_timeout_sec=wait_timeout_sec,

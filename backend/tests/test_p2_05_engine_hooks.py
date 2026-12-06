@@ -32,12 +32,18 @@ from app.schemas_routing import ResolvedModelRoute, SystemChannelAdvancedConfig,
 from app.services.ark import ArkGateway
 from app.services.engine_hooks import (
     ENGINE_HOOK_NOT_CONFIGURED,
+    ENGINE_NOT_CONFIGURED,
     EngineHookError,
     EngineHookNotConfiguredError,
     engine_hooks_status,
+    query_controller_residency,
     register_production_engine_hooks,
 )
-from app.services.gpu_lease import GpuLeaseManager, GpuLeaseTimeoutError
+from app.services.gpu_lease import (
+    MANUAL_RECOVERY_REQUIRED,
+    GpuLeaseManager,
+    GpuLeaseTimeoutError,
+)
 from app.services.local_video_provider import LOCAL_VIDEO_CHANNEL_ID
 from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID
 from app.services.model_routing_config import synchronize_logical_models_with_channels
@@ -59,12 +65,12 @@ def test_unconfigured_hooks_fail_closed_and_never_fabricate_residency(tmp_path, 
     manager = GpuLeaseManager(state_file=tmp_path / "gpu_leases.json")
     status = register_production_engine_hooks(manager)
     assert status[LOCAL_VIDEO_CHANNEL_ID]["configured"] is False
-    assert status[LOCAL_VIDEO_CHANNEL_ID]["error"] == ENGINE_HOOK_NOT_CONFIGURED
+    assert status[LOCAL_VIDEO_CHANNEL_ID]["error"] == ENGINE_NOT_CONFIGURED
     assert status[LOCALAI_IMAGE_CHANNEL_ID]["configured"] is False
-    assert status[LOCALAI_IMAGE_CHANNEL_ID]["error"] == ENGINE_HOOK_NOT_CONFIGURED
+    assert status[LOCALAI_IMAGE_CHANNEL_ID]["error"] == ENGINE_NOT_CONFIGURED
 
     async def _run():
-        with pytest.raises(EngineHookNotConfiguredError, match=ENGINE_HOOK_NOT_CONFIGURED):
+        with pytest.raises(EngineHookNotConfiguredError, match=ENGINE_NOT_CONFIGURED):
             await manager.acquire_lease(
                 task_id="task-img-1",
                 operation_id="op-img-1",
@@ -125,8 +131,12 @@ async def test_http_engine_hooks_wire_image_and_video_providers_and_persist_resi
             body = json.loads(request.content.decode("utf-8"))
             assert "secret-hook-token" not in request.content.decode("utf-8")
             assert request.headers.get("Authorization") == "Bearer secret-hook-token"
+            assert request.headers.get("Idempotency-Key") == body["request_id"]
+            assert body["device_id"] == "gpu:0"
+            assert body["operation_id"]
             hook_calls.append(body)
-            return httpx.Response(200, json={"ok": True, **body})
+            state = "LOADED" if body["action"] == "load" else "UNLOADED"
+            return httpx.Response(200, json={"ok": True, "state": state, **body})
         if url.endswith("/images/generations"):
             return httpx.Response(200, json={"data": [{"b64_json": _TINY_PNG_B64}]})
         if url.endswith("/videos/generations"):
@@ -232,10 +242,10 @@ async def test_http_engine_hooks_wire_image_and_video_providers_and_persist_resi
         model="wan2.1",
     )
     assert task_id == "local-video:vid-101"
-    assert hook_calls == [
-        {"action": "load", "engine": LOCALAI_IMAGE_CHANNEL_ID, "model_id": "flux-dev"},
-        {"action": "unload", "engine": LOCALAI_IMAGE_CHANNEL_ID, "model_id": "flux-dev"},
-        {"action": "load", "engine": LOCAL_VIDEO_CHANNEL_ID, "model_id": "wan2.1"},
+    assert [(c["action"], c["engine"], c["model_id"]) for c in hook_calls] == [
+        ("load", LOCALAI_IMAGE_CHANNEL_ID, "flux-dev"),
+        ("unload", LOCALAI_IMAGE_CHANNEL_ID, "flux-dev"),
+        ("load", LOCAL_VIDEO_CHANNEL_ID, "wan2.1"),
     ]
 
     # 3) Residency state persists across restart.
@@ -267,7 +277,8 @@ async def test_load_and_unload_hook_failures_and_cancellation_protect_lease(tmp_
             return httpx.Response(500, text="VRAM OOM")
         if body["action"] == "unload" and fail_mode["unload"]:
             return httpx.Response(200, json={"ok": False, "error": "engine busy"})
-        return httpx.Response(200, json={"ok": True})
+        state = "LOADED" if body["action"] == "load" else "UNLOADED"
+        return httpx.Response(200, json={"ok": True, "state": state, **body})
 
     original_client = httpx.AsyncClient
     monkeypatch.setattr(
@@ -413,3 +424,299 @@ asyncio.run(main())
             if p.poll() is None:
                 p.kill()
                 p.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "label,status_code,body_bytes,json_body",
+    [
+        ("http_204_empty", 204, b"", None),
+        ("http_200_empty", 200, b"", None),
+        ("http_200_empty_obj", 200, None, {}),
+        ("http_200_status_error", 200, None, {"status": "error"}),
+        ("http_200_ok_missing_state", 200, None, {"ok": True}),
+        ("http_200_ok_string_true", 200, None, {"ok": "true", "state": "LOADED"}),
+        ("http_200_wrong_state", 200, None, {"ok": True, "state": "RUNNING"}),
+        ("http_200_wrong_engine", 200, None, {"ok": True, "state": "LOADED", "engine": "wrong-engine"}),
+        ("http_200_wrong_device", 200, None, {"ok": True, "state": "LOADED", "device_id": "gpu:9"}),
+        ("http_200_wrong_request_id", 200, None, {"ok": True, "state": "LOADED", "request_id": "req-mismatch"}),
+        ("http_200_non_dict_json", 200, b'["ok"]', None),
+    ],
+)
+async def test_http_hook_strict_contract_rejects_ambiguous_responses(
+    tmp_path, monkeypatch, label, status_code, body_bytes, json_body
+):
+    """F-1: Engine hook MUST fail closed on 204, empty body, {}, wrong state, or mismatched metadata."""
+    manager = GpuLeaseManager(state_file=tmp_path / f"leases_{label}.json")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if json_body is not None:
+            return httpx.Response(status_code, json=json_body)
+        return httpx.Response(status_code, content=body_bytes or b"")
+
+    original_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: original_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    register_production_engine_hooks(manager, controller_url="http://127.0.0.1:9100")
+
+    with pytest.raises(EngineHookError):
+        await manager.acquire_lease(
+            task_id=f"t-{label}",
+            operation_id=f"op-{label}",
+            engine=LOCAL_VIDEO_CHANNEL_ID,
+            model_id="wan2.1",
+            capability="video",
+        )
+    assert manager.active_lease("gpu:0") is None
+    assert manager.residency("gpu:0") is None
+
+
+async def test_image_cancel_and_timeout_fail_closed_retains_gpu_lease(tmp_path, monkeypatch):
+    """P-1: Cancelling or timing out local image generation MUST retain GPU lease unless upstream confirms cancellation."""
+    state_file = tmp_path / "gpu_leases.json"
+    manager = GpuLeaseManager(state_file=state_file, default_ttl_sec=60.0)
+    monkeypatch.setattr("app.services.ark.get_gpu_lease_manager", lambda: manager)
+    monkeypatch.setattr("app.services.gpu_lease.get_gpu_lease_manager", lambda: manager)
+
+    # Register strict hooks so load succeeds cleanly.
+    async def ok_load(_eng: str, _mid: str) -> None:
+        return None
+
+    async def ok_unload(_eng: str, _mid: str) -> None:
+        return None
+
+    manager.register_engine_hooks(LOCALAI_IMAGE_CHANNEL_ID, on_load=ok_load, on_release=ok_unload)
+
+    img_route = ResolvedModelRoute(
+        capability="image",
+        logical_model_id=f"{LOCALAI_IMAGE_CHANNEL_ID}:flux-dev",
+        channel_id=LOCALAI_IMAGE_CHANNEL_ID,
+        channel_name="LocalAI Image",
+        base_url="http://127.0.0.1:8080/v1",
+        api_key="",
+        protocol="openai",
+        api_format="openai",
+        upstream_model="flux-dev",
+        binding_id=f"{LOCALAI_IMAGE_CHANNEL_ID}:flux-dev",
+    )
+    gateway = ArkGateway(settings=Settings(_env_file=None, ark_mock=False))
+
+    # Case A: Timeout while generating image -> lease MUST remain held with MANUAL_RECOVERY_REQUIRED.
+    original_client = httpx.AsyncClient
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("upstream image engine still rendering")
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: original_client(transport=httpx.MockTransport(timeout_handler), **kwargs),
+    )
+    with pytest.raises(httpx.TimeoutException):
+        await gateway._localai_image_once(
+            img_route,
+            {"prompt": "neon alley", "size": "512x512"},
+            project_id=1,
+            shot_no=1,
+        )
+    retained = manager.active_lease("gpu:0")
+    assert retained is not None
+    assert retained.recovery_status == MANUAL_RECOVERY_REQUIRED
+    assert retained.retention_reason.startswith("image_request_unconfirmed:")
+
+    # Manual release before next sub-case.
+    await manager.release_lease(retained.lease_id, unload_engine=False)
+
+    # Case B: Cancellation during in-flight image request with unconfirmed cancel endpoint (404) -> retain lease!
+    in_flight = asyncio.Event()
+    never_done = asyncio.Event()
+    cancel_called: list[str] = []
+
+    class _FakeAdapter:
+        async def submit(self, conn, req):
+            in_flight.set()
+            await never_done.wait()
+
+        async def cancel(self, conn, provider_task_id):
+            cancel_called.append(provider_task_id)
+            from app.services.provider_adapters import ProviderResult
+            return ProviderResult(status="unknown", provider_task_id=provider_task_id, error_code="HTTP_404")
+
+    monkeypatch.setattr(
+        "app.services.provider_adapters.resolve_provider_request",
+        lambda conn, req: (_FakeAdapter(), None),
+    )
+    task = asyncio.create_task(
+        gateway._localai_image_once(
+            img_route,
+            {"prompt": "cancel me", "size": "512x512"},
+            project_id=2,
+            shot_no=2,
+        )
+    )
+    await asyncio.wait_for(in_flight.wait(), timeout=3.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=3.0)
+
+    assert len(cancel_called) == 1
+    retained_cancel = manager.active_lease("gpu:0")
+    assert retained_cancel is not None
+    assert retained_cancel.recovery_status == MANUAL_RECOVERY_REQUIRED
+    assert retained_cancel.retention_reason == "image_cancel_unconfirmed"
+    await manager.release_lease(retained_cancel.lease_id, unload_engine=False)
+
+    # Case C: Cancellation where upstream explicitly confirms cancelled -> safe lease release.
+    in_flight2 = asyncio.Event()
+
+    class _FakeConfirmCancelAdapter:
+        async def submit(self, conn, req):
+            in_flight2.set()
+            await never_done.wait()
+
+        async def cancel(self, conn, provider_task_id):
+            from app.services.provider_adapters import ProviderResult
+            return ProviderResult(status="cancelled", provider_task_id=provider_task_id)
+
+    monkeypatch.setattr(
+        "app.services.provider_adapters.resolve_provider_request",
+        lambda conn, req: (_FakeConfirmCancelAdapter(), None),
+    )
+    task2 = asyncio.create_task(
+        gateway._localai_image_once(
+            img_route,
+            {"prompt": "cancel confirmed", "size": "512x512"},
+            project_id=3,
+            shot_no=3,
+        )
+    )
+    await asyncio.wait_for(in_flight2.wait(), timeout=3.0)
+    task2.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task2, timeout=3.0)
+    assert manager.active_lease("gpu:0") is None
+
+
+async def test_restart_residency_invalidation_and_controller_reconciliation(tmp_path, monkeypatch):
+    """P-2: Restart must invalidate stale disk LOADED residency unless controller verifies it, and never drop leases."""
+    state_file = tmp_path / "gpu_leases.json"
+    mgr1 = GpuLeaseManager(state_file=state_file, default_ttl_sec=60.0)
+    load_calls: list[tuple[str, str]] = []
+
+    async def rec_load(eng: str, mid: str) -> None:
+        load_calls.append((eng, mid))
+
+    async def rec_unload(_eng: str, _mid: str) -> None:
+        return None
+
+    mgr1.register_engine_hooks(LOCAL_VIDEO_CHANNEL_ID, on_load=rec_load, on_release=rec_unload)
+    lease = await mgr1.acquire_lease(
+        task_id="local-video:restart-1",
+        operation_id="op-restart-1",
+        engine=LOCAL_VIDEO_CHANNEL_ID,
+        model_id="wan2.1",
+        capability="video",
+    )
+    assert mgr1.residency("gpu:0").verified is True
+    assert mgr1.residency("gpu:0").status == "LOADED"
+    assert len(load_calls) == 1
+
+    # Simulate process restart with NO controller reachable: stale LOADED must drop to UNKNOWN, active lease preserved!
+    mgr2 = GpuLeaseManager(state_file=state_file, default_ttl_sec=60.0)
+    res_rec = await mgr2.reconcile_residency_with_controller(
+        lambda dev: asyncio.sleep(0, result={"device_id": dev, "verified": False, "status": "UNKNOWN"})
+    )
+    assert res_rec["verified"] is False
+    assert res_rec["status"] == "UNKNOWN"
+    assert mgr2.residency("gpu:0").verified is False
+    assert mgr2.residency("gpu:0").status == "UNKNOWN"
+    assert mgr2.active_lease("gpu:0") is not None
+    assert mgr2.active_lease("gpu:0").lease_id == lease.lease_id
+
+    # Release old lease, then next acquire for SAME model MUST re-run load_hook because residency is UNKNOWN!
+    await mgr2.release_lease(lease.lease_id, unload_engine=False)
+    mgr2.register_engine_hooks(LOCAL_VIDEO_CHANNEL_ID, on_load=rec_load, on_release=rec_unload)
+    lease2 = await mgr2.acquire_lease(
+        task_id="local-video:restart-2",
+        operation_id="op-restart-2",
+        engine=LOCAL_VIDEO_CHANNEL_ID,
+        model_id="wan2.1",
+        capability="video",
+    )
+    assert len(load_calls) == 2
+    assert mgr2.residency("gpu:0").verified is True
+    assert mgr2.residency("gpu:0").status == "LOADED"
+    await mgr2.release_lease(lease2.lease_id, unload_engine=False)
+
+    # Simulate restart WITH controller /status confirming LOADED -> residency verified again!
+    def status_handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert "/status" in str(request.url)
+        return httpx.Response(
+            200,
+            json={"ok": True, "state": "LOADED", "engine": LOCAL_VIDEO_CHANNEL_ID, "model_id": "wan2.1"},
+        )
+
+    original_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: original_client(transport=httpx.MockTransport(status_handler), **kwargs),
+    )
+    mgr3 = GpuLeaseManager(state_file=state_file, default_ttl_sec=60.0)
+    reconciled = await mgr3.reconcile_residency_with_controller(
+        lambda dev: query_controller_residency("http://127.0.0.1:9100", device_id=dev)
+    )
+    assert reconciled["verified"] is True
+    assert reconciled["status"] == "LOADED"
+    assert reconciled["engine"] == LOCAL_VIDEO_CHANNEL_ID
+    assert reconciled["model_id"] == "wan2.1"
+    assert mgr3.residency("gpu:0").verified is True
+    assert mgr3.residency("gpu:0").status == "LOADED"
+
+
+def test_video_status_map_fail_closed_for_ambiguous_error_and_timeout():
+    """P-4: Ambiguous upstream statuses ('error', 'timeout', 'timed_out') map to 'unknown' to protect GPU leases."""
+    from app.services.local_video_provider import _normalize_status
+
+    assert _normalize_status("failed") == "failed"
+    assert _normalize_status("cancelled") == "cancelled"
+    assert _normalize_status("succeeded") == "succeeded"
+    assert _normalize_status("error") == "unknown"
+    assert _normalize_status("timeout") == "unknown"
+    assert _normalize_status("timed_out") == "unknown"
+
+
+async def test_sdcpp_lease_persists_protocol_for_fallback_route_resolution(tmp_path, monkeypatch):
+    """P-4: sdcpp video lease persists upstream_protocol/api_format so fallback recovery resolves SdCppVideoAdapter."""
+    manager = GpuLeaseManager(state_file=tmp_path / "gpu_sdcpp.json", default_ttl_sec=60.0)
+    monkeypatch.setattr("app.services.ark.get_gpu_lease_manager", lambda: manager)
+    monkeypatch.setattr("app.services.gpu_lease.get_gpu_lease_manager", lambda: manager)
+    lease = await manager.acquire_lease(
+        task_id="local-video:sdcpp-job-77",
+        operation_id="op-sdcpp-77",
+        engine=LOCAL_VIDEO_CHANNEL_ID,
+        model_id="sd-cpp-local",
+        capability="video",
+    )
+    await manager.bind_upstream_task(
+        lease,
+        "local-video:sdcpp-job-77",
+        "http://127.0.0.1:8090/sdcpp/v1",
+        protocol="sdcpp",
+        api_format="sdcpp",
+    )
+    reloaded = GpuLeaseManager(state_file=tmp_path / "gpu_sdcpp.json", default_ttl_sec=60.0)
+    persisted = reloaded.lease_for_task("local-video:sdcpp-job-77")
+    assert persisted is not None
+    assert persisted.upstream_protocol == "sdcpp"
+    assert persisted.upstream_api_format == "sdcpp"
+
+    gateway = ArkGateway(settings=Settings(_env_file=None, ark_mock=False))
+    monkeypatch.setattr(gateway, "_poll_route", lambda: (_ for _ in ()).throw(RuntimeError("no default route")))
+    resolved = gateway._resolve_local_video_route_for_lease(persisted)
+    assert resolved.protocol == "sdcpp"
+    assert resolved.api_format == "sdcpp"
+    assert resolved.base_url == "http://127.0.0.1:8090/sdcpp/v1"
