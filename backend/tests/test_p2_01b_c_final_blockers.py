@@ -835,3 +835,386 @@ async def test_multi_worker_generation_fallback_when_no_state_exists(tmp_path, m
     gen = task_runtime._current_startup_generation_id()
     assert gen.startswith("boot-")
     assert str(os.getpid()) in gen
+
+
+async def test_wal_schema_invalid_missing_tx_id_or_phase_fails_closed(tmp_path, monkeypatch):
+    """WAL record missing required tx_id or containing an unknown phase must fail-closed."""
+    engine = _ControlledEngine()
+    gateway, manager, _ = _setup(tmp_path, monkeypatch, engine)
+    audit_file = tmp_path / "gpu_leases.json.audit.jsonl"
+
+    audit_file.write_text(json.dumps({"phase": "COMMITTED"}) + "\n", encoding="utf-8")
+    with pytest.raises(GpuLeaseError, match="missing non-empty tx_id"):
+        manager.reconcile_audit_transactions()
+
+    audit_file.write_text(
+        json.dumps({"tx_id": "audit-tx-badphase", "phase": "BOGUS"}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(GpuLeaseError, match="invalid phase"):
+        manager.reconcile_audit_transactions()
+
+
+async def test_cb_phase4_pending_clear_failure_recovers_without_duplicate_committed(
+    tmp_path, monkeypatch
+):
+    """If Phase 4 fails while clearing pending_audit_commits after COMMITTED, restart clears pending without writing a second COMMITTED."""
+    engine = _ControlledEngine()
+    gateway, manager, _ = _setup(tmp_path, monkeypatch, engine)
+    task_id = await asyncio.wait_for(_submit(gateway), timeout=5.0)
+    lease = manager.lease_for_task(task_id)
+    assert lease is not None
+
+    engine.tasks["job-1"]["status"] = "cancelled"
+    evidence = await gateway.verify_engine_termination(lease)
+
+    original_persist = manager._persist_state_unlocked
+    persist_calls = {"count": 0}
+
+    def fail_on_phase4_clear():
+        persist_calls["count"] += 1
+        # Call 1 = Phase 2 (remove lease + add pending_audit_commits); Call 2 = Phase 4 (clear pending)
+        if persist_calls["count"] == 2:
+            raise OSError("disk full during phase4 clear")
+        return original_persist()
+
+    monkeypatch.setattr(manager, "_persist_state_unlocked", fail_on_phase4_clear)
+    with pytest.raises(OSError, match="disk full during phase4 clear"):
+        await manager.manual_release_lease(
+            lease_id=lease.lease_id,
+            operator_id="admin:1",
+            reason="phase4 clear failure test",
+            termination_evidence=evidence,
+            device_id=lease.device_id,
+            operation_id=lease.operation_id,
+            expected_task_id=task_id,
+        )
+
+    # COMMITTED is already on disk, and pending_audit_commits still guards the device.
+    raw_state = json.loads((tmp_path / "gpu_leases.json").read_text(encoding="utf-8"))
+    assert len(raw_state.get("pending_audit_commits", {})) == 1
+    committed_before = [r for r in manager.audit_records() if r.get("phase") == "COMMITTED"]
+    assert len(committed_before) == 1
+
+    # Restarted manager reconciles pending_audit_commits WITHOUT appending a duplicate COMMITTED.
+    restarted = GpuLeaseManager(state_file=tmp_path / "gpu_leases.json", default_ttl_sec=60.0)
+    recovered = restarted.reconcile_audit_transactions()
+    assert recovered == []
+    raw_after = json.loads((tmp_path / "gpu_leases.json").read_text(encoding="utf-8"))
+    assert raw_after.get("pending_audit_commits", {}) == {}
+    committed_after = [r for r in restarted.audit_records() if r.get("phase") == "COMMITTED"]
+    assert len(committed_after) == 1
+
+
+async def test_ca_same_tick_renewal_blocked_by_state_revision(tmp_path, monkeypatch):
+    """Even when wall-clock time.time() returns the exact same timestamp (Windows 15.6ms tick), state_revision blocks post-verify renewal race."""
+    engine = _ControlledEngine()
+    gateway, manager, _ = _setup(tmp_path, monkeypatch, engine)
+    task_id = await asyncio.wait_for(_submit(gateway), timeout=5.0)
+    lease = manager.lease_for_task(task_id)
+    assert lease is not None
+
+    frozen_now = 1_765_000_000.0
+    monkeypatch.setattr(gpu_lease_mod.time, "time", lambda: frozen_now)
+
+    engine.tasks["job-1"]["status"] = "cancelled"
+    evidence = await gateway.verify_engine_termination(lease, max_age_sec=30.0)
+    assert evidence.lease_revision == lease.state_revision
+
+    # Renewal occurs on the exact same wall-clock timestamp.
+    await manager.renew_upstream_lease(
+        lease.lease_id,
+        upstream_state="running",
+        retention_reason="same_tick_renewal",
+        confirmed_alive=True,
+        now=frozen_now,
+    )
+    with pytest.raises(GpuLeaseError, match="revision mismatch"):
+        await manager.manual_release_lease(
+            lease_id=lease.lease_id,
+            operator_id="admin:1",
+            reason="same-tick renewal race",
+            termination_evidence=evidence,
+            device_id=lease.device_id,
+            operation_id=lease.operation_id,
+            expected_task_id=task_id,
+        )
+    assert manager.lease_for_task(task_id) is not None
+
+
+def test_cb_real_subprocesses_concurrent_manual_release_no_duplicate_commit(tmp_path):
+    """Two independent OS processes racing manual_release_lease on the same lease produce exactly 1 COMMITTED audit entry."""
+    state_file = tmp_path / "gpu_leases.json"
+    ready_file = tmp_path / "go.flag"
+
+    async def _seed():
+        mgr = GpuLeaseManager(state_file=state_file, default_ttl_sec=60.0)
+        lease = await mgr.acquire_lease(
+            task_id="local-video:race-job-1",
+            operation_id="op-race-1",
+            engine=LOCAL_VIDEO_CHANNEL_ID,
+            model_id=_MODEL,
+            capability="video",
+        )
+        bound = await mgr.bind_upstream_task(
+            lease,
+            "local-video:race-job-1",
+            _ENDPOINT,
+            upstream_state="unknown",
+            retention_reason="test_race",
+        )
+        return bound
+
+    bound = asyncio.run(_seed())
+
+    worker_script = f"""
+import asyncio, json, time
+from pathlib import Path
+from app.services.gpu_lease import GpuLeaseManager, GpuLeaseError, VerifiedTerminationEvidence
+
+async def main():
+    mgr = GpuLeaseManager(state_file=Path({str(state_file)!r}))
+    ev = VerifiedTerminationEvidence.issue(
+        lease_id={bound.lease_id!r},
+        device_id={bound.device_id!r},
+        operation_id={bound.operation_id!r},
+        provider_task_id={bound.task_id!r},
+        upstream_status="cancelled",
+        source="provider_adapter:openai-compatible.video.v1",
+        endpoint={_ENDPOINT!r},
+        detail="concurrent multiprocess test",
+        lease_revision={bound.state_revision!r},
+    )
+    while not Path({str(ready_file)!r}).exists():
+        time.sleep(0.005)
+    try:
+        rec = await mgr.manual_release_lease(
+            lease_id={bound.lease_id!r},
+            operator_id="admin:race",
+            reason="multiprocess race release",
+            termination_evidence=ev,
+            device_id={bound.device_id!r},
+            operation_id={bound.operation_id!r},
+            expected_task_id={bound.task_id!r},
+        )
+        print(json.dumps({{"ok": True, "tx_id": rec["tx_id"]}}))
+    except GpuLeaseError as exc:
+        print(json.dumps({{"ok": False, "error": str(exc)}}))
+
+asyncio.run(main())
+"""
+    proc1 = _run_worker_subprocess(worker_script, {})
+    proc2 = _run_worker_subprocess(worker_script, {})
+    try:
+        time.sleep(0.15)
+        ready_file.write_text("go", encoding="utf-8")
+        out1, err1 = proc1.communicate(timeout=10)
+        out2, err2 = proc2.communicate(timeout=10)
+        assert proc1.returncode == 0, f"proc1 failed: {err1}"
+        assert proc2.returncode == 0, f"proc2 failed: {err2}"
+        r1 = json.loads(out1.strip().splitlines()[-1])
+        r2 = json.loads(out2.strip().splitlines()[-1])
+        successes = [r for r in (r1, r2) if r["ok"]]
+        failures = [r for r in (r1, r2) if not r["ok"]]
+        assert len(successes) == 1
+        assert len(failures) == 1
+        mgr_check = GpuLeaseManager(state_file=state_file)
+        committed = [r for r in mgr_check.audit_records() if r.get("phase") == "COMMITTED"]
+        assert len(committed) == 1
+    finally:
+        for proc in (proc1, proc2):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def test_cc_real_subprocesses_restart_after_exited_ready_does_not_skip_recovery(tmp_path):
+    """After Boot #1 exits with READY on disk, Boot #2 (without env var) MUST NOT adopt stale READY and MUST re-run recovery."""
+    state_file = tmp_path / "gpu_leases.json"
+
+    boot_script = f"""
+import asyncio, json, os
+from pathlib import Path
+from app.services.gpu_lease import GpuLeaseManager
+
+async def main():
+    os.environ.pop("FILMPRINT_RECOVERY_GENERATION_ID", None)
+    mgr = GpuLeaseManager(state_file=Path({str(state_file)!r}))
+    mgr.mark_startup_recovery_pending()
+    ran = False
+    async def recover():
+        nonlocal ran
+        ran = True
+        return [{{"pid": os.getpid()}}]
+    res = await mgr.coordinate_startup_recovery(recover, generation_id=None, wait_timeout_sec=5.0)
+    print(json.dumps({{"pid": os.getpid(), "ran": ran, "result": res}}))
+
+asyncio.run(main())
+"""
+    proc1 = _run_worker_subprocess(boot_script, {})
+    try:
+        out1, err1 = proc1.communicate(timeout=10)
+        assert proc1.returncode == 0, f"Boot 1 failed: {err1}"
+        d1 = json.loads(out1.strip().splitlines()[-1])
+        assert d1["ran"] is True
+        assert d1["result"]["state"] == RECOVERY_READY
+        assert d1["result"]["role"] == "leader"
+    finally:
+        if proc1.poll() is None:
+            proc1.kill()
+            proc1.wait(timeout=5)
+
+    # Boot #1 process has now exited. Boot #2 starts fresh without env var.
+    proc2 = _run_worker_subprocess(boot_script, {})
+    try:
+        out2, err2 = proc2.communicate(timeout=10)
+        assert proc2.returncode == 0, f"Boot 2 failed: {err2}"
+        d2 = json.loads(out2.strip().splitlines()[-1])
+        assert d2["ran"] is True, "Boot #2 MUST NOT skip startup recovery by adopting exited Boot #1's READY state!"
+        assert d2["result"]["state"] == RECOVERY_READY
+        assert d2["result"]["role"] == "leader"
+        assert d2["result"]["generation_id"] != d1["result"]["generation_id"]
+    finally:
+        if proc2.poll() is None:
+            proc2.kill()
+            proc2.wait(timeout=5)
+
+
+def test_cc_real_subprocesses_concurrent_boot_without_env_var_converges(tmp_path):
+    """Two peer workers under the same supervisor starting without FILMPRINT_RECOVERY_GENERATION_ID converge on one generation."""
+    state_file = tmp_path / "gpu_leases.json"
+    marker_a = tmp_path / "a_started.flag"
+    release_a = tmp_path / "a_release.flag"
+
+    worker_a_code = f"""
+import asyncio, json, os, time
+from pathlib import Path
+from app.services.gpu_lease import GpuLeaseManager
+
+async def main():
+    os.environ.pop("FILMPRINT_RECOVERY_GENERATION_ID", None)
+    mgr = GpuLeaseManager(state_file=Path({str(state_file)!r}))
+    mgr.mark_startup_recovery_pending()
+    async def slow_recover():
+        Path({str(marker_a)!r}).write_text("started", encoding="utf-8")
+        await asyncio.sleep(0.5)
+        return [{{"task_id": "local-video:boot-1", "status": "running"}}]
+    res = await mgr.coordinate_startup_recovery(slow_recover, generation_id=None, wait_timeout_sec=5.0)
+    # Keep Worker A alive until Worker B finishes checking live peer convergence.
+    deadline = time.monotonic() + 5.0
+    while not Path({str(release_a)!r}).exists() and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    print(json.dumps({{"result": res}}))
+
+asyncio.run(main())
+"""
+    worker_b_code = f"""
+import asyncio, json, os
+from pathlib import Path
+from app.services.gpu_lease import GpuLeaseManager
+
+async def main():
+    os.environ.pop("FILMPRINT_RECOVERY_GENERATION_ID", None)
+    mgr = GpuLeaseManager(state_file=Path({str(state_file)!r}))
+    mgr.mark_startup_recovery_pending()
+    ran = False
+    async def should_not_run():
+        nonlocal ran
+        ran = True
+        return []
+    res = await mgr.coordinate_startup_recovery(should_not_run, generation_id=None, wait_timeout_sec=5.0)
+    Path({str(release_a)!r}).write_text("done", encoding="utf-8")
+    print(json.dumps({{"ran": ran, "result": res}}))
+
+asyncio.run(main())
+"""
+    proc_a = _run_worker_subprocess(worker_a_code, {})
+    proc_b = None
+    try:
+        deadline = time.monotonic() + 5.0
+        while not marker_a.exists():
+            assert time.monotonic() < deadline, "Worker A did not enter recovery"
+            time.sleep(0.02)
+        proc_b = _run_worker_subprocess(worker_b_code, {})
+        out_b, err_b = proc_b.communicate(timeout=10)
+        out_a, err_a = proc_a.communicate(timeout=10)
+        assert proc_a.returncode == 0, f"Worker A failed: {err_a}"
+        assert proc_b.returncode == 0, f"Worker B failed: {err_b}"
+        da = json.loads(out_a.strip().splitlines()[-1])
+        db = json.loads(out_b.strip().splitlines()[-1])
+        assert da["result"]["role"] == "leader"
+        assert db["result"]["role"] == "follower"
+        assert db["ran"] is False
+        assert db["result"]["generation_id"] == da["result"]["generation_id"]
+    finally:
+        release_a.write_text("cleanup", encoding="utf-8")
+        for proc in (proc_a, proc_b):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def test_cc_recovery_timeout_blocks_gpu_video_fail_closed(tmp_path):
+    """When Follower times out waiting for Leader recovery, it returns TIMEOUT/ready=False and keeps GPU video blocked."""
+    state_file = tmp_path / "gpu_leases.json"
+    marker_a = tmp_path / "a_locked.flag"
+    gen_id = "subproc-gen-timeout-1"
+
+    worker_a_code = f"""
+import asyncio
+from pathlib import Path
+from app.services.gpu_lease import GpuLeaseManager
+
+async def main():
+    mgr = GpuLeaseManager(state_file=Path({str(state_file)!r}))
+    async def slow():
+        Path({str(marker_a)!r}).write_text("locked", encoding="utf-8")
+        await asyncio.sleep(10.0)
+        return []
+    await mgr.coordinate_startup_recovery(slow, generation_id={gen_id!r}, wait_timeout_sec=5.0)
+
+asyncio.run(main())
+"""
+    worker_b_code = f"""
+import asyncio, json
+from pathlib import Path
+from app.services.gpu_lease import GpuLeaseManager, GpuLeaseError
+
+async def main():
+    mgr = GpuLeaseManager(state_file=Path({str(state_file)!r}))
+    res = await mgr.coordinate_startup_recovery(lambda: asyncio.sleep(0, result=[]), generation_id={gen_id!r}, wait_timeout_sec=0.15)
+    blocked = False
+    try:
+        await mgr.acquire_lease(
+            task_id="local-video:after-timeout",
+            operation_id="op-after-timeout",
+            engine="local-video",
+            model_id="wan2.1",
+            capability="video",
+            wait_timeout_sec=0.05,
+        )
+    except GpuLeaseError as exc:
+        blocked = "GPU_RECOVERY_NOT_READY" in str(exc)
+    print(json.dumps({{"result": res, "blocked": blocked}}))
+
+asyncio.run(main())
+"""
+    proc_a = _run_worker_subprocess(worker_a_code, {})
+    proc_b = None
+    try:
+        deadline = time.monotonic() + 5.0
+        while not marker_a.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        proc_b = _run_worker_subprocess(worker_b_code, {})
+        out_b, err_b = proc_b.communicate(timeout=10)
+        assert proc_b.returncode == 0, f"Worker B failed: {err_b}"
+        db = json.loads(out_b.strip().splitlines()[-1])
+        assert db["result"]["state"] == "TIMEOUT"
+        assert db["result"]["ready"] is False
+        assert db["blocked"] is True
+    finally:
+        for proc in (proc_a, proc_b):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)

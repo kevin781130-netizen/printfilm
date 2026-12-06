@@ -174,6 +174,7 @@ async def admin_manual_release_gpu_lease(
                 device_id=body.device_id,
                 operation_id=body.operation_id,
                 expected_task_id=body.expected_task_id,
+                rejection_reason=str(exc),
             )
         except GpuLeaseError:
             pass

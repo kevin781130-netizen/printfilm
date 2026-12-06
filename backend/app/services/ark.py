@@ -2311,6 +2311,7 @@ class ArkGateway:
                 f"for provider_task_id={lease.task_id} via {adapter.adapter_id}"
             ),
             max_age_sec=max_age_sec,
+            lease_revision=lease.state_revision,
         )
 
     async def _reconcile_local_video_leases_once(
@@ -2449,11 +2450,15 @@ class ArkGateway:
         wait_timeout_sec: float = 15.0,
     ) -> list[dict[str, Any]]:
         """Reconcile persisted unfinished local video leases via the multi-worker readiness barrier."""
-        result = await self.recover_local_video_leases_barrier(
-            route=route,
+        gpu_manager = get_gpu_lease_manager()
+        result = await gpu_manager.coordinate_startup_recovery(
+            lambda: self._reconcile_local_video_leases_once(
+                route=route,
+                min_reconcile_interval_sec=min_reconcile_interval_sec,
+            ),
             generation_id=generation_id,
             wait_timeout_sec=wait_timeout_sec,
-            min_reconcile_interval_sec=min_reconcile_interval_sec,
+            adopt_live_peer=bool(generation_id),
         )
         return list(result.get("outcomes") or [])
 

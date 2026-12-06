@@ -52,14 +52,15 @@ def _current_startup_generation_id(explicit: str | None = None) -> str:
     env_gen = (os.environ.get("FILMPRINT_RECOVERY_GENERATION_ID") or "").strip()
     if env_gen:
         return env_gen
-    # Adopt an existing generation from the authoritative recovery state file so that
-    # multiple workers starting concurrently converge on one generation without requiring
-    # the FILMPRINT_RECOVERY_GENERATION_ID environment variable.
+    # Adopt an existing generation ONLY when it belongs to this process or a live peer
+    # worker from the same boot batch — never adopt stale READY/FAILED state left behind
+    # by an exited process from a previous boot.
     try:
         from app.services.gpu_lease import get_gpu_lease_manager
 
-        existing = get_gpu_lease_manager().read_recovery_state()
-        if existing:
+        manager = get_gpu_lease_manager()
+        existing = manager.read_recovery_state()
+        if existing and manager._is_live_peer_recovery(existing, include_self=True):  # noqa: SLF001
             adopted = str(existing.get("generation_id") or "").strip()
             if adopted:
                 return adopted
@@ -80,13 +81,18 @@ async def run_startup_gpu_lease_recovery(
 ) -> list[dict]:
     """Run cross-process startup recovery barrier before accepting or scheduling GPU video jobs."""
     try:
+        import os
         from app.services.ark import get_ark
         from app.services.gpu_lease import get_gpu_lease_manager
 
-        gen_id = _current_startup_generation_id(generation_id)
-        get_gpu_lease_manager().mark_startup_recovery_pending(generation_id=gen_id)
+        explicit_gen = (
+            (generation_id or "").strip()
+            or (os.environ.get("FILMPRINT_RECOVERY_GENERATION_ID") or "").strip()
+            or None
+        )
+        get_gpu_lease_manager().mark_startup_recovery_pending(generation_id=explicit_gen)
         barrier = await get_ark().recover_local_video_leases_barrier(
-            generation_id=gen_id,
+            generation_id=explicit_gen,
             wait_timeout_sec=wait_timeout_sec,
             min_reconcile_interval_sec=min_reconcile_interval_sec,
         )

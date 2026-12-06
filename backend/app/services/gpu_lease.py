@@ -47,6 +47,7 @@ class GpuLeaseTimeoutError(GpuLeaseError):
 
 MANUAL_RECOVERY_REQUIRED = "MANUAL_RECOVERY_REQUIRED"
 TERMINAL_VERIFIED_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
+VALID_AUDIT_PHASES = frozenset({"PREPARED", "COMMITTED", "ABORTED", "REJECTED"})
 DEFAULT_EVIDENCE_MAX_AGE_SEC = 30.0
 _VERIFIER_TOKEN = object()
 
@@ -75,6 +76,7 @@ class VerifiedTerminationEvidence:
     expires_at: float
     detail: str
     _issuer_token: object = field(repr=False, compare=False)
+    lease_revision: int | None = None
 
     @classmethod
     def issue(
@@ -90,6 +92,7 @@ class VerifiedTerminationEvidence:
         detail: str,
         verified_at: float | None = None,
         max_age_sec: float = DEFAULT_EVIDENCE_MAX_AGE_SEC,
+        lease_revision: int | None = None,
     ) -> "VerifiedTerminationEvidence":
         status = str(upstream_status or "").strip().casefold()
         if status not in TERMINAL_VERIFIED_STATUSES:
@@ -100,6 +103,11 @@ class VerifiedTerminationEvidence:
         if not src.startswith(("provider_adapter:", "engine_verifier:")):
             raise GpuLeaseError(
                 "MANUAL_RECOVERY_REQUIRED: termination evidence must originate from a trusted system verifier"
+            )
+        clean_endpoint = str(endpoint or "").strip().rstrip("/")
+        if src.startswith("provider_adapter:") and not clean_endpoint:
+            raise GpuLeaseError(
+                "MANUAL_RECOVERY_REQUIRED: missing endpoint in provider adapter termination evidence"
             )
         for field_name, val in (
             ("lease_id", lease_id),
@@ -114,6 +122,9 @@ class VerifiedTerminationEvidence:
         ttl = max(0.001, float(max_age_sec))
         if not math.isfinite(ts) or not math.isfinite(ttl):
             raise GpuLeaseError("MANUAL_RECOVERY_REQUIRED: invalid termination evidence timestamp")
+        rev = int(lease_revision) if lease_revision is not None else None
+        if rev is not None and rev < 0:
+            raise GpuLeaseError("MANUAL_RECOVERY_REQUIRED: invalid lease_revision in termination evidence")
         return cls(
             lease_id=str(lease_id).strip(),
             device_id=str(device_id).strip(),
@@ -121,11 +132,12 @@ class VerifiedTerminationEvidence:
             provider_task_id=str(provider_task_id).strip(),
             upstream_status=status,
             source=src,
-            endpoint=str(endpoint or "").strip().rstrip("/"),
+            endpoint=clean_endpoint,
             verified_at=ts,
             expires_at=ts + ttl,
             detail=str(detail).strip(),
             _issuer_token=_VERIFIER_TOKEN,
+            lease_revision=rev,
         )
 
     def to_audit_dict(self) -> dict[str, Any]:
@@ -140,6 +152,7 @@ class VerifiedTerminationEvidence:
             "verified_at": self.verified_at,
             "expires_at": self.expires_at,
             "detail": self.detail,
+            "lease_revision": self.lease_revision,
         }
 
 
@@ -169,6 +182,7 @@ class GpuLease:
     upstream_unknown_since: float | None = None
     last_reconciliation_at: float | None = None
     recovery_status: str = ""
+    state_revision: int = 0
 
     @property
     def is_upstream_tracked(self) -> bool:
@@ -246,6 +260,7 @@ class GpuLease:
             "upstream_unknown_since": self.upstream_unknown_since,
             "last_reconciliation_at": self.last_reconciliation_at,
             "recovery_status": self.recovery_status,
+            "state_revision": self.state_revision,
         }
 
     @classmethod
@@ -284,6 +299,7 @@ class GpuLease:
                 else None
             ),
             recovery_status=str(data.get("recovery_status") or ""),
+            state_revision=int(data.get("state_revision") or 0),
         )
 
 
@@ -734,6 +750,7 @@ class GpuLeaseManager:
             current.retention_reason = retention_reason
             current.last_upstream_confirmed_at = now
             current.upstream_unknown_since = None
+            current.state_revision += 1
             self._leases_by_task[task_id] = current.lease_id
             self._persist_state_unlocked()
             return current
@@ -794,6 +811,7 @@ class GpuLeaseManager:
                     current.retention_reason or "upstream_unconfirmed",
                     current.expires_at,
                 )
+            current.state_revision += 1
             self._persist_state_unlocked()
             return current
 
@@ -837,6 +855,21 @@ class GpuLeaseManager:
         if self._recovery_state_file is not None:
             _write_json_atomic(self._recovery_state_file, record)
 
+    def _is_live_peer_recovery(self, existing: dict[str, Any] | None, *, include_self: bool = False) -> bool:
+        """True only when persisted recovery state belongs to a live peer process (or optionally self).
+
+        Never adopts READY/FAILED state left behind by an exited process from a prior boot,
+        preventing service restarts from silently skipping startup GPU lease reconciliation.
+        """
+        if not existing or not str(existing.get("generation_id") or "").strip():
+            return False
+        owner_pid = int(existing.get("owner_pid") or 0)
+        if owner_pid <= 0:
+            return False
+        if owner_pid == os.getpid():
+            return include_self
+        return self._pid_alive(owner_pid)
+
     def mark_startup_recovery_pending(self, *, generation_id: str | None = None) -> dict[str, Any]:
         """Enable the GPU startup readiness gate before initial recovery completes."""
         self._require_startup_recovery = True
@@ -845,14 +878,14 @@ class GpuLeaseManager:
         if existing is not None and gen and existing.get("generation_id") == gen:
             if existing.get("state") in {RECOVERY_IN_PROGRESS, RECOVERY_READY, RECOVERY_FAILED}:
                 return existing
-        if existing is not None and not gen and existing.get("state") == RECOVERY_IN_PROGRESS:
-            owner_pid = int(existing.get("owner_pid") or 0)
-            if owner_pid > 0 and self._pid_alive(owner_pid):
+        if existing is not None and not gen and self._is_live_peer_recovery(existing, include_self=True):
+            if existing.get("state") in {RECOVERY_PENDING, RECOVERY_IN_PROGRESS, RECOVERY_READY, RECOVERY_FAILED}:
                 return existing
         state = {
             "generation_id": gen or f"rec-gen-{uuid.uuid4().hex[:12]}",
             "state": RECOVERY_PENDING,
             "owner_pid": os.getpid(),
+            "supervisor_pid": os.getppid(),
             "started_at": None,
             "completed_at": None,
             "error": "",
@@ -863,6 +896,14 @@ class GpuLeaseManager:
                 rechecked = self.read_recovery_state()
                 if rechecked is not None and gen and rechecked.get("generation_id") == gen:
                     if rechecked.get("state") in {RECOVERY_IN_PROGRESS, RECOVERY_READY, RECOVERY_FAILED}:
+                        return rechecked
+                if rechecked is not None and not gen and self._is_live_peer_recovery(rechecked, include_self=True):
+                    if rechecked.get("state") in {
+                        RECOVERY_PENDING,
+                        RECOVERY_IN_PROGRESS,
+                        RECOVERY_READY,
+                        RECOVERY_FAILED,
+                    }:
                         return rechecked
                 self._write_recovery_state(state)
                 return state
@@ -889,13 +930,34 @@ class GpuLeaseManager:
             )
 
     def _recovery_ready_for_generation(
-        self, state: dict[str, Any] | None, generation_id: str
+        self,
+        state: dict[str, Any] | None,
+        generation_id: str,
+        *,
+        adopt_live_peer: bool = False,
     ) -> bool:
         if not state or state.get("state") != RECOVERY_READY:
             return False
-        if not generation_id:
+        if generation_id:
+            return state.get("generation_id") == generation_id
+        if not adopt_live_peer:
             return False
-        return state.get("generation_id") == generation_id
+        return self._is_live_peer_recovery(state, include_self=False)
+
+    def _recovery_failed_for_generation(
+        self,
+        state: dict[str, Any] | None,
+        generation_id: str,
+        *,
+        adopt_live_peer: bool = False,
+    ) -> bool:
+        if not state or state.get("state") != RECOVERY_FAILED:
+            return False
+        if generation_id:
+            return state.get("generation_id") == generation_id
+        if not adopt_live_peer:
+            return False
+        return self._is_live_peer_recovery(state, include_self=False)
 
     async def coordinate_startup_recovery(
         self,
@@ -904,6 +966,7 @@ class GpuLeaseManager:
         generation_id: str | None = None,
         wait_timeout_sec: float = 15.0,
         poll_interval_sec: float = 0.03,
+        adopt_live_peer: bool = True,
     ) -> dict[str, Any]:
         """Cross-process startup recovery barrier with leader election, crash takeover, and fail-closed gating."""
         self._require_startup_recovery = True
@@ -913,7 +976,7 @@ class GpuLeaseManager:
 
         while True:
             existing = self.read_recovery_state()
-            if self._recovery_ready_for_generation(existing, gen):
+            if self._recovery_ready_for_generation(existing, gen, adopt_live_peer=adopt_live_peer):
                 return {
                     "state": RECOVERY_READY,
                     "ready": True,
@@ -921,21 +984,20 @@ class GpuLeaseManager:
                     "generation_id": existing.get("generation_id", ""),
                     "outcomes": [],
                 }
-            if existing is not None and existing.get("state") == RECOVERY_FAILED:
-                if gen and existing.get("generation_id") == gen:
-                    return {
-                        "state": RECOVERY_FAILED,
-                        "ready": False,
-                        "role": "follower",
-                        "generation_id": existing.get("generation_id", ""),
-                        "error": str(existing.get("error") or "recovery_failed"),
-                        "outcomes": [],
-                    }
+            if self._recovery_failed_for_generation(existing, gen, adopt_live_peer=adopt_live_peer):
+                return {
+                    "state": RECOVERY_FAILED,
+                    "ready": False,
+                    "role": "follower",
+                    "generation_id": existing.get("generation_id", ""),
+                    "error": str(existing.get("error") or "recovery_failed"),
+                    "outcomes": [],
+                }
 
             with self.recovery_coordinator_lock() as acquired:
                 if acquired:
                     rechecked = self.read_recovery_state()
-                    if self._recovery_ready_for_generation(rechecked, gen):
+                    if self._recovery_ready_for_generation(rechecked, gen, adopt_live_peer=adopt_live_peer):
                         return {
                             "state": RECOVERY_READY,
                             "ready": True,
@@ -943,23 +1005,34 @@ class GpuLeaseManager:
                             "generation_id": rechecked.get("generation_id", ""),
                             "outcomes": [],
                         }
-                    if rechecked is not None and rechecked.get("state") == RECOVERY_FAILED:
-                        if gen and rechecked.get("generation_id") == gen:
-                            return {
-                                "state": RECOVERY_FAILED,
-                                "ready": False,
-                                "role": "follower",
-                                "generation_id": rechecked.get("generation_id", ""),
-                                "error": str(rechecked.get("error") or "recovery_failed"),
-                                "outcomes": [],
-                            }
-                    active_gen = gen or f"rec-gen-{uuid.uuid4().hex[:12]}"
+                    if self._recovery_failed_for_generation(rechecked, gen, adopt_live_peer=adopt_live_peer):
+                        return {
+                            "state": RECOVERY_FAILED,
+                            "ready": False,
+                            "role": "follower",
+                            "generation_id": rechecked.get("generation_id", ""),
+                            "error": str(rechecked.get("error") or "recovery_failed"),
+                            "outcomes": [],
+                        }
+                    if gen:
+                        active_gen = gen
+                    elif (
+                        adopt_live_peer
+                        and rechecked is not None
+                        and rechecked.get("state") in {RECOVERY_PENDING, RECOVERY_IN_PROGRESS}
+                        and str(rechecked.get("generation_id") or "").strip()
+                        and self._is_live_peer_recovery(rechecked, include_self=True)
+                    ):
+                        active_gen = str(rechecked["generation_id"]).strip()
+                    else:
+                        active_gen = f"rec-gen-{uuid.uuid4().hex[:12]}"
                     started = time.time()
                     self._write_recovery_state(
                         {
                             "generation_id": active_gen,
                             "state": RECOVERY_IN_PROGRESS,
                             "owner_pid": os.getpid(),
+                            "supervisor_pid": os.getppid(),
                             "started_at": started,
                             "completed_at": None,
                             "error": "",
@@ -978,6 +1051,7 @@ class GpuLeaseManager:
                                 "generation_id": active_gen,
                                 "state": RECOVERY_FAILED,
                                 "owner_pid": os.getpid(),
+                                "supervisor_pid": os.getppid(),
                                 "started_at": started,
                                 "completed_at": time.time(),
                                 "error": f"{type(exc).__name__}: {exc}",
@@ -1004,6 +1078,7 @@ class GpuLeaseManager:
                             "generation_id": active_gen,
                             "state": RECOVERY_READY,
                             "owner_pid": os.getpid(),
+                            "supervisor_pid": os.getppid(),
                             "started_at": started,
                             "completed_at": time.time(),
                             "error": "",
@@ -1051,7 +1126,7 @@ class GpuLeaseManager:
         self._append_audit_record_durable(record)
 
     def _load_all_audit_records_unlocked(self) -> list[dict[str, Any]]:
-        """Load all audit WAL records; fail-closed on any corrupt or non-dict line."""
+        """Load all audit WAL records; fail-closed on any corrupt, non-dict, or schema-invalid line."""
         if self._audit_file is not None and self._audit_file.exists():
             lines = self._audit_file.read_text(encoding="utf-8").splitlines()
             parsed: list[dict[str, Any]] = []
@@ -1070,6 +1145,18 @@ class GpuLeaseManager:
                         f"Corrupt GPU audit WAL at {self._audit_file} line {lineno}: "
                         f"expected JSON object, got {type(item).__name__}"
                     )
+                tx_id = item.get("tx_id")
+                phase = item.get("phase")
+                if not isinstance(tx_id, str) or not tx_id.strip():
+                    raise GpuLeaseError(
+                        f"Corrupt GPU audit WAL at {self._audit_file} line {lineno}: "
+                        "missing non-empty tx_id"
+                    )
+                if not isinstance(phase, str) or phase.strip().upper() not in VALID_AUDIT_PHASES:
+                    raise GpuLeaseError(
+                        f"Corrupt GPU audit WAL at {self._audit_file} line {lineno}: "
+                        f"invalid phase {phase!r}"
+                    )
                 parsed.append(item)
             return parsed
         return list(self._audit_records)
@@ -1081,10 +1168,8 @@ class GpuLeaseManager:
         prepared: dict[str, dict[str, Any]] = {}
         finalized: set[str] = set()
         for rec in records:
-            tx_id = str(rec.get("tx_id") or "").strip()
-            phase = str(rec.get("phase") or "").upper()
-            if not tx_id:
-                continue
+            tx_id = str(rec["tx_id"]).strip()
+            phase = str(rec["phase"]).strip().upper()
             if phase == "PREPARED":
                 prepared[tx_id] = rec
             elif phase in {"COMMITTED", "ABORTED"}:
@@ -1143,8 +1228,9 @@ class GpuLeaseManager:
             return self._reconcile_audit_transactions_unlocked()
 
     def audit_records(self, *, limit: int = 50) -> list[dict[str, Any]]:
-        """Return recent manual-recovery audit records (disk-backed when configured)."""
-        all_recs = self._load_all_audit_records_unlocked()
+        """Return recent manual-recovery audit records (disk-backed and transaction-locked when configured)."""
+        with self._state_transaction():
+            all_recs = self._load_all_audit_records_unlocked()
         return all_recs[-max(1, int(limit)) :]
 
     @staticmethod
@@ -1184,6 +1270,13 @@ class GpuLeaseManager:
                 "MANUAL_RECOVERY_REQUIRED: termination evidence endpoint does not match lease endpoint"
             )
         if (
+            evidence.lease_revision is not None
+            and lease.state_revision != evidence.lease_revision
+        ):
+            raise GpuLeaseError(
+                "MANUAL_RECOVERY_REQUIRED: lease was renewed as active after termination verification (revision mismatch)"
+            )
+        if (
             lease.last_upstream_confirmed_at is not None
             and lease.last_upstream_confirmed_at > evidence.verified_at
         ):
@@ -1202,6 +1295,7 @@ class GpuLeaseManager:
         device_id: str | None = None,
         operation_id: str | None = None,
         expected_task_id: str | None = None,
+        rejection_reason: str | None = None,
     ) -> dict[str, Any]:
         """Crash-safe two-phase WAL release requiring system-verified engine termination evidence."""
         op_actor = str(operator_id or "").strip()
@@ -1268,7 +1362,7 @@ class GpuLeaseManager:
                                 else {}
                             ),
                             "outcome": "rejected",
-                            "error": str(exc),
+                            "error": str(rejection_reason).strip() if rejection_reason else str(exc),
                         }
                     )
                 except Exception:  # noqa: BLE001
