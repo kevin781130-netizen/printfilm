@@ -167,6 +167,8 @@ async def test_ark_gateway_local_video_dispatch_holds_and_releases_gpu_lease(tmp
     poll_count = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and str(request.url).endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "wan2.1-t2v"}]})
         if request.method == "POST" and str(request.url).endswith("/videos/generations"):
             return httpx.Response(200, json={"id": "local-job-42", "status": "running"})
         if request.method == "GET" and str(request.url).endswith("/videos/generations/local-job-42"):
@@ -356,3 +358,86 @@ async def test_sdcpp_video_adapter_contract_submit_poll_cancel_deliver_and_fail_
 
     cancel_res = await adapter.cancel(conn, "sdcpp-job-9")
     assert cancel_res.status == "unknown"
+
+
+async def test_f2_formal_local_video_dispatch_blocks_missing_model_and_unreachable(tmp_path, monkeypatch):
+    """F-2: Formal gen_video_i2v local video dispatch enforces model readiness before submit and never leaks GPU lease."""
+    from app.services.media_models import registry as reg
+
+    monkeypatch.setattr(reg._DEFAULT_REGISTRY, "_strategies", dict(reg._DEFAULT_REGISTRY._strategies))
+    manager = GpuLeaseManager(state_file=tmp_path / "gpu_f2.json")
+    monkeypatch.setattr("app.services.ark.get_gpu_lease_manager", lambda: manager)
+
+    route = ResolvedModelRoute(
+        capability="video",
+        logical_model_id="local-video:wan2.1-t2v",
+        channel_id=LOCAL_VIDEO_CHANNEL_ID,
+        channel_name="Local Video",
+        base_url="http://127.0.0.1:8090/v1",
+        api_key="",
+        protocol="openai",
+        api_format="openai",
+        upstream_model="wan2.1-t2v",
+        binding_id="local-video:wan2.1-t2v",
+    )
+    synchronize_logical_models_with_channels(
+        [],
+        [
+            SystemModelChannel(
+                id=LOCAL_VIDEO_CHANNEL_ID,
+                name="Local Video",
+                base_url="http://127.0.0.1:8090/v1",
+                protocol="openai",
+                models=["wan2.1-t2v"],
+                enabled=True,
+                advanced_config=SystemChannelAdvancedConfig(supported_capabilities=["video"]),
+            )
+        ],
+    )
+    gateway = ArkGateway(settings=Settings(_env_file=None, ark_mock=False))
+    monkeypatch.setattr(gateway, "_resolve_ark_route", lambda cap, model=None: route)
+    monkeypatch.setattr(gateway, "_poll_route", lambda: route)
+
+    called_urls: list[str] = []
+    original = httpx.AsyncClient
+
+    def missing_handler(req: httpx.Request) -> httpx.Response:
+        called_urls.append(str(req.url))
+        if str(req.url).endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "different-model"}]})
+        return httpx.Response(200, json={"id": "should-not-run", "status": "running"})
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(missing_handler), **kwargs)
+    )
+    with pytest.raises(RuntimeError, match="MODEL_NOT_READY"):
+        await gateway.gen_video_i2v(
+            "http://127.0.0.1:8000/static/frame.png",
+            "slow zoom",
+            5,
+            resolution="480p",
+            ratio="16:9",
+            model="wan2.1-t2v",
+        )
+    assert called_urls == ["http://127.0.0.1:8090/v1/models"]
+    assert manager.active_lease("gpu:0") is None
+
+    # Unreachable video engine also fails closed with MODEL_NOT_READY and zero leaked lease.
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: original(
+            transport=httpx.MockTransport(lambda _r: (_ for _ in ()).throw(httpx.ConnectError("offline"))),
+            **kwargs,
+        ),
+    )
+    with pytest.raises(RuntimeError, match="MODEL_NOT_READY"):
+        await gateway.gen_video_i2v(
+            "http://127.0.0.1:8000/static/frame.png",
+            "slow zoom",
+            5,
+            resolution="480p",
+            ratio="16:9",
+            model="wan2.1-t2v",
+        )
+    assert manager.active_lease("gpu:0") is None

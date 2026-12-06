@@ -25,6 +25,8 @@ async def test_ark_gateway_dispatches_localai_image_route_and_delivers_file(tmp_
 
     def respond(request):
         calls.append(str(request.url))
+        if str(request.url).endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "flux.1-dev-ggml-test"}]})
         return httpx.Response(200, json={
             "data": [{"url": "http://127.0.0.1:8080/generated-images/local.png"}]
         })
@@ -80,7 +82,10 @@ async def test_ark_gateway_dispatches_localai_image_route_and_delivers_file(tmp_
         aspect_ratio="1:1",
     )
 
-    assert calls == ["http://127.0.0.1:8080/v1/images/generations"]
+    assert calls == [
+        "http://127.0.0.1:8080/v1/models",
+        "http://127.0.0.1:8080/v1/images/generations",
+    ]
     assert result.local_url == "/media/localai-image.png"
     assert result.remote_url == "http://127.0.0.1:8080/generated-images/local.png"
     assert result.upstream_cost_fen == 0
@@ -125,18 +130,19 @@ async def test_p2_03_image_pipeline_rejects_corrupt_artifact_missing_model_and_u
         return httpx.Response(200, json={"data": []})
 
     _mock_client(monkeypatch, missing_model_handler)
-    with pytest.raises(RuntimeError, match="LOCAL_MODEL_UNAVAILABLE"):
+    # Default verify_readiness=True blocks formal dispatch without explicit flag!
+    with pytest.raises(RuntimeError, match="MODEL_NOT_READY"):
         await gateway._localai_image_once(
-            route, {"prompt": "test", "size": "512x512"}, project_id=7, shot_no=1, verify_readiness=True
+            route, {"prompt": "test", "size": "512x512"}, project_id=7, shot_no=1
         )
     assert dispatched == ["http://127.0.0.1:8080/v1/models"]
     assert manager.active_lease("gpu:0") is None
 
-    # 2) Unreachable provider -> reports LOCAL_PROVIDER_UNREACHABLE and produces no artifact.
+    # 2) Unreachable provider -> reports MODEL_NOT_READY / LOCAL_PROVIDER_UNREACHABLE and produces no artifact.
     _mock_client(monkeypatch, lambda _req: (_ for _ in ()).throw(httpx.ConnectError("down")))
     with pytest.raises(RuntimeError, match="LOCAL_PROVIDER_UNREACHABLE"):
         await gateway._localai_image_once(
-            route, {"prompt": "test", "size": "512x512"}, project_id=7, shot_no=1, verify_readiness=True
+            route, {"prompt": "test", "size": "512x512"}, project_id=7, shot_no=1
         )
     assert manager.active_lease("gpu:0") is None
 
@@ -144,10 +150,16 @@ async def test_p2_03_image_pipeline_rejects_corrupt_artifact_missing_model_and_u
     import base64
 
     corrupt_b64 = base64.b64encode(b"<html>502 Bad Gateway</html>").decode("ascii")
-    _mock_client(monkeypatch, lambda _req: httpx.Response(200, json={"data": [{"b64_json": corrupt_b64}]}))
+
+    def corrupt_handler(req):
+        if str(req.url).endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "flux-dev"}]})
+        return httpx.Response(200, json={"data": [{"b64_json": corrupt_b64}]})
+
+    _mock_client(monkeypatch, corrupt_handler)
     with pytest.raises(RuntimeError, match="CORRUPT_IMAGE_ARTIFACT"):
         await gateway._localai_image_once(
-            route, {"prompt": "test", "size": "512x512"}, project_id=7, shot_no=2, verify_readiness=False
+            route, {"prompt": "test", "size": "512x512"}, project_id=7, shot_no=2
         )
     assert list(tmp_path.glob("shot_002_*")) == []
     assert manager.active_lease("gpu:0") is None

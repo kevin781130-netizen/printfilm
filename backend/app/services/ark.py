@@ -1055,7 +1055,7 @@ class ArkGateway:
     async def ensure_local_model_available(
         self, route: ResolvedModelRoute
     ) -> Any:
-        """Fail-closed preflight check verifying the local provider is reachable and exposes the pinned model."""
+        """Fail-closed preflight check verifying the local provider is reachable, exposes the pinned model, and supports the requested capability."""
         from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
 
         connection = ProviderConnection.from_route(route)
@@ -1063,13 +1063,19 @@ class ArkGateway:
         probe = await adapter.probe(connection)
         if not probe.reachable:
             raise RuntimeError(
-                f"LOCAL_PROVIDER_UNREACHABLE ({probe.readiness_state}): "
+                f"MODEL_NOT_READY / LOCAL_PROVIDER_UNREACHABLE ({probe.readiness_state}): "
                 f"{route.channel_id} at {connection.base_url} is unreachable ({probe.error_code or probe.message})"
             )
         if probe.model_found is False or probe.readiness_state not in {"AVAILABLE", "READY"}:
             raise RuntimeError(
-                f"LOCAL_MODEL_UNAVAILABLE ({probe.readiness_state}): "
+                f"MODEL_NOT_READY / LOCAL_MODEL_UNAVAILABLE ({probe.readiness_state}): "
                 f"model {connection.upstream_model!r} is not available on {route.channel_id} ({probe.error_code or probe.message})"
+            )
+        eff_caps = adapter.effective_capabilities(connection, connection.upstream_model, probe)
+        if route.capability not in eff_caps.supported_capabilities:
+            raise RuntimeError(
+                f"MODEL_NOT_READY / LOCAL_MODEL_CAPABILITY_UNSUPPORTED: "
+                f"model {connection.upstream_model!r} on {route.channel_id} does not support capability={route.capability!r}"
             )
         return probe
 
@@ -1080,7 +1086,7 @@ class ArkGateway:
         *,
         project_id: int | None,
         shot_no: int | None,
-        verify_readiness: bool = False,
+        verify_readiness: bool = True,
     ) -> ImageResult:
         """Execute one LocalAI image request through the shared provider contract."""
         import base64
@@ -1093,8 +1099,6 @@ class ArkGateway:
             resolve_provider_request,
         )
 
-        if verify_readiness:
-            await self.ensure_local_model_available(route)
         connection = ProviderConnection.from_route(route)
         operation = current_operation.get() or {}
         operation_id = str(operation.get("operation_id") or f"localai-image:{uuid.uuid4().hex}")
@@ -1121,6 +1125,16 @@ class ArkGateway:
             model_id=connection.upstream_model,
             capability="image",
         )
+        if verify_readiness:
+            try:
+                await self.ensure_local_model_available(route)
+            except BaseException:
+                await gpu_manager.release_lease(
+                    lease.lease_id,
+                    status="failed",
+                    reason="model_not_ready",
+                )
+                raise
         endpoint = connection.base_url.rstrip("/")
         await gpu_manager.bind_upstream_task(
             lease,
@@ -1948,6 +1962,7 @@ class ArkGateway:
         first_frame: str | None = None,
         last_frame: str | None = None,
         reference_images: list[str] | None = None,
+        verify_readiness: bool = True,
     ) -> str:
         """Submit one local video job through the shared provider adapter and GPU lease."""
         from app.services.provider_adapters import (
@@ -1989,6 +2004,16 @@ class ArkGateway:
             model_id=connection.upstream_model,
             capability="video",
         )
+        if verify_readiness:
+            try:
+                await self.ensure_local_model_available(route)
+            except BaseException:
+                await gpu_manager.release_lease(
+                    lease.lease_id,
+                    status="failed",
+                    reason="model_not_ready",
+                )
+                raise
         endpoint = connection.base_url.rstrip("/")
         await gpu_manager.bind_upstream_task(
             lease,

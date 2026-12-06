@@ -137,6 +137,8 @@ async def test_http_engine_hooks_wire_image_and_video_providers_and_persist_resi
             hook_calls.append(body)
             state = "LOADED" if body["action"] == "load" else "UNLOADED"
             return httpx.Response(200, json={"ok": True, "state": state, **body})
+        if request.method == "GET" and url.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "flux-dev"}, {"id": "wan2.1"}]})
         if url.endswith("/images/generations"):
             return httpx.Response(200, json={"data": [{"b64_json": _TINY_PNG_B64}]})
         if url.endswith("/videos/generations"):
@@ -507,6 +509,8 @@ async def test_image_cancel_and_timeout_fail_closed_retains_gpu_lease(tmp_path, 
     original_client = httpx.AsyncClient
 
     def timeout_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and str(request.url).endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "flux-dev"}]})
         raise httpx.ReadTimeout("upstream image engine still rendering")
 
     monkeypatch.setattr(

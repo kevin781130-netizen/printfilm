@@ -47,6 +47,8 @@ class _ControlledUpstream:
     def handler(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         self.requests.append((request.method, url))
+        if request.method == "GET" and url.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": _MODEL}]})
         if request.method == "POST" and url.endswith("/videos/generations"):
             raw_id = f"job-{self.next_id}"
             self.next_id += 1
