@@ -68,6 +68,7 @@ jobs:
           tests/test_gpu_lease.py
           tests/test_local_video_provider.py
           tests/test_uni04_production_pipeline.py
+          tests/test_uni05_continuity_qc.py
           tests/test_live_local_agent_acceptance.py
 
   admin:
