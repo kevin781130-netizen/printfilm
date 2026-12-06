@@ -73,6 +73,7 @@ jobs:
           tests/test_video_task_lifecycle_gpu_lease.py
           tests/test_p2_01b_recovery_closure.py
           tests/test_p2_01b_c_final_blockers.py
+          tests/test_p2_05_engine_hooks.py
           tests/test_task_scheduler_dispatch.py
           tests/test_task_runtime_watchdog.py
           tests/test_ark_poll_resilience.py

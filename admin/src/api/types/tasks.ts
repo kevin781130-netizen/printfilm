@@ -143,3 +143,63 @@ export type AdminTaskListRes = {
   items: AdminTaskRow[];
   meta: PageMeta;
 };
+
+export type AdminEngineHookStatus = {
+  engine: string;
+  configured: boolean;
+  mode: string;
+  endpoint?: string;
+  error?: string;
+};
+
+export type AdminGpuLeaseItem = {
+  lease_id: string;
+  device_id: string;
+  task_id: string;
+  provider_task_id: string;
+  operation_id: string;
+  owner_id: string;
+  engine: string;
+  model_id: string;
+  capability: string;
+  upstream_state?: string;
+  retention_reason?: string;
+  recovery_status?: string;
+  manual_recovery_required?: boolean;
+  tracking_lost?: boolean;
+  unknown_duration_sec?: number | null;
+};
+
+export type AdminGpuLeaseResidency = {
+  engine: string;
+  model_id: string;
+  handoff_count: number;
+  updated_at: number;
+  verified?: boolean;
+  status?: string;
+};
+
+export type AdminGpuLeaseAuditRecord = {
+  tx_id: string;
+  phase: string;
+  operator_id?: string;
+  lease_id?: string;
+  task_id?: string;
+  outcome?: string;
+  error?: string;
+  operated_at?: number;
+};
+
+export type AdminGpuLeaseSnapshot = {
+  active_leases: Record<string, AdminGpuLeaseItem>;
+  manual_recovery_leases: AdminGpuLeaseItem[];
+  residency: Record<string, AdminGpuLeaseResidency>;
+  recovery_readiness?: {
+    state?: string;
+    generation_id?: string;
+    error?: string;
+  } | null;
+  engine_hooks?: Record<string, AdminEngineHookStatus>;
+  audit_records?: AdminGpuLeaseAuditRecord[];
+  history_count: number;
+};

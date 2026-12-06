@@ -1,7 +1,7 @@
 import { clearAuth, getToken, setCachedUser, setToken, type AdminUser } from "@/lib/auth";
 
 type ApiError = {
-  detail?: string | { msg?: string }[];
+  detail?: string | { msg?: string }[] | { message?: string; code?: string | number };
 };
 
 // 将 FastAPI 的校验错误或业务错误转换为可读文案
@@ -9,6 +9,9 @@ function errorMessage(data: ApiError, status: number): string {
   const detail = data?.detail;
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg;
+  if (detail && typeof detail === "object" && "message" in detail && typeof detail.message === "string") {
+    return detail.message;
+  }
   return `请求失败 (${status})`;
 }
 
