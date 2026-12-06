@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .strategies import (
-    GptImage2Strategy, GptImage25Strategy, LocalAIImageStrategy, MediaModelStrategy, MediaValidationError,
+    GptImage2Strategy, GptImage25Strategy, LocalAIImageStrategy, LocalVideoStrategy, MediaModelStrategy, MediaValidationError,
     MiniMaxH3Strategy, Seedance20FastStrategy, Seedance20Strategy, Seedance25Strategy,
     Seedream50FlashStrategy, Seedream50ProStrategy, Seedream50Strategy,
 )
@@ -57,6 +57,24 @@ class LocalAIImageModelAdapter(MediaModelAdapter):
                 architecture=str(manifest.get("architecture") or ""),
             )
         return LocalAIImageStrategy(model_id)
+
+
+class LocalVideoModelAdapter(MediaModelAdapter):
+    """Trusted local video model-pack adapter; creates metadata strategy only."""
+
+    adapter_id = "local.video.v1"
+    architectures = ("local.video.diffusers", "local.video.sglang", "local.video.localai")
+    capabilities = ("video",)
+
+    def create_strategy(
+        self, *, model_id: str, capability: str, manifest: Mapping[str, Any]
+    ) -> MediaModelStrategy:
+        if capability != "video" or "video" not in (manifest.get("capabilities") or ()):
+            raise MediaAdapterRequiredError(
+                "capability", "Local video adapter supports video capability only",
+                architecture=str(manifest.get("architecture") or ""),
+            )
+        return LocalVideoStrategy(model_id)
 
 
 class MediaStrategyRegistry:
@@ -220,6 +238,7 @@ def _register_builtin_strategies() -> None:
 
 _register_builtin_strategies()
 _DEFAULT_REGISTRY.register_adapter(LocalAIImageModelAdapter())
+_DEFAULT_REGISTRY.register_adapter(LocalVideoModelAdapter())
 
 
 def register_localai_image_strategy(model_id: str) -> MediaModelStrategy:
@@ -234,6 +253,20 @@ def register_localai_image_strategy(model_id: str) -> MediaModelStrategy:
             raise ValueError(f"LocalAI image model ID collides with non-image strategy: {model_id}")
         return existing
     return _DEFAULT_REGISTRY.register_strategy(LocalAIImageStrategy(model_id))
+
+
+def register_local_video_strategy(model_id: str) -> MediaModelStrategy:
+    """Register a local video strategy only for an explicitly trusted local-video channel."""
+    existing = None
+    try:
+        existing = _DEFAULT_REGISTRY.resolve_strategy(model_id)
+    except MediaAdapterRequiredError:
+        pass
+    if existing is not None:
+        if existing.capability != "video":
+            raise ValueError(f"Local video model ID collides with non-video strategy: {model_id}")
+        return existing
+    return _DEFAULT_REGISTRY.register_strategy(LocalVideoStrategy(model_id))
 
 
 def get_strategy(model_id: str) -> MediaModelStrategy:

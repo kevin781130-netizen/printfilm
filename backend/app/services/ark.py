@@ -79,10 +79,17 @@ from app.services.content_expansion import expansion_messages, fallback_expansio
 from app.services import seedance_segments as segplan
 from app.services.storyboard_language import storyboard_language_rule, validate_storyboard_language
 
+from app.services.gpu_lease import get_gpu_lease_manager
 from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID, register_openai_image_adapter
+from app.services.local_video_provider import (
+    LOCAL_VIDEO_CHANNEL_ID,
+    LOCAL_VIDEO_TASK_PREFIX,
+    register_openai_video_adapter,
+)
 
 logger = logging.getLogger(__name__)
 register_openai_image_adapter()
+register_openai_video_adapter()
 # 画布生图在本地媒体模拟开启时仍走真实上游；视频和配音继续模拟。
 _force_real_image: contextvars.ContextVar[bool] = contextvars.ContextVar("force_real_image", default=False)
 
@@ -1067,7 +1074,15 @@ class ArkGateway:
             },
         )
         adapter, _ = resolve_provider_request(connection, request)
-        submission = await adapter.submit(connection, request)
+        gpu_manager = get_gpu_lease_manager()
+        async with gpu_manager.lease(
+            task_id=operation_id,
+            operation_id=operation_id,
+            engine=LOCALAI_IMAGE_CHANNEL_ID,
+            model_id=connection.upstream_model,
+            capability="image",
+        ):
+            submission = await adapter.submit(connection, request)
         if submission.status != "succeeded" or submission.result is None:
             raise RuntimeError("LocalAI image provider did not complete synchronously")
         delivery = await adapter.deliver(connection, submission.result)
@@ -1423,6 +1438,17 @@ class ArkGateway:
         existing = await existing_provider_task()
         if existing:
             return existing
+        route = pinned_route or self._resolve_ark_route("video", model or strategy.model_id)
+        if route and route.channel_id == LOCAL_VIDEO_CHANNEL_ID:
+            return await self._local_video_submit(
+                route,
+                prompt=(prompt or "").strip() or "画面轻微动态，保持主体外形稳定",
+                duration=duration,
+                resolution=resolution,
+                aspect_ratio=ratio or "9:16",
+                first_frame=image_url,
+                reference_images=list(extra_image_urls or []),
+            )
         if self.mock:
             digest = hashlib.md5(f"{image_url}:{prompt}".encode()).hexdigest()[:10]
             return f"mock-task-{digest}"
@@ -1433,7 +1459,6 @@ class ArkGateway:
         safe_image_url = await ensure_seedance_compatible_image_url(image_url)
         # Seedance needs a publicly reachable https image (data URI often rejected / odd errors)
         image_ref = await self._resolve_image_ref(safe_image_url, prefer_https=True)
-        route = pinned_route or self._resolve_ark_route("video", model or strategy.model_id)
         from app.services.tokenfree_pricing import canonicalize_channel_model_id
 
         video_model = canonicalize_channel_model_id(
@@ -1626,6 +1651,45 @@ class ArkGateway:
         existing = await existing_provider_task()
         if existing:
             return existing
+        if route and route.channel_id == LOCAL_VIDEO_CHANNEL_ID:
+            content_items = body.get("content") or []
+            prompt_text = " ".join(
+                str(item.get("text") or "").strip()
+                for item in content_items
+                if isinstance(item, dict) and item.get("type") == "text"
+            ).strip() or "画面轻微动态，保持主体外形稳定"
+            first_frame = next(
+                (
+                    str((item.get("image_url") or {}).get("url") or "").strip()
+                    for item in content_items
+                    if isinstance(item, dict) and item.get("type") == "image_url" and item.get("role") == "first_frame"
+                ),
+                "",
+            )
+            last_frame = next(
+                (
+                    str((item.get("image_url") or {}).get("url") or "").strip()
+                    for item in content_items
+                    if isinstance(item, dict) and item.get("type") == "image_url" and item.get("role") == "last_frame"
+                ),
+                "",
+            )
+            ref_images = [
+                str((item.get("image_url") or {}).get("url") or "").strip()
+                for item in content_items
+                if isinstance(item, dict) and item.get("type") == "image_url" and item.get("role") not in {"first_frame", "last_frame"}
+                and str((item.get("image_url") or {}).get("url") or "").strip()
+            ]
+            return await self._local_video_submit(
+                route,
+                prompt=prompt_text,
+                duration=int(body.get("duration") or 5),
+                resolution=str(body.get("resolution") or "480p"),
+                aspect_ratio=str(body.get("ratio") or "9:16"),
+                first_frame=first_frame or None,
+                last_frame=last_frame or None,
+                reference_images=ref_images,
+            )
         if self.mock:
             digest = hashlib.md5(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()[
                 :10
@@ -1738,7 +1802,159 @@ class ArkGateway:
                 raise RetryableMediaDownloadError(str(exc), provider_task_id=task_id) from exc
             raise
 
+    async def _local_video_submit(
+        self,
+        route: ResolvedModelRoute,
+        *,
+        prompt: str,
+        duration: int,
+        resolution: str,
+        aspect_ratio: str,
+        first_frame: str | None = None,
+        last_frame: str | None = None,
+        reference_images: list[str] | None = None,
+    ) -> str:
+        """Submit one local video job through the shared provider adapter and GPU lease."""
+        from app.services.provider_adapters import (
+            ProviderConnection,
+            ProviderRequest,
+            resolve_provider_request,
+        )
+
+        connection = ProviderConnection.from_route(route)
+        operation = current_operation.get() or {}
+        operation_id = str(operation.get("operation_id") or f"local-video:{uuid.uuid4().hex}")
+        params: dict[str, Any] = {
+            "prompt": prompt,
+            "duration": int(duration),
+            "resolution": resolution,
+            "aspect_ratio": aspect_ratio,
+            "timeout": VIDEO_CREATE_READ_SEC,
+        }
+        if first_frame:
+            params["first_frame"] = first_frame
+        if last_frame:
+            params["last_frame"] = last_frame
+        if reference_images:
+            params["reference_images"] = list(reference_images)
+
+        request = ProviderRequest(
+            operation_id=operation_id,
+            capability="video",
+            model_id=connection.upstream_model,
+            idempotency_key=operation_id,
+            parameters=params,
+        )
+        adapter, _ = resolve_provider_request(connection, request)
+        gpu_manager = get_gpu_lease_manager()
+        lease = await gpu_manager.acquire_lease(
+            task_id=operation_id,
+            operation_id=operation_id,
+            engine=LOCAL_VIDEO_CHANNEL_ID,
+            model_id=connection.upstream_model,
+            capability="video",
+        )
+        try:
+            submission = await adapter.submit(connection, request)
+        except BaseException as exc:
+            await gpu_manager.release_lease(
+                lease.lease_id, status="failed", reason=f"submit_error:{type(exc).__name__}"
+            )
+            raise
+
+        raw_task_id = (submission.provider_task_id or "").strip() or uuid.uuid4().hex[:16]
+        scoped_task_id = (
+            raw_task_id
+            if raw_task_id.startswith(LOCAL_VIDEO_TASK_PREFIX)
+            else f"{LOCAL_VIDEO_TASK_PREFIX}{raw_task_id}"
+        )
+        if submission.status in {"succeeded", "failed", "cancelled"}:
+            await gpu_manager.release_lease(
+                lease.lease_id,
+                status="released" if submission.status == "succeeded" else submission.status,
+                reason=f"sync_{submission.status}",
+            )
+        else:
+            # Bind the active GPU lease to the durable scoped task ID for poll/cancel release.
+            lease.task_id = scoped_task_id
+            gpu_manager._leases_by_task[scoped_task_id] = lease.lease_id  # noqa: SLF001
+            gpu_manager._persist_state()  # noqa: SLF001
+        return scoped_task_id
+
+    async def _local_video_poll_once(self, task_id: str) -> TaskResult:
+        """Poll a local video provider task once and release its GPU lease on terminal state."""
+        from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
+
+        route = self._poll_route()
+        if route is None or route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+            route = self._resolve_ark_route("video", None)
+        if route is None or route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+            raise RuntimeError("Local video route is unavailable for polling")
+        connection = ProviderConnection.from_route(route)
+        adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "video")
+        raw_id = task_id[len(LOCAL_VIDEO_TASK_PREFIX) :] if task_id.startswith(LOCAL_VIDEO_TASK_PREFIX) else task_id
+        provider_result = await adapter.poll(connection, raw_id)
+        gpu_manager = get_gpu_lease_manager()
+        if provider_result.status == "succeeded":
+            delivery = await adapter.deliver(connection, provider_result)
+            primary = next((item for item in delivery.assets if item.role == "primary"), None)
+            last_frame = next((item for item in delivery.assets if item.role == "last_frame"), None)
+            await gpu_manager.release_by_task(task_id, status="released", reason="completed")
+            return TaskResult(
+                status="succeeded",
+                url=primary.uri if primary else None,
+                last_frame_url=last_frame.uri if last_frame else None,
+                provider_task_id=task_id,
+                raw_usage=dict(provider_result.usage or {}),
+                upstream_cost_fen=0,
+            )
+        if provider_result.status in {"failed", "cancelled"}:
+            await gpu_manager.release_by_task(
+                task_id,
+                status=provider_result.status,
+                reason=provider_result.error_code or provider_result.status,
+            )
+            return TaskResult(
+                status="failed",
+                error=provider_result.error_message or provider_result.status,
+                provider_task_id=task_id,
+                upstream_cost_fen=0,
+            )
+        return TaskResult(status="running", provider_task_id=task_id, upstream_cost_fen=0)
+
+    async def cancel_video_task(self, task_id: str) -> TaskResult:
+        """Cancel a local video provider task and release its GPU lease."""
+        if not task_id.startswith(LOCAL_VIDEO_TASK_PREFIX):
+            raise RuntimeError("Cancellation is only supported for local video tasks")
+        from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
+
+        route = self._poll_route()
+        if route is None or route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+            route = self._resolve_ark_route("video", None)
+        if route is None or route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+            raise RuntimeError("Local video route is unavailable for cancellation")
+        connection = ProviderConnection.from_route(route)
+        adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "video")
+        raw_id = task_id[len(LOCAL_VIDEO_TASK_PREFIX) :]
+        result = await adapter.cancel(connection, raw_id)
+        await get_gpu_lease_manager().release_by_task(task_id, status="cancelled", reason="cancelled")
+        return TaskResult(
+            status="failed" if result.status == "failed" else "cancelled",
+            error=result.error_message or None,
+            provider_task_id=task_id,
+            upstream_cost_fen=0,
+        )
+
     async def poll_task(self, task_id: str) -> TaskResult:
+        if task_id.startswith(LOCAL_VIDEO_TASK_PREFIX):
+            deadline = time.monotonic() + self.settings.ark_video_poll_timeout
+            while time.monotonic() < deadline:
+                result = await self._local_video_poll_once(task_id)
+                if result.status in {"succeeded", "failed", "cancelled"}:
+                    return result
+                await asyncio.sleep(self.settings.ark_video_poll_interval)
+            await get_gpu_lease_manager().release_by_task(task_id, status="failed", reason="poll_timeout")
+            return TaskResult(status="failed", error="poll timeout", provider_task_id=task_id)
         if getattr(self.settings, "local_media_mock", False) or task_id.startswith(local_media_mock.VIDEO_PREFIX):
             return self._local_media_result(task_id)
         if self.mock or task_id.startswith("mock-task-"):
@@ -1802,6 +2018,8 @@ class ArkGateway:
 
     async def fetch_task_once(self, task_id: str) -> TaskResult:
         """单次查询 Seedance 任务，不阻塞等待。"""
+        if task_id.startswith(LOCAL_VIDEO_TASK_PREFIX):
+            return await self._local_video_poll_once(task_id)
         if getattr(self.settings, "local_media_mock", False) or task_id.startswith(local_media_mock.VIDEO_PREFIX):
             return self._local_media_result(task_id)
         if self.mock or task_id.startswith("mock-task-"):

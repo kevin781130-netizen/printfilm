@@ -131,15 +131,18 @@ def synchronize_logical_models_with_channels(
     TokenFree keeps historical public model IDs. Other channels receive scoped
     logical IDs so selecting one provider never silently falls through to another.
     """
-    # LocalAI image model IDs are trusted only when the operator explicitly
-    # creates the dedicated loopback channel and marks its capability as image.
-    from app.services.media_models import register_localai_image_strategy
+    # Local media model IDs are trusted only when the operator explicitly
+    # creates the dedicated loopback channel and marks its capability.
+    from app.services.media_models import register_local_video_strategy, register_localai_image_strategy
     for channel in channels:
-        if channel.id != "localai-image":
-            continue
-        for upstream_model in channel.models:
-            if resolve_channel_model_capability(channel, upstream_model) == "image":
-                register_localai_image_strategy(upstream_model)
+        if channel.id == "localai-image":
+            for upstream_model in channel.models:
+                if resolve_channel_model_capability(channel, upstream_model) == "image":
+                    register_localai_image_strategy(upstream_model)
+        elif channel.id == "local-video":
+            for upstream_model in channel.models:
+                if resolve_channel_model_capability(channel, upstream_model) == "video":
+                    register_local_video_strategy(upstream_model)
 
     catalog: dict[str, dict] = {}
     for channel_index, channel in enumerate(channels):
@@ -218,7 +221,10 @@ def synchronize_logical_models_with_channels(
                 capability=synced_cap,
                 strategy_id=(
                     catalog_model["upstream_model"]
-                    if scope_channel_id == "localai-image" and catalog_cap == "image"
+                    if (
+                        (scope_channel_id == "localai-image" and catalog_cap == "image")
+                        or (scope_channel_id == "local-video" and catalog_cap == "video")
+                    )
                     else existing.strategy_id if existing else None
                 ),
                 enabled=existing.enabled if existing else True,

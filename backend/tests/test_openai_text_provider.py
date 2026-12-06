@@ -213,8 +213,9 @@ def test_openai_text_adapter_declares_text_only_capability(configured_text):
     _, features = resolve_provider_request(connection, request)
     assert features.supported_capabilities == frozenset({"text"})
     assert features.supports_streaming is True
+    assert adapter.supported_capabilities == ("text",)
     with pytest.raises(Exception):
-        resolve_provider_adapter("openai", "openai", "video")
+        resolve_provider_adapter("openai", "openai", "3d")
 
 @pytest.mark.asyncio
 async def test_agent_tool_cycle_runs_through_selected_provider_sse_adapter(configured_text, monkeypatch):

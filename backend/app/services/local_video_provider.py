@@ -1,0 +1,410 @@
+"""OpenAI-compatible local video generation adapter (UNI-03B).
+
+The adapter owns only HTTP protocol translation for local video engines
+(such as LocalAI / Diffusers / SGLang video endpoints exposing an
+OpenAI-compatible /v1/videos/generations contract). PrintFilm retains routing,
+task persistence, GPU leasing, billing, storage, and asset identity.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import ipaddress
+from collections.abc import Mapping
+from time import monotonic
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+from app.services.provider_adapters import (
+    ProviderAdapter,
+    ProviderAsset,
+    ProviderCapabilities,
+    ProviderConnection,
+    ProviderDelivery,
+    ProviderProbeResult,
+    ProviderRequest,
+    ProviderResult,
+    ProviderSubmission,
+)
+
+LOCAL_VIDEO_CHANNEL_ID = "local-video"
+LOCAL_VIDEO_TASK_PREFIX = "local-video:"
+MAX_VIDEO_BYTES = 256 * 1024 * 1024
+
+_STATUS_MAP = {
+    "queued": "queued",
+    "pending": "queued",
+    "submitted": "queued",
+    "running": "running",
+    "processing": "running",
+    "in_progress": "running",
+    "succeeded": "succeeded",
+    "completed": "succeeded",
+    "done": "succeeded",
+    "failed": "failed",
+    "error": "failed",
+    "cancelled": "cancelled",
+    "canceled": "cancelled",
+}
+
+
+def _url(connection: ProviderConnection, suffix: str) -> str:
+    return f"{connection.base_url.rstrip('/')}/{suffix.lstrip('/')}"
+
+
+def _headers(connection: ProviderConnection) -> dict[str, str]:
+    result = {"Content-Type": "application/json"}
+    if connection.api_key:
+        result["Authorization"] = f"Bearer {connection.api_key}"
+    return result
+
+
+def _client_options(connection: ProviderConnection) -> dict[str, Any]:
+    host = urlsplit(connection.base_url).hostname or ""
+    try:
+        local = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = host.casefold() == "localhost"
+    return {"trust_env": False} if local else {}
+
+
+def _safe_media_url(connection: ProviderConnection, value: str, *, kind: str) -> str:
+    raw = value.strip()
+    if not raw:
+        raise RuntimeError(f"Local video provider returned an empty {kind} URL")
+    if not urlsplit(raw).scheme:
+        raw = urljoin(connection.base_url.rstrip("/") + "/", raw)
+    parsed = urlsplit(raw)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.fragment
+    ):
+        raise RuntimeError(f"Local video provider returned an unsafe {kind} URL")
+    return raw
+
+
+def _normalize_status(raw: Any) -> str:
+    text = str(raw or "").strip().casefold()
+    return _STATUS_MAP.get(text, "running")
+
+
+def _extract_video_assets(connection: ProviderConnection, data: Mapping[str, Any]) -> tuple[ProviderAsset, ...]:
+    assets: list[ProviderAsset] = []
+    video_url = (
+        data.get("video_url")
+        or data.get("url")
+        or (data.get("content") or {}).get("video_url")
+        if isinstance(data.get("content"), Mapping)
+        else data.get("video_url") or data.get("url")
+    )
+    if not video_url and isinstance(data.get("data"), list) and data["data"]:
+        first = data["data"][0]
+        if isinstance(first, Mapping):
+            video_url = first.get("url") or first.get("video_url")
+            if not video_url and isinstance(first.get("b64_json"), str) and first["b64_json"]:
+                encoded = first["b64_json"]
+                if len(encoded) > (MAX_VIDEO_BYTES * 4 // 3) + 16:
+                    raise RuntimeError("Local video provider output exceeds the 256 MiB limit")
+                try:
+                    raw_bytes = base64.b64decode(encoded, validate=True)
+                except (binascii.Error, ValueError):
+                    raise RuntimeError("Local video provider returned invalid base64 video data") from None
+                if not raw_bytes or len(raw_bytes) > MAX_VIDEO_BYTES:
+                    raise RuntimeError("Local video provider output is empty or exceeds the 256 MiB limit")
+                mime = str(first.get("mime_type") or "video/mp4").split(";", 1)[0].lower()
+                if not mime.startswith("video/"):
+                    raise RuntimeError("Local video provider returned a non-video media type")
+                assets.append(ProviderAsset(uri=f"data:{mime};base64,{encoded}", media_type=mime, role="primary"))
+
+    if isinstance(video_url, str) and video_url.strip():
+        mime = str(data.get("mime_type") or "video/mp4").split(";", 1)[0].lower()
+        if not mime.startswith("video/"):
+            raise RuntimeError("Local video provider returned a non-video media type")
+        assets.append(ProviderAsset(uri=_safe_media_url(connection, video_url, kind="video"), media_type=mime, role="primary"))
+
+    last_frame = data.get("last_frame_url") or (
+        (data.get("content") or {}).get("last_frame_url")
+        if isinstance(data.get("content"), Mapping)
+        else None
+    )
+    if isinstance(last_frame, str) and last_frame.strip():
+        assets.append(
+            ProviderAsset(
+                uri=_safe_media_url(connection, last_frame, kind="last_frame"),
+                media_type="image/jpeg",
+                role="last_frame",
+            )
+        )
+    return tuple(assets)
+
+
+def _parse_task_result(connection: ProviderConnection, data: Mapping[str, Any], *, fallback_task_id: str = "") -> ProviderResult:
+    task_id = str(data.get("id") or data.get("task_id") or fallback_task_id or "").strip()
+    status = _normalize_status(data.get("status"))
+    usage = data.get("usage") if isinstance(data.get("usage"), Mapping) else {}
+    error = data.get("error") or data.get("fail_reason")
+    error_message = ""
+    error_code = ""
+    if error:
+        if isinstance(error, Mapping):
+            error_code = str(error.get("code") or "")
+            error_message = str(error.get("message") or error)[:400]
+        else:
+            error_message = str(error)[:400]
+    assets: tuple[ProviderAsset, ...] = ()
+    if status == "succeeded":
+        assets = _extract_video_assets(connection, data)
+        if not assets or not any(item.role == "primary" for item in assets):
+            raise RuntimeError("Local video provider reported succeeded without a deliverable video")
+    return ProviderResult(
+        status=status,  # type: ignore[arg-type]
+        provider_task_id=task_id,
+        assets=assets,
+        usage=dict(usage),
+        error_code=error_code,
+        error_message=error_message,
+        metadata={"provider_id": connection.provider_id, "raw_status": data.get("status")},
+    )
+
+
+class OpenAICompatibleVideoAdapter(ProviderAdapter):
+    """Asynchronous/synchronous OpenAI-compatible local video generation adapter."""
+
+    adapter_id = "openai-compatible.video.v1"
+    protocols = ("openai",)
+    api_formats = ("openai",)
+    supported_capabilities = ("video",)
+
+    async def probe(self, connection: ProviderConnection) -> ProviderProbeResult:
+        started = monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=15.0, **_client_options(connection)) as client:
+                response = await client.get(_url(connection, "models"), headers=_headers(connection))
+            code = response.status_code
+            return ProviderProbeResult(
+                reachable=code < 500,
+                authenticated=True if 200 <= code < 300 else False if code in {401, 403} else None,
+                latency_ms=round((monotonic() - started) * 1000, 1),
+                message="reachable" if code < 400 else f"HTTP {code}",
+                error_code="" if code < 400 else f"HTTP_{code}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            return ProviderProbeResult(
+                reachable=False,
+                latency_ms=round((monotonic() - started) * 1000, 1),
+                message=type(exc).__name__,
+                error_code=type(exc).__name__,
+            )
+
+    def capabilities(self, connection: ProviderConnection, model_id: str) -> ProviderCapabilities:
+        if model_id.casefold() != connection.upstream_model.casefold():
+            return ProviderCapabilities(supported_capabilities=frozenset())
+        return ProviderCapabilities(
+            supported_capabilities=frozenset({"video"}),
+            supports_polling=True,
+            supports_cancel=True,
+            supports_streaming=False,
+        )
+
+    async def submit(
+        self, connection: ProviderConnection, request: ProviderRequest
+    ) -> ProviderSubmission:
+        if request.capability != "video" or request.model_id.casefold() != connection.upstream_model.casefold():
+            raise ValueError("video request does not match the pinned local video route")
+        params = request.parameters
+        prompt = params.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("local video request requires a non-empty prompt")
+        duration = int(params.get("duration") or 5)
+        if not 1 <= duration <= 30:
+            raise ValueError("local video duration must be between 1 and 30 seconds")
+        resolution = str(params.get("resolution") or "480p").strip().lower()
+        aspect_ratio = str(params.get("aspect_ratio") or "16:9").strip()
+
+        payload: dict[str, Any] = {
+            "model": connection.upstream_model,
+            "prompt": prompt.strip(),
+            "duration": duration,
+            "resolution": resolution,
+            "aspect_ratio": aspect_ratio,
+        }
+        if request.idempotency_key:
+            payload["idempotency_key"] = request.idempotency_key
+        for frame_key in ("first_frame", "last_frame"):
+            frame_val = params.get(frame_key)
+            if isinstance(frame_val, str) and frame_val.strip():
+                payload[frame_key] = frame_val.strip()
+        ref_images = params.get("reference_images") or []
+        if ref_images:
+            if not isinstance(ref_images, list) or any(not isinstance(item, str) or not item.strip() for item in ref_images):
+                raise ValueError("reference_images must be an array of non-empty URLs")
+            payload["reference_images"] = [item.strip() for item in ref_images]
+
+        timeout = float(params.get("timeout", 180.0))
+        if timeout <= 0:
+            raise ValueError("local video timeout must be positive")
+
+        from app.services.tasks.upstream import observed_request
+
+        async with httpx.AsyncClient(timeout=timeout, **_client_options(connection)) as client:
+            response = await observed_request(
+                client,
+                "POST",
+                _url(connection, "videos/generations"),
+                provider=connection.provider_id,
+                headers=_headers(connection),
+                json=payload,
+            )
+        if response.status_code >= 400:
+            detail = (response.text or "")[:500]
+            raise RuntimeError(f"Local video provider HTTP {response.status_code}: {detail}")
+        try:
+            data = response.json()
+        except ValueError:
+            raise RuntimeError("Local video provider returned invalid JSON") from None
+        if not isinstance(data, Mapping):
+            raise RuntimeError("Local video provider returned an invalid response")
+        if data.get("error"):
+            err = data["error"]
+            msg = err.get("message") if isinstance(err, Mapping) else str(err)
+            raise RuntimeError(f"Local video provider failed: {str(msg or err)[:400]}")
+
+        # Asynchronous submission returns id/task_id + queued/running status.
+        raw_status = str(data.get("status") or "").strip()
+        if raw_status:
+            result = _parse_task_result(connection, data)
+            if result.status in {"queued", "running"}:
+                if not result.provider_task_id:
+                    raise RuntimeError("Local video provider returned async status without task id")
+                return ProviderSubmission(
+                    status=result.status,
+                    provider_task_id=result.provider_task_id,
+                    metadata={"provider_id": connection.provider_id},
+                )
+            return ProviderSubmission(
+                status=result.status,
+                provider_task_id=result.provider_task_id,
+                result=result,
+                metadata={"provider_id": connection.provider_id},
+            )
+
+        # Synchronous response without explicit status field: must carry video data.
+        assets = _extract_video_assets(connection, data)
+        if not assets:
+            raise RuntimeError("Local video provider returned neither task_id nor video output")
+        result = ProviderResult(
+            status="succeeded",
+            provider_task_id=str(data.get("id") or ""),
+            assets=assets,
+            usage=dict(data.get("usage")) if isinstance(data.get("usage"), Mapping) else {},
+            metadata={"provider_id": connection.provider_id},
+        )
+        return ProviderSubmission(
+            status="succeeded",
+            provider_task_id=result.provider_task_id,
+            result=result,
+            metadata={"provider_id": connection.provider_id},
+        )
+
+    async def poll(
+        self, connection: ProviderConnection, provider_task_id: str
+    ) -> ProviderResult:
+        task_id = (provider_task_id or "").strip()
+        if not task_id:
+            raise ValueError("provider_task_id must be non-empty")
+        from app.services.tasks.upstream import observed_request
+
+        async with httpx.AsyncClient(timeout=60.0, **_client_options(connection)) as client:
+            response = await observed_request(
+                client,
+                "GET",
+                _url(connection, f"videos/generations/{task_id}"),
+                provider=connection.provider_id,
+                headers=_headers(connection),
+            )
+        if response.status_code >= 400:
+            detail = (response.text or "")[:500]
+            return ProviderResult(
+                status="failed",
+                provider_task_id=task_id,
+                error_code=f"HTTP_{response.status_code}",
+                error_message=f"Local video poll HTTP {response.status_code}: {detail}",
+                metadata={"provider_id": connection.provider_id},
+            )
+        try:
+            data = response.json()
+        except ValueError:
+            raise RuntimeError("Local video poll returned invalid JSON") from None
+        if not isinstance(data, Mapping):
+            raise RuntimeError("Local video poll returned invalid payload")
+        return _parse_task_result(connection, data, fallback_task_id=task_id)
+
+    async def cancel(
+        self, connection: ProviderConnection, provider_task_id: str
+    ) -> ProviderResult:
+        task_id = (provider_task_id or "").strip()
+        if not task_id:
+            raise ValueError("provider_task_id must be non-empty")
+        from app.services.tasks.upstream import observed_request
+
+        async with httpx.AsyncClient(timeout=30.0, **_client_options(connection)) as client:
+            response = await observed_request(
+                client,
+                "POST",
+                _url(connection, f"videos/generations/{task_id}/cancel"),
+                provider=connection.provider_id,
+                headers=_headers(connection),
+                json={},
+            )
+        if response.status_code >= 400:
+            detail = (response.text or "")[:500]
+            return ProviderResult(
+                status="failed",
+                provider_task_id=task_id,
+                error_code=f"HTTP_{response.status_code}",
+                error_message=f"Local video cancel HTTP {response.status_code}: {detail}",
+                metadata={"provider_id": connection.provider_id},
+            )
+        try:
+            data = response.json()
+        except ValueError:
+            data = {"id": task_id, "status": "cancelled"}
+        if not isinstance(data, Mapping):
+            data = {"id": task_id, "status": "cancelled"}
+        result = _parse_task_result(connection, data, fallback_task_id=task_id)
+        if result.status not in {"cancelled", "succeeded", "failed"}:
+            return ProviderResult(
+                status="cancelled",
+                provider_task_id=task_id,
+                metadata={"provider_id": connection.provider_id},
+            )
+        return result
+
+    async def deliver(
+        self, connection: ProviderConnection, result: ProviderResult
+    ) -> ProviderDelivery:
+        if result.status != "succeeded" or not result.assets:
+            raise RuntimeError("Local video provider did not return a successful video")
+        primary = [item for item in result.assets if item.role == "primary"]
+        if not primary or any(not item.media_type.startswith("video/") for item in primary):
+            raise RuntimeError("Local video provider returned an unsupported media type")
+        return ProviderDelivery(assets=result.assets, metadata=dict(result.metadata))
+
+
+def register_openai_video_adapter() -> OpenAICompatibleVideoAdapter:
+    from app.services.provider_adapters import provider_adapters, register_provider_adapter
+
+    existing = next(
+        (item for item in provider_adapters() if item.adapter_id == OpenAICompatibleVideoAdapter.adapter_id),
+        None,
+    )
+    if existing is not None:
+        if not isinstance(existing, OpenAICompatibleVideoAdapter):
+            raise RuntimeError("OpenAI-compatible video adapter ID is owned by another implementation")
+        return existing
+    return register_provider_adapter(OpenAICompatibleVideoAdapter())
