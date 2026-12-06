@@ -67,6 +67,7 @@ jobs:
           tests/test_keyless_local_media_route_restore.py
           tests/test_gpu_lease.py
           tests/test_local_video_provider.py
+          tests/test_uni04_production_pipeline.py
           tests/test_live_local_agent_acceptance.py
 
   admin:
