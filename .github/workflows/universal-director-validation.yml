@@ -74,6 +74,7 @@ jobs:
           tests/test_p2_01b_recovery_closure.py
           tests/test_p2_01b_c_final_blockers.py
           tests/test_p2_05_engine_hooks.py
+          tests/test_engine_controller.py
           tests/test_task_scheduler_dispatch.py
           tests/test_task_runtime_watchdog.py
           tests/test_ark_poll_resilience.py
@@ -101,4 +102,24 @@ jobs:
       - name: Run admin tests
         run: npm test
       - name: Build admin
+        run: npm run build
+
+  frontend:
+    name: Frontend unit tests and production build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Run frontend tests
+        run: npm test
+      - name: Build frontend
         run: npm run build
