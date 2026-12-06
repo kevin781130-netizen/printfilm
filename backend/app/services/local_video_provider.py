@@ -211,6 +211,112 @@ def _parse_task_result(connection: ProviderConnection, data: Mapping[str, Any], 
     )
 
 
+def _extract_model_ids(response: httpx.Response) -> tuple[tuple[str, ...], bool]:
+    """Parse OpenAI-compatible /models payload into concrete model IDs; returns (ids, parse_ok)."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return (), False
+    if not isinstance(payload, Mapping):
+        return (), False
+    raw_items = payload.get("data")
+    if raw_items is None and isinstance(payload.get("models"), list):
+        raw_items = payload.get("models")
+    if not isinstance(raw_items, list):
+        return (), False
+    ids: list[str] = []
+    for item in raw_items:
+        if isinstance(item, str) and item.strip():
+            ids.append(item.strip())
+        elif isinstance(item, Mapping):
+            mid = item.get("id") or item.get("model") or item.get("name")
+            if isinstance(mid, str) and mid.strip():
+                ids.append(mid.strip())
+    return tuple(dict.fromkeys(ids)), True
+
+
+async def _probe_models_endpoint(connection: ProviderConnection, models_url: str) -> ProviderProbeResult:
+    started = monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=15.0, **_client_options(connection)) as client:
+            response = await client.get(models_url, headers=_headers(connection))
+        code = response.status_code
+        latency = round((monotonic() - started) * 1000, 1)
+        if code in {401, 403}:
+            return ProviderProbeResult(
+                reachable=True,
+                authenticated=False,
+                latency_ms=latency,
+                message=f"HTTP {code}",
+                error_code=f"HTTP_{code}",
+                readiness_state="UNAVAILABLE",
+                model_found=False,
+            )
+        if code >= 500:
+            return ProviderProbeResult(
+                reachable=False,
+                authenticated=None,
+                latency_ms=latency,
+                message=f"HTTP {code}",
+                error_code=f"HTTP_{code}",
+                readiness_state="EXTERNAL_BLOCKED",
+                model_found=False,
+            )
+        if code >= 400:
+            return ProviderProbeResult(
+                reachable=True,
+                authenticated=None,
+                latency_ms=latency,
+                message=f"HTTP {code}",
+                error_code=f"HTTP_{code}",
+                readiness_state="UNAVAILABLE",
+                model_found=False,
+            )
+        model_ids, parse_ok = _extract_model_ids(response)
+        if not parse_ok:
+            return ProviderProbeResult(
+                reachable=True,
+                authenticated=True,
+                latency_ms=latency,
+                message="Provider /models response is not valid JSON model list",
+                error_code="INVALID_MODELS_PAYLOAD",
+                readiness_state="UNAVAILABLE",
+                model_found=False,
+            )
+        target = connection.upstream_model.casefold()
+        found = any(mid.casefold() == target for mid in model_ids)
+        if not found:
+            return ProviderProbeResult(
+                reachable=True,
+                authenticated=True,
+                latency_ms=latency,
+                message=f"Model {connection.upstream_model!r} not found in provider /models",
+                error_code="MODEL_NOT_FOUND",
+                readiness_state="UNAVAILABLE",
+                model_found=False,
+                available_models=model_ids,
+            )
+        return ProviderProbeResult(
+            reachable=True,
+            authenticated=True,
+            latency_ms=latency,
+            message="model available (smoke test required for READY)",
+            error_code="",
+            readiness_state="AVAILABLE",
+            model_found=True,
+            available_models=model_ids,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return ProviderProbeResult(
+            reachable=False,
+            latency_ms=round((monotonic() - started) * 1000, 1),
+            message=type(exc).__name__,
+            error_code=type(exc).__name__,
+            readiness_state="EXTERNAL_BLOCKED",
+            model_found=False,
+        )
+
+
 class OpenAICompatibleVideoAdapter(ProviderAdapter):
     """Asynchronous/synchronous OpenAI-compatible local video generation adapter."""
 
@@ -220,25 +326,7 @@ class OpenAICompatibleVideoAdapter(ProviderAdapter):
     supported_capabilities = ("video",)
 
     async def probe(self, connection: ProviderConnection) -> ProviderProbeResult:
-        started = monotonic()
-        try:
-            async with httpx.AsyncClient(timeout=15.0, **_client_options(connection)) as client:
-                response = await client.get(_url(connection, "models"), headers=_headers(connection))
-            code = response.status_code
-            return ProviderProbeResult(
-                reachable=code < 500,
-                authenticated=True if 200 <= code < 300 else False if code in {401, 403} else None,
-                latency_ms=round((monotonic() - started) * 1000, 1),
-                message="reachable" if code < 400 else f"HTTP {code}",
-                error_code="" if code < 400 else f"HTTP_{code}",
-            )
-        except Exception as exc:  # noqa: BLE001
-            return ProviderProbeResult(
-                reachable=False,
-                latency_ms=round((monotonic() - started) * 1000, 1),
-                message=type(exc).__name__,
-                error_code=type(exc).__name__,
-            )
+        return await _probe_models_endpoint(connection, _url(connection, "models"))
 
     def capabilities(self, connection: ProviderConnection, model_id: str) -> ProviderCapabilities:
         if model_id.casefold() != connection.upstream_model.casefold():
@@ -249,6 +337,20 @@ class OpenAICompatibleVideoAdapter(ProviderAdapter):
             supports_cancel=True,
             supports_streaming=False,
         )
+
+    def effective_capabilities(
+        self,
+        connection: ProviderConnection,
+        model_id: str,
+        probe_result: ProviderProbeResult | None = None,
+    ) -> ProviderCapabilities:
+        """Never claim video capability when probe proved endpoint unreachable or target model missing."""
+        if probe_result is not None:
+            if not probe_result.reachable or probe_result.model_found is False:
+                return ProviderCapabilities(supported_capabilities=frozenset())
+            if probe_result.readiness_state not in {"AVAILABLE", "READY"}:
+                return ProviderCapabilities(supported_capabilities=frozenset())
+        return self.capabilities(connection, model_id)
 
     async def submit(
         self, connection: ProviderConnection, request: ProviderRequest
@@ -434,3 +536,265 @@ def register_openai_video_adapter() -> OpenAICompatibleVideoAdapter:
             raise RuntimeError("OpenAI-compatible video adapter ID is owned by another implementation")
         return existing
     return register_provider_adapter(OpenAICompatibleVideoAdapter())
+
+
+_SDCPP_RESOLUTION_MAP: dict[tuple[str, str], tuple[int, int]] = {
+    ("480p", "16:9"): (832, 480),
+    ("480p", "9:16"): (480, 832),
+    ("480p", "1:1"): (512, 512),
+    ("720p", "16:9"): (1280, 720),
+    ("720p", "9:16"): (720, 1280),
+    ("720p", "1:1"): (768, 768),
+}
+
+
+def _sdcpp_origin(connection: ProviderConnection) -> str:
+    """Resolve origin/prefix for sd-server endpoints without modifying external engine binaries."""
+    base = connection.base_url.rstrip("/")
+    for suffix in ("/sdcpp/v1", "/v1"):
+        if base.endswith(suffix):
+            return base[: -len(suffix)]
+    return base
+
+
+class SdCppVideoAdapter(ProviderAdapter):
+    """Compatibility adapter translating FILMPRINT video lifecycle to sd-server (/sdcpp/v1/vid_gen & /sdcpp/v1/jobs).
+
+    Maintains strict fail-closed semantics:
+    - Model identity is verified against /v1/models without fabricating matches.
+    - Non-2xx / malformed poll or cancel responses always map to status='unknown' so
+      GPU leases are NEVER released prematurely.
+    """
+
+    adapter_id = "sdcpp.video.v1"
+    protocols = ("sdcpp",)
+    api_formats = ("sdcpp",)
+    supported_capabilities = ("video",)
+
+    async def probe(self, connection: ProviderConnection) -> ProviderProbeResult:
+        origin = _sdcpp_origin(connection)
+        return await _probe_models_endpoint(connection, f"{origin}/v1/models")
+
+    def capabilities(self, connection: ProviderConnection, model_id: str) -> ProviderCapabilities:
+        if model_id.casefold() != connection.upstream_model.casefold():
+            return ProviderCapabilities(supported_capabilities=frozenset())
+        return ProviderCapabilities(
+            supported_capabilities=frozenset({"video"}),
+            supports_polling=True,
+            supports_cancel=True,
+            supports_streaming=False,
+        )
+
+    def effective_capabilities(
+        self,
+        connection: ProviderConnection,
+        model_id: str,
+        probe_result: ProviderProbeResult | None = None,
+    ) -> ProviderCapabilities:
+        if probe_result is not None:
+            if not probe_result.reachable or probe_result.model_found is False:
+                return ProviderCapabilities(supported_capabilities=frozenset())
+            if probe_result.readiness_state not in {"AVAILABLE", "READY"}:
+                return ProviderCapabilities(supported_capabilities=frozenset())
+        return self.capabilities(connection, model_id)
+
+    async def submit(
+        self, connection: ProviderConnection, request: ProviderRequest
+    ) -> ProviderSubmission:
+        if request.capability != "video" or request.model_id.casefold() != connection.upstream_model.casefold():
+            raise ValueError("video request does not match the pinned sd-server route")
+        params = request.parameters
+        prompt = params.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("sd-server video request requires a non-empty prompt")
+        duration = int(params.get("duration") or 5)
+        if not 1 <= duration <= 30:
+            raise ValueError("sd-server video duration must be between 1 and 30 seconds")
+        resolution = str(params.get("resolution") or "480p").strip().lower()
+        aspect_ratio = str(params.get("aspect_ratio") or "16:9").strip()
+        width, height = _SDCPP_RESOLUTION_MAP.get((resolution, aspect_ratio), (832, 480))
+        fps = int(params.get("fps") or 16)
+        if not 1 <= fps <= 60:
+            raise ValueError("sd-server video fps must be between 1 and 60")
+        video_frames = int(params.get("video_frames") or max(1, duration * fps))
+
+        payload: dict[str, Any] = {
+            "model": connection.upstream_model,
+            "prompt": prompt.strip(),
+            "width": width,
+            "height": height,
+            "video_frames": video_frames,
+            "fps": fps,
+        }
+        negative = params.get("negative_prompt")
+        if isinstance(negative, str) and negative.strip():
+            payload["negative_prompt"] = negative.strip()[:4000]
+        if isinstance(params.get("first_frame"), str) and params["first_frame"].strip():
+            payload["init_image"] = params["first_frame"].strip()
+        if isinstance(params.get("last_frame"), str) and params["last_frame"].strip():
+            payload["end_image"] = params["last_frame"].strip()
+        if request.idempotency_key:
+            payload["idempotency_key"] = request.idempotency_key
+
+        timeout = float(params.get("timeout", 180.0))
+        if timeout <= 0:
+            raise ValueError("sd-server video timeout must be positive")
+
+        from app.services.tasks.upstream import observed_request
+
+        origin = _sdcpp_origin(connection)
+        async with httpx.AsyncClient(timeout=timeout, **_client_options(connection)) as client:
+            response = await observed_request(
+                client,
+                "POST",
+                f"{origin}/sdcpp/v1/vid_gen",
+                provider=connection.provider_id,
+                headers=_headers(connection),
+                json=payload,
+            )
+        if response.status_code >= 400:
+            detail = (response.text or "")[:500]
+            raise RuntimeError(f"sd-server video provider HTTP {response.status_code}: {detail}")
+        try:
+            data = response.json()
+        except ValueError:
+            raise RuntimeError("sd-server video provider returned invalid JSON") from None
+        if not isinstance(data, Mapping):
+            raise RuntimeError("sd-server video provider returned an invalid response")
+        if data.get("error"):
+            err = data["error"]
+            msg = err.get("message") if isinstance(err, Mapping) else str(err)
+            raise RuntimeError(f"sd-server video provider failed: {str(msg or err)[:400]}")
+
+        job_id = str(data.get("id") or data.get("job_id") or data.get("task_id") or "").strip()
+        raw_status = str(data.get("status") or "").strip()
+        if raw_status:
+            normalized_data = dict(data)
+            if job_id and "id" not in normalized_data:
+                normalized_data["id"] = job_id
+            if isinstance(data.get("result"), Mapping) and not normalized_data.get("video_url"):
+                res_map = data["result"]
+                if res_map.get("video_url") or res_map.get("url"):
+                    normalized_data["video_url"] = res_map.get("video_url") or res_map.get("url")
+                elif res_map.get("data"):
+                    normalized_data["data"] = res_map["data"]
+            result = _parse_task_result(connection, normalized_data, fallback_task_id=job_id)
+            if result.status in {"queued", "running"}:
+                if not result.provider_task_id:
+                    raise RuntimeError("sd-server returned async status without job id")
+                return ProviderSubmission(
+                    status=result.status,
+                    provider_task_id=result.provider_task_id,
+                    metadata={"provider_id": connection.provider_id, "engine": "sd-server"},
+                )
+            return ProviderSubmission(
+                status=result.status,
+                provider_task_id=result.provider_task_id,
+                result=result,
+                metadata={"provider_id": connection.provider_id, "engine": "sd-server"},
+            )
+
+        assets = _extract_video_assets(connection, data)
+        if not assets:
+            raise RuntimeError("sd-server video provider returned neither job id nor video output")
+        result = ProviderResult(
+            status="succeeded",
+            provider_task_id=job_id,
+            assets=assets,
+            metadata={"provider_id": connection.provider_id, "engine": "sd-server"},
+        )
+        return ProviderSubmission(
+            status="succeeded",
+            provider_task_id=job_id,
+            result=result,
+            metadata={"provider_id": connection.provider_id, "engine": "sd-server"},
+        )
+
+    @staticmethod
+    def _sdcpp_observation(connection: ProviderConnection, task_id: str, response: httpx.Response) -> ProviderResult:
+        if response.is_success:
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            if isinstance(data, Mapping) and str(data.get("status") or "").strip():
+                id_keys = [k for k in ("id", "job_id", "task_id") if k in data]
+                if all(str(data[k]) == task_id for k in id_keys):
+                    normalized = dict(data)
+                    if isinstance(data.get("result"), Mapping) and not normalized.get("video_url"):
+                        res_map = data["result"]
+                        if res_map.get("video_url") or res_map.get("url"):
+                            normalized["video_url"] = res_map.get("video_url") or res_map.get("url")
+                        elif res_map.get("data"):
+                            normalized["data"] = res_map["data"]
+                    return _parse_task_result(connection, normalized, fallback_task_id=task_id)
+        return ProviderResult(
+            status="unknown",
+            provider_task_id=task_id,
+            error_code=f"HTTP_{response.status_code}",
+            error_message=f"Unconfirmed sd-server video job status (HTTP {response.status_code})",
+            metadata={"provider_id": connection.provider_id, "http_status": response.status_code},
+        )
+
+    async def poll(
+        self, connection: ProviderConnection, provider_task_id: str
+    ) -> ProviderResult:
+        task_id = (provider_task_id or "").strip()
+        if not task_id:
+            raise ValueError("provider_task_id must be non-empty")
+        from app.services.tasks.upstream import observed_request
+
+        origin = _sdcpp_origin(connection)
+        async with httpx.AsyncClient(timeout=60.0, **_client_options(connection)) as client:
+            response = await observed_request(
+                client,
+                "GET",
+                f"{origin}/sdcpp/v1/jobs/{task_id}",
+                provider=connection.provider_id,
+                headers=_headers(connection),
+            )
+        return self._sdcpp_observation(connection, task_id, response)
+
+    async def cancel(
+        self, connection: ProviderConnection, provider_task_id: str
+    ) -> ProviderResult:
+        task_id = (provider_task_id or "").strip()
+        if not task_id:
+            raise ValueError("provider_task_id must be non-empty")
+        from app.services.tasks.upstream import observed_request
+
+        origin = _sdcpp_origin(connection)
+        async with httpx.AsyncClient(timeout=30.0, **_client_options(connection)) as client:
+            response = await observed_request(
+                client,
+                "POST",
+                f"{origin}/sdcpp/v1/jobs/{task_id}/cancel",
+                provider=connection.provider_id,
+                headers=_headers(connection),
+                json={},
+            )
+        return self._sdcpp_observation(connection, task_id, response)
+
+    async def deliver(
+        self, connection: ProviderConnection, result: ProviderResult
+    ) -> ProviderDelivery:
+        if result.status != "succeeded" or not result.assets:
+            raise RuntimeError("sd-server video provider did not return a successful video")
+        primary = [item for item in result.assets if item.role == "primary"]
+        if not primary or any(not item.media_type.startswith("video/") for item in primary):
+            raise RuntimeError("sd-server video provider returned an unsupported media type")
+        return ProviderDelivery(assets=result.assets, metadata=dict(result.metadata))
+
+
+def register_sdcpp_video_adapter() -> SdCppVideoAdapter:
+    from app.services.provider_adapters import provider_adapters, register_provider_adapter
+
+    existing = next(
+        (item for item in provider_adapters() if item.adapter_id == SdCppVideoAdapter.adapter_id),
+        None,
+    )
+    if existing is not None:
+        if not isinstance(existing, SdCppVideoAdapter):
+            raise RuntimeError("sd-server video adapter ID is owned by another implementation")
+        return existing
+    return register_provider_adapter(SdCppVideoAdapter())

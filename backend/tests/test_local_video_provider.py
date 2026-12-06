@@ -210,3 +210,149 @@ async def test_ark_gateway_local_video_dispatch_holds_and_releases_gpu_lease(tmp
     assert second.upstream_cost_fen == 0
     assert manager.lease_for_task(task_id) is None
     assert manager.active_lease("gpu:0") is None
+
+
+async def test_local_video_probe_distinguishes_available_unavailable_and_external_blocked(monkeypatch):
+    adapter = OpenAICompatibleVideoAdapter()
+    conn = _video_connection()
+    original = httpx.AsyncClient
+
+    # 1) Model missing from /v1/models -> UNAVAILABLE, effective_capabilities empty.
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: original(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(200, json={"data": [{"id": "some-other-model"}]})
+            ),
+            **kwargs,
+        ),
+    )
+    res_missing = await adapter.probe(conn)
+    assert res_missing.reachable is True
+    assert res_missing.model_found is False
+    assert res_missing.readiness_state == "UNAVAILABLE"
+    assert res_missing.error_code == "MODEL_NOT_FOUND"
+    assert adapter.effective_capabilities(conn, conn.upstream_model, res_missing).supported_capabilities == frozenset()
+
+    # 2) Model listed -> AVAILABLE (not READY until smoke test).
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: original(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(200, json={"data": [{"id": "wan2.1-t2v"}]})
+            ),
+            **kwargs,
+        ),
+    )
+    res_ok = await adapter.probe(conn)
+    assert res_ok.model_found is True
+    assert res_ok.readiness_state == "AVAILABLE"
+    assert "video" in adapter.effective_capabilities(conn, conn.upstream_model, res_ok).supported_capabilities
+
+    # 3) Connection refused -> EXTERNAL_BLOCKED.
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: original(
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(httpx.ConnectError("refused"))
+            ),
+            **kwargs,
+        ),
+    )
+    res_down = await adapter.probe(conn)
+    assert res_down.reachable is False
+    assert res_down.readiness_state == "EXTERNAL_BLOCKED"
+
+
+async def test_sdcpp_video_adapter_contract_submit_poll_cancel_deliver_and_fail_closed(monkeypatch):
+    """Verify sd-server (/sdcpp/v1/vid_gen, /sdcpp/v1/jobs/{id}) contract translation & fail-closed semantics."""
+    from app.services.local_video_provider import SdCppVideoAdapter, register_sdcpp_video_adapter
+    from app.services.provider_adapters import resolve_provider_adapter
+
+    adapter = register_sdcpp_video_adapter()
+    assert isinstance(adapter, SdCppVideoAdapter)
+    assert resolve_provider_adapter("sdcpp", "sdcpp", "video") is adapter
+
+    conn = ProviderConnection(
+        provider_id="local-video",
+        protocol="sdcpp",
+        api_format="sdcpp",
+        base_url="http://127.0.0.1:8090/sdcpp/v1",
+        upstream_model="sd-cpp-local",
+        api_key="",
+    )
+    calls: list[tuple[str, str, dict]] = []
+    original = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode()) if request.content else {}
+        calls.append((request.method, str(request.url), body))
+        if request.method == "GET" and str(request.url) == "http://127.0.0.1:8090/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "sd-cpp-local"}]})
+        if request.method == "POST" and str(request.url) == "http://127.0.0.1:8090/sdcpp/v1/vid_gen":
+            assert body["width"] == 832 and body["height"] == 480
+            assert body["video_frames"] == 80 and body["fps"] == 16
+            assert body["init_image"] == "http://127.0.0.1:8000/static/frame.png"
+            return httpx.Response(200, json={"job_id": "sdcpp-job-9", "status": "queued"})
+        if request.method == "GET" and str(request.url) == "http://127.0.0.1:8090/sdcpp/v1/jobs/sdcpp-job-9":
+            return httpx.Response(
+                200,
+                json={
+                    "job_id": "sdcpp-job-9",
+                    "status": "completed",
+                    "result": {"video_url": "/outputs/sdcpp-job-9.mp4"},
+                },
+            )
+        if request.method == "POST" and str(request.url) == "http://127.0.0.1:8090/sdcpp/v1/jobs/sdcpp-job-9/cancel":
+            # Simulate sd-server not implementing cancel -> MUST fail-closed as unknown!
+            return httpx.Response(404, text="cancel unsupported")
+        return httpx.Response(404, text="not found")
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs)
+    )
+
+    probe = await adapter.probe(conn)
+    assert probe.reachable is True
+    assert probe.model_found is True
+    assert probe.readiness_state == "AVAILABLE"
+
+    # Negative model identity check: requesting arbitrary model against sd-cpp-local must fail probe.
+    wrong_conn = ProviderConnection(
+        provider_id="local-video",
+        protocol="sdcpp",
+        api_format="sdcpp",
+        base_url="http://127.0.0.1:8090/sdcpp/v1",
+        upstream_model="minimax-h3-unverified",
+        api_key="",
+    )
+    wrong_probe = await adapter.probe(wrong_conn)
+    assert wrong_probe.model_found is False
+    assert wrong_probe.readiness_state == "UNAVAILABLE"
+
+    req = ProviderRequest(
+        operation_id="op-sdcpp-1",
+        capability="video",
+        model_id="sd-cpp-local",
+        parameters={
+            "prompt": "ocean waves at dusk",
+            "duration": 5,
+            "resolution": "480p",
+            "aspect_ratio": "16:9",
+            "first_frame": "http://127.0.0.1:8000/static/frame.png",
+        },
+    )
+    sub = await adapter.submit(conn, req)
+    assert sub.status == "queued"
+    assert sub.provider_task_id == "sdcpp-job-9"
+
+    polled = await adapter.poll(conn, "sdcpp-job-9")
+    assert polled.status == "succeeded"
+    delivery = await adapter.deliver(conn, polled)
+    assert delivery.assets[0].uri == "http://127.0.0.1:8090/outputs/sdcpp-job-9.mp4"
+
+    cancel_res = await adapter.cancel(conn, "sdcpp-job-9")
+    assert cancel_res.status == "unknown"

@@ -95,6 +95,30 @@ def _image_asset(connection: ProviderConnection, item: Mapping[str, Any]):
     raise RuntimeError("Local image provider response contains neither url nor b64_json")
 
 
+def _extract_model_ids(response: httpx.Response) -> tuple[tuple[str, ...], bool]:
+    """Parse OpenAI-compatible /models payload into concrete model IDs; returns (ids, parse_ok)."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return (), False
+    if not isinstance(payload, Mapping):
+        return (), False
+    raw_items = payload.get("data")
+    if raw_items is None and isinstance(payload.get("models"), list):
+        raw_items = payload.get("models")
+    if not isinstance(raw_items, list):
+        return (), False
+    ids: list[str] = []
+    for item in raw_items:
+        if isinstance(item, str) and item.strip():
+            ids.append(item.strip())
+        elif isinstance(item, Mapping):
+            mid = item.get("id") or item.get("model") or item.get("name")
+            if isinstance(mid, str) and mid.strip():
+                ids.append(mid.strip())
+    return tuple(dict.fromkeys(ids)), True
+
+
 class OpenAICompatibleImageAdapter(ProviderAdapter):
     """Synchronous OpenAI Images API adapter; LocalAI is the first supported engine."""
 
@@ -109,12 +133,70 @@ class OpenAICompatibleImageAdapter(ProviderAdapter):
             async with httpx.AsyncClient(timeout=15.0, **_client_options(connection)) as client:
                 response = await client.get(_url(connection, "models"), headers=_headers(connection))
             code = response.status_code
+            latency = round((monotonic() - started) * 1000, 1)
+            if code in {401, 403}:
+                return ProviderProbeResult(
+                    reachable=True,
+                    authenticated=False,
+                    latency_ms=latency,
+                    message=f"HTTP {code}",
+                    error_code=f"HTTP_{code}",
+                    readiness_state="UNAVAILABLE",
+                    model_found=False,
+                )
+            if code >= 500:
+                return ProviderProbeResult(
+                    reachable=False,
+                    authenticated=None,
+                    latency_ms=latency,
+                    message=f"HTTP {code}",
+                    error_code=f"HTTP_{code}",
+                    readiness_state="EXTERNAL_BLOCKED",
+                    model_found=False,
+                )
+            if code >= 400:
+                return ProviderProbeResult(
+                    reachable=True,
+                    authenticated=None,
+                    latency_ms=latency,
+                    message=f"HTTP {code}",
+                    error_code=f"HTTP_{code}",
+                    readiness_state="UNAVAILABLE",
+                    model_found=False,
+                )
+            model_ids, parse_ok = _extract_model_ids(response)
+            if not parse_ok:
+                return ProviderProbeResult(
+                    reachable=True,
+                    authenticated=True,
+                    latency_ms=latency,
+                    message="Provider /models response is not valid OpenAI model list JSON",
+                    error_code="INVALID_MODELS_PAYLOAD",
+                    readiness_state="UNAVAILABLE",
+                    model_found=False,
+                )
+            target = connection.upstream_model.casefold()
+            found = any(mid.casefold() == target for mid in model_ids)
+            if not found:
+                return ProviderProbeResult(
+                    reachable=True,
+                    authenticated=True,
+                    latency_ms=latency,
+                    message=f"Model {connection.upstream_model!r} not found in provider /models",
+                    error_code="MODEL_NOT_FOUND",
+                    readiness_state="UNAVAILABLE",
+                    model_found=False,
+                    available_models=model_ids,
+                )
             return ProviderProbeResult(
-                reachable=code < 500,
-                authenticated=True if 200 <= code < 300 else False if code in {401, 403} else None,
-                latency_ms=round((monotonic() - started) * 1000, 1),
-                message="reachable" if code < 400 else f"HTTP {code}",
-                error_code="" if code < 400 else f"HTTP_{code}",
+                reachable=True,
+                authenticated=True,
+                latency_ms=latency,
+                message="model available (smoke test required for READY)",
+                error_code="",
+                readiness_state="AVAILABLE",
+                model_found=True,
+                available_models=model_ids,
             )
         except Exception as exc:  # noqa: BLE001
             return ProviderProbeResult(
@@ -122,12 +204,28 @@ class OpenAICompatibleImageAdapter(ProviderAdapter):
                 latency_ms=round((monotonic() - started) * 1000, 1),
                 message=type(exc).__name__,
                 error_code=type(exc).__name__,
+                readiness_state="EXTERNAL_BLOCKED",
+                model_found=False,
             )
 
     def capabilities(self, connection: ProviderConnection, model_id: str) -> ProviderCapabilities:
         if model_id.casefold() != connection.upstream_model.casefold():
             return ProviderCapabilities(supported_capabilities=frozenset())
         return ProviderCapabilities(supported_capabilities=frozenset({"image"}))
+
+    def effective_capabilities(
+        self,
+        connection: ProviderConnection,
+        model_id: str,
+        probe_result: ProviderProbeResult | None = None,
+    ) -> ProviderCapabilities:
+        """Never claim image capability when probe proved endpoint unreachable or target model missing."""
+        if probe_result is not None:
+            if not probe_result.reachable or probe_result.model_found is False:
+                return ProviderCapabilities(supported_capabilities=frozenset())
+            if probe_result.readiness_state not in {"AVAILABLE", "READY"}:
+                return ProviderCapabilities(supported_capabilities=frozenset())
+        return self.capabilities(connection, model_id)
 
     async def submit(
         self, connection: ProviderConnection, request: ProviderRequest

@@ -152,6 +152,14 @@ class ProviderRequest:
             raise ValueError("parameters must be a mapping")
 
 
+ProviderReadinessState = Literal[
+    "CONFIGURED", "AVAILABLE", "READY", "UNAVAILABLE", "EXTERNAL_BLOCKED"
+]
+_PROVIDER_READINESS_STATES = frozenset(
+    {"CONFIGURED", "AVAILABLE", "READY", "UNAVAILABLE", "EXTERNAL_BLOCKED"}
+)
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderProbeResult:
     reachable: bool
@@ -159,6 +167,13 @@ class ProviderProbeResult:
     latency_ms: float | None = None
     message: str = ""
     error_code: str = ""
+    readiness_state: ProviderReadinessState = "UNAVAILABLE"
+    model_found: bool | None = None
+    available_models: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.readiness_state not in _PROVIDER_READINESS_STATES:
+            raise ValueError(f"unsupported provider readiness_state: {self.readiness_state}")
 
 
 @dataclass(frozen=True, slots=True)
