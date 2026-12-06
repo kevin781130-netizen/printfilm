@@ -397,3 +397,103 @@ async def test_admin_mcp_http_route_auth_scope_errors_and_db_backed_write(tmp_pa
             assert "super_secret_pw" not in r_db_err.text
     finally:
         await engine.dispose()
+
+
+async def test_p5_mcp_missing_required_args_returns_32602_and_evaluate_shot_qc_and_runtime_status(
+    tmp_path, monkeypatch
+):
+    """P-5 & N-2: Missing required args return -32602 (never KeyError 500), standard text+structuredContent returned, and /api/capabilities/runtime-status exposes authoritative state."""
+    import httpx
+    from fastapi import FastAPI
+
+    from app.api.capabilities import router as capabilities_router
+
+    store = {77: _InMemoryCanvas()}
+
+    async def resolver(project_id: int):
+        return store[project_id]
+
+    server = UniversalDirectorMcpServer(resolver, previs_output_dir=tmp_path)
+    rw_auth = McpAuthContext(principal_id="mcp-p5", allowed_project_ids=frozenset({77}), allow_write=True)
+
+    # Missing required 'asset_id', 'kind', 'name', 'media_url' -> -32602 (NOT KeyError!)
+    missing = await server.handle_jsonrpc(
+        rw_auth,
+        {
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "tools/call",
+            "params": {"name": "production_upsert_asset", "arguments": {"project_id": 77}},
+        },
+    )
+    assert missing["error"]["code"] == -32602
+    assert "MISSING_REQUIRED_ARGUMENT" in missing["error"]["message"]
+
+    # Valid call returns both JSON content, standard MCP text content, and structuredContent
+    ok_call = await server.handle_jsonrpc(
+        rw_auth,
+        {
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "tools/call",
+            "params": {
+                "name": "production_upsert_asset",
+                "arguments": {
+                    "project_id": 77,
+                    "asset_id": "char-qc",
+                    "kind": "character",
+                    "name": "QC Hero",
+                    "media_url": "http://127.0.0.1:8000/static/qc.png",
+                },
+            },
+        },
+    )
+    assert ok_call["result"]["isError"] is False
+    assert ok_call["result"]["structuredContent"]["asset"]["asset_id"] == "char-qc"
+    assert any(c.get("type") == "text" for c in ok_call["result"]["content"])
+
+    # Create confirmed asset -> shot -> previs -> evaluate_shot_qc returns PASS for previs image & FAIL for missing video
+    await server.call_tool(rw_auth, "production_confirm_asset", {"project_id": 77, "asset_id": "char-qc"})
+    await server.call_tool(
+        rw_auth,
+        "production_create_shot",
+        {
+            "project_id": 77,
+            "shot_id": "shot-qc-1",
+            "order": 1,
+            "title": "QC Shot",
+            "prompt": "test shot",
+            "asset_ids": ["char-qc"],
+        },
+    )
+    await server.call_tool(rw_auth, "production_render_previs_3d", {"project_id": 77, "shot_id": "shot-qc-1"})
+    img_qc = await server.call_tool(
+        rw_auth,
+        "evaluate_shot_qc",
+        {"project_id": 77, "shot_id": "shot-qc-1", "expected_kind": "image"},
+    )
+    assert img_qc["status"] == "PASS"
+    assert img_qc["passed"] is True
+
+    vid_qc = await server.call_tool(
+        rw_auth,
+        "evaluate_shot_qc",
+        {"project_id": 77, "shot_id": "shot-qc-1", "expected_kind": "video"},
+    )
+    assert vid_qc["status"] == "FAIL"
+    assert vid_qc["passed"] is False
+
+    # Verify /api/capabilities/runtime-status endpoint
+    app = FastAPI()
+    app.include_router(capabilities_router, prefix="/api")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/capabilities/runtime-status")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "engine_hooks" in body
+        assert "gpu" in body
+        assert "local_providers" in body
+        assert body["mcp"]["default_readonly"] is True
+        assert body["mcp"]["tool_count"] >= 12
+        assert "api_key" not in resp.text.lower()

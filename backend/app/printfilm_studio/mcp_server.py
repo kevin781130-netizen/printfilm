@@ -15,6 +15,7 @@ Security invariants:
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -292,6 +293,11 @@ class UniversalDirectorMcpServer:
                 raise ValueError("MISSING_PROJECT_ID: project_id is required")
             auth.require_project(int(args["project_id"]))
 
+        required_fields = spec.input_schema.get("required") or []
+        for req_key in required_fields:
+            if req_key not in args or args[req_key] is None:
+                raise ValueError(f"MISSING_REQUIRED_ARGUMENT: {req_key} is required for tool {name!r}")
+
         if name == "discover_models":
             snapshot = get_routing_snapshot()
             return {
@@ -517,7 +523,14 @@ class UniversalDirectorMcpServer:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "result": {"content": [{"type": "json", "json": data}], "isError": False},
+                    "result": {
+                        "content": [
+                            {"type": "json", "json": data},
+                            {"type": "text", "text": json.dumps(data, ensure_ascii=False)},
+                        ],
+                        "structuredContent": data,
+                        "isError": False,
+                    },
                 }
             return {
                 "jsonrpc": "2.0",
