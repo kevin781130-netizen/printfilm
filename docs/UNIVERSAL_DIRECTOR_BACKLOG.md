@@ -119,12 +119,12 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 | UNI-02C | Provider Adapter Protocol | DONE | 維持精確匹配、Fail Closed、憑證隔離及既有 Task Runtime 權責 |
 | UNI-02D | OpenAI-compatible 文字 Provider | LIVE_PASS (Local) | 已於 RTX 5090 本機 LM Studio 實機通過非串流與 SSE 串流驗證 |
 | UNI-02E-A | Agent ↔ Provider 多輪工具循環 | LIVE_PASS (Local) | 已於 RTX 5090 本機 LM Studio (`test_live_local_agent_acceptance.py`) 實機通過 `add_canvas_node` 多輪工具循環 |
-| UNI-03A | LocalAI 本地 Image Adapter | DONE / EXTERNAL_BLOCKED (Runtime) | OpenAI Images API、Strategy、ArkGateway 派發、Keyless loopback 與 GPU Lease 已完成並通過測試；本機 `:8080` LocalAI 服務未啟動，實機生圖標記 `EXTERNAL_BLOCKED` |
-| UNI-03B | 本地 Video Adapter | DONE / EXTERNAL_BLOCKED (Runtime) | `OpenAICompatibleVideoAdapter`、`LocalVideoStrategy`、`LocalVideoModelAdapter`、ArkGateway submit/poll/cancel 與零雲端成本交付已完成；本機 `:8090` 影片引擎未啟動，實機出片標記 `EXTERNAL_BLOCKED` |
-| UNI-03C | GPU Residency / Engine Handoff | DONE | `GpuLeaseManager` 單一 GPU 序列化、Engine Load/Release Handoff、失敗/取消釋放、防重複提交與 Crash PID Reconciliation 已完成並接入 Image/Video 派發 |
-| UNI-04A–D | 四階段短劇製作工作流 | DONE | `production_pipeline.py` + `director3d` 畫布節點與軟體 3D 預演渲染器已完成：Asset 確認 → Storyboard → 3D Previs PNG Artifact → 能力感知 Video 綁定、上游變更失效、重開續跑與單鏡重生成全部通過 |
-| UNI-05 | 角色/場景一致性、QC、重拍 | DONE | `continuity_qc.py` 完成九槽角色模板、角色版本鎖定、跨鏡漂移檢查、Media Probe（含真實 FFmpeg/ffprobe 驗證與錯誤媒體拒絕）與有界定向 Retake（保留原始歷史輸出） |
-| UNI-06A | MCP Server/Client 整合 | DONE | `mcp_server.py` 完成 JSON-RPC 2.0 MCP Server、預設唯讀、顯式寫入授權、專案範圍權限、未知模型回報 `ADAPTER_REQUIRED`、外部 MCP Client 驅動四階段工作流與零憑證外洩 |
+| UNI-03A | LocalAI 本地 Image Adapter | DONE / EXTERNAL_BLOCKED (Runtime) | OpenAI Images API、`/models` 嚴格模型存在性核對與 `AVAILABLE/UNAVAILABLE/EXTERNAL_BLOCKED` 狀態、Artifact PNG/解碼/SHA-256 驗證、ArkGateway 派發與 GPU Lease 已完成並通過測試；本機 `:8080` LocalAI 服務未安裝啟動，實機生圖標記 `EXTERNAL_BLOCKED` |
+| UNI-03B | 本地 Video Adapter | DONE / EXTERNAL_BLOCKED (Runtime) | `OpenAICompatibleVideoAdapter`、新增 `SdCppVideoAdapter`（支援 `sd-server` `/sdcpp/v1/vid_gen` & `/sdcpp/v1/jobs/{id}` Fail-Closed 契約轉換）、`LocalVideoStrategy`、ArkGateway submit/poll/cancel 與落盤 ffprobe/Frame Decode 驗證已完成；本機 `:8090` 影片引擎未啟動，實機出片標記 `EXTERNAL_BLOCKED` |
+| UNI-03C | GPU Residency / Engine Handoff & P2-01B-C / P2-05 | DONE (Code) / REAL_MACHINE_ONLY (VRAM Handoff) | `GpuLeaseManager` 完成跨進程原子鎖、Two-Phase WAL Schema Fail-Closed、單調 `state_revision` 防 Windows 15.6ms Renewal Race、存活 Peer Multi-Worker Recovery Barrier（重啟絕不沿用已退出進程舊 `READY`）、以及 P2-05 Fail-Closed Engine Hooks（未配置時明確回報 `ENGINE_HOOK_NOT_CONFIGURED`，絕不以 no-op 虛報 Handoff）；Admin 任務中心已接入即時狀態與安全解除介面 |
+| UNI-04A–D | 四階段短劇製作工作流 | DONE | `production_pipeline.py` + `director3d` 畫布節點與軟體 3D 預演渲染器已完成（已修正 `productionAssetId` 與 DB 畫布整數 `assetId` 相容性）：Asset 確認 → Storyboard → 3D Previs PNG Artifact → 能力感知 Video 綁定、上游變更失效、重開續跑與單鏡重生成全部通過 |
+| UNI-05 | 角色/場景一致性、QC、重拍 | DONE | `continuity_qc.py` 完成九槽角色模板、角色版本鎖定、跨鏡漂移檢查、Media Probe（PNG Signature + Pillow 像素解碼 + 實測 FFmpeg/ffprobe Codec/FPS/首幀解碼 + SHA-256）、明確區分 `PASS / FAIL / NOT_RUN / EXTERNAL_BLOCKED` 與有界定向 Retake |
+| UNI-06A | MCP Server/Client 整合 | DONE | `mcp_server.py` 與 `POST /api/admin/mcp` 完成 JSON-RPC 2.0 傳輸、修正 OOM `allowed_project_ids` 缺陷、落實顯式 `project_id` 專案範圍與預設唯讀、Admin 認證、真實 DB-backed Canvas 讀寫、`ADAPTER_REQUIRED` 與零憑證外洩（全 11 項 HTTP 端點實測通過） |
 | UNI-06B | 未來模型與上游同步 | DONE | 已驗證新增第二個相容 Video Architecture Adapter 無須重寫畫布或核心工作流；保留獨立開發分支未動 `main` |
 | UAT-01 | Windows RTX 5090 實機驗收 | LIVE_PARTIAL / EXTERNAL_BLOCKED | LM Studio + Agent 工具循環 + Model Library CLI 已實機通過；LocalAI Image (`:8080`) 與 Local Video (`:8090`) 服務未啟動，標記 `EXTERNAL_BLOCKED` |
 | UAT-02 | macOS 遠端控制/前端 | EXTERNAL_BLOCKED | 當前僅有 Windows 執行環境，無 macOS 測試機 |
