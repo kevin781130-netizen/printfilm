@@ -1,0 +1,471 @@
+"""UNI-06 Model Context Protocol (MCP) Server for PrintFilm Universal Director.
+
+Exposes PrintFilm's existing model discovery, provider capability registry,
+four-stage production pipeline, continuity QC, and single-GPU lease status over
+JSON-RPC 2.0 MCP methods (`initialize`, `tools/list`, `tools/call`).
+
+Security invariants:
+- Read-only by default (`allow_write=False`).
+- Explicit write permission required for any mutating tool.
+- Project-scoped authorization enforced on every project operation.
+- Shares the exact same services, strategy registry, and GPU lease authority as
+  the internal Agent runtime (no second Agent authority or project store).
+- Never executes untrusted code from model packs; unknown models fail closed
+  with `ADAPTER_REQUIRED`.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from app.printfilm_studio.agent.executor import CanvasPort
+from app.printfilm_studio.continuity_qc import (
+    audit_project_continuity,
+    execute_targeted_retake,
+)
+from app.printfilm_studio.production_pipeline import (
+    ProductionPipelineError,
+    confirm_asset,
+    create_storyboard_shot,
+    render_previs_3d,
+    resume_production,
+    upsert_asset,
+)
+from app.services.gpu_lease import get_gpu_lease_manager
+from app.services.media_models import (
+    MediaAdapterRequiredError,
+    get_strategy,
+    resolve_architecture_adapter,
+    strategies,
+)
+from app.services.model_settings import get_routing_snapshot
+from app.services.provider_adapters import provider_adapters
+
+
+class McpPermissionError(PermissionError):
+    """Raised when an MCP client lacks write permission or project scope."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(f"{code}: {message}")
+
+
+@dataclass(frozen=True)
+class McpAuthContext:
+    """Shared authorization context for external MCP clients and internal agents."""
+
+    principal_id: str
+    allowed_project_ids: frozenset[int]
+    allow_write: bool = False  # Read-only by default
+
+    def require_project(self, project_id: int) -> None:
+        if int(project_id) not in self.allowed_project_ids:
+            raise McpPermissionError(
+                "MCP_PROJECT_FORBIDDEN",
+                f"principal {self.principal_id!r} is not authorized for project {project_id}",
+            )
+
+    def require_write(self, tool_name: str) -> None:
+        if not self.allow_write:
+            raise McpPermissionError(
+                "MCP_WRITE_FORBIDDEN",
+                f"tool {tool_name!r} requires explicit write permission (server defaults to read-only)",
+            )
+
+
+@dataclass(frozen=True)
+class McpToolSpec:
+    name: str
+    description: str
+    mutating: bool
+    project_scoped: bool
+    input_schema: dict[str, Any]
+
+
+MCP_TOOLS: tuple[McpToolSpec, ...] = (
+    McpToolSpec(
+        name="discover_models",
+        description="List configured logical models and capabilities (credential-free).",
+        mutating=False,
+        project_scoped=False,
+        input_schema={"type": "object", "properties": {}},
+    ),
+    McpToolSpec(
+        name="check_model_adapter",
+        description="Check whether a trusted adapter supports an architecture/capability; unknown models report ADAPTER_REQUIRED.",
+        mutating=False,
+        project_scoped=False,
+        input_schema={
+            "type": "object",
+            "required": ["architecture"],
+            "properties": {
+                "architecture": {"type": "string"},
+                "capabilities": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="get_provider_capabilities",
+        description="Inspect trusted media strategy capabilities and registered provider adapters.",
+        mutating=False,
+        project_scoped=False,
+        input_schema={
+            "type": "object",
+            "properties": {"model_id": {"type": "string"}},
+        },
+    ),
+    McpToolSpec(
+        name="get_gpu_lease_status",
+        description="Inspect single-GPU owner lease and residency handoff state.",
+        mutating=False,
+        project_scoped=False,
+        input_schema={"type": "object", "properties": {}},
+    ),
+    McpToolSpec(
+        name="get_production_status",
+        description="Read four-stage production workflow status for a project.",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {"project_id": {"type": "integer"}},
+        },
+    ),
+    McpToolSpec(
+        name="audit_continuity",
+        description="Audit character/scene continuity and stale asset drift for a project.",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {"project_id": {"type": "integer"}},
+        },
+    ),
+    McpToolSpec(
+        name="production_upsert_asset",
+        description="Create or update a character/scene asset (requires explicit write permission).",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "asset_id", "kind", "name", "media_url"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "asset_id": {"type": "string"},
+                "kind": {"type": "string", "enum": ["character", "scene"]},
+                "name": {"type": "string"},
+                "media_url": {"type": "string"},
+                "prompt": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_confirm_asset",
+        description="Confirm an asset so it can enter storyboard (requires explicit write permission).",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "asset_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "asset_id": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_create_shot",
+        description="Create a storyboard shot bound to confirmed assets (requires explicit write permission).",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "order", "title", "prompt", "asset_ids"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "order": {"type": "integer"},
+                "title": {"type": "string"},
+                "prompt": {"type": "string"},
+                "asset_ids": {"type": "array", "items": {"type": "string"}},
+                "duration": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_render_previs_3d",
+        description="Render a persisted 3D previs artifact for a shot (requires explicit write permission).",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "scene_spec": {"type": "object"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_targeted_retake",
+        description="Execute a bounded targeted retake for one shot while preserving prior outputs.",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "reason"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+        },
+    ),
+)
+
+_TOOLS_BY_NAME: dict[str, McpToolSpec] = {spec.name: spec for spec in MCP_TOOLS}
+
+CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
+
+
+class UniversalDirectorMcpServer:
+    """MCP JSON-RPC 2.0 handler sharing PrintFilm's single authority and services."""
+
+    PROTOCOL_VERSION = "2024-11-05"
+
+    def __init__(
+        self,
+        canvas_resolver: CanvasResolver,
+        *,
+        previs_output_dir: Path | None = None,
+    ) -> None:
+        self._canvas_resolver = canvas_resolver
+        self._previs_output_dir = previs_output_dir
+
+    def list_tools(self, auth: McpAuthContext) -> list[dict[str, Any]]:
+        result = []
+        for spec in MCP_TOOLS:
+            result.append(
+                {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "inputSchema": spec.input_schema,
+                    "annotations": {
+                        "readOnlyHint": not spec.mutating,
+                        "writePermitted": bool(auth.allow_write) if spec.mutating else True,
+                    },
+                }
+            )
+        return result
+
+    async def call_tool(
+        self, auth: McpAuthContext, name: str, arguments: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        args = dict(arguments or {})
+        spec = _TOOLS_BY_NAME.get(name)
+        if spec is None:
+            raise ValueError(f"UNKNOWN_TOOL: {name}")
+        if spec.mutating:
+            auth.require_write(name)
+        if spec.project_scoped:
+            if "project_id" not in args:
+                raise ValueError("MISSING_PROJECT_ID: project_id is required")
+            auth.require_project(int(args["project_id"]))
+
+        if name == "discover_models":
+            snapshot = get_routing_snapshot()
+            return {
+                "logical_models": [
+                    {
+                        "id": m.id,
+                        "name": m.name,
+                        "capability": m.capability,
+                        "enabled": m.enabled,
+                        "strategy_id": m.strategy_id,
+                    }
+                    for m in snapshot.logical_models
+                ],
+                "defaults": snapshot.default_models.model_dump(),
+                "channels": [
+                    {
+                        "id": ch.id,
+                        "name": ch.name,
+                        "protocol": ch.protocol,
+                        "enabled": ch.enabled,
+                        "model_count": len(ch.models),
+                    }
+                    for ch in snapshot.channels
+                ],
+            }
+
+        if name == "check_model_adapter":
+            arch = str(args.get("architecture") or "").strip()
+            caps = list(args.get("capabilities") or [])
+            try:
+                adapter = resolve_architecture_adapter(arch, caps)
+                return {
+                    "status": "SUPPORTED",
+                    "architecture": arch,
+                    "adapter_id": adapter.adapter_id,
+                    "capabilities": list(adapter.capabilities),
+                    "runtime_compatibility": "NOT_VERIFIED",
+                }
+            except MediaAdapterRequiredError as exc:
+                return {
+                    "status": "ADAPTER_REQUIRED",
+                    "architecture": arch,
+                    "error": str(exc),
+                }
+
+        if name == "get_provider_capabilities":
+            model_id = str(args.get("model_id") or "").strip()
+            if model_id:
+                try:
+                    strategy = get_strategy(model_id)
+                except MediaAdapterRequiredError as exc:
+                    return {"status": "ADAPTER_REQUIRED", "model_id": model_id, "error": str(exc)}
+                return {"status": "SUPPORTED", "strategy": strategy.describe()}
+            return {
+                "strategies": [s.model_id for s in strategies()],
+                "provider_adapters": [
+                    {
+                        "adapter_id": a.adapter_id,
+                        "protocols": list(a.protocols),
+                        "api_formats": list(a.api_formats),
+                        "capabilities": list(a.supported_capabilities),
+                    }
+                    for a in provider_adapters()
+                ],
+            }
+
+        if name == "get_gpu_lease_status":
+            return get_gpu_lease_manager().snapshot()
+
+        project_id = int(args["project_id"])
+        canvas = await self._canvas_resolver(project_id)
+        doc, _ = await canvas.load()
+
+        if name == "get_production_status":
+            return resume_production(doc)
+
+        if name == "audit_continuity":
+            issues = audit_project_continuity(doc)
+            return {
+                "project_id": project_id,
+                "passed": len(issues) == 0,
+                "issues": [
+                    {"code": i.code, "severity": i.severity, "shot_id": i.shot_id, "message": i.message}
+                    for i in issues
+                ],
+            }
+
+        if name == "production_upsert_asset":
+            updated, asset, affected = upsert_asset(
+                doc,
+                project_id=project_id,
+                asset_id=str(args["asset_id"]),
+                kind=str(args["kind"]),
+                name=str(args["name"]),
+                media_url=str(args["media_url"]),
+                prompt=str(args.get("prompt") or ""),
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "asset": asset, "invalidated_shots": affected}
+
+        if name == "production_confirm_asset":
+            updated, asset = confirm_asset(doc, project_id=project_id, asset_id=str(args["asset_id"]))
+            version = await canvas.save(updated)
+            return {"version": version, "asset": asset}
+
+        if name == "production_create_shot":
+            updated, shot = create_storyboard_shot(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                order=int(args["order"]),
+                title=str(args["title"]),
+                prompt=str(args["prompt"]),
+                asset_ids=[str(x) for x in args["asset_ids"]],
+                duration=int(args.get("duration") or 5),
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "shot": shot}
+
+        if name == "production_render_previs_3d":
+            updated, previs = render_previs_3d(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                scene_spec=args.get("scene_spec"),
+                output_dir=self._previs_output_dir,
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "previs": previs}
+
+        if name == "production_targeted_retake":
+            updated, shot = execute_targeted_retake(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                reason=str(args.get("reason") or "mcp_retake"),
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "shot": shot}
+
+        raise ValueError(f"UNHANDLED_TOOL: {name}")
+
+    async def handle_jsonrpc(
+        self, auth: McpAuthContext, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Handle one MCP JSON-RPC 2.0 request envelope."""
+        req_id = payload.get("id")
+        method = str(payload.get("method") or "")
+        params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+
+        try:
+            if method == "initialize":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": self.PROTOCOL_VERSION,
+                        "serverInfo": {"name": "printfilm-universal-director", "version": "1.0.0"},
+                        "capabilities": {"tools": {"listChanged": False}},
+                    },
+                }
+            if method == "tools/list":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"tools": self.list_tools(auth)},
+                }
+            if method == "tools/call":
+                tool_name = str(params.get("name") or "")
+                tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+                data = await self.call_tool(auth, tool_name, tool_args)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"content": [{"type": "json", "json": data}], "isError": False},
+                }
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        except McpPermissionError as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32003, "message": str(exc), "data": {"code": exc.code}},
+            }
+        except (ProductionPipelineError, ValueError) as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": str(exc)},
+            }
