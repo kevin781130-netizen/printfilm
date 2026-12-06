@@ -11,6 +11,7 @@ import base64
 import binascii
 import ipaddress
 from collections.abc import Mapping
+from enum import StrEnum
 from time import monotonic
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -33,6 +34,38 @@ LOCAL_VIDEO_CHANNEL_ID = "local-video"
 LOCAL_VIDEO_TASK_PREFIX = "local-video:"
 MAX_VIDEO_BYTES = 256 * 1024 * 1024
 
+
+class VideoTaskState(StrEnum):
+    """Explicit lifecycle states for local/upstream video generation tasks."""
+
+    SUBMITTED = "submitted"
+    RUNNING = "running"
+    CANCEL_REQUESTED = "cancel_requested"
+    CANCEL_PENDING = "cancel_pending"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    UNKNOWN = "unknown"
+    LOCAL_TIMEOUT = "local_timeout"
+
+
+TERMINAL_VIDEO_TASK_STATES = frozenset(
+    {VideoTaskState.COMPLETED, VideoTaskState.FAILED, VideoTaskState.CANCELLED}
+)
+TERMINAL_TASK_RESULT_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
+NON_TERMINAL_TASK_RESULT_STATUSES = frozenset(
+    {
+        "pending",
+        "queued",
+        VideoTaskState.SUBMITTED.value,
+        VideoTaskState.RUNNING.value,
+        VideoTaskState.CANCEL_REQUESTED.value,
+        VideoTaskState.CANCEL_PENDING.value,
+        VideoTaskState.UNKNOWN.value,
+        VideoTaskState.LOCAL_TIMEOUT.value,
+    }
+)
+
 _STATUS_MAP = {
     "queued": "queued",
     "pending": "queued",
@@ -40,11 +73,17 @@ _STATUS_MAP = {
     "running": "running",
     "processing": "running",
     "in_progress": "running",
+    "cancel_requested": "cancel_pending",
+    "cancel_pending": "cancel_pending",
+    "cancelling": "cancel_pending",
+    "canceling": "cancel_pending",
     "succeeded": "succeeded",
     "completed": "succeeded",
     "done": "succeeded",
     "failed": "failed",
     "error": "failed",
+    "timeout": "failed",
+    "timed_out": "failed",
     "cancelled": "cancelled",
     "canceled": "cancelled",
 }
@@ -90,7 +129,7 @@ def _safe_media_url(connection: ProviderConnection, value: str, *, kind: str) ->
 
 def _normalize_status(raw: Any) -> str:
     text = str(raw or "").strip().casefold()
-    return _STATUS_MAP.get(text, "running")
+    return _STATUS_MAP.get(text, "unknown")
 
 
 def _extract_video_assets(connection: ProviderConnection, data: Mapping[str, Any]) -> tuple[ProviderAsset, ...]:
@@ -327,22 +366,31 @@ class OpenAICompatibleVideoAdapter(ProviderAdapter):
                 provider=connection.provider_id,
                 headers=_headers(connection),
             )
-        if response.status_code >= 400:
-            detail = (response.text or "")[:500]
-            return ProviderResult(
-                status="failed",
-                provider_task_id=task_id,
-                error_code=f"HTTP_{response.status_code}",
-                error_message=f"Local video poll HTTP {response.status_code}: {detail}",
-                metadata={"provider_id": connection.provider_id},
-            )
-        try:
-            data = response.json()
-        except ValueError:
-            raise RuntimeError("Local video poll returned invalid JSON") from None
-        if not isinstance(data, Mapping):
-            raise RuntimeError("Local video poll returned invalid payload")
-        return _parse_task_result(connection, data, fallback_task_id=task_id)
+        return self._task_observation(connection, task_id, response)
+
+    @staticmethod
+    def _task_observation(connection, task_id: str, response: httpx.Response) -> ProviderResult:
+        # Transport/HTTP status describes this request, not the generation job.
+        if response.is_success:
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            if (
+                isinstance(data, Mapping)
+                and str(data.get("status") or "").strip()
+                and all(
+                    str(data[key]) == task_id for key in ("id", "task_id") if key in data
+                )
+            ):
+                return _parse_task_result(connection, data, fallback_task_id=task_id)
+        return ProviderResult(
+            status="unknown",
+            provider_task_id=task_id,
+            error_code=f"HTTP_{response.status_code}",
+            error_message=f"Unconfirmed video task status (HTTP {response.status_code})",
+            metadata={"provider_id": connection.provider_id, "http_status": response.status_code},
+        )
 
     async def cancel(
         self, connection: ProviderConnection, provider_task_id: str
@@ -361,29 +409,7 @@ class OpenAICompatibleVideoAdapter(ProviderAdapter):
                 headers=_headers(connection),
                 json={},
             )
-        if response.status_code >= 400:
-            detail = (response.text or "")[:500]
-            return ProviderResult(
-                status="failed",
-                provider_task_id=task_id,
-                error_code=f"HTTP_{response.status_code}",
-                error_message=f"Local video cancel HTTP {response.status_code}: {detail}",
-                metadata={"provider_id": connection.provider_id},
-            )
-        try:
-            data = response.json()
-        except ValueError:
-            data = {"id": task_id, "status": "cancelled"}
-        if not isinstance(data, Mapping):
-            data = {"id": task_id, "status": "cancelled"}
-        result = _parse_task_result(connection, data, fallback_task_id=task_id)
-        if result.status not in {"cancelled", "succeeded", "failed"}:
-            return ProviderResult(
-                status="cancelled",
-                provider_task_id=task_id,
-                metadata={"provider_id": connection.provider_id},
-            )
-        return result
+        return self._task_observation(connection, task_id, response)
 
     async def deliver(
         self, connection: ProviderConnection, result: ProviderResult

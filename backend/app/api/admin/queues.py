@@ -1,7 +1,8 @@
 # Admin task runtime monitoring API (legacy /queues path for dashboard compat)
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select
 
@@ -68,3 +69,126 @@ async def admin_queues(
             "fetched_at": datetime.now(UTC).isoformat(),
         }
     )
+
+
+class ManualGpuLeaseReleaseIn(BaseModel):
+    device_id: str = Field(..., min_length=1, max_length=64)
+    operation_id: str = Field(..., min_length=1, max_length=128)
+    expected_task_id: str = Field(..., min_length=1, max_length=256)
+    reason: str = Field(..., min_length=1, max_length=500)
+    confirm: bool = Field(default=False)
+
+
+@router.get(
+    "/gpu-leases",
+    summary="查看受保护 GPU 租约与人工恢复状态",
+    description="管理员查询当前活跃 GPU 租约、上游 Task ID、Unknown 原因/持续时间、MANUAL_RECOVERY_REQUIRED 列表、启动恢复屏障状态与审计记录。",
+)
+async def admin_list_gpu_leases(
+    audit_limit: int = Query(default=20, ge=1, le=100),
+    _admin: User = Depends(get_current_admin),
+) -> dict:
+    from app.services.gpu_lease import get_gpu_lease_manager
+
+    manager = get_gpu_lease_manager()
+    snap = manager.snapshot()
+    snap["recovery_readiness"] = manager.read_recovery_state()
+    snap["audit_records"] = manager.audit_records(limit=audit_limit)
+    return snap
+
+
+@router.post(
+    "/gpu-leases/{lease_id}/reconcile",
+    summary="对指定 GPU 租约执行上游状态核查",
+    description="管理员在人工解除前，先透过正式上游接口检查引擎是否仍在执行，可选发送上游取消。",
+)
+async def admin_reconcile_gpu_lease(
+    lease_id: str,
+    request_cancel: bool = Query(default=False),
+    _admin: User = Depends(get_current_admin),
+) -> dict:
+    from app.services.ark import get_ark
+    from app.services.gpu_lease import get_gpu_lease_manager
+
+    manager = get_gpu_lease_manager()
+    target = next((item for item in manager.active_leases() if item.lease_id == lease_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Active GPU lease not found: {lease_id}")
+    ark = get_ark()
+    if request_cancel:
+        result = await ark.cancel_video_task(target.task_id)
+    else:
+        result = await ark.fetch_task_once(target.task_id)
+    still_held = manager.lease_for_task(target.task_id)
+    return {
+        "lease_id": lease_id,
+        "provider_task_id": target.task_id,
+        "status": result.status,
+        "lifecycle_state": result.lifecycle_state or result.status,
+        "error": result.error,
+        "lease_retained": still_held is not None,
+        "lease": still_held.diagnostic_dict() if still_held is not None else None,
+    }
+
+
+@router.post(
+    "/gpu-leases/{lease_id}/manual-release",
+    summary="管理员确认安全解除 GPU 租约",
+    description="仅限授权管理员确认后，由系统内部 EngineTerminationVerifier 独立查询引擎终止状态并核发不可伪造证据，通过两阶段 WAL 审计交易原子解除。",
+)
+async def admin_manual_release_gpu_lease(
+    lease_id: str,
+    body: ManualGpuLeaseReleaseIn,
+    admin: User = Depends(get_current_admin),
+) -> dict:
+    from app.services.ark import get_ark
+    from app.services.gpu_lease import GpuLeaseError, get_gpu_lease_manager
+
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="Manual GPU lease release requires confirm=true")
+    manager = get_gpu_lease_manager()
+    operator_id = f"admin:{admin.id}:{getattr(admin, 'email', '') or getattr(admin, 'username', '')}"
+    target = next((item for item in manager.active_leases() if item.lease_id == lease_id), None)
+    if target is None:
+        raise HTTPException(status_code=409, detail=f"Active GPU lease not found: {lease_id}")
+    if (
+        target.device_id != body.device_id.strip()
+        or target.operation_id != body.operation_id.strip()
+        or target.task_id != body.expected_task_id.strip()
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="GPU lease identity mismatch (device_id / operation_id / expected_task_id)",
+        )
+    # System-internal independent engine termination verification: operator text is never trusted.
+    try:
+        verified_evidence = await get_ark().verify_engine_termination(target)
+    except GpuLeaseError as exc:
+        # Record rejected attempt and mark MANUAL_RECOVERY_REQUIRED fail-closed.
+        try:
+            await manager.manual_release_lease(
+                lease_id=lease_id,
+                operator_id=operator_id,
+                reason=body.reason,
+                termination_evidence=None,
+                device_id=body.device_id,
+                operation_id=body.operation_id,
+                expected_task_id=body.expected_task_id,
+            )
+        except GpuLeaseError:
+            pass
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    try:
+        audit = await manager.manual_release_lease(
+            lease_id=lease_id,
+            operator_id=operator_id,
+            reason=body.reason,
+            termination_evidence=verified_evidence,
+            device_id=body.device_id,
+            operation_id=body.operation_id,
+            expected_task_id=body.expected_task_id,
+        )
+    except GpuLeaseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"ok": True, "audit": audit}

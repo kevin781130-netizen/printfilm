@@ -264,7 +264,9 @@ async def _poll_one_ephemeral_task(task_id: int, *, now, timeout_sec: float) -> 
         started = task.started_at or task.created_at
         if started is not None and started.tzinfo is None:
             started = started.replace(tzinfo=UTC)
-        if started and (now - started).total_seconds() > timeout_sec:
+        from app.services.local_video_provider import LOCAL_VIDEO_TASK_PREFIX
+        local_video = (task.provider_task_id or "").startswith(LOCAL_VIDEO_TASK_PREFIX)
+        if not local_video and started and (now - started).total_seconds() > timeout_sec:
             task.status = "failed"
             task.error_code = "poll_timeout"
             task.error_message = "视频轮询超时，预扣已退回"
@@ -296,7 +298,8 @@ async def _poll_one_ephemeral_task(task_id: int, *, now, timeout_sec: float) -> 
         async with billing_scope(task_id, team_id=task.team_id, snapshot=task.billing_snapshot):
             data = await poll_video_task(user, provider_id)
         status = str(data.get("status") or "").strip().lower()
-        if status in {"", "running", "queued"}:
+        from app.services.local_video_provider import NON_TERMINAL_TASK_RESULT_STATUSES
+        if status == "" or status in NON_TERMINAL_TASK_RESULT_STATUSES:
             task.next_action_at = now + timedelta(
                 seconds=max(1.0, float(get_settings().ark_video_poll_interval or 8.0))
             )

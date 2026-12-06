@@ -31,10 +31,67 @@ logger = logging.getLogger("app.tasks.runtime")
 _watchdog_task: asyncio.Task | None = None
 _watchdog_stop = asyncio.Event()
 _watchdog_intentionally_stopped: bool = True
+_STARTUP_RECOVERY_GENERATION_ID: str | None = None
+
+
+def _current_startup_generation_id(explicit: str | None = None) -> str:
+    global _STARTUP_RECOVERY_GENERATION_ID
+    if explicit and explicit.strip():
+        return explicit.strip()
+    import os
+    import uuid
+
+    env_gen = (os.environ.get("FILMPRINT_RECOVERY_GENERATION_ID") or "").strip()
+    if env_gen:
+        return env_gen
+    if not _STARTUP_RECOVERY_GENERATION_ID:
+        _STARTUP_RECOVERY_GENERATION_ID = f"boot-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    return _STARTUP_RECOVERY_GENERATION_ID
+
+
+async def run_startup_gpu_lease_recovery(
+    *,
+    min_reconcile_interval_sec: float = 5.0,
+    generation_id: str | None = None,
+    wait_timeout_sec: float = 15.0,
+) -> list[dict]:
+    """Run cross-process startup recovery barrier before accepting or scheduling GPU video jobs."""
+    try:
+        from app.services.ark import get_ark
+        from app.services.gpu_lease import get_gpu_lease_manager
+
+        gen_id = _current_startup_generation_id(generation_id)
+        get_gpu_lease_manager().mark_startup_recovery_pending(generation_id=gen_id)
+        barrier = await get_ark().recover_local_video_leases_barrier(
+            generation_id=gen_id,
+            wait_timeout_sec=wait_timeout_sec,
+            min_reconcile_interval_sec=min_reconcile_interval_sec,
+        )
+        outcomes = list(barrier.get("outcomes") or [])
+        if not barrier.get("ready"):
+            logger.error(
+                "startup GPU lease recovery barrier not ready state=%s error=%s; new GPU video jobs remain blocked",
+                barrier.get("state"),
+                barrier.get("error", ""),
+            )
+            return outcomes
+        if outcomes:
+            logger.info(
+                "startup GPU lease recovery completed role=%s generation=%s count=%s outcomes=%s",
+                barrier.get("role"),
+                barrier.get("generation_id"),
+                len(outcomes),
+                outcomes,
+            )
+        return outcomes
+    except Exception:  # noqa: BLE001
+        logger.exception("startup GPU lease recovery failed; GPU video jobs remain fail-closed blocked")
+        return []
 
 
 # 启动统一任务平台运行时（Worker 调度 + Selector 轮询 + 看门狗）。
 async def start_task_runtime() -> None:
+    await run_startup_gpu_lease_recovery()
     if not getattr(get_settings(), "task_runtime_enabled", True):
         logger.info("task runtime disabled for this API process")
         return

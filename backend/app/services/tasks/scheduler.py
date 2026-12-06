@@ -424,6 +424,58 @@ async def _run_cancel_request(task_id: int) -> None:
                     # process. Its heartbeat observes cancel_requested and cancels
                     # the owner coroutine; only that owner may settle until expiry.
                     return
+                provider_task_id = str(getattr(task, "provider_task_id", None) or "").strip()
+                from app.services.local_video_provider import (
+                    LOCAL_VIDEO_TASK_PREFIX,
+                    NON_TERMINAL_TASK_RESULT_STATUSES,
+                    VideoTaskState,
+                )
+
+                if provider_task_id.startswith(LOCAL_VIDEO_TASK_PREFIX):
+                    from app.services.ark import get_ark
+                    from app.services.gpu_lease import get_gpu_lease_manager
+                    from app.services.tasks.executor import _fail_task
+
+                    poll_interval = max(1.0, float(get_settings().ark_video_poll_interval or 8.0))
+                    lease = get_gpu_lease_manager().lease_for_task(provider_task_id)
+                    already_pending = (
+                        str(getattr(task, "provider_status", None) or "").strip().lower()
+                        == VideoTaskState.CANCEL_PENDING.value
+                        or (
+                            lease is not None
+                            and lease.upstream_state == VideoTaskState.CANCEL_PENDING.value
+                        )
+                    )
+                    ark = get_ark()
+                    try:
+                        if already_pending:
+                            result = await ark.fetch_task_once(provider_task_id)
+                        else:
+                            result = await ark.cancel_video_task(provider_task_id)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "local video cancel forwarding failed task_id=%s provider_task_id=%s: %s",
+                            task.id,
+                            provider_task_id,
+                            exc,
+                        )
+                        task.provider_status = VideoTaskState.CANCEL_REQUESTED.value
+                        task.next_action_at = datetime.now(UTC) + timedelta(seconds=poll_interval)
+                        await db.commit()
+                        return
+
+                    if result.status in NON_TERMINAL_TASK_RESULT_STATUSES:
+                        task.provider_status = result.lifecycle_state or result.status
+                        task.next_action_at = datetime.now(UTC) + timedelta(seconds=poll_interval)
+                        await db.commit()
+                        return
+                    if result.status == "failed":
+                        task.provider_status = "failed"
+                        await _fail_task(db, task, RuntimeError(result.error or "上游生成失败"))
+                        return
+                    task.provider_status = result.status
+                    await _mark_cancelled(db, task)
+                    return
                 await _mark_cancelled(db, task)
     except Exception:  # noqa: BLE001
         logger.exception("task cancellation failed task_id=%s", task_id)

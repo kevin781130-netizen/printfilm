@@ -79,11 +79,21 @@ from app.services.content_expansion import expansion_messages, fallback_expansio
 from app.services import seedance_segments as segplan
 from app.services.storyboard_language import storyboard_language_rule, validate_storyboard_language
 
-from app.services.gpu_lease import get_gpu_lease_manager
+from app.services.gpu_lease import (
+    DEFAULT_EVIDENCE_MAX_AGE_SEC,
+    MANUAL_RECOVERY_REQUIRED,
+    GpuLease,
+    GpuLeaseError,
+    VerifiedTerminationEvidence,
+    get_gpu_lease_manager,
+)
 from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID, register_openai_image_adapter
 from app.services.local_video_provider import (
     LOCAL_VIDEO_CHANNEL_ID,
     LOCAL_VIDEO_TASK_PREFIX,
+    NON_TERMINAL_TASK_RESULT_STATUSES,
+    TERMINAL_TASK_RESULT_STATUSES,
+    VideoTaskState,
     register_openai_video_adapter,
 )
 
@@ -298,7 +308,7 @@ class StoryboardResult:
 
 @dataclass
 class TaskResult:
-    status: str  # pending | running | succeeded | failed
+    status: str  # pending | running | succeeded | failed | cancelled | cancel_requested | cancel_pending | unknown | local_timeout
     url: str | None = None
     last_frame_url: str | None = None
     error: str | None = None
@@ -308,6 +318,8 @@ class TaskResult:
     provider_task_id: str | None = None
     # Kie credits 等换算后的上游成本（分）；有值时优先于 token 估算
     upstream_cost_fen: int | None = None
+    lifecycle_state: str | None = None
+    timeout_kind: str | None = None  # local_http_timeout | poll_wait_timeout | upstream_generation_timeout
 
 
 # 任务查询的瞬时 HTTP 状态：限流/网关故障，任务本身仍可能在跑，
@@ -1854,11 +1866,32 @@ class ArkGateway:
             model_id=connection.upstream_model,
             capability="video",
         )
+        endpoint = connection.base_url.rstrip("/")
+        await gpu_manager.bind_upstream_task(
+            lease,
+            operation_id,
+            endpoint,
+            upstream_state=VideoTaskState.SUBMITTED.value,
+            retention_reason="upstream_submit_inflight",
+        )
         try:
+            # After POST starts the server can accept work even if the reply is lost.
             submission = await adapter.submit(connection, request)
-        except BaseException as exc:
+        except ValueError as exc:
+            # Local validation failed before any upstream HTTP request was sent.
             await gpu_manager.release_lease(
-                lease.lease_id, status="failed", reason=f"submit_error:{type(exc).__name__}"
+                lease.lease_id,
+                status="failed",
+                reason=f"submit_validation_error:{type(exc).__name__}",
+            )
+            raise
+        except BaseException as exc:
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state=VideoTaskState.UNKNOWN.value,
+                retention_reason=f"submit_unconfirmed:{type(exc).__name__}",
+                confirmed_alive=False,
             )
             raise
 
@@ -1868,40 +1901,200 @@ class ArkGateway:
             if raw_task_id.startswith(LOCAL_VIDEO_TASK_PREFIX)
             else f"{LOCAL_VIDEO_TASK_PREFIX}{raw_task_id}"
         )
-        if submission.status in {"succeeded", "failed", "cancelled"}:
+        if submission.status in TERMINAL_TASK_RESULT_STATUSES:
             await gpu_manager.release_lease(
                 lease.lease_id,
                 status="released" if submission.status == "succeeded" else submission.status,
                 reason=f"sync_{submission.status}",
             )
         else:
-            # Bind the active GPU lease to the durable scoped task ID for poll/cancel release.
-            lease.task_id = scoped_task_id
-            gpu_manager._leases_by_task[scoped_task_id] = lease.lease_id  # noqa: SLF001
-            gpu_manager._persist_state()  # noqa: SLF001
+            initial_state = (
+                VideoTaskState.SUBMITTED.value
+                if submission.status == "queued"
+                else VideoTaskState.RUNNING.value
+            )
+            await gpu_manager.bind_upstream_task(
+                lease,
+                scoped_task_id,
+                endpoint,
+                upstream_state=initial_state,
+                retention_reason="upstream_active",
+            )
         return scoped_task_id
 
-    async def _local_video_poll_once(self, task_id: str) -> TaskResult:
-        """Poll a local video provider task once and release its GPU lease on terminal state."""
+    @staticmethod
+    async def _safe_renew_upstream_lease(
+        gpu_manager: Any,
+        lease: Any,
+        *,
+        upstream_state: str,
+        retention_reason: str,
+        confirmed_alive: bool,
+        recovery_status: str | None = None,
+        reconciled: bool = False,
+    ) -> None:
+        if lease is None:
+            return
+        try:
+            await gpu_manager.renew_upstream_lease(
+                lease.lease_id,
+                upstream_state=upstream_state,
+                retention_reason=retention_reason,
+                confirmed_alive=confirmed_alive,
+                recovery_status=recovery_status,
+                reconciled=reconciled,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Fail-closed: never release a lease because renewal failed.
+            logger.error(
+                "Failed to update/renew GPU lease=%s task=%s state=%s: %s",
+                lease.lease_id,
+                lease.task_id,
+                upstream_state,
+                exc,
+            )
+
+    @staticmethod
+    def _is_upstream_generation_timeout(provider_result: Any) -> bool:
+        raw_status = str((provider_result.metadata or {}).get("raw_status") or "").strip().casefold()
+        err_code = str(provider_result.error_code or "").strip().casefold()
+        err_msg = str(provider_result.error_message or "").strip().casefold()
+        return (
+            raw_status in {"timeout", "timed_out"}
+            or "timeout" in err_code
+            or "timed_out" in err_code
+            or "generation timeout" in err_msg
+            or "timed out" in err_msg
+        )
+
+    async def _local_video_poll_once(
+        self,
+        task_id: str,
+        *,
+        cancel: bool = False,
+        route: ResolvedModelRoute | None = None,
+        reconciled: bool = False,
+    ) -> TaskResult:
+        """Poll a local video provider task once and release its GPU lease only on verified terminal state."""
         from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
 
-        route = self._poll_route()
-        if route is None or route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
-            route = self._resolve_ark_route("video", None)
-        if route is None or route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+        resolved_route = route
+        if resolved_route is None:
+            resolved_route = self._poll_route()
+            if resolved_route is None or resolved_route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+                resolved_route = self._resolve_ark_route("video", None)
+        if resolved_route is None or resolved_route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
             raise RuntimeError("Local video route is unavailable for polling")
-        connection = ProviderConnection.from_route(route)
+        connection = ProviderConnection.from_route(resolved_route)
         adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "video")
         raw_id = task_id[len(LOCAL_VIDEO_TASK_PREFIX) :] if task_id.startswith(LOCAL_VIDEO_TASK_PREFIX) else task_id
-        provider_result = await adapter.poll(connection, raw_id)
         gpu_manager = get_gpu_lease_manager()
+        lease = gpu_manager.lease_for_task(task_id)
+        if lease and lease.upstream_endpoint and lease.upstream_endpoint != connection.base_url.rstrip("/"):
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state=VideoTaskState.UNKNOWN.value,
+                retention_reason="upstream_endpoint_mismatch",
+                confirmed_alive=False,
+            )
+            return TaskResult(
+                status=VideoTaskState.UNKNOWN.value,
+                lifecycle_state=VideoTaskState.UNKNOWN.value,
+                error="Local video route differs from the submitting endpoint",
+                provider_task_id=task_id,
+                upstream_cost_fen=0,
+            )
+
+        cancel_outcome: str | None = None
+        cancel_error: str | None = None
+        cancel_timeout_kind: str | None = None
+        if cancel:
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state=VideoTaskState.CANCEL_REQUESTED.value,
+                retention_reason="cancel_requested",
+                confirmed_alive=False,
+            )
+            try:
+                cancel_result = await adapter.cancel(connection, raw_id)
+            except httpx.TimeoutException as exc:
+                cancel_outcome = "timeout"
+                cancel_timeout_kind = "local_http_timeout"
+                cancel_error = f"Cancel request timed out: {type(exc).__name__}"
+                logger.warning("Local video cancel timed out for %s: %s", task_id, type(exc).__name__)
+            except (httpx.RequestError, RuntimeError) as exc:
+                cancel_outcome = "error"
+                cancel_error = f"Cancel request failed: {type(exc).__name__}"
+                logger.warning("Local video cancel failed for %s: %s", task_id, type(exc).__name__)
+            else:
+                if cancel_result.status == "unknown":
+                    cancel_outcome = "failed"
+                    cancel_error = cancel_result.error_message or cancel_result.error_code or "Cancel rejected"
+                    logger.warning("Local video cancel rejected for %s: %s", task_id, cancel_error)
+                else:
+                    cancel_outcome = "accepted"
+
+        # Always confirm via the task resource, including after a cancel acknowledgement.
+        try:
+            provider_result = await adapter.poll(connection, raw_id)
+        except httpx.TimeoutException as exc:
+            state = VideoTaskState.CANCEL_REQUESTED if cancel else VideoTaskState.UNKNOWN
+            reason = "cancel_request_timeout" if cancel_outcome == "timeout" else (
+                "cancel_poll_timeout" if cancel else "poll_http_timeout"
+            )
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state=state.value,
+                retention_reason=reason,
+                confirmed_alive=False,
+                recovery_status=MANUAL_RECOVERY_REQUIRED if state == VideoTaskState.UNKNOWN else None,
+                reconciled=reconciled,
+            )
+            return TaskResult(
+                status=state.value,
+                lifecycle_state=state.value,
+                timeout_kind="local_http_timeout",
+                error=cancel_error or f"Upstream poll timed out: {type(exc).__name__}",
+                provider_task_id=task_id,
+                upstream_cost_fen=0,
+            )
+        except (httpx.RequestError, RuntimeError) as exc:
+            state = VideoTaskState.CANCEL_REQUESTED if cancel else VideoTaskState.UNKNOWN
+            reason = (
+                f"cancel_request_{cancel_outcome}"
+                if cancel and cancel_outcome in {"timeout", "error", "failed"}
+                else ("cancel_poll_unreachable" if cancel else f"upstream_unreachable:{type(exc).__name__}")
+            )
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state=state.value,
+                retention_reason=reason,
+                confirmed_alive=False,
+                recovery_status=MANUAL_RECOVERY_REQUIRED if state == VideoTaskState.UNKNOWN else None,
+                reconciled=reconciled,
+            )
+            return TaskResult(
+                status=state.value,
+                lifecycle_state=state.value,
+                timeout_kind=cancel_timeout_kind,
+                error=cancel_error or f"Unconfirmed upstream task status: {type(exc).__name__}",
+                provider_task_id=task_id,
+                upstream_cost_fen=0,
+            )
+
         if provider_result.status == "succeeded":
             delivery = await adapter.deliver(connection, provider_result)
             primary = next((item for item in delivery.assets if item.role == "primary"), None)
             last_frame = next((item for item in delivery.assets if item.role == "last_frame"), None)
-            await gpu_manager.release_by_task(task_id, status="released", reason="completed")
+            if lease:
+                await gpu_manager.release_lease(lease.lease_id, status="released", reason="completed")
             return TaskResult(
                 status="succeeded",
+                lifecycle_state=VideoTaskState.COMPLETED.value,
                 url=primary.uri if primary else None,
                 last_frame_url=last_frame.uri if last_frame else None,
                 provider_task_id=task_id,
@@ -1909,52 +2102,386 @@ class ArkGateway:
                 upstream_cost_fen=0,
             )
         if provider_result.status in {"failed", "cancelled"}:
-            await gpu_manager.release_by_task(
-                task_id,
-                status=provider_result.status,
-                reason=provider_result.error_code or provider_result.status,
+            timeout_kind = (
+                "upstream_generation_timeout"
+                if provider_result.status == "failed" and self._is_upstream_generation_timeout(provider_result)
+                else None
+            )
+            if lease:
+                await gpu_manager.release_lease(
+                    lease.lease_id,
+                    status=provider_result.status,
+                    reason=provider_result.error_code or timeout_kind or provider_result.status,
+                )
+            lifecycle = (
+                VideoTaskState.CANCELLED.value
+                if provider_result.status == "cancelled"
+                else VideoTaskState.FAILED.value
             )
             return TaskResult(
-                status="failed",
+                status=provider_result.status,
+                lifecycle_state=lifecycle,
+                timeout_kind=timeout_kind,
                 error=provider_result.error_message or provider_result.status,
                 provider_task_id=task_id,
                 upstream_cost_fen=0,
             )
-        return TaskResult(status="running", provider_task_id=task_id, upstream_cost_fen=0)
+        if provider_result.status == "unknown":
+            state = VideoTaskState.CANCEL_REQUESTED if cancel else VideoTaskState.UNKNOWN
+            reason = (
+                f"cancel_request_{cancel_outcome}"
+                if cancel and cancel_outcome in {"timeout", "error", "failed"}
+                else (provider_result.error_code or "upstream_status_unknown")
+            )
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state=state.value,
+                retention_reason=reason,
+                confirmed_alive=False,
+                recovery_status=MANUAL_RECOVERY_REQUIRED if state == VideoTaskState.UNKNOWN else None,
+                reconciled=reconciled,
+            )
+            return TaskResult(
+                status=state.value,
+                lifecycle_state=state.value,
+                timeout_kind=cancel_timeout_kind,
+                error=cancel_error or provider_result.error_message or "Unconfirmed upstream task status",
+                provider_task_id=task_id,
+                upstream_cost_fen=0,
+            )
 
-    async def cancel_video_task(self, task_id: str) -> TaskResult:
-        """Cancel a local video provider task and release its GPU lease."""
-        if not task_id.startswith(LOCAL_VIDEO_TASK_PREFIX):
-            raise RuntimeError("Cancellation is only supported for local video tasks")
-        from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
+        # Upstream confirmed the task is still active (queued / running / cancel_pending):
+        # retain ownership and renew TTL so healthy long-running jobs cannot be preempted.
+        if cancel:
+            if cancel_outcome == "accepted" or provider_result.status == "cancel_pending":
+                state = VideoTaskState.CANCEL_PENDING
+                reason = "cancel_pending_confirmation"
+            else:
+                state = VideoTaskState.CANCEL_REQUESTED
+                reason = f"cancel_request_{cancel_outcome or 'failed'}"
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state=state.value,
+                retention_reason=reason,
+                confirmed_alive=True,
+            )
+            return TaskResult(
+                status=state.value,
+                lifecycle_state=state.value,
+                timeout_kind=cancel_timeout_kind,
+                error=cancel_error,
+                provider_task_id=task_id,
+                upstream_cost_fen=0,
+            )
 
-        route = self._poll_route()
-        if route is None or route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
-            route = self._resolve_ark_route("video", None)
-        if route is None or route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
-            raise RuntimeError("Local video route is unavailable for cancellation")
-        connection = ProviderConnection.from_route(route)
-        adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "video")
-        raw_id = task_id[len(LOCAL_VIDEO_TASK_PREFIX) :]
-        result = await adapter.cancel(connection, raw_id)
-        await get_gpu_lease_manager().release_by_task(task_id, status="cancelled", reason="cancelled")
+        if provider_result.status == "cancel_pending":
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state=VideoTaskState.CANCEL_PENDING.value,
+                retention_reason="cancel_pending_confirmation",
+                confirmed_alive=True,
+            )
+            return TaskResult(
+                status=VideoTaskState.CANCEL_PENDING.value,
+                lifecycle_state=VideoTaskState.CANCEL_PENDING.value,
+                provider_task_id=task_id,
+                upstream_cost_fen=0,
+            )
+
+        lifecycle = (
+            VideoTaskState.SUBMITTED.value
+            if provider_result.status == "queued"
+            else VideoTaskState.RUNNING.value
+        )
+        await self._safe_renew_upstream_lease(
+            gpu_manager,
+            lease,
+            upstream_state=lifecycle,
+            retention_reason="upstream_running",
+            confirmed_alive=True,
+            recovery_status="RECOVERED_ACTIVE" if reconciled else None,
+            reconciled=reconciled,
+        )
         return TaskResult(
-            status="failed" if result.status == "failed" else "cancelled",
-            error=result.error_message or None,
+            status="running",
+            lifecycle_state=lifecycle,
             provider_task_id=task_id,
             upstream_cost_fen=0,
         )
+
+    async def cancel_video_task(self, task_id: str) -> TaskResult:
+        """Cancel a local video provider task; release GPU lease only after upstream confirms termination."""
+        if not task_id.startswith(LOCAL_VIDEO_TASK_PREFIX):
+            raise RuntimeError("Cancellation is only supported for local video tasks")
+        return await self._local_video_poll_once(task_id, cancel=True)
+
+    def _resolve_local_video_route_for_lease(
+        self,
+        lease: GpuLease,
+        *,
+        route: ResolvedModelRoute | None = None,
+    ) -> ResolvedModelRoute | None:
+        if route is not None:
+            return route
+        candidate = self._poll_route()
+        if candidate is None or candidate.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+            candidate = self._resolve_ark_route("video", None)
+        if candidate is not None and candidate.channel_id == LOCAL_VIDEO_CHANNEL_ID:
+            return candidate
+        if lease.upstream_endpoint:
+            return ResolvedModelRoute(
+                capability="video",
+                logical_model_id=f"{LOCAL_VIDEO_CHANNEL_ID}:{lease.model_id}",
+                channel_id=LOCAL_VIDEO_CHANNEL_ID,
+                channel_name="Local Video",
+                base_url=lease.upstream_endpoint,
+                api_key="",
+                protocol="openai",
+                api_format="openai",
+                upstream_model=lease.model_id or "local-video",
+                binding_id=f"{LOCAL_VIDEO_CHANNEL_ID}:{lease.model_id}",
+            )
+        return None
+
+    async def verify_engine_termination(
+        self,
+        lease: GpuLease,
+        *,
+        route: ResolvedModelRoute | None = None,
+        max_age_sec: float = DEFAULT_EVIDENCE_MAX_AGE_SEC,
+    ) -> VerifiedTerminationEvidence:
+        """Independently verify engine task termination via the formal ProviderAdapter poll interface.
+
+        Never trusts operator-supplied text. Fails closed on HTTP 404, provider errors,
+        RUNNING, UNKNOWN, endpoint mismatch, or missing verification capability.
+        """
+        from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
+
+        target_route = self._resolve_local_video_route_for_lease(lease, route=route)
+        if target_route is None or target_route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+            raise GpuLeaseError(
+                "MANUAL_RECOVERY_REQUIRED: engine verification route is unavailable; cannot confirm termination"
+            )
+        connection = ProviderConnection.from_route(target_route)
+        endpoint = connection.base_url.rstrip("/")
+        if lease.upstream_endpoint and lease.upstream_endpoint.rstrip("/") != endpoint:
+            raise GpuLeaseError(
+                "MANUAL_RECOVERY_REQUIRED: upstream endpoint mismatch during termination verification"
+            )
+        adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "video")
+        caps = adapter.capabilities(connection, connection.upstream_model)
+        if not caps.supports_polling:
+            raise GpuLeaseError(
+                f"MANUAL_RECOVERY_REQUIRED: provider adapter {adapter.adapter_id} lacks verifiable task status polling capability"
+            )
+        raw_id = (
+            lease.task_id[len(LOCAL_VIDEO_TASK_PREFIX) :]
+            if lease.task_id.startswith(LOCAL_VIDEO_TASK_PREFIX)
+            else lease.task_id
+        )
+        try:
+            provider_result = await adapter.poll(connection, raw_id)
+        except httpx.TimeoutException as exc:
+            raise GpuLeaseError(
+                f"MANUAL_RECOVERY_REQUIRED: engine status verification timed out ({type(exc).__name__})"
+            ) from None
+        except (httpx.RequestError, RuntimeError) as exc:
+            raise GpuLeaseError(
+                f"MANUAL_RECOVERY_REQUIRED: provider unavailable during engine verification ({type(exc).__name__})"
+            ) from None
+
+        if provider_result.status not in TERMINAL_TASK_RESULT_STATUSES:
+            detail_msg = provider_result.error_message or provider_result.error_code or provider_result.status
+            raise GpuLeaseError(
+                f"MANUAL_RECOVERY_REQUIRED: engine did not confirm terminal state (observed={provider_result.status}: {detail_msg})"
+            )
+        return VerifiedTerminationEvidence.issue(
+            lease_id=lease.lease_id,
+            device_id=lease.device_id,
+            operation_id=lease.operation_id,
+            provider_task_id=lease.task_id,
+            upstream_status=provider_result.status,
+            source=f"provider_adapter:{adapter.adapter_id}",
+            endpoint=endpoint,
+            detail=(
+                f"verified upstream terminal status={provider_result.status} "
+                f"for provider_task_id={lease.task_id} via {adapter.adapter_id}"
+            ),
+            max_age_sec=max_age_sec,
+        )
+
+    async def _reconcile_local_video_leases_once(
+        self,
+        *,
+        route: ResolvedModelRoute | None = None,
+        min_reconcile_interval_sec: float = 0.0,
+    ) -> list[dict[str, Any]]:
+        gpu_manager = get_gpu_lease_manager()
+        outcomes: list[dict[str, Any]] = []
+        now = time.time()
+        for lease in gpu_manager.active_leases():
+            if not (
+                lease.engine == LOCAL_VIDEO_CHANNEL_ID
+                or lease.task_id.startswith(LOCAL_VIDEO_TASK_PREFIX)
+            ):
+                continue
+            if (
+                min_reconcile_interval_sec > 0
+                and lease.last_reconciliation_at is not None
+                and (now - lease.last_reconciliation_at) < min_reconcile_interval_sec
+            ):
+                outcomes.append(
+                    {
+                        "lease_id": lease.lease_id,
+                        "task_id": lease.task_id,
+                        "status": lease.upstream_state or "running",
+                        "lifecycle_state": lease.upstream_state or "running",
+                        "lease_retained": True,
+                        "recovery_status": lease.recovery_status or "RECOVERED_ACTIVE",
+                        "retention_reason": lease.retention_reason,
+                        "skipped": True,
+                    }
+                )
+                continue
+            target_route = self._resolve_local_video_route_for_lease(lease, route=route)
+            if target_route is None:
+                await self._safe_renew_upstream_lease(
+                    gpu_manager,
+                    lease,
+                    upstream_state=VideoTaskState.UNKNOWN.value,
+                    retention_reason="recovery_route_unavailable",
+                    confirmed_alive=False,
+                    recovery_status=MANUAL_RECOVERY_REQUIRED,
+                    reconciled=True,
+                )
+                outcomes.append(
+                    {
+                        "lease_id": lease.lease_id,
+                        "task_id": lease.task_id,
+                        "status": VideoTaskState.UNKNOWN.value,
+                        "lifecycle_state": VideoTaskState.UNKNOWN.value,
+                        "lease_retained": True,
+                        "recovery_status": MANUAL_RECOVERY_REQUIRED,
+                        "retention_reason": "recovery_route_unavailable",
+                    }
+                )
+                continue
+            should_cancel = lease.upstream_state == VideoTaskState.CANCEL_REQUESTED.value
+            try:
+                result = await self._local_video_poll_once(
+                    lease.task_id,
+                    cancel=should_cancel,
+                    route=target_route,
+                    reconciled=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "Startup recovery failed for GPU lease=%s task=%s: %s",
+                    lease.lease_id,
+                    lease.task_id,
+                    exc,
+                )
+                await self._safe_renew_upstream_lease(
+                    gpu_manager,
+                    lease,
+                    upstream_state=VideoTaskState.UNKNOWN.value,
+                    retention_reason=f"recovery_error:{type(exc).__name__}",
+                    confirmed_alive=False,
+                    recovery_status=MANUAL_RECOVERY_REQUIRED,
+                    reconciled=True,
+                )
+                outcomes.append(
+                    {
+                        "lease_id": lease.lease_id,
+                        "task_id": lease.task_id,
+                        "status": VideoTaskState.UNKNOWN.value,
+                        "lifecycle_state": VideoTaskState.UNKNOWN.value,
+                        "lease_retained": True,
+                        "recovery_status": MANUAL_RECOVERY_REQUIRED,
+                        "retention_reason": f"recovery_error:{type(exc).__name__}",
+                    }
+                )
+                continue
+            still_held = gpu_manager.lease_for_task(lease.task_id)
+            outcomes.append(
+                {
+                    "lease_id": lease.lease_id,
+                    "task_id": lease.task_id,
+                    "status": result.status,
+                    "lifecycle_state": result.lifecycle_state or result.status,
+                    "lease_retained": still_held is not None,
+                    "recovery_status": (
+                        still_held.recovery_status if still_held is not None else "RELEASED"
+                    ),
+                    "retention_reason": still_held.retention_reason if still_held is not None else "",
+                }
+            )
+        return outcomes
+
+    async def recover_local_video_leases_barrier(
+        self,
+        *,
+        route: ResolvedModelRoute | None = None,
+        generation_id: str | None = None,
+        wait_timeout_sec: float = 15.0,
+        min_reconcile_interval_sec: float = 0.0,
+    ) -> dict[str, Any]:
+        """Run multi-worker coordinated startup recovery barrier and persist readiness state."""
+        gpu_manager = get_gpu_lease_manager()
+        return await gpu_manager.coordinate_startup_recovery(
+            lambda: self._reconcile_local_video_leases_once(
+                route=route,
+                min_reconcile_interval_sec=min_reconcile_interval_sec,
+            ),
+            generation_id=generation_id,
+            wait_timeout_sec=wait_timeout_sec,
+        )
+
+    async def recover_local_video_leases(
+        self,
+        *,
+        route: ResolvedModelRoute | None = None,
+        min_reconcile_interval_sec: float = 0.0,
+        generation_id: str | None = None,
+        wait_timeout_sec: float = 15.0,
+    ) -> list[dict[str, Any]]:
+        """Reconcile persisted unfinished local video leases via the multi-worker readiness barrier."""
+        result = await self.recover_local_video_leases_barrier(
+            route=route,
+            generation_id=generation_id,
+            wait_timeout_sec=wait_timeout_sec,
+            min_reconcile_interval_sec=min_reconcile_interval_sec,
+        )
+        return list(result.get("outcomes") or [])
 
     async def poll_task(self, task_id: str) -> TaskResult:
         if task_id.startswith(LOCAL_VIDEO_TASK_PREFIX):
             deadline = time.monotonic() + self.settings.ark_video_poll_timeout
             while time.monotonic() < deadline:
                 result = await self._local_video_poll_once(task_id)
-                if result.status in {"succeeded", "failed", "cancelled"}:
+                if result.status in TERMINAL_TASK_RESULT_STATUSES:
                     return result
                 await asyncio.sleep(self.settings.ark_video_poll_interval)
-            await get_gpu_lease_manager().release_by_task(task_id, status="failed", reason="poll_timeout")
-            return TaskResult(status="failed", error="poll timeout", provider_task_id=task_id)
+            gpu_manager = get_gpu_lease_manager()
+            lease = gpu_manager.lease_for_task(task_id)
+            await self._safe_renew_upstream_lease(
+                gpu_manager,
+                lease,
+                upstream_state=VideoTaskState.LOCAL_TIMEOUT.value,
+                retention_reason="local_poll_timeout",
+                confirmed_alive=False,
+            )
+            return TaskResult(
+                status=VideoTaskState.LOCAL_TIMEOUT.value,
+                lifecycle_state=VideoTaskState.LOCAL_TIMEOUT.value,
+                timeout_kind="poll_wait_timeout",
+                error="Local polling deadline elapsed; upstream task status unconfirmed",
+                provider_task_id=task_id,
+                upstream_cost_fen=0,
+            )
         if getattr(self.settings, "local_media_mock", False) or task_id.startswith(local_media_mock.VIDEO_PREFIX):
             return self._local_media_result(task_id)
         if self.mock or task_id.startswith("mock-task-"):
@@ -2100,6 +2627,10 @@ class ArkGateway:
     ) -> tuple[str, str | None, TaskResult]:
         """等待任务完成并落盘视频；若有尾帧则一并落盘。"""
         result = await self.poll_task(task_id)
+        if task_id.startswith(LOCAL_VIDEO_TASK_PREFIX) and result.status in NON_TERMINAL_TASK_RESULT_STATUSES:
+            raise storage.RetryableMediaDownloadError(
+                result.error or "Upstream video still pending", provider_task_id=task_id, counts_attempt=False
+            )
         video_local, last_local = await self.save_video_assets_from_result(
             result,
             project_id=project_id,

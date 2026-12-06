@@ -1576,7 +1576,13 @@ async def poll_fragment_video_task(task_id: int) -> None:
                 if na is not None and na > now:
                     return
 
-            if task.cancel_requested or _is_episode_video_cancelled(episode_id):
+            from app.services.local_video_provider import (
+                LOCAL_VIDEO_TASK_PREFIX,
+                NON_TERMINAL_TASK_RESULT_STATUSES,
+            )
+            cancel_requested = task.cancel_requested or _is_episode_video_cancelled(episode_id)
+            cancel_local = cancel_requested and task.provider_task_id.startswith(LOCAL_VIDEO_TASK_PREFIX)
+            if cancel_requested and not cancel_local:
                 await _fail_task(db, task, RuntimeError("任务已取消"))
                 return
 
@@ -1585,8 +1591,11 @@ async def poll_fragment_video_task(task_id: int) -> None:
                 await _fail_task(db, task, RuntimeError("已改为 TokenFree 通道，请重新生成本镜视频"))
                 return
 
-            result = await get_ark().fetch_task_once(task.provider_task_id)
-            if result.status == "running":
+            if cancel_local:
+                result = await get_ark().cancel_video_task(task.provider_task_id)
+            else:
+                result = await get_ark().fetch_task_once(task.provider_task_id)
+            if result.status in NON_TERMINAL_TASK_RESULT_STATUSES:
                 task.next_action_at = now + timedelta(seconds=poll_interval)
                 task.progress_percent = min(95, int(task.progress_percent or 40) + 3)
                 task.current_step_status = "polling"

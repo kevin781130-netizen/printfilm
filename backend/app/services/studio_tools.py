@@ -378,16 +378,22 @@ async def poll_video_task(user: User, task_id: str, *, on_stage=None) -> dict:
             "usage": usage,
             "raw_usage": result.raw_usage,
         }
-    if result.status == "failed":
+    if result.status in {"failed", "cancelled"}:
         return {
-            "status": "failed",
+            "status": result.status,
             "kind": "video",
             "urls": [],
-            "error": result.error or "生成失败",
+            "error": result.error or ("任务已取消" if result.status == "cancelled" else "生成失败"),
             "usage": usage,
             "raw_usage": result.raw_usage,
         }
-    return {"status": "running", "kind": "video", "urls": [], "usage": usage}
+    return {
+        "status": result.status or "running",
+        "lifecycle_state": result.lifecycle_state or result.status or "running",
+        "kind": "video",
+        "urls": [],
+        "usage": usage,
+    }
 
 
 # 把一次工具生成写入 tool_runs（结果 URL 优先 OSS）

@@ -16,10 +16,14 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 ProviderCapability = Literal["text", "image", "video", "audio", "3d", "vision"]
-ProviderTaskStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+ProviderTaskStatus = Literal[
+    "queued", "running", "cancel_pending", "succeeded", "failed", "cancelled", "unknown"
+]
 
 _PROVIDER_CAPABILITIES = frozenset({"text", "image", "video", "audio", "3d", "vision"})
-_PROVIDER_STATUSES = frozenset({"queued", "running", "succeeded", "failed", "cancelled"})
+_PROVIDER_STATUSES = frozenset(
+    {"queued", "running", "cancel_pending", "succeeded", "failed", "cancelled", "unknown"}
+)
 _IDENTIFIER = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,127}$")
 
 
