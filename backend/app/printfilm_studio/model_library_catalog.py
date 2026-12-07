@@ -62,7 +62,8 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
                     "compatible_capabilities": capabilities,
                     # The UI may save a planned selection; dispatch remains locked
                     # until an engine adapter declares and verifies LoRA support.
-                    "selectable": configurable and status == "PRESENT",
+                    "selectable": False,
+                    "configurable": configurable and status == "PRESENT",
                     "selection_blocker": None if configurable and status == "PRESENT" else (
                         status if status != "PRESENT" else selection_blocker
                     ),
@@ -85,7 +86,7 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
             # Configuration is allowed once the manifest, required files and trusted
             # architecture adapter are present. Dispatch additionally requires a
             # separate runtime/hardware verification gate.
-            "selectable": configurable,
+            "selectable": dispatchable,
             "configurable": configurable,
             "dispatchable": dispatchable,
             "selection_blocker": selection_blocker,

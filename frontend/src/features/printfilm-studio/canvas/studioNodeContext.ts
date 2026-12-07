@@ -35,7 +35,7 @@ export type StudioComposerState = {
   modelId: string
   modelOptions: { id: string; label: string; disabled?: boolean; hint?: string }[]
   onModelChange: (id: string) => void
-  loraOptions?: { id: string; name: string; selectable: boolean; dispatchable?: boolean; selection_blocker?: string | null; dispatch_blocker?: string | null }[]
+  loraOptions?: { id: string; name: string; selectable: boolean; configurable?: boolean; dispatchable?: boolean; selection_blocker?: string | null; dispatch_blocker?: string | null }[]
   loraSelections?: { id: string; weight: number }[]
   onLoraSelectionsChange?: (selections: { id: string; weight: number }[]) => void
   ratio: string

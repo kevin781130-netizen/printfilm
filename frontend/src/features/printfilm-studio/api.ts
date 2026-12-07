@@ -44,7 +44,7 @@ export type ModelLibraryModel = {
 export type ModelLibraryLoRA = {
   id: string; model_id: string; component_id: string; name: string; status: string
   size_bytes: number | null; sha256: string | null; compatible_capabilities: string[]
-  selectable: boolean; selection_blocker: string | null
+  selectable: boolean; configurable?: boolean; selection_blocker: string | null
   dispatchable?: boolean; dispatch_blocker?: string | null
 }
 export type ModelLibraryCatalog = {

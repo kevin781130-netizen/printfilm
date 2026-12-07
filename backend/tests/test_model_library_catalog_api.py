@@ -92,9 +92,11 @@ def test_registered_adapter_is_configurable_but_dispatch_waits_for_runtime_verif
     lora = result["loras"][0]
 
     assert model["configurable"] is True
-    assert model["selectable"] is True
+    assert model["selectable"] is False
     assert model["dispatchable"] is False
+    assert model["configurable"] is True
     assert model["dispatch_blocker"] == "RUNTIME_NOT_VERIFIED"
-    assert lora["selectable"] is True
+    assert lora["selectable"] is False
+    assert lora["configurable"] is True
     assert lora["dispatchable"] is False
     assert lora["dispatch_blocker"] == "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED"

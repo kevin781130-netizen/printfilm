@@ -91,12 +91,15 @@ The response exposes model-pack metadata, declared capabilities, component
 presence and LoRA component identities. It deliberately omits both absolute
 and relative filesystem paths.
 
-A model is selectable for inference only after its trusted adapter is
-registered and runtime compatibility is VERIFIED. The current scanner reports
-runtime compatibility as NOT_VERIFIED; discovery alone never enables
-inference. LoRA components are listed for inspection, but
-`selectable=false` with `LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED` until an
-engine/provider contract explicitly supports applying them. The current local
+A model is `configurable=true` only after its manifest, required files and
+trusted architecture adapter are present. This allows a pending model choice
+to be saved in a canvas node. Inference selection remains `selectable=false`
+and `dispatchable=false` until runtime compatibility is VERIFIED. The current
+scanner reports runtime compatibility as NOT_VERIFIED; discovery alone never
+enables inference. LoRA components may be saved as pending configuration when
+present, but remain `selectable=false` and `dispatchable=false` with
+`LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED` until an engine/provider contract
+explicitly supports applying them. The current local
 video adapters do not accept LoRA weights, so the API must not imply that
 selecting one would affect generated output.
 

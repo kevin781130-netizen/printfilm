@@ -123,7 +123,7 @@ export function ModelLibraryPanel({onClose}:{onClose:()=>void}) {
         <header><h3><Layers3 size={18}/>LoRA 元件</h3><span>{loras.length} 個</span></header>
         {!loras.length ? <p className="pf-muted">目前篩選範圍內沒有已辨識的 LoRA。</p> : loras.map(lora=><article key={lora.id}>
           <div><b>{lora.name}</b><small>{lora.model_id} · {formatBytes(lora.size_bytes)} · {lora.sha256 ? `SHA256 ${lora.sha256.slice(0,12)}…` : '尚無雜湊'}</small></div>
-          <span className={`pf-model-library-status ${lora.dispatchable?'is-ready':lora.selectable?'is-configurable':'is-blocked'}`}>{lora.dispatchable?'可派發':lora.selectable?'可配置 · 引擎未接入':statusLabel(lora.selection_blocker || lora.status)}</span>
+          <span className={`pf-model-library-status ${lora.dispatchable?'is-ready':lora.selectable?'is-configurable':'is-blocked'}`}>{lora.dispatchable?'可派發':lora.configurable?'可配置 · 引擎未接入':statusLabel(lora.selection_blocker || lora.status)}</span>
         </article>)}
       </section>
       {catalog?.runtime_note&&<footer className="pf-model-library-footnote"><AlertTriangle size={15}/>{catalog.runtime_note}</footer>}
