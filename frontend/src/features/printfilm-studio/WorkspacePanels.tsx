@@ -77,7 +77,7 @@ export function ModelLibraryPanel({onClose,onCatalog}:{onClose:()=>void;onCatalo
   const capabilityLabel: Record<string,string> = {llm:'LLM',text:'文字',image:'圖片',video:'影片',audio:'聲音','3d':'3D',vision:'視覺'}
   const statusLabel = (status:string) => ({
     DISCOVERED:'已發現',ADAPTER_REQUIRED:'缺少引擎適配器',INVALID_MANIFEST:'清單無效',
-    MISSING_COMPONENTS:'缺少檔案',UNSAFE_PATH:'路徑不安全',UNREADABLE_COMPONENT:'檔案無法讀取',
+    MISSING_COMPONENTS:'缺少檔案',MISSING_DEPENDENCY:'缺少依賴',UNSAFE_PATH:'路徑不安全',UNREADABLE_COMPONENT:'檔案無法讀取',
     UNSTABLE_COMPONENT:'檔案變動中',PRESENT:'已存在',MISSING:'缺少',MISSING_OPTIONAL:'選配缺少',
   } as Record<string,string>)[status] || status
   const formatBytes = (bytes:number|null) => {
@@ -123,7 +123,7 @@ export function ModelLibraryPanel({onClose,onCatalog}:{onClose:()=>void;onCatalo
         <header><h3><Layers3 size={18}/>LoRA 元件</h3><span>{loras.length} 個</span></header>
         {!loras.length ? <p className="pf-muted">目前篩選範圍內沒有已辨識的 LoRA。</p> : loras.map(lora=><article key={lora.id}>
           <div><b>{lora.name}</b><small>{lora.model_id} · {formatBytes(lora.size_bytes)} · {lora.sha256 ? `SHA256 ${lora.sha256.slice(0,12)}…` : '尚無雜湊'}</small></div>
-          <span className={`pf-model-library-status ${lora.dispatchable?'is-ready':lora.selectable?'is-configurable':'is-blocked'}`}>{lora.dispatchable?'可派發':lora.configurable?'可配置 · 引擎未接入':statusLabel(lora.selection_blocker || lora.status)}</span>
+          <span className={`pf-model-library-status ${lora.dispatchable?'is-ready':lora.configurable?'is-configurable':'is-blocked'}`}>{lora.dispatchable?'可派發':lora.configurable?'可配置 · 引擎未接入':statusLabel(lora.selection_blocker || lora.status)}</span>
         </article>)}
       </section>
       {catalog?.runtime_note&&<footer className="pf-model-library-footnote"><AlertTriangle size={15}/>{catalog.runtime_note}</footer>}
