@@ -103,6 +103,8 @@ explicitly supports applying them. The current local
 video adapters do not accept LoRA weights, so the API must not imply that
 selecting one would affect generated output.
 
-The endpoint is disabled when `MODEL_PACK_ROOTS` is empty. Configure explicit
-roots in the local backend environment; the API returns only error codes and
-messages, never root paths.
+Discovery returns an empty catalog with `discovery_enabled=false` when
+`MODEL_PACK_ROOTS` is empty. Configure explicit roots in the local backend
+environment; the API returns only sanitized error codes and messages, never
+root paths. The frontend reuses a short-lived in-memory inventory cache so
+opening the composer does not re-hash large model weights on every panel change.

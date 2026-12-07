@@ -100,8 +100,18 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
 
     models.sort(key=lambda item: (item["name"].casefold(), item["id"]))
     loras.sort(key=lambda item: (item["name"].casefold(), item["id"]))
+    root_error_messages = {
+        "TOO_MANY_ROOTS": "Too many model-pack roots are configured",
+        "UNSAFE_ROOT": "A configured model-pack root is unsafe and was skipped",
+        "ROOT_UNAVAILABLE": "A configured model-pack root is unavailable",
+        "UNSAFE_PACK_DIRECTORY": "An unsafe model-pack directory was skipped",
+        "ROOT_UNREADABLE": "A configured model-pack root could not be listed",
+    }
     root_errors = [
-        {"code": str(item.get("code") or "ROOT_ERROR"), "message": str(item.get("message") or "Model root unavailable")[:500]}
+        {
+            "code": str(item.get("code") or "ROOT_ERROR"),
+            "message": root_error_messages.get(str(item.get("code") or ""), "A model-pack root could not be scanned"),
+        }
         for item in scan.get("root_errors", [])
         if isinstance(item, dict)
     ]

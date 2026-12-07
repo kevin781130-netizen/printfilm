@@ -1,36 +1,35 @@
 """Shared in-memory model-library request cache for the Studio workspace."""
-from __future__ import annotations
+import { printfilmStudioApi } from './api'
+import type { ModelLibraryCatalog } from './api'
 
-from time import monotonic
+const CACHE_MS = 30_000
+let cached: ModelLibraryCatalog | null = null
+let cachedAt = 0
+let pending: Promise<ModelLibraryCatalog> | null = null
+let generation = 0
 
-from .api import ModelLibraryCatalog, printfilmStudioApi
+export async function getModelLibraryCatalog(force = false): Promise<ModelLibraryCatalog> {
+  if (!force && cached && Date.now() - cachedAt < CACHE_MS) return cached
+  if (!force && pending) return pending
 
-_CACHE_SECONDS = 30.0
-_cached: ModelLibraryCatalog | None = None
-_cached_at = 0.0
-_pending = None
+  const request = printfilmStudioApi.modelLibrary()
+  const currentGeneration = ++generation
+  pending = request
+  try {
+    const result = await request
+    if (currentGeneration === generation) {
+      cached = result
+      cachedAt = Date.now()
+    }
+    return result
+  } finally {
+    if (pending === request) pending = null
+  }
+}
 
-
-async def getModelLibraryCatalog(force: bool = False) -> ModelLibraryCatalog:
-    """Reuse a recent inventory so opening a composer does not rehash model weights."""
-    global _cached, _cached_at, _pending
-    if not force and _cached is not None and monotonic() - _cached_at < _CACHE_SECONDS:
-        return _cached
-    if not force and _pending is not None:
-        return await _pending
-    request = printfilmStudioApi.modelLibrary()
-    _pending = request
-    try:
-        result = await request
-        _cached = result
-        _cached_at = monotonic()
-        return result
-    finally:
-        if _pending is request:
-            _pending = None
-
-
-def invalidateModelLibraryCatalog() -> None:
-    global _cached, _cached_at
-    _cached = None
-    _cached_at = 0.0
+export function invalidateModelLibraryCatalog(): void {
+  generation += 1
+  cached = null
+  cachedAt = 0
+  pending = null
+}

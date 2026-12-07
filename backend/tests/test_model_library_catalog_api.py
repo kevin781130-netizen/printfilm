@@ -8,7 +8,7 @@ from app.printfilm_studio.model_library_catalog import public_model_library_cata
 def _scan():
     return {
         "roots_scanned": ["E:/FILMPRINT/models/Video"],
-        "root_errors": [{"root": "E:/private/models", "code": "ROOT_UNAVAILABLE", "message": "configured model-pack root does not exist"}],
+        "root_errors": [{"root": "E:/private/models", "code": "ROOT_UNAVAILABLE", "message": "cannot read E:/private/models/private-secret"}],
         "packs": [{
             "status": "ADAPTER_REQUIRED",
             "discovery_status": "DISCOVERED",
