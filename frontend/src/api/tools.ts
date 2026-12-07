@@ -152,10 +152,6 @@ export type GenerationConfig = {
   models: { image: string; video: string; audio: string }
   audio_models?: { id: string; label: string }[]
 }
-export function getGenerationConfig(): Promise<GenerationConfig> {
-  return requestToolJson('/api/tools/config', '模型配置读取失败')
-}
-
 export type StudioToolEstimate = {
   estimate_fen: number
   estimate_yuan: number | string
@@ -220,7 +216,7 @@ export async function listToolRuns(page = 1, pageSize = 8, filters: ToolRunFilte
   return requestToolJson(`/api/tools/runs?${qs}`, '加载失败')
 }
 
-export async function getGenerationConfig(): Promise<{ models: Record<string, string> }> {
+export async function getGenerationConfig(): Promise<GenerationConfig> {
   return requestToolJson('/api/tools/config', '加载模型配置失败')
 }
 
