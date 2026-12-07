@@ -31,13 +31,24 @@ export async function fetchMediaBlob(url: string): Promise<Blob> {
   return res.blob()
 }
 
+/**
+ * 视频下载扩展名：依下载内容的真实 MIME（Blob.type，即 HTTP Content-Type）决定，
+ * video/webm → webm、video/mp4 → mp4；其他或未知类型沿用既有扩展名（默认 mp4）。
+ */
+export function videoDownloadExtension(blob: Blob, fallback = 'mp4'): string {
+  const mime = (blob.type || '').split(';')[0].trim().toLowerCase()
+  if (mime === 'video/webm') return 'webm'
+  if (mime === 'video/mp4') return 'mp4'
+  return fallback
+}
+
 export async function downloadSingleVideo(opts: {
   url: string
   title: string
   projectId: number
 }): Promise<void> {
   const blob = await fetchMediaBlob(opts.url)
-  triggerBlobDownload(blob, `${safeDownloadBasename(opts.title, opts.projectId)}.mp4`)
+  triggerBlobDownload(blob, `${safeDownloadBasename(opts.title, opts.projectId)}.${videoDownloadExtension(blob)}`)
 }
 
 export type ZipVideoItem = {
@@ -60,9 +71,10 @@ export async function zipVideosClient(
   for (let i = 0; i < items.length; i++) {
     const item = items[i]
     const blob = await fetchMediaBlob(item.url)
-    let base = `${safeDownloadBasename(item.title, item.id)}.mp4`
+    const ext = videoDownloadExtension(blob)
+    let base = `${safeDownloadBasename(item.title, item.id)}.${ext}`
     if (used.has(base)) {
-      base = `${safeDownloadBasename(item.title, item.id)}_${i + 1}.mp4`
+      base = `${safeDownloadBasename(item.title, item.id)}_${i + 1}.${ext}`
     }
     used.add(base)
     zip.file(base, blob)

@@ -12,7 +12,7 @@ import { AssetDetailDialog } from '../components/assets/AssetDetailDialog'
 import { useToolRunDetail } from '../hooks/useToolRunDetail'
 import { mediaIcons, type MediaKind, useGenerationText } from '../lib/generationMedia'
 import { formatGenerationErrorMessage } from '../lib/generationError'
-import { fetchMediaBlob, triggerBlobDownload } from '../lib/clientDownload'
+import { fetchMediaBlob, triggerBlobDownload, videoDownloadExtension } from '../lib/clientDownload'
 import { useMediaModelsCatalog } from '../hooks/useMediaModelsCatalog'
 import { MediaCostNotice } from '../components/billing/MediaCostNotice'
 import { useGenerationEstimate } from '../hooks/useGenerationEstimate'
@@ -187,7 +187,8 @@ function GenerationWorkspace({ kind }: { kind: MediaKind }) {
     setDownloading(item.id); setError('')
     try {
       const url = resolveToolMediaUrl(item.urls[0])
-      triggerBlobDownload(await fetchMediaBlob(url), `printfilm_${kind}_${item.id}.${kind === 'video' ? 'mp4' : kind === 'audio' ? 'mp3' : 'png'}`)
+      const blob = await fetchMediaBlob(url)
+      triggerBlobDownload(blob, `printfilm_${kind}_${item.id}.${kind === 'video' ? videoDownloadExtension(blob) : kind === 'audio' ? 'mp3' : 'png'}`)
     } catch (err) { setError(err instanceof Error ? err.message : text('下载失败', 'Download failed')) }
     finally { setDownloading(null) }
   }

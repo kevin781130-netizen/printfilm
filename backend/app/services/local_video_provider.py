@@ -127,8 +127,10 @@ def _safe_media_url(connection: ProviderConnection, value: str, *, kind: str) ->
     return raw
 
 
-def _normalize_status(raw: Any) -> str:
+def _normalize_status(raw: Any, aliases: Mapping[str, str] | None = None) -> str:
     text = str(raw or "").strip().casefold()
+    if aliases and text in aliases:
+        return aliases[text]
     return _STATUS_MAP.get(text, "unknown")
 
 
@@ -182,9 +184,15 @@ def _extract_video_assets(connection: ProviderConnection, data: Mapping[str, Any
     return tuple(assets)
 
 
-def _parse_task_result(connection: ProviderConnection, data: Mapping[str, Any], *, fallback_task_id: str = "") -> ProviderResult:
+def _parse_task_result(
+    connection: ProviderConnection,
+    data: Mapping[str, Any],
+    *,
+    fallback_task_id: str = "",
+    status_aliases: Mapping[str, str] | None = None,
+) -> ProviderResult:
     task_id = str(data.get("id") or data.get("task_id") or fallback_task_id or "").strip()
-    status = _normalize_status(data.get("status"))
+    status = _normalize_status(data.get("status"), status_aliases)
     usage = data.get("usage") if isinstance(data.get("usage"), Mapping) else {}
     error = data.get("error") or data.get("fail_reason")
     error_message = ""
@@ -557,6 +565,38 @@ def _sdcpp_origin(connection: ProviderConnection) -> str:
     return base
 
 
+# sd-server job states (examples/server/api.md @ 32d516c): queued | generating | completed | failed | cancelled.
+# Scoped to this adapter so other providers' status mapping is unchanged.
+_SDCPP_STATUS_ALIASES = {"generating": "running"}
+_SDCPP_OUTPUT_MIME = {"webm": "video/webm", "avi": "video/x-msvideo", "webp": "image/webp"}
+
+
+def _normalize_sdcpp_job(data: Mapping[str, Any], job_id: str) -> dict[str, Any]:
+    """Translate an sd-server job object into the shape `_parse_task_result` understands.
+
+    Completed video jobs carry one encoded container in `result.b64_json` (with
+    `result.mime_type` / `result.output_format`), not a list. It is routed through the
+    existing `data[0].b64_json` validation (strict base64, size limit, video MIME only).
+    """
+    normalized = dict(data)
+    if job_id and "id" not in normalized:
+        normalized["id"] = job_id
+    res_map = data.get("result")
+    if isinstance(res_map, Mapping) and not normalized.get("video_url"):
+        if res_map.get("video_url") or res_map.get("url"):
+            normalized["video_url"] = res_map.get("video_url") or res_map.get("url")
+        elif res_map.get("data"):
+            normalized["data"] = res_map["data"]
+        elif "b64_json" in res_map:
+            encoded = res_map.get("b64_json")
+            if not isinstance(encoded, str) or not encoded.strip():
+                raise RuntimeError("sd-server video job returned empty result.b64_json")
+            output_format = str(res_map.get("output_format") or "").strip().casefold()
+            mime = str(res_map.get("mime_type") or _SDCPP_OUTPUT_MIME.get(output_format) or "video/webm")
+            normalized["data"] = [{"b64_json": encoded.strip(), "mime_type": mime}]
+    return normalized
+
+
 class SdCppVideoAdapter(ProviderAdapter):
     """Compatibility adapter translating FILMPRINT video lifecycle to sd-server (/sdcpp/v1/vid_gen & /sdcpp/v1/jobs).
 
@@ -669,16 +709,13 @@ class SdCppVideoAdapter(ProviderAdapter):
         job_id = str(data.get("id") or data.get("job_id") or data.get("task_id") or "").strip()
         raw_status = str(data.get("status") or "").strip()
         if raw_status:
-            normalized_data = dict(data)
-            if job_id and "id" not in normalized_data:
-                normalized_data["id"] = job_id
-            if isinstance(data.get("result"), Mapping) and not normalized_data.get("video_url"):
-                res_map = data["result"]
-                if res_map.get("video_url") or res_map.get("url"):
-                    normalized_data["video_url"] = res_map.get("video_url") or res_map.get("url")
-                elif res_map.get("data"):
-                    normalized_data["data"] = res_map["data"]
-            result = _parse_task_result(connection, normalized_data, fallback_task_id=job_id)
+            normalized_data = _normalize_sdcpp_job(data, job_id)
+            result = _parse_task_result(
+                connection,
+                normalized_data,
+                fallback_task_id=job_id,
+                status_aliases=_SDCPP_STATUS_ALIASES,
+            )
             if result.status in {"queued", "running"}:
                 if not result.provider_task_id:
                     raise RuntimeError("sd-server returned async status without job id")
@@ -720,14 +757,13 @@ class SdCppVideoAdapter(ProviderAdapter):
             if isinstance(data, Mapping) and str(data.get("status") or "").strip():
                 id_keys = [k for k in ("id", "job_id", "task_id") if k in data]
                 if all(str(data[k]) == task_id for k in id_keys):
-                    normalized = dict(data)
-                    if isinstance(data.get("result"), Mapping) and not normalized.get("video_url"):
-                        res_map = data["result"]
-                        if res_map.get("video_url") or res_map.get("url"):
-                            normalized["video_url"] = res_map.get("video_url") or res_map.get("url")
-                        elif res_map.get("data"):
-                            normalized["data"] = res_map["data"]
-                    return _parse_task_result(connection, normalized, fallback_task_id=task_id)
+                    normalized = _normalize_sdcpp_job(data, task_id)
+                    return _parse_task_result(
+                        connection,
+                        normalized,
+                        fallback_task_id=task_id,
+                        status_aliases=_SDCPP_STATUS_ALIASES,
+                    )
         return ProviderResult(
             status="unknown",
             provider_task_id=task_id,

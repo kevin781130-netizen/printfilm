@@ -7,6 +7,7 @@ import contextvars
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -326,6 +327,35 @@ class TaskResult:
 
 # 任务查询的瞬时 HTTP 状态：限流/网关故障，任务本身仍可能在跑，
 # 必须交给轮询退避（poller 有总超时兜底），单次命中绝不能判任务 failed。
+# 本地视频引擎（如 sd-server）以 data:video/*;base64 交付整段容器：严格校验后原子落盘到 dest，
+# 之后沿用既有命名、QC 探测与发布流程。
+async def _write_video_data_uri(uri: str, dest: Path) -> None:
+    import base64
+    import binascii
+
+    from app.services.local_video_provider import MAX_VIDEO_BYTES
+
+    header, separator, encoded = uri.partition(",")
+    if not separator or not header.startswith("data:video/") or ";base64" not in header:
+        raise RuntimeError("Local video provider returned an unsupported video data URI")
+    if len(encoded) > (MAX_VIDEO_BYTES * 4 // 3) + 16:
+        raise RuntimeError("Local video provider output exceeds the 256 MiB limit")
+    try:
+        video_bytes = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise RuntimeError("Local video provider returned invalid base64 video data") from None
+    if not video_bytes or len(video_bytes) > MAX_VIDEO_BYTES:
+        raise RuntimeError("Local video provider output is empty or exceeds the 256 MiB limit")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        await asyncio.to_thread(tmp.write_bytes, video_bytes)
+        tmp.replace(dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _is_transient_http_status(status_code: int) -> bool:
     """429 限流或 5xx 网关/上游故障视为可重试。"""
     return status_code == 429 or status_code >= 500
@@ -701,6 +731,9 @@ class ArkGateway:
         from app.services.storage import is_retryable_download_error
 
         source = (url or "").strip()
+        if source.startswith("data:"):
+            await _write_video_data_uri(source, dest)
+            return
         last_exc: BaseException | None = None
         for attempt in range(4):
             headers: dict[str, str] | None = None
@@ -2809,12 +2842,26 @@ class ArkGateway:
             if (result.provider_task_id or "").startswith(LOCAL_VIDEO_TASK_PREFIX):
                 from app.printfilm_studio.continuity_qc import QC_STATUS_FAIL, probe_media_file
 
+                # 本地引擎输出不一定是 MP4：按实际字节定扩展名（WebM → .webm；VP8+PCM 转封装为合规 WebM），
+                # 不支持的容器明确失败。先规范化再 QC，使 QC 与 artifact_* 元数据描述最终发布的文件。
+                try:
+                    normalized = await asyncio.to_thread(storage.normalize_video_container, dest)
+                except RuntimeError:
+                    dest.unlink(missing_ok=True)
+                    raise
+                if normalized is not None and normalized[2] != dest.suffix.lower():
+                    renamed = dest.with_suffix(normalized[2])
+                    os.replace(dest, renamed)
+                    dest = renamed
                 probe = await asyncio.to_thread(probe_media_file, dest, expected_kind="video")
                 if not probe.valid or probe.qc_status == QC_STATUS_FAIL:
                     dest.unlink(missing_ok=True)
                     raise RuntimeError(
                         f"CORRUPT_VIDEO_ARTIFACT ({probe.error_code}): {probe.error_message}"
                     )
+                if normalized is None:  # QC 可解码，但容器不是 MP4/WebM（如 QuickTime / H.264 Matroska）
+                    dest.unlink(missing_ok=True)
+                    raise RuntimeError("UNSUPPORTED_VIDEO_CONTAINER: local video container is not MP4 or WebM")
                 usage_meta = dict(result.raw_usage or {})
                 usage_meta.update(
                     artifact_sha256=probe.sha256,

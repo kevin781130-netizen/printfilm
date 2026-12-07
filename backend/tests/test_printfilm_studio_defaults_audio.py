@@ -10,10 +10,11 @@ from app.services import studio_generation, studio_tools
 
 
 def test_workflow_replaces_retired_models_without_changing_saved_nodes():
+    """图片退役预设在提交时替换；文字模型按供应商中立契约原样保留（同 test_universal_dual_text）。"""
     from app.printfilm_studio.workflow import params_for
     for kind, data, expected in [
-        ('text', {'writingModel': 'kimi-k2.6'}, 'deepseek-v4-pro'),
-        ('text', {'writingModel': 'gpt-5.5'}, 'deepseek-v4-pro'),
+        ('text', {'writingModel': 'kimi-k2.6'}, 'kimi-k2.6'),
+        ('text', {'writingModel': 'gpt-5.5'}, 'gpt-5.5'),
         ('text', {'writingModel': 'gpt-6-astra'}, 'gpt-6-astra'),
         ('image', {'modelId': 'gpt-image-2'}, 'gpt-image-2.5'),
         ('image', {'modelId': 'seedream-5.0-pro'}, 'seedream-5.0'),

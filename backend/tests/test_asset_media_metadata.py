@@ -1,7 +1,7 @@
 """当前媒体来源与生成快照回归，上传与历史还原不能串用旧模型。"""
 from types import SimpleNamespace
 from io import BytesIO
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import UploadFile
@@ -73,18 +73,38 @@ def media_asset(**changes):
     return SimpleNamespace(**{**values, **changes})
 
 
+def asset_db(*assets, project_owner_id=1):
+    """假 DB：按编号返回资产行，项目查询返回 id=2 的个人项目；授权逻辑本身照常执行。"""
+    by_id = {asset.id: asset for asset in assets}
+    project = SimpleNamespace(id=2, user_id=project_owner_id, team_id=None)
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = project
+    db = AsyncMock()
+    db.get = AsyncMock(side_effect=lambda _model, ident, **_kw: by_id.get(ident))
+    db.execute = AsyncMock(return_value=result)
+    return db
+
+
+def spy_asset_access(monkeypatch):
+    """记录接口调用 get_owned_asset 的次数，但仍执行真实的资产+项目授权。"""
+    from app.api.drama import assets as assets_api
+    spy = AsyncMock(side_effect=assets_api.get_owned_asset)
+    monkeypatch.setattr(assets_api, "get_owned_asset", spy)
+    return spy
+
+
 @pytest.mark.asyncio
 async def test_upload_endpoint_replaces_metadata_and_archives_previous(monkeypatch):
     from app.api.drama.assets import upload_asset_media
 
     asset = media_asset()
-    monkeypatch.setattr("app.api.drama.assets.get_owned_asset", AsyncMock(return_value=asset))
+    spy_asset_access(monkeypatch)
     monkeypatch.setattr("app.services.oss.oss_enabled", lambda: True)
     monkeypatch.setattr("app.services.oss.folder_prefix", lambda: "test")
     monkeypatch.setattr("app.services.oss.upload_fileobj", lambda *args, **kwargs: "https://cdn/upload.png")
     monkeypatch.setattr("app.services.drama.generation._snapshot_version_media_url", lambda url, label: url)
     file = UploadFile(BytesIO(b"image-data"), filename="upload.png", headers=Headers({"content-type": "image/png"}))
-    result = await upload_asset_media(1, file=file, db=AsyncMock(), user=SimpleNamespace(id=1))
+    result = await upload_asset_media(1, file=file, db=asset_db(asset), user=SimpleNamespace(id=1))
     assert result.params["media_metadata"]["source"] == "upload"
     assert result.params["media_metadata"]["file_size"] == 10
     assert "model_id" not in result.params["media_metadata"]
@@ -97,8 +117,8 @@ async def test_editing_next_generation_freezes_legacy_media_options(monkeypatch)
     from app.schemas_drama import DramaAssetUpdate
 
     asset = media_asset(params={"model_id": "old-model", "resolution": "2K"})
-    monkeypatch.setattr("app.api.drama.assets.get_owned_asset", AsyncMock(return_value=asset))
-    result = await update_asset(1, DramaAssetUpdate(params={"model_id": "next-model", "resolution": "4K"}), db=AsyncMock(), user=SimpleNamespace(id=1))
+    spy_asset_access(monkeypatch)
+    result = await update_asset(1, DramaAssetUpdate(params={"model_id": "next-model", "resolution": "4K"}), db=asset_db(asset), user=SimpleNamespace(id=1))
     assert result.params["model_id"] == "next-model"
     assert result.params["media_metadata"]["model_id"] == "old-model"
     assert result.params["media_metadata"]["parameters"]["resolution"] == "2K"
@@ -112,11 +132,33 @@ async def test_media_replacement_cannot_keep_previous_model(monkeypatch, importe
 
     target = media_asset()
     source = media_asset(id=3, url="https://cdn/new.png", params={"media_metadata": {"source": "upload"}})
-    access = AsyncMock(side_effect=lambda db, ident, user: source if ident == 3 else target)
-    monkeypatch.setattr("app.api.drama.assets.get_owned_asset", access)
-    result = await update_asset(1, DramaAssetUpdate(url=source.url, params={"importedFromAssetId": 3} if imported else {}), db=AsyncMock(), user=SimpleNamespace(id=1))
+    access = spy_asset_access(monkeypatch)
+    result = await update_asset(1, DramaAssetUpdate(url=source.url, params={"importedFromAssetId": 3} if imported else {}), db=asset_db(target, source), user=SimpleNamespace(id=1))
     assert result.params["media_metadata"] == {"source": "upload" if imported else "unknown"}
     assert access.await_count == (2 if imported else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["update", "upload"])
+async def test_asset_media_endpoints_reject_non_owner_before_writing(monkeypatch, endpoint):
+    """非项目所有者无法更新或上传资产媒体：授权失败返回 404，且不提交任何改动。"""
+    from fastapi import HTTPException
+    from app.api.drama.assets import update_asset, upload_asset_media
+    from app.schemas_drama import DramaAssetUpdate
+
+    asset = media_asset()
+    original = dict(asset.params)
+    db = asset_db(asset, project_owner_id=1)
+    monkeypatch.setattr("app.services.oss.oss_enabled", lambda: True)
+    with pytest.raises(HTTPException) as denied:
+        if endpoint == "update":
+            await update_asset(1, DramaAssetUpdate(params={"model_id": "next-model"}), db=db, user=SimpleNamespace(id=99))
+        else:
+            file = UploadFile(BytesIO(b"image-data"), filename="upload.png", headers=Headers({"content-type": "image/png"}))
+            await upload_asset_media(1, file=file, db=db, user=SimpleNamespace(id=99))
+    assert denied.value.status_code == 404
+    db.commit.assert_not_awaited()
+    assert asset.params == original
 
 
 @pytest.mark.asyncio
@@ -166,9 +208,11 @@ async def test_tts_records_successful_fallback_model(monkeypatch, tmp_path):
     monkeypatch.setattr("app.services.ark.storage.publish_local", lambda _: "https://cdn/audio.mp3")
     monkeypatch.setattr("app.services.ark.is_near_silent_audio", lambda _: False)
     monkeypatch.setattr("app.services.ark.iter_tokenfree_tts_models", lambda _: ["first", "fallback"])
-    monkeypatch.setattr(gateway, "_resolved_audio_model", lambda: "first")
+    monkeypatch.setattr(gateway, "_resolved_audio_model", lambda model_id=None: "first")
+    tried: list[str] = []
 
     async def speech(text, speaker, dest, *, model):
+        tried.append(model)
         if model == "first":
             return False
         dest.write_bytes(b"x" * 3000)
@@ -177,4 +221,5 @@ async def test_tts_records_successful_fallback_model(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway, "_tts_openai_speech", speech)
     metadata = {}
     await gateway.tts("hello", "voice", result_metadata=metadata)
+    assert tried == ["first", "fallback"]  # 未明确选模型：首选失败后按顺序回退
     assert metadata == {"model_id": "fallback", "speaker": "voice"}

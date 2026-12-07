@@ -14,7 +14,7 @@ import { formatGenerationErrorMessage } from '../lib/generationError'
 import { generationBillingState, generationRecordKey, generationTaskKind, generationTaskKinds as taskKinds, type GenerationTaskKind as TaskKind } from '../lib/generationTaskHistory'
 import { subscribeWorkspace, workspaceScope } from '../features/teams/workspaceScope'
 import Pagination from '../components/ui/Pagination'
-import { fetchMediaBlob, triggerBlobDownload } from '../lib/clientDownload'
+import { fetchMediaBlob, triggerBlobDownload, videoDownloadExtension } from '../lib/clientDownload'
 
 const taskIcons = { ...mediaIcons, all: ListChecks, text: FileText }
 const workspaceSnapshot = () => workspaceScope.epoch
@@ -101,7 +101,7 @@ function TaskHistoryContent() {
     setDownloading(generationRecordKey(item))
     try {
       const blob = item.kind === 'text' ? new Blob([item.text_content || ''], { type: 'text/plain;charset=utf-8' }) : await fetchMediaBlob(resolveToolMediaUrl(url))
-      triggerBlobDownload(blob, `printfilm_${item.kind}_${item.id}.${item.kind === 'video' ? 'mp4' : item.kind === 'audio' ? 'mp3' : item.kind === 'text' ? 'txt' : 'png'}`)
+      triggerBlobDownload(blob, `printfilm_${item.kind}_${item.id}.${item.kind === 'video' ? videoDownloadExtension(blob) : item.kind === 'audio' ? 'mp3' : item.kind === 'text' ? 'txt' : 'png'}`)
     } catch (err) { setError(err instanceof Error ? err.message : text('下载失败', 'Download failed')) }
     finally { setDownloading(null) }
   }

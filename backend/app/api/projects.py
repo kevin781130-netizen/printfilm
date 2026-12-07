@@ -943,7 +943,7 @@ async def update_shot(
     user: User = Depends(get_current_user),
 ) -> Shot:
     from app.models import Template
-    from app.services.pipeline import clamp_shot_duration
+    from app.services.pipeline import _kepu_seedance_native_audio, clamp_shot_duration
 
     project = await _get_owned_project(db, project_id, user)
     _ensure_wizard_project(project)
@@ -973,6 +973,25 @@ async def update_shot(
             data["narration"] = normalized["narration"]
         if normalized.get("img_prompt"):
             data["img_prompt"] = normalized["img_prompt"]
+    # 视频内置口播（科普 full）：口播由分镜脚本旁白段生成并烧进视频。只改旁白（未带脚本）
+    # 且文本真实变化时，把新旁白写回生成来源，下方再作废该镜旧视频；外部 TTS 模式不走此分支。
+    native_narration_resync = (
+        "segment_script" not in data
+        and data.get("narration") is not None
+        and str(data["narration"]).strip() != str(shot.narration or "").strip()
+        and _kepu_seedance_native_audio(project)
+    )
+    if native_narration_resync:
+        from app.services.seedance_segments import apply_segment_script_edit, replace_narration_in_script
+
+        source = (shot.segment_script or shot.video_prompt or "").strip()
+        resynced = apply_segment_script_edit(
+            replace_narration_in_script(source, str(data["narration"])),
+            bgm_mood=clip_shot_bgm(getattr(project, "bgm_lock", None) or shot.bgm_mood),
+        )
+        data["segment_script"] = resynced["segment_script"]
+        data["video_prompt"] = resynced["video_prompt"]
+        data["duration"] = resynced["duration"]
     if "duration" in data and data["duration"] is not None:
         tpl = await db.get(Template, project.template_id)
         data["duration"] = clamp_shot_duration(
@@ -999,6 +1018,13 @@ async def update_shot(
         shot.last_frame_url = None
         shot.video_skip_reason = None  # 画面变更，隐私拦截结论失效
         shot.status = ShotStatus.PENDING
+    elif native_narration_resync:
+        # 旧视频内置的是旧旁白：作废引用（实体文件保留），由视频阶段按新脚本重生成；
+        # 画面未变，分镜图与隐私跳过结论保留。
+        shot.video_url = None
+        shot.last_frame_url = None
+        if shot.status == ShotStatus.VIDEO_READY:
+            shot.status = ShotStatus.IMAGE_READY
     elif (
         "video_prompt" in data
         or "segment_script" in data

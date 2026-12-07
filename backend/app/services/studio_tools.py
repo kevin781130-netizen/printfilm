@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import logging
+import os
 import shutil
 import subprocess
 import uuid
@@ -41,6 +44,96 @@ def tools_dir(user_id: int) -> Path:
     path = storage.project_dir(0) / "tools" / f"u{user_id}"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+# 视频结果本地文件名：一律由完整 provider task_id 的 SHA-256 决定（确定性、不同任务不同名、
+# 不含 Windows 非法字符）。仅用于文件系统路径，provider task_id 原值不变。
+# 旧版按 task_id 尾 10 字符命名的文件不再被查找或复用（sd-server 重启后 counter 归零会撞名）。
+# FIX 05：扩展名由实际容器决定（.mp4 / .webm），主名仍是完整 task_id 的 SHA-256。
+def video_result_filename(task_id: str, ext: str = ".mp4") -> str:
+    digest = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+    return f"v_{digest}{ext}"
+
+
+# 该任务可能存在的成片扩展名（均由同一 SHA-256 主名绑定，不含旧版尾 10 字符命名）
+_VIDEO_RESULT_EXTS = (".mp4", ".webm")
+
+
+# 视频归属清单路径：与成片同目录的 <文件名>.owner.json
+def _video_owner_manifest(dest: Path) -> Path:
+    return dest.with_name(dest.name + ".owner.json")
+
+
+# 计算文件 SHA-256（分块读取，避免一次载入大文件）
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+# 校验本地成片确属该任务：清单记录的 task_id、大小、SHA-256 均与现有文件一致才返回 True；
+# 清单缺失、损坏或任一不符一律视为不可复用（由调用方重新下载）。
+def _verified_video_owner(dest: Path, task_id: str) -> bool:
+    manifest = _video_owner_manifest(dest)
+    try:
+        if not dest.is_file() or not manifest.is_file():
+            return False
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("provider_task_id") != task_id:
+            return False
+        size = dest.stat().st_size
+        if size <= 0 or data.get("size_bytes") != size:
+            return False
+        if data.get("sha256") != _file_sha256(dest):
+            return False
+        # 扩展名必须与实际容器一致（如旧版 .mp4 内实为 WebM 则不复用，改为重新下载到正确扩展名）
+        detected = storage.detect_video_container(dest)
+        return detected is not None and detected[1] == dest.suffix.lower()
+    except (OSError, ValueError):
+        return False
+
+
+# 下载到中性临时名后按实际字节判定容器，原子改名为 v_<sha256>.<实际扩展名>；
+# 不支持的容器、或与上游 data URI 声明不符时删除临时文件并明确失败。
+def _finalize_video_download(incoming: Path, task_id: str, source_url: str) -> Path:
+    try:
+        normalized = storage.normalize_video_container(incoming)  # VP8+PCM Matroska → 合规 WebM
+    except RuntimeError:
+        incoming.unlink(missing_ok=True)
+        raise
+    if normalized is None:
+        # 无法识别为 MP4/WebM：不冒充视频类型（.bin / application/octet-stream），也不在此处判废，
+        # 交由既有 QC 闸门明确判定失败（保持 QC 失败 → 重试的生命周期契约）；此类文件不复用。
+        logger.warning("UNVERIFIED_VIDEO_CONTAINER task=%s: published as .bin for QC to reject", task_id)
+        final = incoming.with_name(video_result_filename(task_id, ".bin"))
+        os.replace(incoming, final)
+        return final
+    _, mime, ext = normalized
+    if source_url.startswith("data:"):
+        declared = source_url[5:].split(";", 1)[0].split(",", 1)[0].strip().lower()
+        if declared in {"video/mp4", "video/webm"} and declared != mime:
+            incoming.unlink(missing_ok=True)
+            raise RuntimeError(f"VIDEO_CONTAINER_MISMATCH: 上游声明 {declared}，实际为 {mime}")
+    final = incoming.with_name(video_result_filename(task_id, ext))
+    _video_owner_manifest(final).unlink(missing_ok=True)
+    os.replace(incoming, final)
+    _record_video_owner(final, task_id)
+    return final
+
+
+# 下载完成后写入归属清单（先写临时文件再原子替换，中断时不留半份清单）
+def _record_video_owner(dest: Path, task_id: str) -> None:
+    manifest = _video_owner_manifest(dest)
+    payload = {
+        "provider_task_id": task_id,
+        "sha256": _file_sha256(dest),
+        "size_bytes": dest.stat().st_size,
+    }
+    tmp = manifest.with_name(manifest.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, manifest)
 
 
 # Seedream 需要公网 https 参考图，同步上传 OSS
@@ -363,14 +456,22 @@ async def poll_video_task(user: User, task_id: str, *, on_stage=None) -> dict:
     if result.status == "succeeded" and result.url:
         if on_stage:
             await on_stage("transferring")
-        dest = tools_dir(user.id) / f"v_{task_id[-10:]}.mp4"
+        out_dir = tools_dir(user.id)
         if result.url.startswith("/static/"):
             url = ensure_public_url(result.url) or result.url
-        elif dest.exists() and dest.stat().st_size > 1000:
-            url = publish_public(dest)
         else:
-            await ark.download_result_media(result.url, dest)
-            url = publish_public(dest)
+            verified: Path | None = None
+            for ext in _VIDEO_RESULT_EXTS:
+                candidate = out_dir / video_result_filename(task_id, ext)
+                if await asyncio.to_thread(_verified_video_owner, candidate, task_id):
+                    verified = candidate
+                    break
+            if verified is None:
+                # 归属或格式无法确认：下载到中性临时名，按实际字节定扩展名后原子落盘并记录归属
+                incoming = out_dir / video_result_filename(task_id, ".incoming")
+                await ark.download_result_media(result.url, incoming)
+                verified = await asyncio.to_thread(_finalize_video_download, incoming, task_id, result.url)
+            url = publish_public(verified)
         return {
             "status": "succeeded",
             "kind": "video",

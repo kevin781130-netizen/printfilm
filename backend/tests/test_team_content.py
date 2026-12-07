@@ -1,13 +1,15 @@
 """团队内容 API：项目归属迁入和本地媒体独立复制的真实 PostgreSQL 测试。"""
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.team_content import personal_router, router
 from app.models import UsageEvent
-from app.models_drama import DramaAsset, DramaEpisode, DramaProject, DramaScript
+from app.models_drama import DramaAsset, DramaEpisode, DramaProject
 from app.models_team_locks import TeamEditLock
 from app.models_tasks import TaskRun
 from app.models_teams import Team, TeamMember
@@ -62,59 +64,87 @@ async def test_team_content_lists_are_paginated_and_scoped(content_api):
     assert (await a.client.get(f"/api/teams/{a.team_id}/assets")).status_code == 404
 
 
-@pytest.mark.asyncio
-async def test_team_content_create_requires_real_source(content_api):
-    """创建沿用真实漫剧数据结构；短创意被拒绝，不伪造创意或启动生成。"""
-    a = content_api
-    path = f"/api/teams/{a.team_id}/projects"
-    assert (await a.client.post(path, json={"title": "测试", "source": "太短", "episode_count": 1})).status_code == 422
-    source = "这是由用户亲自提供的一段足够长的原始创意，用于创建真实团队项目。"
-    for episode_count in [0, 121, 1.5, "1", True]:
-        invalid = await a.client.post(path, json={"title": "新作品", "source": source, "episode_count": episode_count})
-        assert invalid.status_code == 422, invalid.text
-    for requested_count in [None, 3, 120]:
-        payload = {"title": "新作品", "source": source}
-        if requested_count is not None:
-            payload["episode_count"] = requested_count
-        created = await a.client.post(path, json=payload)
-        assert created.status_code == 201, created.text
-        body = created.json()
-        assert body["team_id"] == a.team_id
-        assert body["script"]["source"] == source
-        assert body["params"]["episode_count"] == (requested_count or 1)
-        assert body["script"]["params"]["episode_count"] == (requested_count or 1)
-        assert await a.db.scalar(select(TaskRun.id).where(TaskRun.drama_project_id == body["id"])) is None
+@asynccontextmanager
+async def production_client(a):
+    """正式 app.main.app 的真实路由表（不手动挂载已退役的团队 router）；认证与会话沿用测试事务。"""
+    from app.database import get_db
+    from app.deps import get_current_user
+    from app.main import app
+
+    async def session_override():
+        """HTTP 请求沿用测试事务。"""
+        yield a.db
+
+    async def user_override():
+        """沿用 fixture 的当前登录用户。"""
+        return a.auth["user"]
+
+    saved = dict(app.dependency_overrides)
+    app.dependency_overrides.update({get_db: session_override, get_current_user: user_override})
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test.local") as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(saved)
+        # 正式中间件（资金迁移屏障）自带连接池；每个用例有独立事件循环，用完即释放，避免跨循环复用连接。
+        from app import database, wallet_cutover_middleware
+        await wallet_cutover_middleware._engine.dispose()
+        await database.engine.dispose()
+
+
+RETIRED_DETAIL = "独立团队已停用"
+SOURCE = "这是由用户亲自提供的一段足够长的原始创意，用于创建真实团队项目。"
 
 
 @pytest.mark.asyncio
-async def test_team_content_transfer_refuses_busy_then_preserves_id_and_old_costs(content_api):
-    """迁入仅允许本人空闲项目，保留项目 ID、历史个人任务和费用归属。"""
+async def test_team_content_create_is_retired_in_production_app(content_api):
+    """独立团队已退役：正式路由下团队建项目与带 team_id 建漫剧项目均返回 410，且不写入项目或任务。"""
     a = content_api
+    async with production_client(a) as client:
+        retired = await client.post(f"/api/teams/{a.team_id}/projects", json={"title": "新作品", "source": SOURCE, "episode_count": 1})
+        assert retired.status_code == 410, retired.text
+        assert RETIRED_DETAIL in retired.json()["detail"]
+        scoped = await client.post("/api/drama/projects", json={"title": "新作品", "source": SOURCE, "team_id": a.team_id})
+        assert scoped.status_code == 410, scoped.text
+        assert RETIRED_DETAIL in scoped.json()["detail"]
+    assert await a.db.scalar(select(func.count()).select_from(DramaProject).where(DramaProject.team_id == a.team_id)) == 0
+    assert await a.db.scalar(select(func.count()).select_from(DramaProject).where(DramaProject.title == "新作品")) == 0
+    assert await a.db.scalar(select(func.count()).select_from(TaskRun).where(TaskRun.team_id == a.team_id)) == 0
+
+
+@pytest.mark.asyncio
+async def test_team_content_transfer_is_retired_and_project_stays_personal(content_api):
+    """迁入入口随独立团队退役：正式 app 不挂载旧团队 router，迁入相关请求返回 410，个人项目与历史费用归属不变。"""
+    a = content_api
+    from app.main import app
+
+    def module(route):
+        """路由处理函数所在模块（静态文件 Mount 等无 endpoint 的路由返回空）。"""
+        return getattr(getattr(route, "endpoint", None), "__module__", "")
+
+    legacy_paths = {getattr(route, "path", "") for route in app.routes if module(route) == "app.api.team_content"}
+    assert "/api/teams/{team_id}/projects/{project_id}/transfer" not in legacy_paths
+    assert "/api/teams/{team_id}/transferable-projects" not in legacy_paths
+    assert any(getattr(route, "path", "") == "/api/teams/{path:path}" and module(route) == "app.api.retired_teams" for route in app.routes)
+
     row = await project(a, title="待迁入")
-    script = DramaScript(project_id=row.id, name="剧本", episode_content={"episodes": [{"body": "第一集"}, {"episodeNumber": 1, "body": "第二集"}, {"episodeNumber": 1, "body": "第三集"}]})
-    a.db.add(script)
-    task = TaskRun(domain="drama", task_type="script_summary", requested_by=a.owner.id, drama_project_id=row.id, status="pending", billing_status="none")
+    task = TaskRun(domain="drama", task_type="script_summary", requested_by=a.owner.id, drama_project_id=row.id, status="succeeded", billing_status="none")
     usage = UsageEvent(user_id=a.owner.id, drama_project_id=row.id, billing_key="llm_chat", charge_fen=123, cost_fen=123, settled=True)
     a.db.add_all([task, usage])
     await a.db.commit()
-    listing = await a.client.get(f"/api/teams/{a.team_id}/transferable-projects")
-    assert listing.json()["items"][0]["transferable"] is False
-    path = f"/api/teams/{a.team_id}/projects/{row.id}/transfer"
-    assert (await a.client.post(path)).status_code == 409
-    task.status = "succeeded"
-    await a.db.commit()
-    transferred = await a.client.post(path)
-    assert transferred.status_code == 200, transferred.text
-    assert transferred.json()["id"] == row.id
-    assert transferred.json()["team_id"] == a.team_id
-    await a.db.refresh(task)
-    await a.db.refresh(usage)
+    async with production_client(a) as client:
+        for method, path in [
+            ("GET", f"/api/teams/{a.team_id}/transferable-projects"),
+            ("POST", f"/api/teams/{a.team_id}/projects/{row.id}/transfer"),
+        ]:
+            response = await client.request(method, path)
+            assert response.status_code == 410, (path, response.text)
+            assert RETIRED_DETAIL in response.json()["detail"]
+    for item in (row, task, usage):
+        await a.db.refresh(item)
+    assert row.team_id is None and row.user_id == a.owner.id
     assert task.team_id is None and usage.team_id is None and usage.charge_fen == 123
-    await a.db.refresh(script)
-    rows = script.episode_content["episodes"]
-    assert len({item["episodeNumber"] for item in rows}) == 3
-    assert [item["body"] for item in rows] == ["第一集", "第二集", "第三集"]
-    assert (await a.client.post(path)).status_code == 200
 
 
 @pytest.mark.asyncio

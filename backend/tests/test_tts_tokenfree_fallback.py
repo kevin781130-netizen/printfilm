@@ -162,7 +162,7 @@ async def test_explicit_tts_model_does_not_fallback_to_another_model_or_edge(tmp
     edge = AsyncMock()
     monkeypatch.setattr(gw, "_tts_edge", edge)
 
-    with pytest.raises(RuntimeError, match="所選語音模型"):
+    with pytest.raises(RuntimeError, match="所选语音模型 logical-tts-id 生成失败；已停止自动切换其他模型"):
         await gw.tts("你好。", "narrator_calm", project_id=1, shot_no=4, model="logical-tts-id")
 
     speech.assert_awaited_once()

@@ -214,6 +214,98 @@ async def download_to(
     raise last_exc
 
 
+# WebM 允许的 Matroska 轨道编码（视频 VP8/VP9/AV1，音频 Opus/Vorbis）
+_WEBM_VIDEO_CODEC_IDS = frozenset({"V_VP8", "V_VP9", "V_AV1"})
+_WEBM_CODEC_IDS = _WEBM_VIDEO_CODEC_IDS | {"A_OPUS", "A_VORBIS"}
+# 可无损保留视频、仅把音频转为 Opus 即成为合规 WebM 的音轨（sd-server MiniMax-H3 输出 PCM）
+_REMUXABLE_AUDIO_CODEC_IDS = frozenset({"A_PCM/INT/LIT", "A_PCM/INT/BIG", "A_PCM/FLOAT/IEEE"})
+_VIDEO_SNIFF_BYTES = 1024 * 1024
+
+
+# 读取 EBML(Matroska/WebM) 文件头中的轨道 CodecID；非 EBML 或 DocType 不符时返回 None
+def _ebml_codec_ids(head: bytes) -> set[str] | None:
+    import re
+
+    if head[:4] != b"\x1a\x45\xdf\xa3":
+        return None
+    doc_at = head.find(b"\x42\x82", 4, 64)
+    if doc_at < 0 or not head[doc_at + 2] & 0x80:
+        return None
+    doc_len = head[doc_at + 2] & 0x7F
+    if head[doc_at + 3 : doc_at + 3 + doc_len] not in {b"webm", b"matroska"}:
+        return None
+    codec_ids: set[str] = set()
+    for match in re.finditer(rb"\x86([\x81-\xbf])", head):
+        size = match.group(1)[0] & 0x7F
+        value = head[match.end() : match.end() + size]
+        if re.fullmatch(rb"[VAS]_[A-Z0-9/_.\-]+", value):
+            codec_ids.add(value.decode("ascii"))
+    return codec_ids
+
+
+def _read_video_head(path: Path) -> bytes:
+    with Path(path).open("rb") as handle:
+        return handle.read(_VIDEO_SNIFF_BYTES)
+
+
+# 由文件实际字节判定视频容器，不信任文件名或上游声明。
+# 返回 (mime, 扩展名)：ISO-BMFF(ftyp，非 QuickTime) → video/mp4 .mp4；
+# EBML 且所有轨道 CodecID 均属 WebM 允许编码（且至少一条视频轨）→ video/webm .webm。其余返回 None。
+def detect_video_container(path: Path) -> tuple[str, str] | None:
+    head = _read_video_head(path)
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        if head[8:12] == b"qt  ":
+            return None
+        return "video/mp4", ".mp4"
+    codec_ids = _ebml_codec_ids(head)
+    if not codec_ids or not any(item.startswith("V_") for item in codec_ids):
+        return None
+    if not codec_ids <= _WEBM_CODEC_IDS:
+        return None
+    return "video/webm", ".webm"
+
+
+# 规范化视频容器：合规 MP4/WebM 原样返回；VP8/VP9/AV1 + PCM 音轨的 Matroska
+# 以 ffmpeg 复制视频流、仅音频转 Opus，原地替换为合规 WebM（并再次校验）。
+# 返回 (路径, mime, 扩展名)；不支持的容器返回 None；需转封装但失败时抛 RuntimeError。
+def normalize_video_container(path: Path) -> tuple[Path, str, str] | None:
+    import os
+    import shutil
+    import subprocess
+
+    path = Path(path)
+    detected = detect_video_container(path)
+    if detected is not None:
+        return path, detected[0], detected[1]
+    codec_ids = _ebml_codec_ids(_read_video_head(path))
+    if not codec_ids:
+        return None
+    video = {item for item in codec_ids if item.startswith("V_")}
+    others = codec_ids - video
+    if (
+        not video
+        or not video <= _WEBM_VIDEO_CODEC_IDS
+        or not others & _REMUXABLE_AUDIO_CODEC_IDS
+        or not others <= (_REMUXABLE_AUDIO_CODEC_IDS | {"A_OPUS", "A_VORBIS"})
+    ):
+        return None
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("FFMPEG_REQUIRED: 需要 ffmpeg 将 PCM 音轨转为 WebM 合规的 Opus")
+    tmp = path.with_name(path.name + ".remux.webm")
+    proc = subprocess.run(
+        [ffmpeg, "-y", "-loglevel", "error", "-i", str(path), "-map", "0",
+         "-c:v", "copy", "-c:a", "libopus", "-b:a", "128k", "-f", "webm", str(tmp)],
+        capture_output=True, text=True, timeout=600,
+    )
+    if proc.returncode != 0 or detect_video_container(tmp) != ("video/webm", ".webm"):
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"VIDEO_REMUX_FAILED: {(proc.stderr or '').strip()[:300]}")
+    os.replace(tmp, path)
+    logger.info("remuxed %s (%s) to WebM with Opus audio", path.name, ",".join(sorted(codec_ids)))
+    return path, "video/webm", ".webm"
+
+
 def file_to_data_uri(path: Path) -> str:
     mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     b64 = base64.b64encode(path.read_bytes()).decode("ascii")

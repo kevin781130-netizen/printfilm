@@ -117,7 +117,7 @@ CI 工作流 `universal-director-validation.yml`（3 個 job：Backend routing a
 
 | 項目 | 原因 |
 |---|---|
-| 真實 RTX 5090 I2V 影片生成與真實 MP4 QC | 需實機＋真實模型 |
+| 真實 RTX 5090 I2V 影片生成與真實 MP4 QC | **部分完成**：FIX 03 已以 RTX 5090 + `sd-server.exe` 經 `SdCppVideoAdapter → poll_video_task → download_result_media → publish_public → probe_media_file → evaluate_shot_qc` 實際出片、QC PASS、Chrome 播放、GPU 釋放（見 §13）；以正式平台全鏈（PG + 登入 + Production 面板派發 → Canvas 回寫）在實機出片仍待 S7 |
 | 真實 Image ↔ Video ↔ Image VRAM 交接 | 需實機 |
 | 真實 Engine Controller 載入／卸載／重啟恢復 | 需實機（Smoke 僅用嚴格 mock 滿足契約） |
 | 真實引擎下的取消（真正終止 GPU 工作） | 需實機 |
@@ -141,3 +141,20 @@ CI 工作流 `universal-director-validation.yml`（3 個 job：Backend routing a
 ## 12. 最終狀態
 
 `ENGINEERING_COMPLETE_PRE_REAL_MACHINE_READY`
+
+## 13. 後續收斂：FIX 01–05 實機修復與十項既有失敗（2026-12-08，分支 `feat/model-library-bootstrap-20261207`）
+
+| 項目 | 結果 |
+|---|---|
+| FIX 01 Windows 影片檔名相容 | PASS |
+| FIX 02 `SdCppVideoAdapter` 真實引擎契約（`generating`、`result.b64_json`） | PASS |
+| FIX 03 RTX 5090 + `sd-server.exe` 正式鏈實機 | REAL_ENGINE／ADAPTER／QC／FRONTEND_PLAYBACK／GPU_RELEASE PASS（推論 120.22 s、VRAM 峰值 23,789 MiB、卸載後 1,994 MiB；當時 PostgreSQL 不可用，未宣稱正式 E2E） |
+| FIX 04 Provider task ID 碰撞（SHA-256 命名 + ownership sidecar） | PASS |
+| FIX 05 依內容判定容器／MIME（WebM／MP4、VP8+PCM remux）＋前端下載副檔名 | PASS（Chrome 158 實播） |
+| 本機 PostgreSQL 16.16 恢復 | PASS：僅監聽 localhost，獨立最小權限測試角色與資料庫；UNI-08／09／10 的 42 個 PG 情境實際執行通過 |
+| 十項既有失敗 | 全部修復：1 項產品缺陷（科普內建口播改旁白沿用舊影片）、9 項過時測試／Fixture |
+| 回歸 | 原依賴集合 560／0；Backend CI 37 檔 477 passed／1 既有 skip；Frontend 394 passed、`tsc -b`／build 通過 |
+
+詳細根因、修改檔案、測試矩陣與 Commit／CI：[FILMPRINT_POST_FIX_AUDIT_REPAIR.md](./FILMPRINT_POST_FIX_AUDIT_REPAIR.md)、[FILMPRINT_FIX05_FINAL_ACCEPTANCE.md](./FILMPRINT_FIX05_FINAL_ACCEPTANCE.md)。
+
+S7 啟動條件（§11）不變；第 1 點的程式版本改為本分支收斂後的 HEAD。
