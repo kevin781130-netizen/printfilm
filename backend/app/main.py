@@ -13,6 +13,7 @@ from app.api import team_content
 from app.api.admin import router as admin_router
 from app.api.drama import router as drama_router
 from app.printfilm_studio.canvas.routes import router as printfilm_studio_canvas_router
+from app.printfilm_studio.model_library_routes import router as printfilm_studio_model_library_router
 from app.printfilm_studio.agent.routes import router as printfilm_studio_agent_router
 from app.printfilm_studio.recipes import router as printfilm_studio_recipes_router
 from app.printfilm_studio.integration.generation_routes import router as printfilm_studio_generation_router
@@ -148,6 +149,7 @@ app.include_router(android_epay_router)
 app.include_router(tools.router, prefix="/api")
 app.include_router(drama_router, prefix="/api")
 app.include_router(printfilm_studio_canvas_router, prefix="/api")
+app.include_router(printfilm_studio_model_library_router, prefix="/api")
 from app.printfilm_studio.sharing import router as canvas_sharing_router
 app.include_router(canvas_sharing_router, prefix="/api")
 from app.printfilm_studio.production_routes import router as printfilm_studio_production_router

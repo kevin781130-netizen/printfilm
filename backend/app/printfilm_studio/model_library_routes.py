@@ -1,0 +1,26 @@
+"""Authenticated read-only API for explicitly configured local model packs."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+
+from app.config import get_settings
+from app.deps import get_current_user
+from app.models import User
+from app.printfilm_studio import ensure_enabled
+from app.printfilm_studio.model_library_catalog import public_model_library_catalog
+from app.services.model_pack_discovery import scan_model_pack_roots
+
+router = APIRouter(prefix="/printfilm-studio", tags=["printfilm-studio-model-library"])
+
+
+@router.get(
+    "/model-library",
+    summary="读取本机模型资产目录",
+    description="仅扫描 MODEL_PACK_ROOTS 明确配置的目录；只读模型包清单与元件，不加载或执行模型。",
+)
+async def read_model_library(user: User = Depends(get_current_user)) -> dict:
+    ensure_enabled()
+    settings = get_settings()
+    roots = list(settings.model_pack_roots or [])
+    scan = scan_model_pack_roots(roots)
+    return public_model_library_catalog(scan, discovery_enabled=bool(roots))

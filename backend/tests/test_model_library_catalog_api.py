@@ -77,3 +77,24 @@ def test_empty_catalog_explains_when_discovery_is_not_configured():
         "root_errors": [],
         "runtime_note": "DISCOVERED does not prove runtime compatibility; local inference remains disabled until hardware validation.",
     }
+
+
+def test_registered_adapter_is_configurable_but_dispatch_waits_for_runtime_verification():
+    scan = _scan()
+    pack = scan["packs"][0]
+    pack["status"] = "DISCOVERED"
+    pack["adapter_status"] = "REGISTERED"
+    pack["adapter_id"] = "local.video.v1"
+    pack["runtime_compatibility"] = "NOT_VERIFIED"
+
+    result = public_model_library_catalog(scan, discovery_enabled=True)
+    model = result["models"][0]
+    lora = result["loras"][0]
+
+    assert model["configurable"] is True
+    assert model["selectable"] is True
+    assert model["dispatchable"] is False
+    assert model["dispatch_blocker"] == "RUNTIME_NOT_VERIFIED"
+    assert lora["selectable"] is True
+    assert lora["dispatchable"] is False
+    assert lora["dispatch_blocker"] == "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED"

@@ -25,6 +25,14 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
         runtime = str(pack.get("runtime_compatibility") or "NOT_VERIFIED")
         model_status = str(pack.get("status") or "INVALID_MANIFEST")
         adapter_status = str(pack.get("adapter_status") or "NOT_EVALUATED")
+        configurable = model_status == "DISCOVERED" and adapter_status == "REGISTERED"
+        dispatchable = configurable and runtime == "VERIFIED"
+        selection_blocker = None if configurable else (
+            "ADAPTER_REQUIRED" if adapter_status != "REGISTERED" else model_status
+        )
+        dispatch_blocker = None if dispatchable else (
+            selection_blocker or "RUNTIME_NOT_VERIFIED"
+        )
 
         for component in pack.get("components", []):
             if not isinstance(component, dict):
@@ -52,20 +60,15 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
                     "size_bytes": component.get("size_bytes"),
                     "sha256": component.get("sha256"),
                     "compatible_capabilities": capabilities,
-                    # No current local-video/image provider contract applies LoRA weights.
-                    "selectable": False,
-                    "selection_blocker": "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED",
+                    # The UI may save a planned selection; dispatch remains locked
+                    # until an engine adapter declares and verifies LoRA support.
+                    "selectable": configurable and status == "PRESENT",
+                    "selection_blocker": None if configurable and status == "PRESENT" else (
+                        status if status != "PRESENT" else selection_blocker
+                    ),
+                    "dispatchable": False,
+                    "dispatch_blocker": "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED",
                 })
-
-        selectable = model_status == "DISCOVERED" and adapter_status == "REGISTERED" and runtime == "VERIFIED"
-        if selectable:
-            selection_blocker = None
-        elif model_status != "DISCOVERED":
-            selection_blocker = model_status
-        elif adapter_status != "REGISTERED":
-            selection_blocker = "ADAPTER_REQUIRED"
-        else:
-            selection_blocker = "RUNTIME_NOT_VERIFIED"
 
         models.append({
             "id": model_id,
@@ -79,8 +82,14 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
             "adapter_status": adapter_status,
             "adapter_id": pack.get("adapter_id"),
             "runtime_compatibility": runtime,
-            "selectable": selectable,
+            # Configuration is allowed once the manifest, required files and trusted
+            # architecture adapter are present. Dispatch additionally requires a
+            # separate runtime/hardware verification gate.
+            "selectable": configurable,
+            "configurable": configurable,
+            "dispatchable": dispatchable,
             "selection_blocker": selection_blocker,
+            "dispatch_blocker": dispatch_blocker,
             "components": components,
             # Scanner exceptions can include absolute paths from the host OS. Keep
             # diagnostics path-free; status and component checks remain explicit.
