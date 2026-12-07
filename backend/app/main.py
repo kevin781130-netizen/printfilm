@@ -150,6 +150,8 @@ app.include_router(drama_router, prefix="/api")
 app.include_router(printfilm_studio_canvas_router, prefix="/api")
 from app.printfilm_studio.sharing import router as canvas_sharing_router
 app.include_router(canvas_sharing_router, prefix="/api")
+from app.printfilm_studio.production_routes import router as printfilm_studio_production_router
+app.include_router(printfilm_studio_production_router, prefix="/api")
 from app.printfilm_studio.presence import router as canvas_presence_router
 app.include_router(canvas_presence_router, prefix="/api")
 app.include_router(printfilm_studio_agent_router, prefix="/api")

@@ -70,12 +70,33 @@ class _DbCanvasPort:
 
 
 def _build_mcp_server(db: AsyncSession, user: User) -> UniversalDirectorMcpServer:
-    """Construct the MCP server with a DB-backed canvas resolver."""
+    """Construct the MCP server with a DB-backed canvas resolver and the shared production dispatcher."""
 
     async def _canvas_resolver(project_id: int):
         return _DbCanvasPort(db, project_id, user)
 
-    return UniversalDirectorMcpServer(_canvas_resolver)
+    async def _dispatcher(args: dict[str, Any]) -> dict[str, Any]:
+        """Operator = 此端點的已認證使用者（Admin 不會因角色自動取得專案權限或成為計費主體）。"""
+        from app.printfilm_studio.production_dispatch import ProductionDispatchError, dispatch_production_video
+
+        try:
+            result = await dispatch_production_video(
+                db, operator=user, project_id=int(args["project_id"]), shot_id=str(args["shot_id"]),
+                model_id=str(args["model_id"]), expected_previs_sha256=str(args["expected_previs_sha256"]),
+                expected_storyboard_revision=int(args["expected_storyboard_revision"]),
+                resolution=str(args.get("resolution") or "480p"), aspect_ratio=str(args.get("aspect_ratio") or "16:9"),
+                generate_audio=bool(args.get("generate_audio") or False),
+            )
+            await db.commit()
+            return result
+        except ProductionDispatchError:
+            await db.rollback()
+            raise
+        except Exception:
+            await db.rollback()
+            raise
+
+    return UniversalDirectorMcpServer(_canvas_resolver, production_dispatcher=_dispatcher)
 
 
 @router.post(

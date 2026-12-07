@@ -257,6 +257,31 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
         },
     ),
     McpToolSpec(
+        name="production_dispatch_video",
+        description=(
+            "Stage 4 (write): formally dispatch video generation for one shot through the same service as the REST "
+            "endpoint. The operator must hold access to the project; billing is always attributed to the Project Owner "
+            "(never the operator or an admin). Rejected for outdated previs SHA256 / storyboard revision or while the "
+            "shot already has an active video task. Completion is auto-QC'd and written back to the canvas by the runtime."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "model_id", "expected_previs_sha256", "expected_storyboard_revision"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "model_id": {"type": "string"},
+                "expected_previs_sha256": {"type": "string"},
+                "expected_storyboard_revision": {"type": "integer"},
+                "resolution": {"type": "string"},
+                "aspect_ratio": {"type": "string"},
+                "generate_audio": {"type": "boolean"},
+            },
+        },
+    ),
+    McpToolSpec(
         name="production_record_video",
         description=(
             "Stage 4 (write): record a generated video for a shot after mandatory ffprobe/decode QC. "
@@ -316,9 +341,12 @@ class UniversalDirectorMcpServer:
         canvas_resolver: CanvasResolver,
         *,
         previs_output_dir: Path | None = None,
+        production_dispatcher: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     ) -> None:
         self._canvas_resolver = canvas_resolver
         self._previs_output_dir = previs_output_dir
+        # 正式派發由宿主注入（綁定已認證 Operator 與 DB 交易），與 REST 共用 production_dispatch 服務。
+        self._production_dispatcher = production_dispatcher
 
     def _media_root(self, project_id: int) -> Path:
         """專案媒體根目錄：測試可注入固定目錄，正式環境為各專案獨立的 generated/p{id}。"""
@@ -440,6 +468,8 @@ class UniversalDirectorMcpServer:
             return get_gpu_lease_manager().snapshot()
 
         project_id = int(args["project_id"])
+        if name == "production_dispatch_video":
+            return await self._dispatch_video(project_id, args)
         canvas = await self._canvas_resolver(project_id)
         doc, _ = await canvas.load()
 
@@ -591,6 +621,19 @@ class UniversalDirectorMcpServer:
             return {"version": version, "shot": shot}
 
         raise ValueError(f"UNHANDLED_TOOL: {name}")
+
+    async def _dispatch_video(self, project_id: int, args: dict[str, Any]) -> dict[str, Any]:
+        """委派給宿主注入的正式派發服務；權限不足回報 -32003，其餘驗證失敗回 -32602。"""
+        from app.printfilm_studio.production_dispatch import ProductionDispatchError
+
+        if self._production_dispatcher is None:
+            raise ValueError("DISPATCH_UNAVAILABLE: this MCP endpoint has no production dispatcher configured")
+        try:
+            return await self._production_dispatcher({**args, "project_id": project_id})
+        except ProductionDispatchError as exc:
+            if exc.status == 403:
+                raise McpPermissionError(exc.code, exc.message) from None
+            raise ValueError(f"{exc.code}: {exc.message}") from None
 
     def _negotiate_protocol_version(self, requested: Any) -> str:
         """回傳 client 要求且伺服器支援的協定版本，否則回傳伺服器最新版本。"""

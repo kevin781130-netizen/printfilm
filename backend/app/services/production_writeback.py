@@ -204,7 +204,12 @@ async def _reconcile_inner(db: AsyncSession, task_id: int) -> str:
         if (task.payload or {}).get(PRODUCTION_KEY, {}).get("writeback"):
             await _safe_rollback(db)
             return "already_done"
-        if task.drama_project_id != binding["project_id"]:
+        # S3 派發契約：task_id／billing_owner_id 若存在，必須與 TaskRun 本身一致（防竄改或錯綁）。
+        if (
+            task.drama_project_id != binding["project_id"]
+            or binding.get("task_id") not in (None, production_task_id(task.id))
+            or binding.get("billing_owner_id") not in (None, task.requested_by)
+        ):
             _mark(task, "invalid_binding")
             await _commit(db)
             return "invalid_binding"
