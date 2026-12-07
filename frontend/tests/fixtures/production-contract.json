@@ -461,7 +461,7 @@
     "duration": 5,
     "order": 1,
     "previs": {
-     "artifact_url": "/tmp/pytest-of-root/pytest-49/test_logged_in_user_full_journ0/static/generated/p1/previs/previs_shot-01_rev1_1796624852525_0bdbb42a.png",
+     "artifact_url": "/static/generated/p1/previs/previs_shot-01_rev1_1796624852525_0bdbb42a.png",
      "asset_revisions": {
       "char-hero": 1
      },
@@ -575,7 +575,7 @@
     "duration": 5,
     "order": 1,
     "previs": {
-     "artifact_url": "/tmp/pytest-of-root/pytest-49/test_logged_in_user_full_journ0/static/generated/p1/previs/previs_shot-01_rev1_1796624852525_0bdbb42a.png",
+     "artifact_url": "/static/generated/p1/previs/previs_shot-01_rev1_1796624852525_0bdbb42a.png",
      "asset_revisions": {
       "char-hero": 1
      },
