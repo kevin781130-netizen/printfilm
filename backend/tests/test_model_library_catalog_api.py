@@ -30,7 +30,7 @@ def _scan():
                 {"id": "detail", "kind": "lora", "path": "loras/detail.safetensors", "required": False,
                  "depends_on": ["weights"], "status": "PRESENT", "size_bytes": 20, "sha256": "b" * 64},
             ],
-            "errors": ["ADAPTER_REQUIRED: no trusted adapter"],
+            "errors": ["ADAPTER_REQUIRED: no trusted adapter", "permission denied: E:/private/models/secret/model.safetensors"],
         }],
     }
 
@@ -60,6 +60,8 @@ def test_public_catalog_never_leaks_model_or_root_paths():
     assert "E:/private" not in serialized
     assert "weights/model.safetensors" not in serialized
     assert "loras/detail.safetensors" not in serialized
+    assert "secret/model.safetensors" not in serialized
+    assert "E:/private/models/secret" not in serialized
 
 
 def test_empty_catalog_explains_when_discovery_is_not_configured():

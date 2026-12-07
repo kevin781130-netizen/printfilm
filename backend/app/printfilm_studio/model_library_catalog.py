@@ -57,6 +57,16 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
                     "selection_blocker": "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED",
                 })
 
+        selectable = model_status == "DISCOVERED" and adapter_status == "REGISTERED" and runtime == "VERIFIED"
+        if selectable:
+            selection_blocker = None
+        elif model_status != "DISCOVERED":
+            selection_blocker = model_status
+        elif adapter_status != "REGISTERED":
+            selection_blocker = "ADAPTER_REQUIRED"
+        else:
+            selection_blocker = "RUNTIME_NOT_VERIFIED"
+
         models.append({
             "id": model_id,
             "name": str(model.get("name") or model_id),
@@ -69,11 +79,13 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
             "adapter_status": adapter_status,
             "adapter_id": pack.get("adapter_id"),
             "runtime_compatibility": runtime,
-            "selectable": model_status == "DISCOVERED" and runtime == "VERIFIED",
-            "selection_blocker": None if model_status == "DISCOVERED" and runtime == "VERIFIED"
-                else ("RUNTIME_NOT_VERIFIED" if model_status == "DISCOVERED" else model_status),
+            "selectable": selectable,
+            "selection_blocker": selection_blocker,
             "components": components,
-            "errors": [str(item)[:500] for item in pack.get("errors", []) if isinstance(item, str)][:20],
+            # Scanner exceptions can include absolute paths from the host OS. Keep
+            # diagnostics path-free; status and component checks remain explicit.
+            "errors": (["One or more model-pack checks failed; filesystem details are hidden."]
+                       if pack.get("errors") else []),
         })
 
     models.sort(key=lambda item: (item["name"].casefold(), item["id"]))

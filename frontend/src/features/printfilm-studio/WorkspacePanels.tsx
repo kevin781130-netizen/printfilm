@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { X, Film, Image as ImageIcon, FileText, Plus, ArrowUpRight, Search, RefreshCw, Database, Layers3, AlertTriangle, CheckCircle2 } from 'lucide-react'
+import { X, Film, Image as ImageIcon, FileText, Plus, ArrowUpRight, Search, RefreshCw, Database, Layers3, AlertTriangle } from 'lucide-react'
 import { api, type BillingOrder, type UsageChargeRecord, type UsageSummary } from '../../api'
 import { dramaApi, type DramaProjectListItem } from '../../api/drama'
 import { points } from '../../lib/points'
