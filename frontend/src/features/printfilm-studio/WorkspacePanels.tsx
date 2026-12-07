@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { X, Film, Image as ImageIcon, FileText, Plus, ArrowUpRight } from 'lucide-react'
+import { X, Film, Image as ImageIcon, FileText, Plus, ArrowUpRight, Search, RefreshCw, Database, Layers3, AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { api, type BillingOrder, type UsageChargeRecord, type UsageSummary } from '../../api'
 import { dramaApi, type DramaProjectListItem } from '../../api/drama'
 import { points } from '../../lib/points'
 import { catalogImageModels, catalogVideoModels, useMediaModelsCatalog } from '../../hooks/useMediaModelsCatalog'
-import { printfilmStudioApi } from './api'
+import { printfilmStudioApi, type ModelLibraryCatalog, type ModelLibraryModel } from './api'
+import { filterModelLibraryModels, modelMatchesCategory, type ModelLibraryCategory } from './modelLibraryView'
+import './modelLibrary.css'
 import { projectSharingApi } from './projectSharing'
 import { readNodeDefaults, saveNodeDefaults, readSnapshots, type NodeDefaults } from './workspacePreferences'
 import type { CanvasDocument } from './canvas/canvasCodec'
@@ -37,6 +39,96 @@ export function DefaultModelPanel({onClose}:{onClose:()=>void}) {
   },[defaultsKey,value])
   const change=(kind:keyof NodeDefaults,id:string)=>{const next={...value,[kind]:id};try{saveNodeDefaults(next);setValue(next);setError('')}catch{setError('浏览器无法保存偏好，请检查存储设置')}}
   return <WorkspaceDialog title="新建节点的默认模型" onClose={onClose} kind="defaults"><p className="pf-muted">按节点类型分别记住。</p>{groups.map(({kind,label,Icon,options,fallback})=><section className="pf-default-field" key={kind}><div className="pf-default-field-heading"><b><Icon size={19}/>{label}</b><button type="button" className="pf-default-reset" disabled={!options.length} onClick={()=>change(kind,options.find(model=>model.id===fallback)?.id || options[0]?.id || '')}>恢复平台默认</button></div><StudioModelSelect label={`${label}默认模型`} value={resolved[kind]} options={options} onChange={id=>change(kind,id)} large/><small>新建时使用</small></section>)}<footer className="pf-panel-note">已自动保存到此浏览器。</footer>{error&&<p role="alert">{error}</p>}</WorkspaceDialog>
+}
+
+export function ModelLibraryPanel({onClose}:{onClose:()=>void}) {
+  const [catalog,setCatalog] = useState<ModelLibraryCatalog | null>(null)
+  const [category,setCategory] = useState<ModelLibraryCategory>('all')
+  const [query,setQuery] = useState('')
+  const [busy,setBusy] = useState(true)
+  const [error,setError] = useState('')
+  const [reload,setReload] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    setBusy(true); setError('')
+    void printfilmStudioApi.modelLibrary(controller.signal)
+      .then(value => { if(active) setCatalog(value) })
+      .catch(cause => { if(active && !controller.signal.aborted) setError(cause instanceof Error ? cause.message : '模型目录读取失败') })
+      .finally(() => { if(active) setBusy(false) })
+    return () => { active = false; controller.abort() }
+  },[reload])
+
+  const models = catalog?.models || []
+  const visibleModels = filterModelLibraryModels(models,category,query)
+  const visibleIds = new Set(visibleModels.map(model => model.id))
+  const normalizedQuery = query.trim().toLocaleLowerCase()
+  const loras = (catalog?.loras || []).filter(item => visibleIds.has(item.model_id)
+    && (!normalizedQuery || [item.name,item.id,item.component_id].some(value => value.toLocaleLowerCase().includes(normalizedQuery))))
+  const categories: {id:ModelLibraryCategory;label:string;count:number}[] = [
+    {id:'all',label:'全部',count:models.length},
+    {id:'image',label:'圖片',count:models.filter(model => modelMatchesCategory(model,'image')).length},
+    {id:'video',label:'影片',count:models.filter(model => modelMatchesCategory(model,'video')).length},
+    {id:'audio',label:'聲音',count:models.filter(model => modelMatchesCategory(model,'audio')).length},
+    {id:'llm',label:'文字模型',count:models.filter(model => modelMatchesCategory(model,'llm')).length},
+    {id:'3d',label:'3D',count:models.filter(model => modelMatchesCategory(model,'3d')).length},
+  ]
+  const capabilityLabel: Record<string,string> = {llm:'LLM',text:'文字',image:'圖片',video:'影片',audio:'聲音','3d':'3D',vision:'視覺'}
+  const statusLabel = (status:string) => ({
+    DISCOVERED:'已發現',ADAPTER_REQUIRED:'缺少引擎適配器',INVALID_MANIFEST:'清單無效',
+    MISSING_COMPONENTS:'缺少檔案',UNSAFE_PATH:'路徑不安全',UNREADABLE_COMPONENT:'檔案無法讀取',
+    UNSTABLE_COMPONENT:'檔案變動中',PRESENT:'已存在',MISSING:'缺少',MISSING_OPTIONAL:'選配缺少',
+  } as Record<string,string>)[status] || status
+  const formatBytes = (bytes:number|null) => {
+    if(bytes===null || !Number.isFinite(bytes)) return '大小未知'
+    if(bytes<1024) return `${bytes} B`
+    const units=['KB','MB','GB','TB']; let value=bytes/1024, index=0
+    while(value>=1024 && index<units.length-1){value/=1024;index++}
+    return `${value.toFixed(1)} ${units[index]}`
+  }
+  const modelStatus = (model:ModelLibraryModel) => model.selectable ? '可用於推論' : model.runtime_compatibility !== 'VERIFIED' ? '尚未驗證' : statusLabel(model.status)
+
+  return <WorkspaceDialog title="AI 模型中心" onClose={onClose} kind="model-library">
+    <div className="pf-model-library">
+      <div className="pf-model-library-intro">
+        <div><b>本機模型資產</b><p>掃描明確設定的模型資料夾；模型檔案不會被載入或執行。</p></div>
+        <button type="button" disabled={busy} onClick={()=>setReload(value=>value+1)}><RefreshCw size={16}/>重新掃描</button>
+      </div>
+      <div className="pf-model-library-tools">
+        <label className="pf-model-library-search"><Search size={17}/><input aria-label="搜尋模型或 LoRA" placeholder="搜尋名稱、架構、模型 ID、LoRA…" value={query} onChange={event=>setQuery(event.target.value)}/></label>
+        <span>{busy?'掃描中…':`${models.length} 個模型 · ${catalog?.loras.length || 0} 個 LoRA`}</span>
+      </div>
+      <nav className="pf-model-library-categories" aria-label="模型分類">
+        {categories.map(item=><button key={item.id} type="button" aria-pressed={category===item.id} onClick={()=>setCategory(item.id)}>{item.label}<small>{item.count}</small></button>)}
+      </nav>
+      {error&&<p className="pf-model-library-error" role="alert">{error}<button type="button" onClick={()=>setReload(value=>value+1)}>重試</button></p>}
+      {!busy && catalog && !catalog.discovery_enabled && <div className="pf-model-library-notice"><Database size={19}/><div><b>尚未設定模型資料夾</b><p>請在後端環境設定 MODEL_PACK_ROOTS，指向使用者的模型根目錄。此 API 不會自動掃描整台電腦。</p></div></div>}
+      {catalog?.root_errors.map((item,index)=><div className="pf-model-library-error" key={`${item.code}-${index}`}>{item.code} · {item.message}</div>)}
+      {busy && <p className="pf-model-library-empty">正在讀取模型目錄…</p>}
+      {!busy && !error && !visibleModels.length && <p className="pf-model-library-empty">{models.length?'沒有符合條件的模型':'目前沒有已辨識的模型包。請確認 modelpack.json 與模型檔案。'}</p>}
+      <div className="pf-model-library-grid">
+        {visibleModels.map(model=><article className="pf-model-library-card" key={model.id}>
+          <header><span className="pf-model-library-icon"><Database size={19}/></span><span className={`pf-model-library-status ${model.selectable?'is-ready':'is-blocked'}`}>{modelStatus(model)}</span></header>
+          <h3>{model.name}</h3>
+          <p className="pf-model-library-id">{model.id} · {model.version || '版本未標示'}</p>
+          <p className="pf-model-library-family">{model.family} / {model.architecture}</p>
+          <div className="pf-model-library-tags">{model.capabilities.map(cap=><span key={cap}>{capabilityLabel[cap] || cap}</span>)}</div>
+          <dl><dt>引擎適配器</dt><dd>{model.adapter_id || statusLabel(model.adapter_status)}</dd><dt>檔案相容性</dt><dd>{statusLabel(model.status)}</dd><dt>執行驗證</dt><dd>{model.runtime_compatibility}</dd><dt>元件</dt><dd>{model.components.length} 個</dd></dl>
+          {model.components.some(component=>component.kind==='lora')&&<div className="pf-model-library-component-note"><Layers3 size={14}/>{model.components.filter(component=>component.kind==='lora').length} 個 LoRA 元件</div>}
+          {model.errors.length>0&&<details><summary>檢查訊息（{model.errors.length}）</summary><ul>{model.errors.map((message,index)=><li key={index}>{message}</li>)}</ul></details>}
+        </article>)}
+      </div>
+      <section className="pf-model-library-loras">
+        <header><h3><Layers3 size={18}/>LoRA 元件</h3><span>{loras.length} 個</span></header>
+        {!loras.length ? <p className="pf-muted">目前篩選範圍內沒有已辨識的 LoRA。</p> : loras.map(lora=><article key={lora.id}>
+          <div><b>{lora.name}</b><small>{lora.model_id} · {formatBytes(lora.size_bytes)} · {lora.sha256 ? `SHA256 ${lora.sha256.slice(0,12)}…` : '尚無雜湊'}</small></div>
+          <span className="pf-model-library-status is-blocked">{lora.selectable?'可選用':'尚未接入推論'}</span>
+        </article>)}
+      </section>
+      {catalog?.runtime_note&&<footer className="pf-model-library-footnote"><AlertTriangle size={15}/>{catalog.runtime_note}</footer>}
+    </div>
+  </WorkspaceDialog>
 }
 
 export function WalletPanel({balance,onClose,onNavigate}:{balance:string;onClose:()=>void;onNavigate:(path:string)=>void}) {

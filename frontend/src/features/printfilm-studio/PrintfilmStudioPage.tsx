@@ -7,7 +7,7 @@ import { WorkspaceTour } from './WorkspaceTour'
 import { CanvasAgentButton } from './CanvasAgentButton'
 import { StoryboardWorkspace } from './storyboard/StoryboardWorkspace'
 import { setStorySequence } from './storyboard/storyboardState'
-import { DefaultModelPanel, WalletPanel, WorkspaceUtilityPanel } from './WorkspacePanels'
+import { DefaultModelPanel, ModelLibraryPanel, WalletPanel, WorkspaceUtilityPanel } from './WorkspacePanels'
 import { ProductionPanel } from './production/ProductionPanel'
 import { legacyPollEligible, isProductionManagedNode } from './production/productionModel'
 import { defaultNodeData, storeSnapshot } from './workspacePreferences'
@@ -2115,10 +2115,11 @@ function PrintfilmStudioWorkspace() {
       else setAgentOpen(false)
     }} />}
     {workspacePanel === 'defaults' && <DefaultModelPanel onClose={() => setWorkspacePanel(null)} />}
+    {workspacePanel === 'models' && <ModelLibraryPanel onClose={() => setWorkspacePanel(null)} />}
     {workspacePanel === 'wallet' && <WalletPanel balance={points(wallet?.balance_fen)} onClose={() => setWorkspacePanel(null)} onNavigate={navigateWorkspace} />}
     {workspacePanel === 'share' && <SharePanel projectId={projectId} onClose={() => setWorkspacePanel(null)} />}
     {workspacePanel === 'production' && <ProductionPanel projectId={projectId} canEdit={canEdit} onClose={() => setWorkspacePanel(null)} />}
-    {workspacePanel && !['defaults','wallet','share','production'].includes(workspacePanel) && <WorkspaceUtilityPanel key={workspacePanel} panel={workspacePanel} projectId={projectId} title={projectTitle} canvasName={String(documentExtrasRef.current.canvasName || '画布 1')} document={document} writable={canEdit && (workspacePanel !== 'project' || projectOwner)} onClose={() => setWorkspacePanel(null)} onAction={workspaceAction} onNavigate={navigateWorkspace} settings={{snap,showEdges,focusStoryEdges,showMap}} onSetting={(key,value) => { if(key==='snap')setSnap(value); if(key==='showEdges')setShowEdges(value); if(key==='focusStoryEdges')setFocusStoryEdges(value); if(key==='showMap')setShowMap(value) }} onRename={async(title,canvasName) => { await dramaApi.updateProject(projectId,{title}); setProjectTitle(title); documentExtrasRef.current={...documentExtrasRef.current,canvasName};setNodes(current=>[...current]);dirtyRef.current=true;setStatus('待保存') }} onRestore={(snapshot) => { const doc=decodeCanvasDocument(snapshot); documentExtrasRef.current=doc;commitGraph(doc.nodes as Node<Data>[],doc.edges as Edge[],'已恢复历史版本，正在保存');setViewport(doc.viewport);setFlowKey(key=>key+1) }} />}
+    {workspacePanel && !['defaults','models','wallet','share','production'].includes(workspacePanel) && <WorkspaceUtilityPanel key={workspacePanel} panel={workspacePanel} projectId={projectId} title={projectTitle} canvasName={String(documentExtrasRef.current.canvasName || '画布 1')} document={document} writable={canEdit && (workspacePanel !== 'project' || projectOwner)} onClose={() => setWorkspacePanel(null)} onAction={workspaceAction} onNavigate={navigateWorkspace} settings={{snap,showEdges,focusStoryEdges,showMap}} onSetting={(key,value) => { if(key==='snap')setSnap(value); if(key==='showEdges')setShowEdges(value); if(key==='focusStoryEdges')setFocusStoryEdges(value); if(key==='showMap')setShowMap(value) }} onRename={async(title,canvasName) => { await dramaApi.updateProject(projectId,{title}); setProjectTitle(title); documentExtrasRef.current={...documentExtrasRef.current,canvasName};setNodes(current=>[...current]);dirtyRef.current=true;setStatus('待保存') }} onRestore={(snapshot) => { const doc=decodeCanvasDocument(snapshot); documentExtrasRef.current=doc;commitGraph(doc.nodes as Node<Data>[],doc.edges as Edge[],'已恢复历史版本，正在保存');setViewport(doc.viewport);setFlowKey(key=>key+1) }} />}
     <output className="pf-workspace-feedback" aria-live="polite">{status}</output>
     <main className="pf-studio-main" style={{ marginRight: agentOpen ? agentDockWidth : 0 }}>
       {!canEdit && <WorkspaceAccessNotice issue={accessIssue} waiting={!canvasReady ? '正在加载画布' : '正在取得编辑权'} centered={!canvasReady && !dirtyRef.current} hasDraft={dirtyRef.current} onLogin={loginAgain} onRetry={retryAccess} onBack={() => { if (dirtyRef.current && !window.confirm('当前有未保存修改，是否离开工作台？')) return; navigate('/canvas') }} />}

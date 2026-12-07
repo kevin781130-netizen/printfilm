@@ -29,6 +29,27 @@ function errorDetail(payload: unknown): string {
   return 'Agent 请求失败'
 }
 
+
+export type ModelLibraryComponent = {
+  id: string; kind: string; required: boolean; depends_on: string[]
+  status: string; size_bytes: number | null; sha256: string | null
+}
+export type ModelLibraryModel = {
+  id: string; name: string; version: string; family: string; architecture: string
+  capabilities: string[]; status: string; discovery_status: string; adapter_status: string
+  adapter_id: string | null; runtime_compatibility: string; selectable: boolean
+  selection_blocker: string | null; components: ModelLibraryComponent[]; errors: string[]
+}
+export type ModelLibraryLoRA = {
+  id: string; model_id: string; component_id: string; name: string; status: string
+  size_bytes: number | null; sha256: string | null; compatible_capabilities: string[]
+  selectable: boolean; selection_blocker: string | null
+}
+export type ModelLibraryCatalog = {
+  schema_version: number; discovery_enabled: boolean; models: ModelLibraryModel[]
+  loras: ModelLibraryLoRA[]; root_errors: { code: string; message: string }[]; runtime_note: string
+}
+
 export const printfilmStudioApi = {
   quoteWorkflow: (projectId: number, targetIds: string[], settings: import('./agent/batchGeneration').BatchSettings, version: number, headers?: HeadersInit, textOnly = false) => request<import('./agent/batchGeneration').BatchQuote>(`/api/printfilm-studio/projects/${projectId}/workflow/quote`, { method: 'POST', headers, body: JSON.stringify({ target_ids: targetIds, settings, expected_version: version, text_only: textOnly }) }),
   startWorkflow: (projectId: number, runId: string, headers?: HeadersInit) => request<{ id: string; status: string }>(`/api/printfilm-studio/projects/${projectId}/workflow/${runId}/start`, { method: 'POST', headers }),
@@ -50,6 +71,8 @@ export const printfilmStudioApi = {
   },
   messageAction: (sessionId: string, messageId: string, action: 'branch' | 'edit_branch' | 'truncate', expected_sequence: number, expected_last_message_id: string) => request<AgentSession>(`/api/printfilm-studio/agent/sessions/${sessionId}/messages/${messageId}/actions`, { method: 'POST', body: JSON.stringify({ action, expected_sequence, expected_last_message_id }) }),
   agentConfig: () => request<{ models: { id: string; label: string }[]; tools: string[]; default_model?: string }>('/api/printfilm-studio/agent/config'),
+  /** 明確設定的本機模型包目錄（不回傳任何檔案系統路徑）。 */
+  modelLibrary: (signal?: AbortSignal) => request<ModelLibraryCatalog>('/api/printfilm-studio/model-library', { signal }),
   updateSession: (id: string, changes: { title?: string; model_id?: string | null }) => request<AgentSession>(`/api/printfilm-studio/agent/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
   editMedia: (projectId: number, file: File, options: { operation: MediaOperation; start?: number; end?: number; speed?: number }, headers?: HeadersInit, signal?: AbortSignal) => {
     const body = new FormData(); body.append('file', file)
