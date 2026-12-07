@@ -12,7 +12,65 @@ import subprocess
 import tempfile
 import time
 
-CATEGORIES = ("LLM", "Image", "Video", "3D", "Audio", "Vision", "Components/LoRA", "Components/VAE", "Components/TextEncoders", "Components/ControlNet", "Upscale", "Interpolation")
+CATEGORIES = (
+    "LLM",
+    "Image",
+    "Video",
+    "3D",
+    "Audio",
+    "Vision",
+    "Components/Checkpoints",
+    "Components/DiffusionModels",
+    "Components/LoRA",
+    "Components/VAE",
+    "Components/TextEncoders",
+    "Components/CLIP",
+    "Components/CLIPVision",
+    "Components/ControlNet",
+    "Components/IPAdapter",
+    "Components/Embeddings",
+    "Components/AudioEncoders",
+    "Components/Vocoder",
+    "Upscale",
+    "Interpolation",
+    # ComfyUI-compatible shared-model layout for a later Stability Matrix connection.
+    "StabilityMatrix/checkpoints",
+    "StabilityMatrix/clip",
+    "StabilityMatrix/clip_vision",
+    "StabilityMatrix/configs",
+    "StabilityMatrix/controlnet",
+    "StabilityMatrix/diffusers",
+    "StabilityMatrix/diffusion_models",
+    "StabilityMatrix/embeddings",
+    "StabilityMatrix/gligen",
+    "StabilityMatrix/hypernetworks",
+    "StabilityMatrix/loras",
+    "StabilityMatrix/model_patches",
+    "StabilityMatrix/photomaker",
+    "StabilityMatrix/style_models",
+    "StabilityMatrix/text_encoders",
+    "StabilityMatrix/unet",
+    "StabilityMatrix/upscale_models",
+    "StabilityMatrix/vae",
+    "StabilityMatrix/vae_approx",
+)
+
+
+def default_model_root(
+    *,
+    home: Path | None = None,
+    environ: dict[str, str] | None = None,
+) -> Path:
+    """Return the per-user default model root, or an explicit absolute override."""
+    values = os.environ if environ is None else environ
+    configured = values.get("FILMPRINT_MODEL_ROOT", "")
+    if configured.strip():
+        root = Path(configured).expanduser()
+    else:
+        root = (home if home is not None else Path.home()) / "PrintFilm" / "models"
+    if not root.is_absolute():
+        raise ValueError("FILMPRINT_MODEL_ROOT must be an absolute path")
+    return root
 WEIGHTS = {".gguf", ".safetensors", ".bin", ".pt", ".pth", ".onnx", ".ckpt"}
 
 
@@ -145,14 +203,14 @@ def synchronize(root: Path, lms: str, *, import_models: bool = False) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["init", "scan", "watch"])
-    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--root", type=Path, default=None, help="Model root (defaults to FILMPRINT_MODEL_ROOT or ~/PrintFilm/models)")
     parser.add_argument("--lms", default=shutil.which("lms") or "lms")
     parser.add_argument("--interval", type=int, default=15)
     parser.add_argument("--import-models", action="store_true", help="Import stable GGUF files through symbolic links; never move or copy weights")
     args = parser.parse_args()
     if args.interval < 5:
         parser.error("interval must be at least 5 seconds")
-    root = args.root.expanduser().absolute()
+    root = (args.root if args.root is not None else default_model_root()).expanduser().absolute()
     initialize(root)
     if args.action == "init":
         print("Model library directories initialized", flush=True)

@@ -16,8 +16,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _BACKEND_DIR = _REPO_ROOT / "backend"
 if str(_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(_BACKEND_DIR))
+_SCRIPTS_DIR = _REPO_ROOT / "scripts"
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
 
 import uvicorn  # noqa: E402
+from model_library import default_model_root, initialize as initialize_model_library  # noqa: E402
 
 from app.services.engine_controller import (  # noqa: E402
     LocalEngineController,
@@ -32,11 +36,24 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=9100, help="Bind port (default: 9100)")
     parser.add_argument(
+        "--model-root",
+        type=Path,
+        default=None,
+        help="Model library root (defaults to FILMPRINT_MODEL_ROOT or ~/PrintFilm/models)",
+    )
+    parser.add_argument(
         "--token",
         default=os.environ.get("FILMPRINT_ENGINE_HOOK_TOKEN", ""),
         help="Optional bearer token (defaults to FILMPRINT_ENGINE_HOOK_TOKEN)",
     )
     args = parser.parse_args()
+
+    try:
+        model_root = (args.model_root or default_model_root()).expanduser().absolute()
+        initialize_model_library(model_root)
+    except (OSError, ValueError) as error:
+        parser.error(f"Unable to initialize the FILMPRINT model library: {error}")
+    print(f"FILMPRINT model library ready: {model_root}", flush=True)
 
     specs = load_specs_from_file(Path(args.config))
     controller = LocalEngineController(specs, auth_token=args.token)

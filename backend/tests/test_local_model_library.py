@@ -161,3 +161,31 @@ def test_default_model_casefold_deduplication_with_catalog(configured_library):
     snapshot = model_settings.get_routing_snapshot()
     ids = [m.id for m in snapshot.logical_models]
     assert ids == ["local:default-model", "local:other-model"]
+
+
+
+def test_default_model_root_uses_per_user_home_when_not_configured(tmp_path):
+    assert library.default_model_root(home=tmp_path, environ={}) == tmp_path / "PrintFilm" / "models"
+
+
+def test_default_model_root_accepts_explicit_absolute_override(tmp_path):
+    custom = tmp_path / "models-on-another-drive"
+    assert library.default_model_root(environ={"FILMPRINT_MODEL_ROOT": str(custom)}) == custom
+
+
+def test_default_model_root_rejects_relative_override():
+    with pytest.raises(ValueError, match="absolute path"):
+        library.default_model_root(environ={"FILMPRINT_MODEL_ROOT": "models"})
+
+
+def test_initialize_creates_full_layout_idempotently_without_touching_weights(tmp_path):
+    library.initialize(tmp_path)
+    expected = [tmp_path / category for category in library.CATEGORIES]
+    assert all(path.is_dir() for path in expected)
+
+    existing_weight = tmp_path / "LLM" / "keep.gguf"
+    existing_weight.write_bytes(b"existing-user-model")
+    library.initialize(tmp_path)
+
+    assert existing_weight.read_bytes() == b"existing-user-model"
+    assert (tmp_path / ".printfilm").is_dir()

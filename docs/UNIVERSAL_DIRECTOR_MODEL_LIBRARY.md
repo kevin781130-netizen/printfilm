@@ -5,18 +5,25 @@ It is not acceptance of UNI-03 through UNI-06 or arbitrary image/video weights.
 
 ## Setup
 
-Use the backend Python environment and an installed LM Studio CLI:
+Use the backend Python environment. The library has a per-user default root and can be initialized without manually creating folders:
 
 ```powershell
-python scripts/model_library.py init --root C:/Models/PrintFilm
-python scripts/model_library.py watch --root C:/Models/PrintFilm --import-models
+# Default: %USERPROFILE%/PrintFilm/models
+python scripts/model_library.py init
+
+# Optional: choose another drive
+$env:FILMPRINT_MODEL_ROOT = "E:\\FILMPRINT\\models"
+python scripts/model_library.py init
+python scripts/model_library.py watch --import-models
 ```
 
-The command creates `LLM`, `Image`, `Video`, `3D`, `Audio`, `Vision`,
-`Components/{LoRA,VAE,TextEncoders,ControlNet}`, `Upscale` and `Interpolation`.
-It does not download weights, import Python from model folders, or load a model
-into GPU memory. Run one watcher per library. Use `--lms` to specify an existing
-trusted LM Studio executable and `--interval` to change the default 15 seconds.
+`FILMPRINT_MODEL_ROOT` must be an absolute path. If it is not set, the default is `~/PrintFilm/models` (for example, `C:\\Users\\<user>\\PrintFilm\\models` on Windows). The `--root` option remains available for one-off overrides.
+
+Starting `scripts/local_engine_controller.py` also initializes this directory before starting the local controller; pass `--model-root` to override it. This is the current host-side startup integration. A future packaged desktop EXE must call the same initializer before showing the app; this repository does not yet contain that desktop launcher.
+
+The command creates the media inbox folders, reusable components (including LoRA, VAE, text encoders, CLIP, ControlNet and IP-Adapter), and a `StabilityMatrix/` subtree with ComfyUI-style model folders (`checkpoints`, `diffusion_models`, `loras`, `vae`, `text_encoders`, `controlnet`, `clip_vision`, `upscale_models`, etc.). The subtree is only a directory layout for a later shared-folder connection; it does not register models with Stability Matrix or prove runtime compatibility.
+
+Initialization is idempotent: it creates missing directories only and never moves, deletes or overwrites existing model files. It does not download weights, import Python from model folders, or load a model into GPU memory. Run one watcher per library. Use `--lms` to specify an existing trusted LM Studio executable and `--interval` to change the default 15 seconds.
 
 Enable the existing local text channel and point the backend at the catalog:
 
