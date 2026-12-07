@@ -147,3 +147,22 @@ async def test_tts_edge_lengthens_connect_timeout(tmp_path: Path, monkeypatch: p
     await gw._tts_edge("你好。", dest, voice_hint="narrator_calm")
     assert captured.get("connect_timeout") == 30
     assert dest.stat().st_size == 3000
+
+
+async def test_explicit_tts_model_does_not_fallback_to_another_model_or_edge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """用户明确选择 TTS 模型时，失败必须暴露，不可静默换模型。"""
+    gw = ArkGateway(settings=_tts_settings())
+    monkeypatch.setattr("app.services.storage.project_dir", lambda _pid: tmp_path)
+    monkeypatch.setattr("app.services.storage.publish_local", lambda p: f"/static/{Path(p).name}")
+    monkeypatch.setattr("app.services.ark.is_near_silent_audio", lambda _p: False)
+    monkeypatch.setattr(gw, "_resolved_audio_model", lambda _model=None: "selected-tts-model")
+    speech = AsyncMock(return_value=False)
+    monkeypatch.setattr(gw, "_tts_openai_speech", speech)
+    edge = AsyncMock()
+    monkeypatch.setattr(gw, "_tts_edge", edge)
+
+    with pytest.raises(RuntimeError, match="所選語音模型"):
+        await gw.tts("你好。", "narrator_calm", project_id=1, shot_no=4, model="logical-tts-id")
+
+    speech.assert_awaited_once()
+    edge.assert_not_awaited()

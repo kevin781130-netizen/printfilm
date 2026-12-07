@@ -3079,8 +3079,9 @@ class ArkGateway:
                 return None
             return storage.publish_local(dest)
 
-        # TokenFree：默认模型 + Gemini / ElevenLabs / Qwen 其它 TTS 依次试
-        for model_id in iter_tokenfree_tts_models(audio_model):
+        # 显式选择模型时严格使用该模型；只有默认模式才允许自动 fallback。
+        candidate_models = [audio_model] if model else iter_tokenfree_tts_models(audio_model)
+        for model_id in candidate_models:
             try:
                 resolve_upstream_model("audio", model_id)
             except ValueError:
@@ -3108,6 +3109,8 @@ class ArkGateway:
                 if getattr(self.settings, "local_media_mock", False):
                     raise RuntimeError("模拟语音请求组装失败，请检查模型配置和参数") from exc
 
+        if model:
+            raise RuntimeError(f"所选语音模型 {model} 生成失败；已停止自动切换其他模型")
         if getattr(self.settings, "local_media_mock", False):
             raise RuntimeError("模拟语音请求组装失败，未调用备用语音服务")
         # edge-tts：按 speaker 映射不同 neural，上游都失败时仍能分出角色声线
