@@ -1,6 +1,6 @@
 # FILMPRINT Smart Model Router — implementation contract
 
-Status: PLANNED, not runtime accepted.
+Status: MODEL-01 policy implementation submitted; validation and runtime integration pending.
 Base: 0b28ec2d3dff37b0a842d33108a1fecd6131b936
 Keep S6 and existing production gates unchanged.
 
@@ -38,3 +38,11 @@ Extend existing selectors and project settings, not a new workbench. Show Auto /
 5. RTX 5090 real inference and actual LoRA application proof; do not claim READY solely from inventory or mocks.
 
 Do not touch main, merge PR #1, force-push, or reopen accepted S1–S6 architecture. Windows EXE packaging and frontend selection remain outstanding until implemented and verified.
+
+
+## MODEL-01 implementation record
+- Donor audited at LocalAI commit `6636f8056edbfe82c1b9112fd3421219592ee34e`, [SelectVariant](https://github.com/mudler/LocalAI/blob/6636f8056edbfe82c1b9112fd3421219592ee34e/core/gallery/resolve_variant.go), MIT [license](https://github.com/mudler/LocalAI/blob/6636f8056edbfe82c1b9112fd3421219592ee34e/LICENSE). Independent Python implementation of filter-before-rank, no Go source copied. Unlike the installation-time donor, runtime recommendation rejects unknown VRAM, unverified components, and unsupported adapters; no forced base or pinned bypass.
+- `model_selection_policy.py`: deterministic eligibility, rejection reasons, measured benchmark quality/speed or ordinal balanced ranking; stable fallback explicitly labeled unbenchmarked. No size-to-quality assumption.
+- `logical_model_router.recommend_logical_model`: opt-in internal entry, uses existing configured route resolution; no change to manual or production dispatch behavior. No credentials returned by the selector.
+- Evidence must come from trusted server-side collectors for the exact workload and route; caller must revalidate freshness, configuration, adapter parameters, and GPU lease at admission. No production evidence collector, HTTP API, LoRA strength/application, task pinning, frontend, or new-engine integration in MODEL-01. Do not expose this function directly to a client.
+- Targeted regression cases added in `backend/tests/test_model_selection_policy.py`; execution not claimed in this commit. No Actions changes.

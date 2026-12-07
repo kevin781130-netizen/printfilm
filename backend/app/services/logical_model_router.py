@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Mapping
+
+from app.services.model_selection_policy import (
+    ModelEvidence, ModelSelection, Preference, RouteKey, select_model,
+)
+
 from app.schemas_routing import DefaultModels, LogicalModel, LogicalModelCapability, ResolvedModelRoute, SystemModelChannel
 from app.services.model_routing_config import (
     channel_connection_ready,
@@ -405,3 +411,33 @@ def _legacy_upstream_fallback(
             settings.model_video or (settings.model_video_2 or "").strip()
         )
     return raw
+
+
+def recommend_logical_model(
+    capability: LogicalModelCapability,
+    evidence: "Mapping[RouteKey, ModelEvidence]",
+    *,
+    mode: str,
+    workload_key: str,
+    preference: "Preference" = "balanced",
+    allow_remote: bool = False,
+    required_loras: tuple[str, ...] = (),
+) -> "ModelSelection":
+    """Opt-in server-side recommendation; does not alter manual routing or dispatch.
+
+    Use the existing enabled logical-model/channel resolver. Only exact
+    configured model/channel/upstream identities may enter selection.
+    The caller must collect current trusted evidence and revalidate on admission.
+    """
+    snapshot = get_routing_snapshot()
+    keys: set[RouteKey] = set()
+    for logical in snapshot.logical_models:
+        if not logical.enabled or logical.capability != capability:
+            continue
+        for route in resolve_logical_model_candidates(capability, logical.id):
+            if route.logical_model_id == logical.id and route.capability == capability:
+                keys.add((route.logical_model_id, route.channel_id, route.upstream_model))
+    return select_model(
+        tuple(keys), evidence, mode=mode, workload_key=workload_key,
+        preference=preference, allow_remote=allow_remote, required_loras=required_loras,
+    )
