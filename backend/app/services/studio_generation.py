@@ -184,7 +184,9 @@ async def poll_generation_video(task_id: int) -> None:
         started = task.started_at or task.created_at
         if started and started.tzinfo is None:
             started = started.replace(tzinfo=UTC)
-        if started and (datetime.now(UTC) - started).total_seconds() > get_settings().ark_video_poll_timeout:
+        from app.services.local_video_provider import LOCAL_VIDEO_TASK_PREFIX
+        local_video = (task.provider_task_id or "").startswith(LOCAL_VIDEO_TASK_PREFIX)
+        if not local_video and started and (datetime.now(UTC) - started).total_seconds() > get_settings().ark_video_poll_timeout:
             await _fail_task(db, task, TimeoutError("视频生成超时"))
             return
         user = await db.get(User, task.requested_by)
@@ -208,9 +210,9 @@ async def poll_generation_video(task_id: int) -> None:
                 if step:
                     step.provider_task_id = task.provider_task_id
                 await _complete_task(db, task, {"ok": True, **data})
-            elif data["status"] == "failed":
-                row.status = "failed"
-                row.error = data.get("error") or "生成失败"
+            elif data["status"] in {"failed", "cancelled"}:
+                row.status = data["status"]
+                row.error = data.get("error") or ("任务已取消" if data["status"] == "cancelled" else "生成失败")
                 await _fail_task(db, task, RuntimeError(row.error))
             else:
                 task.next_action_at = datetime.now(UTC) + timedelta(seconds=max(1, get_settings().ark_video_poll_interval))

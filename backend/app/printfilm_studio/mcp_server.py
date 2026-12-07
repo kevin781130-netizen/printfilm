@@ -1,0 +1,773 @@
+"""UNI-06 Model Context Protocol (MCP) Server for PrintFilm Universal Director.
+
+Exposes PrintFilm's existing model discovery, provider capability registry,
+four-stage production pipeline, continuity QC, and single-GPU lease status over
+JSON-RPC 2.0 MCP methods (`initialize`, `tools/list`, `tools/call`).
+
+Security invariants:
+- Read-only by default (`allow_write=False`).
+- Explicit write permission required for any mutating tool.
+- Project-scoped authorization enforced on every project operation.
+- Shares the exact same services, strategy registry, and GPU lease authority as
+  the internal Agent runtime (no second Agent authority or project store).
+- Never executes untrusted code from model packs; unknown models fail closed
+  with `ADAPTER_REQUIRED`.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from app.printfilm_studio.agent.executor import CanvasPort
+from app.printfilm_studio.continuity_qc import (
+    audit_project_continuity,
+    evaluate_shot_qc,
+    execute_targeted_retake,
+)
+from app.printfilm_studio.production_pipeline import (
+    ProductionPipelineError,
+    confirm_asset,
+    create_storyboard_shot,
+    prepare_video_generation,
+    record_video_output,
+    render_previs_3d,
+    resume_production,
+    upsert_asset,
+)
+from app.services import storage
+from app.services.gpu_lease import get_gpu_lease_manager
+from app.services.media_models import (
+    MediaAdapterRequiredError,
+    get_strategy,
+    resolve_architecture_adapter,
+    strategies,
+)
+from app.services.model_settings import get_routing_snapshot
+from app.services.provider_adapters import provider_adapters
+
+
+_SAFE_MEDIA_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+class McpPermissionError(PermissionError):
+    """Raised when an MCP client lacks write permission or project scope."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(f"{code}: {message}")
+
+
+@dataclass(frozen=True)
+class McpAuthContext:
+    """Shared authorization context for external MCP clients and internal agents."""
+
+    principal_id: str
+    allowed_project_ids: frozenset[int]
+    allow_write: bool = False  # Read-only by default
+
+    def require_project(self, project_id: int) -> None:
+        if int(project_id) not in self.allowed_project_ids:
+            raise McpPermissionError(
+                "MCP_PROJECT_FORBIDDEN",
+                f"principal {self.principal_id!r} is not authorized for project {project_id}",
+            )
+
+    def require_write(self, tool_name: str) -> None:
+        if not self.allow_write:
+            raise McpPermissionError(
+                "MCP_WRITE_FORBIDDEN",
+                f"tool {tool_name!r} requires explicit write permission (server defaults to read-only)",
+            )
+
+
+@dataclass(frozen=True)
+class McpToolSpec:
+    name: str
+    description: str
+    mutating: bool
+    project_scoped: bool
+    input_schema: dict[str, Any]
+
+
+MCP_TOOLS: tuple[McpToolSpec, ...] = (
+    McpToolSpec(
+        name="discover_models",
+        description="List configured logical models and capabilities (credential-free).",
+        mutating=False,
+        project_scoped=False,
+        input_schema={"type": "object", "properties": {}},
+    ),
+    McpToolSpec(
+        name="check_model_adapter",
+        description="Check whether a trusted adapter supports an architecture/capability; unknown models report ADAPTER_REQUIRED.",
+        mutating=False,
+        project_scoped=False,
+        input_schema={
+            "type": "object",
+            "required": ["architecture"],
+            "properties": {
+                "architecture": {"type": "string"},
+                "capabilities": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="get_provider_capabilities",
+        description="Inspect trusted media strategy capabilities and registered provider adapters.",
+        mutating=False,
+        project_scoped=False,
+        input_schema={
+            "type": "object",
+            "properties": {"model_id": {"type": "string"}},
+        },
+    ),
+    McpToolSpec(
+        name="get_gpu_lease_status",
+        description="Inspect single-GPU owner lease and residency handoff state.",
+        mutating=False,
+        project_scoped=False,
+        input_schema={"type": "object", "properties": {}},
+    ),
+    McpToolSpec(
+        name="get_production_status",
+        description="Read four-stage production workflow status for a project.",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {"project_id": {"type": "integer"}},
+        },
+    ),
+    McpToolSpec(
+        name="audit_continuity",
+        description="Audit character/scene continuity and stale asset drift for a project.",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {"project_id": {"type": "integer"}},
+        },
+    ),
+    McpToolSpec(
+        name="evaluate_shot_qc",
+        description="Run formal continuity + media probe QC for a shot (never marks NOT_RUN as PASS).",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "expected_kind": {"type": "string", "enum": ["video", "image"]},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_upsert_asset",
+        description="Create or update a character/scene asset (requires explicit write permission).",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "asset_id", "kind", "name", "media_url"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "asset_id": {"type": "string"},
+                "kind": {"type": "string", "enum": ["character", "scene"]},
+                "name": {"type": "string"},
+                "media_url": {"type": "string"},
+                "prompt": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_confirm_asset",
+        description="Confirm an asset so it can enter storyboard (requires explicit write permission).",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "asset_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "asset_id": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_create_shot",
+        description="Create a storyboard shot bound to confirmed assets (requires explicit write permission).",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "order", "title", "prompt", "asset_ids"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "order": {"type": "integer"},
+                "title": {"type": "string"},
+                "prompt": {"type": "string"},
+                "asset_ids": {"type": "array", "items": {"type": "string"}},
+                "duration": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_render_previs_3d",
+        description="Render a persisted 3D previs artifact for a shot (requires explicit write permission).",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "scene_spec": {"type": "object"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_prepare_video",
+        description=(
+            "Stage 4 (read-only): build a capability-validated video generation plan for a shot from its "
+            "saved previs and locked asset revisions. The returned previs_sha256 / storyboard_revision must be "
+            "echoed back to production_record_video."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "model_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "model_id": {"type": "string"},
+                "resolution": {"type": "string"},
+                "aspect_ratio": {"type": "string"},
+                "generate_audio": {"type": "boolean"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_dispatch_video",
+        description=(
+            "Stage 4 (write): formally dispatch video generation for one shot through the same service as the REST "
+            "endpoint. The operator must hold access to the project; billing is always attributed to the Project Owner "
+            "(never the operator or an admin). Rejected for outdated previs SHA256 / storyboard revision or while the "
+            "shot already has an active video task. Completion is auto-QC'd and written back to the canvas by the runtime."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "model_id", "expected_previs_sha256", "expected_storyboard_revision"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "model_id": {"type": "string"},
+                "expected_previs_sha256": {"type": "string"},
+                "expected_storyboard_revision": {"type": "integer"},
+                "resolution": {"type": "string"},
+                "aspect_ratio": {"type": "string"},
+                "generate_audio": {"type": "boolean"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_cancel_video",
+        description=(
+            "Stage 4 (write): request cancellation of a shot's active video task through the shared lifecycle service. "
+            "Idempotent. The shot becomes cancelled only after the upstream engine is confirmed terminated."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "task_id": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_retry_video",
+        description=(
+            "Stage 4 (write): retry a failed / qc_failed / cancelled shot video with a NEW task_id through the formal dispatch "
+            "flow (same previs/revision validation, Project Owner billing). Refused while the upstream is not confirmed terminated."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "model_id", "expected_previs_sha256", "expected_storyboard_revision"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "model_id": {"type": "string"},
+                "expected_previs_sha256": {"type": "string"},
+                "expected_storyboard_revision": {"type": "integer"},
+                "retry_of": {"type": "string"},
+                "client_request_id": {"type": "string"},
+                "resolution": {"type": "string"},
+                "aspect_ratio": {"type": "string"},
+                "generate_audio": {"type": "boolean"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_get_task_status",
+        description=(
+            "Stage 4 (read-only): task status, failure reason (category / retryable) and retry eligibility of a shot's "
+            "current video task."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "task_id": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_record_video",
+        description=(
+            "Stage 4 (write): record a generated video for a shot after mandatory ffprobe/decode QC. "
+            "media_file must be a plain file name inside the project media directory. Output generated from an "
+            "outdated previs or storyboard revision is rejected (STALE_VIDEO_OUTPUT); QC failure rejects the file."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": [
+                "project_id", "shot_id", "task_id", "model_id", "media_file",
+                "expected_previs_sha256", "expected_storyboard_revision",
+            ],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "model_id": {"type": "string"},
+                "media_file": {"type": "string"},
+                "expected_previs_sha256": {"type": "string"},
+                "expected_storyboard_revision": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_targeted_retake",
+        description="Execute a bounded targeted retake for one shot while preserving prior outputs.",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "reason"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+        },
+    ),
+)
+
+_TOOLS_BY_NAME: dict[str, McpToolSpec] = {spec.name: spec for spec in MCP_TOOLS}
+
+# 由宿主注入的正式服務處理的工具（工具名 → 服務動作）。
+_PRODUCTION_SERVICE_ACTIONS = {
+    "production_dispatch_video": "dispatch",
+    "production_cancel_video": "cancel",
+    "production_retry_video": "retry",
+    "production_get_task_status": "status",
+}
+
+CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
+
+
+class UniversalDirectorMcpServer:
+    """MCP JSON-RPC 2.0 handler sharing PrintFilm's single authority and services."""
+
+    PROTOCOL_VERSION = "2025-06-18"
+    # initialize 時依 client 要求協商；不在清單內則回傳伺服器最新版本。
+    SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2024-11-05")
+
+    def __init__(
+        self,
+        canvas_resolver: CanvasResolver,
+        *,
+        previs_output_dir: Path | None = None,
+        production_service: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+    ) -> None:
+        self._canvas_resolver = canvas_resolver
+        self._previs_output_dir = previs_output_dir
+        # 正式派發／取消／重試／狀態由宿主注入（綁定已認證 Operator 與 DB 交易），與 REST 共用同一組服務。
+        self._production_service = production_service
+
+    def _media_root(self, project_id: int) -> Path:
+        """專案媒體根目錄：測試可注入固定目錄，正式環境為各專案獨立的 generated/p{id}。"""
+        return Path(self._previs_output_dir) if self._previs_output_dir is not None else storage.project_dir(project_id)
+
+    def _resolve_media_file(self, project_id: int, media_file: str) -> Path:
+        """把純檔名解析為專案媒體目錄內的檔案；任何路徑分隔符、上層參照或目錄外結果皆拒絕。"""
+        name = (media_file or "").strip()
+        if not _SAFE_MEDIA_FILE_RE.fullmatch(name):
+            raise ValueError("INVALID_MEDIA_FILE: media_file must be a plain file name inside the project media directory")
+        root = self._media_root(project_id).resolve()
+        path = (root / name).resolve()
+        if path.parent != root or not path.is_file():
+            raise ValueError("INVALID_MEDIA_FILE: media_file does not exist inside the project media directory")
+        return path
+
+    def list_tools(self, auth: McpAuthContext) -> list[dict[str, Any]]:
+        result = []
+        for spec in MCP_TOOLS:
+            result.append(
+                {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "inputSchema": spec.input_schema,
+                    "annotations": {
+                        "readOnlyHint": not spec.mutating,
+                        "writePermitted": bool(auth.allow_write) if spec.mutating else True,
+                    },
+                }
+            )
+        return result
+
+    async def call_tool(
+        self, auth: McpAuthContext, name: str, arguments: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        args = dict(arguments or {})
+        spec = _TOOLS_BY_NAME.get(name)
+        if spec is None:
+            raise ValueError(f"UNKNOWN_TOOL: {name}")
+        if spec.mutating:
+            auth.require_write(name)
+        if spec.project_scoped:
+            if "project_id" not in args:
+                raise ValueError("MISSING_PROJECT_ID: project_id is required")
+            auth.require_project(int(args["project_id"]))
+
+        required_fields = spec.input_schema.get("required") or []
+        for req_key in required_fields:
+            if req_key not in args or args[req_key] is None:
+                raise ValueError(f"MISSING_REQUIRED_ARGUMENT: {req_key} is required for tool {name!r}")
+
+        if name == "discover_models":
+            snapshot = get_routing_snapshot()
+            return {
+                "logical_models": [
+                    {
+                        "id": m.id,
+                        "name": m.name,
+                        "capability": m.capability,
+                        "enabled": m.enabled,
+                        "strategy_id": m.strategy_id,
+                    }
+                    for m in snapshot.logical_models
+                ],
+                "defaults": snapshot.default_models.model_dump(),
+                "channels": [
+                    {
+                        "id": ch.id,
+                        "name": ch.name,
+                        "protocol": ch.protocol,
+                        "enabled": ch.enabled,
+                        "model_count": len(ch.models),
+                    }
+                    for ch in snapshot.channels
+                ],
+            }
+
+        if name == "check_model_adapter":
+            arch = str(args.get("architecture") or "").strip()
+            caps = list(args.get("capabilities") or [])
+            try:
+                adapter = resolve_architecture_adapter(arch, caps)
+                return {
+                    "status": "SUPPORTED",
+                    "architecture": arch,
+                    "adapter_id": adapter.adapter_id,
+                    "capabilities": list(adapter.capabilities),
+                    "runtime_compatibility": "NOT_VERIFIED",
+                }
+            except MediaAdapterRequiredError as exc:
+                return {
+                    "status": "ADAPTER_REQUIRED",
+                    "architecture": arch,
+                    "error": str(exc),
+                }
+
+        if name == "get_provider_capabilities":
+            model_id = str(args.get("model_id") or "").strip()
+            if model_id:
+                try:
+                    strategy = get_strategy(model_id)
+                except MediaAdapterRequiredError as exc:
+                    return {"status": "ADAPTER_REQUIRED", "model_id": model_id, "error": str(exc)}
+                return {"status": "SUPPORTED", "strategy": strategy.describe()}
+            return {
+                "strategies": [s.model_id for s in strategies()],
+                "provider_adapters": [
+                    {
+                        "adapter_id": a.adapter_id,
+                        "protocols": list(a.protocols),
+                        "api_formats": list(a.api_formats),
+                        "capabilities": list(a.supported_capabilities),
+                    }
+                    for a in provider_adapters()
+                ],
+            }
+
+        if name == "get_gpu_lease_status":
+            return get_gpu_lease_manager().snapshot()
+
+        project_id = int(args["project_id"])
+        if name in _PRODUCTION_SERVICE_ACTIONS:
+            return await self._production_call(_PRODUCTION_SERVICE_ACTIONS[name], project_id, args)
+        canvas = await self._canvas_resolver(project_id)
+        doc, _ = await canvas.load()
+
+        if name == "get_production_status":
+            return resume_production(doc)
+
+        if name == "audit_continuity":
+            issues = audit_project_continuity(doc)
+            return {
+                "project_id": project_id,
+                "passed": len(issues) == 0,
+                "issues": [
+                    {"code": i.code, "severity": i.severity, "shot_id": i.shot_id, "message": i.message}
+                    for i in issues
+                ],
+            }
+
+        if name == "evaluate_shot_qc":
+            shot_id = str(args.get("shot_id") or "").strip()
+            if not shot_id:
+                raise ValueError("MISSING_SHOT_ID: shot_id is required")
+            expected_kind = str(args.get("expected_kind") or "video").strip().lower()
+            shot = ((doc.get("production") or {}).get("shots") or {}).get(shot_id) or {}
+            media_path: str | None = None
+            if expected_kind == "video" and isinstance(shot.get("video"), dict):
+                media_path = str(shot["video"].get("media_path") or "").strip() or None
+            elif expected_kind == "image" and isinstance(shot.get("previs"), dict):
+                media_path = str(shot["previs"].get("artifact_path") or "").strip() or None
+            report = evaluate_shot_qc(
+                doc,
+                shot_id=shot_id,
+                media_path=media_path,
+                expected_kind=expected_kind,
+                require_media_probe=True,
+            )
+            return {
+                "project_id": project_id,
+                "shot_id": report.shot_id,
+                "passed": report.passed,
+                "status": report.status,
+                "recommended_action": report.recommended_action,
+                "issues": [
+                    {"code": i.code, "severity": i.severity, "shot_id": i.shot_id, "message": i.message}
+                    for i in report.issues
+                ],
+                "probe": (
+                    {
+                        "valid": report.probe.valid,
+                        "kind": report.probe.kind,
+                        "mime_type": report.probe.mime_type,
+                        "size_bytes": report.probe.size_bytes,
+                        "sha256": report.probe.sha256,
+                        "width": report.probe.width,
+                        "height": report.probe.height,
+                        "duration_sec": report.probe.duration_sec,
+                        "codec": report.probe.codec,
+                        "frame_rate": report.probe.frame_rate,
+                        "frame_count": report.probe.frame_count,
+                        "container_format": report.probe.container_format,
+                        "frame_decoded": report.probe.frame_decoded,
+                        "qc_status": report.probe.qc_status,
+                        "error_code": report.probe.error_code,
+                    }
+                    if report.probe is not None
+                    else None
+                ),
+            }
+
+        if name == "production_upsert_asset":
+            updated, asset, affected = upsert_asset(
+                doc,
+                project_id=project_id,
+                asset_id=str(args["asset_id"]),
+                kind=str(args["kind"]),
+                name=str(args["name"]),
+                media_url=str(args["media_url"]),
+                prompt=str(args.get("prompt") or ""),
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "asset": asset, "invalidated_shots": affected}
+
+        if name == "production_confirm_asset":
+            updated, asset = confirm_asset(doc, project_id=project_id, asset_id=str(args["asset_id"]))
+            version = await canvas.save(updated)
+            return {"version": version, "asset": asset}
+
+        if name == "production_create_shot":
+            updated, shot = create_storyboard_shot(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                order=int(args["order"]),
+                title=str(args["title"]),
+                prompt=str(args["prompt"]),
+                asset_ids=[str(x) for x in args["asset_ids"]],
+                duration=int(args.get("duration") or 5),
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "shot": shot}
+
+        if name == "production_render_previs_3d":
+            updated, previs = render_previs_3d(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                scene_spec=args.get("scene_spec"),
+                output_dir=self._previs_output_dir,
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "previs": previs}
+
+        if name == "production_prepare_video":
+            return prepare_video_generation(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                model_id=str(args["model_id"]),
+                resolution=str(args.get("resolution") or "480p"),
+                aspect_ratio=str(args.get("aspect_ratio") or "16:9"),
+                generate_audio=bool(args.get("generate_audio") or False),
+            )
+
+        if name == "production_record_video":
+            media_path = self._resolve_media_file(project_id, str(args["media_file"]))
+            updated, video = record_video_output(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                task_id=str(args["task_id"]),
+                output_url=storage.to_public_url(f"/static/{media_path.relative_to(storage.STATIC_ROOT).as_posix()}")
+                if self._previs_output_dir is None
+                else str(media_path),
+                model_id=str(args["model_id"]),
+                media_path=media_path,
+                expected_previs_sha256=str(args["expected_previs_sha256"]),
+                expected_storyboard_revision=int(args["expected_storyboard_revision"]),
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "video": video}
+
+        if name == "production_targeted_retake":
+            updated, shot = execute_targeted_retake(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                reason=str(args.get("reason") or "mcp_retake"),
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "shot": shot}
+
+        raise ValueError(f"UNHANDLED_TOOL: {name}")
+
+    async def _production_call(self, action: str, project_id: int, args: dict[str, Any]) -> dict[str, Any]:
+        """委派給宿主注入的正式服務；權限不足回報 -32003，其餘驗證失敗回 -32602。"""
+        from app.printfilm_studio.production_dispatch import ProductionDispatchError
+
+        if self._production_service is None:
+            raise ValueError("PRODUCTION_SERVICE_UNAVAILABLE: this MCP endpoint has no production service configured")
+        try:
+            return await self._production_service(action, {**args, "project_id": project_id})
+        except ProductionDispatchError as exc:
+            if exc.status == 403:
+                raise McpPermissionError(exc.code, exc.message) from None
+            raise ValueError(f"{exc.code}: {exc.message}") from None
+
+    def _negotiate_protocol_version(self, requested: Any) -> str:
+        """回傳 client 要求且伺服器支援的協定版本，否則回傳伺服器最新版本。"""
+        if isinstance(requested, str) and requested in self.SUPPORTED_PROTOCOL_VERSIONS:
+            return requested
+        return self.PROTOCOL_VERSION
+
+    async def handle_jsonrpc(
+        self, auth: McpAuthContext, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Handle one MCP JSON-RPC 2.0 request envelope; notifications (no id) return None."""
+        req_id = payload.get("id")
+        method = str(payload.get("method") or "")
+        params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
+
+        # JSON-RPC 通知（無 id，例如 notifications/initialized）不產生回應。
+        if "id" not in payload and method.startswith("notifications/"):
+            return None
+        try:
+            if method == "ping":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+            if method == "initialize":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": self._negotiate_protocol_version(params.get("protocolVersion")),
+                        "serverInfo": {"name": "printfilm-universal-director", "version": "1.0.0"},
+                        "capabilities": {"tools": {"listChanged": False}},
+                    },
+                }
+            if method == "tools/list":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"tools": self.list_tools(auth)},
+                }
+            if method == "tools/call":
+                tool_name = str(params.get("name") or "")
+                tool_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+                data = await self.call_tool(auth, tool_name, tool_args)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        # 規範僅定義 text/image/resource 內容區塊；資料以 text 序列化並附 structuredContent。
+                        "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+                        "structuredContent": data,
+                        "isError": False,
+                    },
+                }
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        except McpPermissionError as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32003, "message": str(exc), "data": {"code": exc.code}},
+            }
+        except (ProductionPipelineError, ValueError) as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": str(exc)},
+            }

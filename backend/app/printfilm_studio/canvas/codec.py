@@ -6,7 +6,10 @@ from copy import deepcopy
 from math import isfinite
 from typing import Any
 
-SUPPORTED_NODE_TYPES = {"text", "image", "video", "audio", "script", "asset", "task", "group"}
+SUPPORTED_NODE_TYPES = {
+    "text", "image", "video", "audio", "script", "asset", "task", "group",
+    "character", "scene", "director3d",
+}
 
 
 def _as_dict(value: Any) -> dict[str, Any]:

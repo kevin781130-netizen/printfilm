@@ -23,7 +23,12 @@ from app.logging_setup import configure_logging
 from app.models import Template, User
 from app.openapi_docs import API_DESCRIPTION, OPENAPI_TAGS, build_openapi
 from app.startup_database_retry import run_database_startup_steps
-from app.services.tasks.runtime import runtime_summary, start_task_runtime, stop_task_runtime
+from app.services.tasks.runtime import (
+    run_startup_gpu_lease_recovery,
+    runtime_summary,
+    start_task_runtime,
+    stop_task_runtime,
+)
 from app.services.templates_seed import TEMPLATES
 
 settings = get_settings()
@@ -145,6 +150,8 @@ app.include_router(drama_router, prefix="/api")
 app.include_router(printfilm_studio_canvas_router, prefix="/api")
 from app.printfilm_studio.sharing import router as canvas_sharing_router
 app.include_router(canvas_sharing_router, prefix="/api")
+from app.printfilm_studio.production_routes import router as printfilm_studio_production_router
+app.include_router(printfilm_studio_production_router, prefix="/api")
 from app.printfilm_studio.presence import router as canvas_presence_router
 app.include_router(canvas_presence_router, prefix="/api")
 app.include_router(printfilm_studio_agent_router, prefix="/api")
@@ -174,6 +181,9 @@ async def _load_startup_model_settings() -> None:
 async def on_startup() -> None:
     """限时完成数据库和附属服务。任何一步失败或超时都继续监听，避免健康检查把预发判死。"""
     import asyncio
+    from app.services.gpu_lease import get_gpu_lease_manager
+
+    get_gpu_lease_manager().mark_startup_recovery_pending()
 
     database_steps = (_load_startup_model_settings,)
     seed_steps: tuple = ()
@@ -208,6 +218,10 @@ async def on_startup() -> None:
     except Exception:  # noqa: BLE001
         logger.exception("OSS CORS 设置失败")
     from app.marketplace.app_bootstrap import start_app_services
+    from app.services.engine_hooks import register_production_engine_hooks
+
+    register_production_engine_hooks()
+    await run_step("GPU 视频租约启动恢复", run_startup_gpu_lease_recovery(), 15)
     await run_step("App 服务启动", start_app_services(), 15)
     await run_step("任务运行时启动", start_task_runtime(), 15)
     from app.marketplace.bootstrap import apply_marketplace_switch

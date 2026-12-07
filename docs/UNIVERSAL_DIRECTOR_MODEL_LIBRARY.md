@@ -1,0 +1,77 @@
+# Local model library
+
+This is a release candidate for folder organization and local **text** routing.
+It is not acceptance of UNI-03 through UNI-06 or arbitrary image/video weights.
+
+## Setup
+
+Use the backend Python environment and an installed LM Studio CLI:
+
+```powershell
+python scripts/model_library.py init --root C:/Models/PrintFilm
+python scripts/model_library.py watch --root C:/Models/PrintFilm --import-models
+```
+
+The command creates `LLM`, `Image`, `Video`, `3D`, `Audio`, `Vision`,
+`Components/{LoRA,VAE,TextEncoders,ControlNet}`, `Upscale` and `Interpolation`.
+It does not download weights, import Python from model folders, or load a model
+into GPU memory. Run one watcher per library. Use `--lms` to specify an existing
+trusted LM Studio executable and `--interval` to change the default 15 seconds.
+
+Enable the existing local text channel and point the backend at the catalog:
+
+```dotenv
+LOCAL_TEXT_ENABLED=true
+LOCAL_TEXT_BASE_URL=http://127.0.0.1:1234/v1
+LOCAL_TEXT_MODEL=your-exact-default-model-id
+LOCAL_TEXT_CATALOG_FILE=C:/Models/PrintFilm/.printfilm/catalog.json
+```
+
+The initial setting requires a backend restart. Subsequent catalog replacements
+are read on the next routing/catalog request. Reopen the Agent panel or reload
+the page to refresh its choices. The selected model stays pinned to its explicit
+local endpoint and local credential; this adds no cloud fallback. A malformed,
+missing or oversized catalog removes the extra routes and preserves only the
+explicitly configured default. A saved valid default is preserved.
+
+## Drop-in text models
+
+Place complete single-file text GGUF models under `LLM`, including subfolders.
+Copy large files with a temporary `.part` extension, then rename to `.gguf` when
+complete. Two unchanged scans are required before automatic import. With
+`--import-models`, the watcher uses official `lms import --symbolic-link` and a
+stable namespace. It never moves or copies the original weights. If Windows
+denies symbolic-link creation, the item reports `IMPORT_FAILED`; the watcher
+does not change OS security settings or switch to copying.
+
+LM Studio's existing GGUF language models are also included. Embedding models
+are excluded. `mmproj` companions and split GGUF shards require explicit engine
+import and are not treated as standalone language models. Symlinks/reparse
+points inside the inbox are skipped. The CLI may still report its own existing
+models outside this inbox; their paths and management remain LM Studio-owned.
+
+An engine-listed model is available for selection, **not** individually inference
+verified. LM Studio owns architecture support, model loading and resource
+errors. The watcher does not automatically unload other models or manage GPU
+handoff. Do not assume all discovered models fit in memory simultaneously.
+
+## Other categories and release gate
+
+Files in the other categories are inventoried as `ADAPTER_REQUIRED`. A file
+extension cannot establish architecture, missing VAE/text encoders, inference
+compatibility, or video/reference support. Those categories do not enter the
+generation catalog until a trusted, tested runtime adapter exists. No filename
+is treated as executable configuration.
+
+The local machine acceptance verified eight existing LM Studio text choices in
+the actual Agent UI, live default-model inference, durable canvas/chat storage,
+two-user collaboration and native service restart. Unit/integration checks cover
+stable-file import orchestration, exact local routing, catalog updates/removal,
+invalid catalog rejection and credential isolation. Importing a newly supplied
+real GGUF through this inbox still needs a real-file smoke test; fixture tests
+do not prove inference compatibility for every model.
+
+Full Universal Director release remains blocked on native image/video adapters,
+actual outputs on target hardware, GPU handoff, four-stage media/QC acceptance,
+and external MCP acceptance. Live cloud API and macOS control remain unverified.
+Do not label this candidate a completed full-product release.

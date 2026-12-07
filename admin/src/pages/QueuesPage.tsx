@@ -2,7 +2,7 @@ import { Select } from "@/components/ui/select";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, Ban, Layers, Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
-import { api, type AdminTaskListRes, type AdminTaskRow, type AdminTaskStats } from "@/api/client";
+import { api, type AdminGpuLeaseItem, type AdminGpuLeaseSnapshot, type AdminTaskListRes, type AdminTaskRow, type AdminTaskStats } from "@/api/client";
 import { AdminSearchInput } from "@/components/admin/AdminSearchInput";
 import { AdminUserSearchSelect } from "@/components/admin/AdminUserSearchSelect";
 import { StatCard } from "@/components/admin/StatCard";
@@ -14,6 +14,7 @@ import { PaginationBar } from "@/components/PaginationBar";
 import { useAdminDetailQuery } from "@/hooks/useAdminDetailQuery";
 import { useTaskClock } from "@/hooks/useTaskClock";
 import { canCancelTask, taskBilling, taskUpstream } from "@/lib/taskObservability";
+import { formatEngineHookBadge, loadGpuLeaseSnapshot } from "@/lib/gpuLeaseStatus";
 import { cn } from "@/lib/utils";
 import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
 import { taskDomainLabel, taskTypeLabel } from "@/lib/statusLabels";
@@ -43,6 +44,9 @@ export function QueuesPage() {
    * cancelLoading 取消中的任务 id
    */
   const [stats, setStats] = useState<AdminTaskStats | null>(null);
+  const [gpuSnap, setGpuSnap] = useState<AdminGpuLeaseSnapshot | null>(null);
+  const [gpuError, setGpuError] = useState<string | null>(null);
+  const [gpuBusyLease, setGpuBusyLease] = useState<string | null>(null);
   const [data, setData] = useState<AdminTaskListRes | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -62,9 +66,62 @@ export function QueuesPage() {
   const now = useTaskClock(data?.items.some((task) => !TERMINAL_STATUSES.has(task.status)) ?? false);
 
   const loadStats = useCallback(async () => {
-    const res = await api<AdminTaskStats>("/api/admin/tasks/stats");
-    setStats(res);
+    const [statsRes, gpuResult] = await Promise.all([
+      api<AdminTaskStats>("/api/admin/tasks/stats"),
+      loadGpuLeaseSnapshot(() => api<AdminGpuLeaseSnapshot>("/api/admin/gpu-leases")),
+    ]);
+    setStats(statsRes);
+    setGpuError(gpuResult.error);
+    if (gpuResult.snapshot) setGpuSnap(gpuResult.snapshot);
   }, []);
+
+  const handleReconcileLease = useCallback(
+    async (lease: AdminGpuLeaseItem, requestCancel: boolean) => {
+      setGpuBusyLease(lease.lease_id);
+      try {
+        const res = await api<{ status: string; lease_retained: boolean }>(
+          `/api/admin/gpu-leases/${encodeURIComponent(lease.lease_id)}/reconcile?request_cancel=${requestCancel ? "true" : "false"}`,
+          { method: "POST" },
+        );
+        toast.success(`上游状态：${res.status}（${res.lease_retained ? "租约保留" : "已安全释放"}）`);
+        await loadStats();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "GPU 租约核查失败");
+      } finally {
+        setGpuBusyLease(null);
+      }
+    },
+    [loadStats],
+  );
+
+  const handleManualReleaseLease = useCallback(
+    async (lease: AdminGpuLeaseItem) => {
+      const reason = window.prompt(
+        `人工安全解除 GPU 租约 ${lease.lease_id}（设备 ${lease.device_id}，任务 ${lease.provider_task_id}）。\n系统将独立向引擎核验终态后才允许解除，请输入操作原因：`,
+      );
+      if (!reason || !reason.trim()) return;
+      setGpuBusyLease(lease.lease_id);
+      try {
+        await api(`/api/admin/gpu-leases/${encodeURIComponent(lease.lease_id)}/manual-release`, {
+          method: "POST",
+          body: JSON.stringify({
+            device_id: lease.device_id,
+            operation_id: lease.operation_id,
+            expected_task_id: lease.provider_task_id,
+            reason: reason.trim(),
+            confirm: true,
+          }),
+        });
+        toast.success("已通过引擎终态核验并安全解除 GPU 租约");
+        await loadStats();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "人工解除被安全拒绝");
+      } finally {
+        setGpuBusyLease(null);
+      }
+    },
+    [loadStats],
+  );
 
   const loadTasks = useCallback(
     async (silent = false) => {
@@ -420,6 +477,103 @@ export function QueuesPage() {
               />
             ) : null}
           </PageSection>
+
+          {gpuError || gpuSnap ? (
+            <PageSection title="本地 GPU 租约与引擎 Hook 状态" bodyClassName="!pt-0">
+              <div className="admin-panel px-4 py-3 text-xs text-[var(--admin-muted)] space-y-2">
+                {gpuError ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-red-400">
+                    <span>GPU 租约状态加载失败：{gpuError}</span>
+                    <button
+                      type="button"
+                      className="admin-btn admin-btn-secondary"
+                      onClick={() => void refreshAll()}
+                    >
+                      重试加载
+                    </button>
+                  </div>
+                ) : null}
+                {gpuSnap ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span>
+                        启动恢复屏障：
+                        <strong className="ml-1 text-[var(--admin-ink)]">
+                          {gpuSnap.recovery_readiness?.state ?? "UNINITIALIZED"}
+                        </strong>
+                      </span>
+                      {Object.values(gpuSnap.engine_hooks ?? {}).map((hook) => {
+                        const badge = formatEngineHookBadge(hook);
+                        return (
+                          <span key={hook.engine}>
+                            <strong className={badge.tone === "error" ? "text-amber-400" : "text-[var(--admin-ink)]"}>
+                              {badge.label}
+                            </strong>
+                          </span>
+                        );
+                      })}
+                      <span>
+                        审计记录：
+                        <strong className="ml-1 text-[var(--admin-ink)]">
+                          {gpuSnap.audit_records?.length ?? 0}
+                        </strong>
+                      </span>
+                    </div>
+                    {Object.entries(gpuSnap.residency ?? {}).length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        {Object.entries(gpuSnap.residency).map(([dev, res]) => (
+                          <span key={dev} className="font-mono">
+                            {dev}: {res.status} ({res.verified ? "verified" : "unverified"})
+                            {res.engine ? ` · ${res.engine}/${res.model_id}` : ""}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    {Object.values(gpuSnap.active_leases).length === 0 ? (
+                      <div>当前无活跃本地 GPU 租约。</div>
+                    ) : (
+                      <div className="space-y-2 pt-1">
+                        {Object.values(gpuSnap.active_leases).map((lease) => (
+                          <div
+                            key={lease.lease_id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--admin-border)] px-3 py-2"
+                          >
+                            <div className="space-y-0.5">
+                              <div className="font-mono text-[var(--admin-ink)]">
+                                {lease.device_id} · {lease.engine} / {lease.model_id} · {lease.lease_id}
+                              </div>
+                              <div>
+                                上游任务：{lease.provider_task_id} · 状态：{lease.upstream_state || "active"} · 恢复：
+                                {lease.recovery_status || "HEALTHY"}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                className="admin-btn admin-btn-secondary"
+                                disabled={gpuBusyLease === lease.lease_id}
+                                onClick={() => void handleReconcileLease(lease, false)}
+                              >
+                                上游核查
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-btn admin-btn-secondary"
+                                disabled={gpuBusyLease === lease.lease_id}
+                                onClick={() => void handleManualReleaseLease(lease)}
+                              >
+                                安全解除
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            </PageSection>
+          ) : null}
         </>
       )}
 

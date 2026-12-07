@@ -8,6 +8,8 @@ import { CanvasAgentButton } from './CanvasAgentButton'
 import { StoryboardWorkspace } from './storyboard/StoryboardWorkspace'
 import { setStorySequence } from './storyboard/storyboardState'
 import { DefaultModelPanel, WalletPanel, WorkspaceUtilityPanel } from './WorkspacePanels'
+import { ProductionPanel } from './production/ProductionPanel'
+import { legacyPollEligible, isProductionManagedNode } from './production/productionModel'
 import { defaultNodeData, storeSnapshot } from './workspacePreferences'
 import { writingContext, writingDependents, writingInputSignature, createWritingReferenceResolver, linkedWritingResult, toggleWritingReference, assertWritingParameters } from './canvas/writingContext'
 import { connectedGenerationPrompt } from './canvas/generationPrompt'
@@ -415,10 +417,8 @@ function PrintfilmStudioWorkspace() {
     const terminal = new Set(['completed', 'succeeded', 'failed', 'cancelled'])
     /** 按节点上的工具任务号轮询，把状态和成片写回画布。 */
     const refresh = async () => {
-      const pending = nodesRef.current.filter((node) => {
-        const taskId = String(node.data.taskId || '')
-        return taskId.startsWith('task-') && !terminal.has(String(node.data.status || ''))
-      })
+      // G9：Production 管理的节点（video:/director3d:/shot:/asset:、带 shotId/qcStatus）以后端持久化的 QC/回写结果为准，不参与通用任务轮询
+      const pending = nodesRef.current.filter((node) => legacyPollEligible(node, terminal))
       if (!pending.length) return
       let queried: Awaited<ReturnType<typeof queryStudioTasks>>
       try {
@@ -449,6 +449,7 @@ function PrintfilmStudioWorkspace() {
       const current = nodesRef.current
       let changed = false
       const next = current.map((node) => {
+        if (isProductionManagedNode(node)) return node
         const taskId = String(node.data.taskId || '')
         const hit = queried.data.find((item) => item.node_id === node.id || item.id === taskId)
         if (!hit) return node
@@ -2116,7 +2117,8 @@ function PrintfilmStudioWorkspace() {
     {workspacePanel === 'defaults' && <DefaultModelPanel onClose={() => setWorkspacePanel(null)} />}
     {workspacePanel === 'wallet' && <WalletPanel balance={points(wallet?.balance_fen)} onClose={() => setWorkspacePanel(null)} onNavigate={navigateWorkspace} />}
     {workspacePanel === 'share' && <SharePanel projectId={projectId} onClose={() => setWorkspacePanel(null)} />}
-    {workspacePanel && !['defaults','wallet','share'].includes(workspacePanel) && <WorkspaceUtilityPanel key={workspacePanel} panel={workspacePanel} projectId={projectId} title={projectTitle} canvasName={String(documentExtrasRef.current.canvasName || '画布 1')} document={document} writable={canEdit && (workspacePanel !== 'project' || projectOwner)} onClose={() => setWorkspacePanel(null)} onAction={workspaceAction} onNavigate={navigateWorkspace} settings={{snap,showEdges,focusStoryEdges,showMap}} onSetting={(key,value) => { if(key==='snap')setSnap(value); if(key==='showEdges')setShowEdges(value); if(key==='focusStoryEdges')setFocusStoryEdges(value); if(key==='showMap')setShowMap(value) }} onRename={async(title,canvasName) => { await dramaApi.updateProject(projectId,{title}); setProjectTitle(title); documentExtrasRef.current={...documentExtrasRef.current,canvasName};setNodes(current=>[...current]);dirtyRef.current=true;setStatus('待保存') }} onRestore={(snapshot) => { const doc=decodeCanvasDocument(snapshot); documentExtrasRef.current=doc;commitGraph(doc.nodes as Node<Data>[],doc.edges as Edge[],'已恢复历史版本，正在保存');setViewport(doc.viewport);setFlowKey(key=>key+1) }} />}
+    {workspacePanel === 'production' && <ProductionPanel projectId={projectId} canEdit={canEdit} onClose={() => setWorkspacePanel(null)} />}
+    {workspacePanel && !['defaults','wallet','share','production'].includes(workspacePanel) && <WorkspaceUtilityPanel key={workspacePanel} panel={workspacePanel} projectId={projectId} title={projectTitle} canvasName={String(documentExtrasRef.current.canvasName || '画布 1')} document={document} writable={canEdit && (workspacePanel !== 'project' || projectOwner)} onClose={() => setWorkspacePanel(null)} onAction={workspaceAction} onNavigate={navigateWorkspace} settings={{snap,showEdges,focusStoryEdges,showMap}} onSetting={(key,value) => { if(key==='snap')setSnap(value); if(key==='showEdges')setShowEdges(value); if(key==='focusStoryEdges')setFocusStoryEdges(value); if(key==='showMap')setShowMap(value) }} onRename={async(title,canvasName) => { await dramaApi.updateProject(projectId,{title}); setProjectTitle(title); documentExtrasRef.current={...documentExtrasRef.current,canvasName};setNodes(current=>[...current]);dirtyRef.current=true;setStatus('待保存') }} onRestore={(snapshot) => { const doc=decodeCanvasDocument(snapshot); documentExtrasRef.current=doc;commitGraph(doc.nodes as Node<Data>[],doc.edges as Edge[],'已恢复历史版本，正在保存');setViewport(doc.viewport);setFlowKey(key=>key+1) }} />}
     <output className="pf-workspace-feedback" aria-live="polite">{status}</output>
     <main className="pf-studio-main" style={{ marginRight: agentOpen ? agentDockWidth : 0 }}>
       {!canEdit && <WorkspaceAccessNotice issue={accessIssue} waiting={!canvasReady ? '正在加载画布' : '正在取得编辑权'} centered={!canvasReady && !dirtyRef.current} hasDraft={dirtyRef.current} onLogin={loginAgain} onRetry={retryAccess} onBack={() => { if (dirtyRef.current && !window.confirm('当前有未保存修改，是否离开工作台？')) return; navigate('/canvas') }} />}

@@ -46,7 +46,47 @@ async def test_localai_image_probe_uses_models_endpoint(monkeypatch):
 
     assert result.reachable is True
     assert result.authenticated is True
+    assert result.model_found is True
+    assert result.readiness_state == "AVAILABLE"
+    assert result.available_models == ("flux.1-dev-ggml",)
     assert calls == ["http://127.0.0.1:8080/v1/models"]
+
+
+async def test_localai_image_probe_rejects_missing_model_and_clears_effective_capability(monkeypatch):
+    """Negative control (e.g. LM Studio :1234 exposing only text models): must NOT declare image capability available."""
+    def respond(request):
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "qwen4-35b-a3b-uncensored"}, {"id": "text-embedding-nomic"}]},
+        )
+
+    _mock_client(monkeypatch, respond)
+    adapter = OpenAICompatibleImageAdapter()
+    conn = _connection(base_url="http://127.0.0.1:1234/v1", upstream_model="flux2-klein-4b")
+    result = await adapter.probe(conn)
+
+    assert result.reachable is True
+    assert result.authenticated is True
+    assert result.model_found is False
+    assert result.readiness_state == "UNAVAILABLE"
+    assert result.error_code == "MODEL_NOT_FOUND"
+    assert "qwen4-35b-a3b-uncensored" in result.available_models
+    assert adapter.effective_capabilities(conn, "flux2-klein-4b", result).supported_capabilities == frozenset()
+
+
+async def test_localai_image_probe_reports_external_blocked_when_unreachable(monkeypatch):
+    def respond(request):
+        raise httpx.ConnectError("connection refused")
+
+    _mock_client(monkeypatch, respond)
+    adapter = OpenAICompatibleImageAdapter()
+    conn = _connection()
+    result = await adapter.probe(conn)
+
+    assert result.reachable is False
+    assert result.model_found is False
+    assert result.readiness_state == "EXTERNAL_BLOCKED"
+    assert adapter.effective_capabilities(conn, conn.upstream_model, result).supported_capabilities == frozenset()
 
 
 async def test_submit_sends_openai_image_request_and_keeps_credentials_out_of_body(monkeypatch):

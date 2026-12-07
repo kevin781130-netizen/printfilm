@@ -9,6 +9,7 @@ from app.api.admin import (
     drama_fragments,
     drama_projects,
     ledger,
+    mcp,
     orders,
     projects,
     queues,
@@ -25,6 +26,7 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 router.include_router(dashboard.router)
 router.include_router(finance.router)
 router.include_router(queues.router)
+router.include_router(mcp.router)
 router.include_router(tasks.router)
 router.include_router(settings.router)
 from app.api.admin import wallet_migration

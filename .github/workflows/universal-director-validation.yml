@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - universal-director
+      - universal-director-resume
+  pull_request:
+    branches:
+      - universal-director
   workflow_dispatch:
 
 permissions:
@@ -37,6 +41,9 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/printfilm
       SECRET_KEY: universal-director-ci-only-secret
+      E2E_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/printfilm
+      # 缺 ffmpeg / PostgreSQL 時 E2E 直接失敗，不以 skip 掩蓋。
+      REQUIRE_E2E_INFRA: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -44,11 +51,13 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      - name: Install ffmpeg (real artifact QC tests)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install backend test dependencies
         run: pip install -r requirements-dev.txt
       - name: Run focused UNI-01/UNI-02 regression suite
         run: >
-          pytest -q
+          pytest -q -rs
           tests/test_universal_local_text.py
           tests/test_universal_dual_text.py
           tests/test_universal_provider_channels.py
@@ -60,10 +69,31 @@ jobs:
           tests/test_media_strategy_registry.py
           tests/test_provider_adapter_protocol.py
           tests/test_openai_text_provider.py
+          tests/test_local_model_library.py
           tests/test_localai_image_provider.py
           tests/test_localai_image_strategy.py
           tests/test_ark_localai_image_dispatch.py
           tests/test_keyless_local_media_route_restore.py
+          tests/test_gpu_lease.py
+          tests/test_video_task_lifecycle_gpu_lease.py
+          tests/test_p2_01b_recovery_closure.py
+          tests/test_p2_01b_c_final_blockers.py
+          tests/test_p2_05_engine_hooks.py
+          tests/test_engine_controller.py
+          tests/test_task_scheduler_dispatch.py
+          tests/test_task_runtime_watchdog.py
+          tests/test_ark_poll_resilience.py
+          tests/test_local_video_provider.py
+          tests/test_uni04_production_pipeline.py
+          tests/test_uni05_continuity_qc.py
+          tests/test_uni04_previs_hardening.py
+          tests/test_uni06_mcp_server.py
+          tests/test_uni06_stage4_http_e2e.py
+          tests/test_uni07_stage4_state.py
+          tests/test_uni07_stage4_writeback.py
+          tests/test_uni08_production_dispatch.py
+          tests/test_uni09_production_recovery.py
+          tests/test_uni10_production_ui_flow.py
           tests/test_live_local_agent_acceptance.py
 
   admin:
@@ -84,4 +114,24 @@ jobs:
       - name: Run admin tests
         run: npm test
       - name: Build admin
+        run: npm run build
+
+  frontend:
+    name: Frontend unit tests and production build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Run frontend tests
+        run: npm test
+      - name: Build frontend
         run: npm run build

@@ -254,13 +254,13 @@ def test_async_adapter_lifecycle_submit_poll_cancel_and_deliver():
     assert cancelled.status == "cancelled"
 
 
-def test_default_registry_registers_only_the_implemented_text_adapter():
+def test_default_registry_registers_only_implemented_adapters():
     from app.services import llm_client  # noqa: F401
     from app.services.provider_adapters import resolve_provider_adapter
 
     assert resolve_provider_adapter("openai", "openai", "text").adapter_id == "openai-compatible.text.v1"
     with pytest.raises(ProviderAdapterRequiredError):
-        resolve_provider_adapter("openai", "openai", "video")
+        resolve_provider_adapter("openai", "openai", "3d")
 
 
 def test_unsupported_optional_lifecycle_operations_fail_closed():

@@ -31,10 +31,108 @@ logger = logging.getLogger("app.tasks.runtime")
 _watchdog_task: asyncio.Task | None = None
 _watchdog_stop = asyncio.Event()
 _watchdog_intentionally_stopped: bool = True
+_STARTUP_RECOVERY_GENERATION_ID: str | None = None
+
+
+def _current_startup_generation_id(explicit: str | None = None) -> str:
+    """Resolve the startup recovery generation ID shared by all workers in one boot batch.
+
+    Priority:
+    1. Explicit argument (caller-supplied).
+    2. FILMPRINT_RECOVERY_GENERATION_ID environment variable.
+    3. Existing recovery state's generation_id (adopted from a peer worker that already
+       wrote the authoritative state file — ensures multi-worker convergence without env var).
+    4. Process-local fallback (last resort for single-worker or first-boot scenarios).
+    """
+    global _STARTUP_RECOVERY_GENERATION_ID
+    if explicit and explicit.strip():
+        return explicit.strip()
+    import os
+
+    env_gen = (os.environ.get("FILMPRINT_RECOVERY_GENERATION_ID") or "").strip()
+    if env_gen:
+        return env_gen
+    # Adopt an existing generation ONLY when it belongs to this process or a live peer
+    # worker from the same boot batch — never adopt stale READY/FAILED state left behind
+    # by an exited process from a previous boot.
+    try:
+        from app.services.gpu_lease import get_gpu_lease_manager
+
+        manager = get_gpu_lease_manager()
+        existing = manager.read_recovery_state()
+        if existing and manager._is_live_peer_recovery(existing, include_self=True):  # noqa: SLF001
+            adopted = str(existing.get("generation_id") or "").strip()
+            if adopted:
+                return adopted
+    except Exception:  # noqa: BLE001
+        pass
+    if not _STARTUP_RECOVERY_GENERATION_ID:
+        import uuid
+
+        _STARTUP_RECOVERY_GENERATION_ID = f"boot-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    return _STARTUP_RECOVERY_GENERATION_ID
+
+
+async def run_startup_gpu_lease_recovery(
+    *,
+    min_reconcile_interval_sec: float = 5.0,
+    generation_id: str | None = None,
+    wait_timeout_sec: float = 15.0,
+) -> list[dict]:
+    """Run cross-process startup recovery barrier before accepting or scheduling GPU video jobs."""
+    try:
+        import os
+        from app.services.ark import get_ark
+        from app.services.gpu_lease import get_gpu_lease_manager
+
+        explicit_gen = (
+            (generation_id or "").strip()
+            or (os.environ.get("FILMPRINT_RECOVERY_GENERATION_ID") or "").strip()
+            or None
+        )
+        manager = get_gpu_lease_manager()
+        manager.mark_startup_recovery_pending(generation_id=explicit_gen)
+        # Reconcile stale disk residency against live engine controller (defaults to UNKNOWN if unreachable/unconfigured).
+        hook_url = (os.environ.get("FILMPRINT_ENGINE_HOOK_URL") or "").strip()
+        hook_token = (os.environ.get("FILMPRINT_ENGINE_HOOK_TOKEN") or "").strip()
+        if hook_url:
+            from app.services.engine_hooks import query_controller_residency
+
+            await manager.reconcile_residency_with_controller(
+                lambda dev: query_controller_residency(hook_url, device_id=dev, token=hook_token)
+            )
+        else:
+            manager.invalidate_residency_after_restart()
+        barrier = await get_ark().recover_local_video_leases_barrier(
+            generation_id=explicit_gen,
+            wait_timeout_sec=wait_timeout_sec,
+            min_reconcile_interval_sec=min_reconcile_interval_sec,
+        )
+        outcomes = list(barrier.get("outcomes") or [])
+        if not barrier.get("ready"):
+            logger.error(
+                "startup GPU lease recovery barrier not ready state=%s error=%s; new GPU video jobs remain blocked",
+                barrier.get("state"),
+                barrier.get("error", ""),
+            )
+            return outcomes
+        if outcomes:
+            logger.info(
+                "startup GPU lease recovery completed role=%s generation=%s count=%s outcomes=%s",
+                barrier.get("role"),
+                barrier.get("generation_id"),
+                len(outcomes),
+                outcomes,
+            )
+        return outcomes
+    except Exception:  # noqa: BLE001
+        logger.exception("startup GPU lease recovery failed; GPU video jobs remain fail-closed blocked")
+        return []
 
 
 # 启动统一任务平台运行时（Worker 调度 + Selector 轮询 + 看门狗）。
 async def start_task_runtime() -> None:
+    await run_startup_gpu_lease_recovery()
     if not getattr(get_settings(), "task_runtime_enabled", True):
         logger.info("task runtime disabled for this API process")
         return

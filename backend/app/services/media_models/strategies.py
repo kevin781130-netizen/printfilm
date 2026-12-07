@@ -338,6 +338,37 @@ class MiniMaxH3Strategy(VideoModelStrategy):
     max_reference_videos = 0
 
 
+class LocalVideoStrategy(VideoModelStrategy):
+    """Dynamic strategy for an explicitly configured local video model alias.
+
+    Deliberately does not claim unsupported audio or reference-video capabilities.
+    """
+
+    resolutions = ("480p", "720p")
+    ratios = VIDEO_RATIOS
+    max_reference_images = 4
+    max_reference_audios = 0
+    max_reference_videos = 0
+    supports_generate_audio = False
+    duration_min = 2
+    duration_max = 15
+
+    def __init__(self, model_id: str):
+        raw = (model_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", raw):
+            raise MediaValidationError("model_id", "Local video model alias must be a simple model ID")
+        self.model_id = raw
+        self.max_count = 1
+
+    def describe(self) -> dict[str, Any]:
+        result = super().describe()
+        result["engine"] = "local-video"
+        result["defaults"]["resolution"] = "480p"
+        result["defaults"]["duration"] = 5
+        result["modes"] = ["text_to_video", "image_to_video"]
+        return result
+
+
 def get_strategy(model_id: str) -> MediaModelStrategy:
     """Backward-compatible lazy wrapper; the registry owns model resolution."""
     from .registry import get_strategy as resolve

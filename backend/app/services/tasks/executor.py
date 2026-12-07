@@ -143,6 +143,16 @@ async def execute_task_run(task_id: int) -> None:
                 await _fail_task(db, task, exc)
 
 
+# Production 影片任务收尾通知：只调度后台回写，任何异常都不得影响任务收尾与计费。
+async def _notify_production(task) -> None:
+    try:
+        from app.services.production_writeback import notify_production_task_finished
+
+        await notify_production_task_finished(task)
+    except Exception:  # noqa: BLE001
+        logger.exception("production writeback notify failed task_id=%s", getattr(task, "id", None))
+
+
 # 把任务收敛到成功态。
 async def _complete_task(db, task, result: dict) -> None:
     now = datetime.now(UTC)
@@ -168,6 +178,7 @@ async def _complete_task(db, task, result: dict) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("settle_task failed task_id=%s", task.id)
     await db.commit()
+    await _notify_production(task)
     from app.services.creation import reconcile_after_task
     await reconcile_after_task(task)
 
@@ -199,6 +210,7 @@ async def _fail_task_before_start(db, task, step, *, error_code: str, message: s
     except Exception:  # noqa: BLE001
         logger.exception("settle_task failed task_id=%s", task.id)
     await db.commit()
+    await _notify_production(task)
 
 
 # 把任务收敛到失败态。
@@ -267,6 +279,7 @@ async def _fail_task(db, task, exc: Exception) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("settle_task failed task_id=%s", task.id)
     await db.commit()
+    await _notify_production(task)
 
 
 # 把任务收敛到取消态。
@@ -302,6 +315,7 @@ async def _mark_cancelled(db, task) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("settle_task failed task_id=%s", task.id)
     await db.commit()
+    await _notify_production(task)
 
 
 async def _fail_drama_asset_generation_if_needed(db, task, error: str) -> None:

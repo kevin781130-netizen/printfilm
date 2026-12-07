@@ -1,0 +1,69 @@
+/**
+ * Production 產線 REST 客戶端（契約見 backend production_routes.py）。
+ * 以注入的 request 函式發送請求（正式環境為帶登入 token 的 JSON requester），方便測試。
+ * 注意：請求 body 絕不包含 billing_owner_id／operator_user_id——計費歸屬由後端依專案所有權與登入身分推導。
+ */
+import type { ProductionView, TaskStatusView, RetryVerdict } from './productionModel.ts'
+
+export type Request = <T>(path: string, init?: RequestInit) => Promise<T>
+
+export type DispatchParams = {
+  model_id: string; expected_previs_sha256: string; expected_storyboard_revision: number
+  resolution?: string; aspect_ratio?: string; generate_audio?: boolean; client_request_id: string
+}
+export type DispatchResult = {
+  task_id: string; platform_task_id: number; status: string; project_id: number; shot_id: string
+  previs_sha256: string; storyboard_revision: number; billing_owner_id: number; operator_user_id: number
+  document_version: number; attempt?: number; retry_of?: string | null; replayed?: boolean; run_id?: string
+}
+export type CancelResult = {
+  project_id: number; shot_id: string; task_id: string; platform_task_id: number; billing_owner_id: number; operator_user_id: number
+  result: 'cancel_requested' | 'already_requested' | 'already_terminal'; status: string; shot_task_status?: string
+  upstream_termination?: 'pending_confirmation' | 'not_submitted'
+}
+export type EligibilityResult = RetryVerdict & { project_id: number; shot_id: string; task_id: string | null }
+
+/** 後端錯誤（detail.code／message）轉為可辨識的例外。 */
+export class ProductionApiError extends Error {
+  code: string
+  status: number
+  constructor(message: string, code: string, status: number) { super(message); this.name = 'ProductionApiError'; this.code = code; this.status = status }
+}
+
+/** 從 http 層例外取出 {code, message, status}；網路層失敗（沒有 status）視為結果未知。 */
+export function toProductionError(cause: unknown): ProductionApiError {
+  if (cause instanceof ProductionApiError) return cause
+  const err = cause as { status?: number; message?: string; detail?: unknown; body?: unknown; payload?: unknown }
+  const detail = (err.detail ?? (err.body as { detail?: unknown } | undefined)?.detail ?? (err.payload as { detail?: unknown } | undefined)?.detail) as { code?: string; message?: string } | string | undefined
+  const code = typeof detail === 'object' && detail?.code ? detail.code : err.status ? `HTTP_${err.status}` : 'NETWORK_ERROR'
+  const message = typeof detail === 'object' && detail?.message ? detail.message : typeof detail === 'string' ? detail : err.message || '请求失败'
+  return new ProductionApiError(message, code, Number(err.status || 0))
+}
+
+/** 由 HTTP 回應（status + FastAPI detail）建立帶機器碼的錯誤；detail 可為 {code,message} 或字串。 */
+export function productionErrorFromResponse(status: number, detail: unknown, fallback = '请求失败'): ProductionApiError {
+  const d = detail as { code?: unknown; message?: unknown } | string | null | undefined
+  if (d && typeof d === 'object') return new ProductionApiError(String(d.message || fallback), String(d.code || `HTTP_${status}`), status)
+  return new ProductionApiError(typeof d === 'string' && d ? d : fallback, `HTTP_${status}`, status)
+}
+
+export function createProductionApi(request: Request) {
+  const base = (projectId: number) => `/api/printfilm-studio/projects/${projectId}/production`
+  const shot = (projectId: number, shotId: string) => `${base(projectId)}/shots/${encodeURIComponent(shotId)}`
+  const post = <T>(path: string, body: unknown) => request<T>(path, { method: 'POST', body: JSON.stringify(body) }).catch((cause) => { throw toProductionError(cause) })
+  const get = <T>(path: string, signal?: AbortSignal) => request<T>(path, { signal }).catch((cause) => { throw toProductionError(cause) })
+  return {
+    /** 專案產線視圖（資產／分鏡／Previs／影片任務），重開專案時以此還原。 */
+    view: (projectId: number, signal?: AbortSignal) => get<ProductionView>(`${base(projectId)}/status`, signal),
+    /** 單鏡任務狀態、失敗原因、上游終止狀態與重試資格。 */
+    task: (projectId: number, shotId: string, signal?: AbortSignal) => get<TaskStatusView>(`${shot(projectId, shotId)}/task`, signal),
+    eligibility: (projectId: number, shotId: string, signal?: AbortSignal) => get<EligibilityResult>(`${shot(projectId, shotId)}/retry-eligibility`, signal),
+    /** 派發影片（Previs 作為首幀）；同一 client_request_id 重送只會回放，不重複建立／計費。 */
+    dispatch: (projectId: number, shotId: string, params: DispatchParams) => post<DispatchResult>(`${shot(projectId, shotId)}/video`, params),
+    /** 正式重試：新 task_id；retry_of 省略時重試 Shot 目前任務。 */
+    retry: (projectId: number, shotId: string, params: DispatchParams & { retry_of?: string }) => post<DispatchResult>(`${shot(projectId, shotId)}/retry`, params),
+    /** 請求取消；終止由後端 scheduler 確認後才寫回 Shot。 */
+    cancel: (projectId: number, shotId: string, taskId?: string) => post<CancelResult>(`${shot(projectId, shotId)}/cancel`, taskId ? { task_id: taskId } : {}),
+  }
+}
+export type ProductionApi = ReturnType<typeof createProductionApi>

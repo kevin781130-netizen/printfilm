@@ -1,0 +1,268 @@
+/**
+ * Production 產線控制器（無 React 依賴；由 hook／面板驅動）。
+ * 責任：載入專案產線視圖、輪詢選定 Shot 的任務、派發／取消／重試／恢復，並保證：
+ *  - 以後端持久化結果為準；較舊的 document_version 與晚到結果不覆蓋較新的狀態（含取消後不復活）
+ *  - 專案切換隔離：切換後舊專案的在途回應一律丟棄
+ *  - 冪等：同一使用者意圖重送沿用同一個 client_request_id，直到後端明確回應
+ */
+import { actionState, intentKey, isGiveup, isNewerOrSame, newClientRequestId, reconcileShotTask, TERMINAL_SHOT_TASK, ACTIVE_SHOT_TASK } from './productionModel.ts'
+import type { ProductionView, TaskStatusView } from './productionModel.ts'
+import type { ProductionApi, DispatchResult, CancelResult } from './productionApi.ts'
+import { ProductionApiError } from './productionApi.ts'
+
+export type ControllerState = {
+  projectId: number | null; loading: boolean; error: string; view: ProductionView | null
+  shotId: string | null; status: TaskStatusView | null; busy: boolean; notice: string
+}
+export type ControllerDeps = {
+  api: ProductionApi
+  setTimer?: (fn: () => void, ms: number) => unknown
+  clearTimer?: (handle: unknown) => void
+  pollMs?: number
+  newRequestId?: () => string
+}
+export type GenerateOptions = { model_id: string; resolution?: string; aspect_ratio?: string; generate_audio?: boolean }
+
+const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '' })
+
+export class ProductionController {
+  state: ControllerState = initial()
+  private listeners = new Set<() => void>()
+  private epoch = 0
+  private timer: unknown = null
+  private intents = new Map<string, string>()
+  private readonly api: ProductionApi
+  private readonly setTimer: (fn: () => void, ms: number) => unknown
+  private readonly clearTimer: (handle: unknown) => void
+  private readonly pollMs: number
+  private readonly newId: () => string
+
+  constructor(deps: ControllerDeps) {
+    this.api = deps.api
+    this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
+    this.clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>))
+    this.pollMs = deps.pollMs ?? 3000
+    this.newId = deps.newRequestId ?? (() => newClientRequestId('pf'))
+  }
+
+  subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
+  getSnapshot = () => this.state
+  private set(patch: Partial<ControllerState>) { this.state = { ...this.state, ...patch }; this.listeners.forEach((fn) => fn()) }
+
+  /** 開啟（或切換）專案：丟棄舊專案的一切在途結果與意圖。 */
+  async open(projectId: number | null, shotId?: string | null): Promise<void> {
+    this.epoch += 1
+    this.stopPolling()
+    this.intents.clear()
+    this.state = { ...initial(), projectId, loading: projectId !== null, shotId: shotId ?? null }
+    this.listeners.forEach((fn) => fn())
+    if (projectId === null) return
+    await this.reload()
+  }
+
+  /** 重新載入產線視圖（也用於「重開專案」還原）。 */
+  async reload(): Promise<void> {
+    const { projectId } = this.state
+    if (projectId === null) return
+    const epoch = this.epoch
+    try {
+      const view = await this.api.view(projectId)
+      if (epoch !== this.epoch) return
+      this.acceptView(view)
+      this.set({ loading: false, error: '' })
+      const sid = this.pickShot()
+      if (sid) await this.refreshTask(sid)
+      this.schedulePolling()
+    } catch (cause) {
+      if (epoch !== this.epoch) return
+      this.set({ loading: false, error: message(cause) })
+    }
+  }
+
+  private pickShot(): string | null {
+    const view = this.state.view
+    if (!view) return null
+    if (this.state.shotId && view.shots[this.state.shotId]) return this.state.shotId
+    const first = Object.values(view.shots).sort((a, b) => a.order - b.order)[0]
+    return first?.shot_id ?? null
+  }
+
+  /** 後端視圖只增不退：較舊的 document_version 直接丟棄；同任務的終態不被進行中結果復活。 */
+  private acceptView(view: ProductionView) {
+    const prev = this.state.view
+    if (prev && !isNewerOrSame(prev.document_version, view.document_version)) return
+    if (prev) {
+      for (const [sid, shot] of Object.entries(view.shots)) {
+        const old = prev.shots[sid]
+        if (old) shot.video_task = reconcileShotTask(old.video_task, shot.video_task)
+      }
+    }
+    const shotId = this.state.shotId && view.shots[this.state.shotId] ? this.state.shotId : (Object.values(view.shots).sort((a, b) => a.order - b.order)[0]?.shot_id ?? null)
+    this.set({ view, shotId })
+  }
+
+  /** 選擇 Shot 並載入其任務狀態。 */
+  async selectShot(shotId: string): Promise<void> {
+    if (!this.state.view?.shots[shotId]) return
+    this.set({ shotId, status: null, notice: '' })
+    await this.refreshTask(shotId)
+    this.schedulePolling()
+  }
+
+  /** 讀取單鏡任務狀態；回應只有在「仍是同一專案與同一鏡頭、且版本不退」時才採用。 */
+  async refreshTask(shotId: string): Promise<void> {
+    const { projectId } = this.state
+    if (projectId === null) return
+    const epoch = this.epoch
+    try {
+      const status = await this.api.task(projectId, shotId)
+      if (epoch !== this.epoch || this.state.shotId !== shotId) return
+      const cur = this.state.status
+      if (cur && cur.shot_id === shotId && !isNewerOrSame(cur.document_version, status.document_version)) return
+      if (cur && cur.shot_id === shotId && cur.shot_task && status.shot_task && cur.shot_task.task_id === status.shot_task.task_id) {
+        const kept = reconcileShotTask(cur.shot_task, status.shot_task)
+        if (kept !== status.shot_task) return
+      }
+      this.set({ status })
+    } catch (cause) {
+      if (epoch !== this.epoch) return
+      this.set({ error: message(cause) })
+    }
+  }
+
+  /** 輪詢：只在選定 Shot 有進行中任務、或正在等待取消／回寫時繼續；終態後自動停止。 */
+  private schedulePolling() {
+    this.stopPolling()
+    if (!this.shouldPoll()) return
+    const epoch = this.epoch
+    this.timer = this.setTimer(() => { void this.tick(epoch) }, this.pollMs)
+  }
+  private shouldPoll(): boolean {
+    const { view, shotId, status } = this.state
+    const task = shotId ? view?.shots[shotId]?.video_task : null
+    if (!task) return false
+    if (isGiveup(status)) return false // 回寫已放棄：等待人工恢復，不再輪詢
+    if ((ACTIVE_SHOT_TASK as readonly string[]).includes(task.status)) return true
+    // 任務已終態但自動回寫尚未完成（Shot 仍在進行中視圖外）：status.task.writeback 為空代表仍待回寫
+    return Boolean(status?.task && status.task.status === 'succeeded' && !status.task.writeback)
+  }
+  private async tick(epoch: number) {
+    if (epoch !== this.epoch) return
+    const { projectId, shotId } = this.state
+    if (projectId === null || !shotId) return
+    try {
+      const view = await this.api.view(projectId)
+      if (epoch !== this.epoch) return
+      this.acceptView(view)
+    } catch { /* 暫時性失敗：下一輪再試 */ }
+    if (epoch !== this.epoch) return
+    await this.refreshTask(shotId)
+    if (epoch === this.epoch) this.schedulePolling()
+  }
+  stopPolling() { if (this.timer !== null) { this.clearTimer(this.timer); this.timer = null } }
+  /** 作廢所有在途請求並停止輪詢（不清訂閱：元件重掛後可再 open）。 */
+  dispose() { this.epoch += 1; this.stopPolling() }
+
+  /** 取得（或沿用）同一意圖的 client_request_id。 */
+  private requestId(key: string) {
+    let id = this.intents.get(key)
+    if (!id) { id = this.newId(); this.intents.set(key, id) }
+    return id
+  }
+
+  private current() {
+    const { view, shotId, projectId } = this.state
+    const shot = shotId && view ? view.shots[shotId] : null
+    return { projectId, shotId, shot }
+  }
+
+  /** 首次派發（Previs 為首幀的 I2V）。綁定值取自畫面上的後端視圖，過期則後端回 409。 */
+  async generate(options: GenerateOptions): Promise<DispatchResult | null> {
+    const { projectId, shotId, shot } = this.current()
+    if (projectId === null || !shotId || !shot?.previs || this.state.busy) return null
+    const key = intentKey('dispatch', shotId, shot.previs.sha256, shot.revision)
+    return this.submit(key, (client_request_id) => this.api.dispatch(projectId, shotId, {
+      ...options, expected_previs_sha256: shot.previs!.sha256, expected_storyboard_revision: shot.revision, client_request_id,
+    }), '已派发影片生成')
+  }
+
+  /** 正式重試（失敗／QC 失敗／已取消）或恢復（自動回寫放棄）；沿用 retry 端點與 client_request_id。 */
+  async retry(options: GenerateOptions): Promise<DispatchResult | null> {
+    const { projectId, shotId, shot } = this.current()
+    const task = shot?.video_task
+    if (projectId === null || !shotId || !shot?.previs || !task || this.state.busy) return null
+    const key = intentKey('retry', shotId, shot.previs.sha256, shot.revision, task.task_id)
+    const recover = this.state.status?.retry.mode === 'recover_giveup'
+    return this.submit(key, (client_request_id) => this.api.retry(projectId, shotId, {
+      ...options, expected_previs_sha256: shot.previs!.sha256, expected_storyboard_revision: shot.revision, client_request_id, retry_of: task.task_id,
+    }), recover ? '已恢复并重新派发' : '已重新派发（新任务）')
+  }
+
+  private async submit(key: string, call: (clientRequestId: string) => Promise<DispatchResult>, notice: string): Promise<DispatchResult | null> {
+    const epoch = this.epoch
+    const shotId = this.state.shotId!
+    const id = this.requestId(key)
+    this.set({ busy: true, error: '', notice: '' })
+    try {
+      const result = await call(id)
+      if (epoch !== this.epoch) return null
+      this.intents.delete(key)
+      this.set({ notice: result.replayed ? '请求已受理（重复请求未重复计费）' : notice })
+      await this.afterAction(shotId, epoch)
+      return result
+    } catch (cause) {
+      if (epoch !== this.epoch) return null
+      // 後端明確回應（4xx/5xx 且有 status）：意圖結束，下次重新送出使用新的 id；網路層未知結果：保留 id 以便重送回放
+      if (cause instanceof ProductionApiError && cause.status > 0) this.intents.delete(key)
+      this.set({ error: message(cause) })
+      await this.afterAction(shotId, epoch).catch(() => undefined)
+      return null
+    } finally {
+      if (epoch === this.epoch) this.set({ busy: false })
+    }
+  }
+
+  /** 請求取消目前進行中的任務（冪等）；終止由後端確認後才會顯示為已取消。 */
+  async cancel(): Promise<CancelResult | null> {
+    const { projectId, shotId, shot } = this.current()
+    const task = shot?.video_task
+    if (projectId === null || !shotId || !task || this.state.busy) return null
+    const epoch = this.epoch
+    this.set({ busy: true, error: '', notice: '' })
+    try {
+      const result = await this.api.cancel(projectId, shotId, task.task_id)
+      if (epoch !== this.epoch) return null
+      this.set({ notice: result.result === 'already_terminal' ? '任务已结束' : '已请求取消，等待上游确认终止' })
+      await this.afterAction(shotId, epoch)
+      return result
+    } catch (cause) {
+      if (epoch !== this.epoch) return null
+      this.set({ error: message(cause) })
+      await this.afterAction(shotId, epoch).catch(() => undefined)
+      return null
+    } finally {
+      if (epoch === this.epoch) this.set({ busy: false })
+    }
+  }
+
+  private async afterAction(shotId: string, epoch: number) {
+    const { projectId } = this.state
+    if (projectId === null) return
+    const view = await this.api.view(projectId)
+    if (epoch !== this.epoch) return
+    this.acceptView(view)
+    if (this.state.shotId === shotId) { this.state = { ...this.state, status: null }; await this.refreshTask(shotId) }
+    if (epoch === this.epoch) this.schedulePolling()
+  }
+
+  /** 按鈕可用性（供面板使用）。 */
+  actions(canEdit: boolean, hasModel: boolean) {
+    const { shot } = this.current()
+    return actionState(shot, this.state.status, { canEdit, busy: this.state.busy, hasModel })
+  }
+}
+
+function message(cause: unknown): string {
+  return cause instanceof Error && cause.message ? cause.message : '请求失败'
+}
+export { TERMINAL_SHOT_TASK }

@@ -191,6 +191,8 @@ export const enShell = {
     closeAccountSuccess: 'Account closed. Signing you out…',
     language: 'Interface language',
     languageHint: 'Follows the browser until you pick a language. Chinese and English for now.',
+    script: 'Chinese script',
+    scriptHint: 'Chinese is shown in Traditional by default; switch to Simplified here. Applies only when the interface language is Chinese.',
     languageAuto: 'Follow browser',
     dramaLead: 'Your AI drama projects and episode progress',
     allProjects: 'All projects',

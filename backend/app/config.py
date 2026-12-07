@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     local_text_base_url: str = "http://127.0.0.1:1234/v1"
     local_text_model: str = ""
     local_text_api_key: str = Field("", repr=False)
+    local_text_catalog_file: Path | None = None
     cloud_text_enabled: bool = False
     cloud_text_base_url: str = ""
     cloud_text_model: str = ""

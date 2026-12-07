@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import UserAvatar from '../../components/UserAvatar'
 import CloseAccountCard from './CloseAccountCard'
 import LanguageSwitch from '../../components/layout/LanguageSwitch'
+import ScriptSwitch from '../../components/layout/ScriptSwitch'
 import { api, type User } from '../../api'
 import { dispatchUserUpdated } from '../../lib/userEvents'
 import { useI18n } from '../../i18n'
@@ -157,6 +158,13 @@ export default function AccountProfileCard({ user, onUserChange }: AccountProfil
           <div className="pf-settings-lang">
             <LanguageSwitch />
             <em className="pf-muted">{t('settings.languageHint')}</em>
+          </div>
+        </label>
+        <label>
+          <span>{t('settings.script')}</span>
+          <div className="pf-settings-lang">
+            <ScriptSwitch />
+            <em className="pf-muted">{t('settings.scriptHint')}</em>
           </div>
         </label>
       </div>

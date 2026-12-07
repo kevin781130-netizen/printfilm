@@ -157,16 +157,17 @@ async def test_runtime_summary_reports_components():
 
 
 @pytest.mark.asyncio
-async def test_poller_not_stale_while_download_inflight():
+async def test_poller_not_stale_while_download_inflight(monkeypatch):
     """拉 TokenFree 成片时心跳会停，不能被看门狗当成死循环掐断。"""
-    import time
+    now_mono = 10_000.0
+    monkeypatch.setattr(poller_mod.time, "monotonic", lambda: now_mono)
 
     poller_mod._intentionally_stopped = False
-    poller_mod._last_poll_mono = time.monotonic() - 120
+    poller_mod._last_poll_mono = now_mono - 120
     poller_mod._poll_inflight.add(3244)
     try:
         assert poller_mod.poller_tick_stale() is False
-        poller_mod._last_poll_mono = time.monotonic() - 999
+        poller_mod._last_poll_mono = now_mono - 999
         assert poller_mod.poller_tick_stale() is True
     finally:
         poller_mod._poll_inflight.clear()
