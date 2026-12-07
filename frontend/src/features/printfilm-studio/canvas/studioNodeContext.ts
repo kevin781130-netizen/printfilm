@@ -33,8 +33,11 @@ export type StudioComposerState = {
   /** 选中引用后接线，素材则先放入画布再接线。 */
   onMention: (item: ComposerMention) => void
   modelId: string
-  modelOptions: { id: string; label: string }[]
+  modelOptions: { id: string; label: string; disabled?: boolean; hint?: string }[]
   onModelChange: (id: string) => void
+  loraOptions?: { id: string; name: string; selectable: boolean; dispatchable?: boolean; selection_blocker?: string | null; dispatch_blocker?: string | null }[]
+  loraSelections?: { id: string; weight: number }[]
+  onLoraSelectionsChange?: (selections: { id: string; weight: number }[]) => void
   ratio: string
   onRatioChange: (value: string) => void
   count: string
