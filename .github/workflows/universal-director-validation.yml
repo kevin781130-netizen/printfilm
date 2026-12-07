@@ -52,7 +52,7 @@ jobs:
         run: pip install -r requirements-dev.txt
       - name: Run focused UNI-01/UNI-02 regression suite
         run: >
-          pytest -q
+          pytest -q -rs
           tests/test_universal_local_text.py
           tests/test_universal_dual_text.py
           tests/test_universal_provider_channels.py
