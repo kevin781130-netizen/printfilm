@@ -33,6 +33,11 @@ def video_audio_enabled(model_id: str | None, requested: bool | None = None) -> 
 
 
 def validate_generation(tool_id: str, prompt: str, params: dict, file_count: int, *, quote: bool = False) -> str:
+    lora_selections = params.get("lora_selections") or []
+    if not isinstance(lora_selections, list) or len(lora_selections) > 32:
+        raise ValueError("lora_selections 必须是最多 32 项的数组")
+    if lora_selections:
+        raise ValueError("LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED: 当前推论引擎尚未实现 LoRA 权重注入；设置会保留，但不会派发")
     if tool_id not in IMAGE_TOOLS | VIDEO_TOOLS | {"audio"}:
         raise ValueError("未知生成类型")
     kind = "image" if tool_id in IMAGE_TOOLS else "video" if tool_id in VIDEO_TOOLS else "audio"
@@ -75,8 +80,12 @@ def validate_generation(tool_id: str, prompt: str, params: dict, file_count: int
             **({"generate_audio": params["generate_audio"], "duration": str(params.get("duration") or "5").removesuffix("s")} if kind == "video" else {})})
         if video_mode == "omni_reference" and len(refs) > strategy.studio_reference_limit:
             raise ValueError(f"references: 当前模型最多支持 {strategy.studio_reference_limit} 份参考资料")
-    if kind == "audio" and params.get("voice", "narrator_calm") not in VOICES:
-        raise ValueError("不支持的音色")
+    if kind == "audio":
+        if params.get("voice", "narrator_calm") not in VOICES:
+            raise ValueError("不支持的音色")
+        if params.get("model_id"):
+            from app.services.logical_model_router import resolve_upstream_model
+            resolve_upstream_model("audio", str(params["model_id"]))
     return kind
 
 

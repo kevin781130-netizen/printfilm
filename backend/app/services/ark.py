@@ -2928,9 +2928,9 @@ class ArkGateway:
                 raise
         raise RuntimeError("视频生成失败")
 
-    def _resolved_audio_model(self) -> str:
-        routed = (resolve_upstream_model("audio", None) or "").strip()
-        mid = routed or (self.settings.model_audio or "").strip() or TOKENFREE_DEFAULT_TTS_MODEL
+    def _resolved_audio_model(self, model_id: str | None = None) -> str:
+        routed = (resolve_upstream_model("audio", model_id) or "").strip()
+        mid = routed or (model_id or self.settings.model_audio or "").strip() or TOKENFREE_DEFAULT_TTS_MODEL
         return resolve_tokenfree_tts_model(mid)
 
     async def _tts_openai_speech(
@@ -3041,11 +3041,12 @@ class ArkGateway:
         shot_no: int | None = None,
         duration_hint: float = 4.0,
         result_metadata: dict | None = None,
+        model: str | None = None,
     ) -> str:
         """整片/单镜配音：TokenFree 多 TTS → edge-tts；失败则抛错，不写静音。"""
         if result_metadata is not None:
             result_metadata.clear()
-        audio_model = self._resolved_audio_model()
+        audio_model = self._resolved_audio_model(model)
         voice_map = {
             "narrator_calm": "zh_female_cancan_uranus_bigtts",
             "warm_storyteller": "zh_female_tianmeixiaoyuan_uranus_bigtts",

@@ -83,6 +83,8 @@ def plan_nodes(document, targets, settings=None, *, text_only=False):
 def params_for(node, settings):
     from app.printfilm_studio.media_defaults import media_ratio
     data = node['data']
+    if data.get('loraSelections'):
+        raise ValueError('LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED: 当前引擎尚未实现 LoRA 权重注入')
     video = node.get('type') in {'video', 'videoGeneration'}
     kind = 'text' if node.get('type') in TEXT else 'video' if video else 'image'
     from app.services.media_model_presets import current_model_selection

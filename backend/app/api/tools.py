@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from io import BytesIO
+import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -36,9 +37,21 @@ router = APIRouter(prefix="/tools", tags=["tools"])
 )
 async def generation_config(user: User = Depends(get_current_user)) -> dict:
     from app.config import get_settings
+    from app.services.model_settings import get_routing_snapshot
     settings = get_settings()
-    return {"models": {"video": settings.model_video, "image": settings.model_image,
-                       "audio": settings.model_audio}}
+    snapshot = get_routing_snapshot()
+    audio_models = [
+        {"id": item.id, "label": item.name or item.id}
+        for item in snapshot.logical_models
+        if item.capability == "audio" and item.enabled
+    ]
+    default_audio = snapshot.default_models.audio_model or settings.model_audio
+    if default_audio and not any(item["id"] == default_audio for item in audio_models):
+        audio_models.insert(0, {"id": default_audio, "label": default_audio})
+    return {
+        "models": {"video": settings.model_video, "image": settings.model_image, "audio": default_audio},
+        "audio_models": audio_models,
+    }
 
 
 @router.get(
@@ -121,6 +134,7 @@ async def run_tool(
     node_id: str = Form("", max_length=128, description="画布节点编号，供批量轮询按 node_id 回写"),
     video_mode: str = Form("", max_length=32, description="视频模式：text_to_video 文生视频、first_last_frame 首尾帧、omni_reference 全能参考；留空兼容旧流程"), references: str = Form("[]", max_length=8000, description="按当前模型数量限制提交 JSON 数组；每项包含 role，以及 file_index 或 asset_id 之一"),
     price_version: int | None = Form(default=None, ge=0, description="客户端确认的价格版本；传入有效版本时用于价格一致性校验"),
+    lora_selections: str = Form("[]", max_length=8000, description="LoRA 选择 JSON；当前引擎适配器尚未开放派发"),
     files: list[UploadFile] | None = File(default=None, description="参考图片、视频或音频文件；单个文件最大 40 MB，格式由工具及素材角色决定"),
     db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
 ) -> ToolRunOut:
@@ -128,6 +142,10 @@ async def run_tool(
     project_id = db.info.get('printfilm_studio_project_id')
     params = dict(negative=negative, ratio=ratio, strength=strength, mode=mode, pack=pack,
                   duration=duration, motion=motion, voice=voice, model_id=model_id, resolution=resolution, generate_audio=generate_audio)
+    try:
+        params["lora_selections"] = json.loads(lora_selections or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        raise HTTPException(422, "lora_selections 必须是 JSON 数组") from None
     if node_id.strip():
         params["node_id"] = node_id.strip()
     saved = []
