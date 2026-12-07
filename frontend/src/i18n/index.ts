@@ -9,3 +9,4 @@ export {
   type Locale,
 } from './detect'
 export { messages, type Messages } from './messages'
+export { type ChineseScript, DEFAULT_SCRIPT, conversionActive } from './chineseScript'
