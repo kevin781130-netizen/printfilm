@@ -6,9 +6,19 @@ Keep S6 and existing production gates unchanged.
 
 ## Donor candidates
 - LocalAI (MIT): https://github.com/mudler/LocalAI — core/gallery/resolve_variant.go, SelectVariant; review hardware fit, backend compatibility and deterministic ranking. Pin and audit the donor commit, preserve notices before porting any code. Go code is a reference for a small Python adaptation, not a new service.
-- ComfyUI (GPL-3.0): https://github.com/Comfy-Org/ComfyUI — comfy/model_detection.py and comfy/supported_models.py; use as an external engine, via a documented adapter, for architecture and component validation. No source vendoring before license review.
+- Hugging Face Diffusers and PEFT: https://github.com/huggingface/diffusers and https://github.com/huggingface/peft — native model-family-specific inference, VAE, text encoder and LoRA loading where explicitly supported. Reuse tested pipelines rather than building an inference engine. Audit exact versions and licenses before integration.
+- Stable Diffusion.cpp: https://github.com/leejet/stable-diffusion.cpp — evaluate native image/video support for the chosen model family using the existing sd-server adapter. Do not claim all formats or LoRA combinations work.
 - Stability Matrix (AGPL-3.0): https://github.com/LykosAI/StabilityMatrix — optional external model library; shared paths and metadata only until integration contract verified.
 - RouteLLM (Apache-2.0): https://github.com/lm-sys/RouteLLM — optional later text quality/cost routing, not required for media or first machine acceptance.
+
+## Approved native-engine policy (2026-12-07)
+- ComfyUI is excluded from the planned architecture: no mandatory or optional ComfyUI adapter in this phase, no workflow JSON, custom nodes, server process, or imported ComfyUI runtime code. Existing directory names compatible with external model libraries do not imply a ComfyUI dependency.
+- Keep LM Studio/llama.cpp for text, existing LocalAI and sd-server adapters for compatible image/video models, and evaluate native Diffusers/PEFT or official model-specific pipelines for additional capabilities only when needed.
+- Stability Matrix is optional as an external storage/download manager only; it must not require installation or execution of ComfyUI.
+- Initially support only explicitly implemented and verified model families. Unknown architectures and unsupported components must remain inventory-only (ADAPTER_REQUIRED or NOT_VERIFIED), with a clear explanation in the UI.
+- New models are added later through a reviewed model-specific adapter or compatible manifest; no speculative universal loader or automatic execution of downloaded code.
+- Automatic selection must rank only real supported candidates. Manual base model and LoRA selection must use actual adapter capability, including strength and multiplicity where supported. No silent omission of LoRA or VAE. Do not expand the current scope just to support every future model.
+- Preserve the existing single GPU Lease, task runtime, router, catalog, and S6 acceptance boundaries.
 
 ## Single authority
 Extend backend/app/services/logical_model_router.py, model_pack_discovery.py, media_models/registry.py, and existing catalog and provider interfaces. Reuse the existing GPU Lease Manager and Engine Controller. No parallel scheduler, catalog, billing system, or provider router.
