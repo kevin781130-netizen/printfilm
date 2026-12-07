@@ -41,6 +41,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/printfilm
       SECRET_KEY: universal-director-ci-only-secret
+      E2E_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/printfilm
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,6 +49,8 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+      - name: Install ffmpeg (real artifact QC tests)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install backend test dependencies
         run: pip install -r requirements-dev.txt
       - name: Run focused UNI-01/UNI-02 regression suite
