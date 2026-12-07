@@ -123,6 +123,25 @@ class ModelPackManifest(BaseModel):
         return self
 
 
+def resolve_component_load_order(manifest: ModelPackManifest) -> list[str]:
+    """Return deterministic dependency-first order for a trusted adapter to load."""
+    by_id = {component.id: component for component in manifest.components}
+    visited: set[str] = set()
+    ordered: list[str] = []
+
+    def visit(component_id: str) -> None:
+        if component_id in visited:
+            return
+        component = by_id[component_id]
+        for dependency_id in component.depends_on:
+            visit(dependency_id)
+        visited.add(component_id)
+        ordered.append(component_id)
+
+    for component in manifest.components:
+        visit(component.id)
+    return ordered
+
 class _UnsafeModelPackPath(ValueError):
     pass
 
@@ -331,6 +350,27 @@ def _scan_pack(pack_dir: Path) -> dict:
         report["adapter_error"] = str(error)
     components = [_scan_component(pack_dir, item) for item in manifest.components]
     report["components"] = components
+    report["component_load_order"] = resolve_component_load_order(manifest)
+
+    status_by_id = {item["id"]: item["status"] for item in components}
+    required_dependency_missing = False
+    # Propagate missing dependencies through the acyclic graph. A required
+    # component with a missing dependency blocks the pack; an optional one
+    # remains visible but cannot be configured.
+    for _ in range(len(components)):
+        changed = False
+        for item in components:
+            if item["status"] != "PRESENT":
+                continue
+            missing = [dependency for dependency in item["depends_on"] if status_by_id.get(dependency) != "PRESENT"]
+            if missing:
+                item["status"] = "MISSING_DEPENDENCY"
+                item["missing_dependencies"] = missing
+                status_by_id[item["id"]] = "MISSING_DEPENDENCY"
+                required_dependency_missing = required_dependency_missing or bool(item["required"])
+                changed = True
+        if not changed:
+            break
 
     statuses = {item["status"] for item in components}
     if "UNSAFE_PATH" in statuses:
@@ -342,9 +382,9 @@ def _scan_pack(pack_dir: Path) -> dict:
     elif "UNSTABLE_COMPONENT" in statuses:
         report["status"] = report["discovery_status"] = "UNSTABLE_COMPONENT"
         report["errors"] = ["one or more components changed while being hashed"]
-    elif "MISSING" in statuses:
+    elif "MISSING" in statuses or required_dependency_missing:
         report["status"] = report["discovery_status"] = "MISSING_COMPONENTS"
-        report["errors"] = ["one or more required components are missing"]
+        report["errors"] = ["one or more required components or dependencies are missing"]
     else:
         report["discovery_status"] = "DISCOVERED"
         if report["adapter_status"] == "REGISTERED":

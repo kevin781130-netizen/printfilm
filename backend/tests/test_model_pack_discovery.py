@@ -270,3 +270,49 @@ def test_pack_with_registered_architecture_adapter_is_discovered_but_not_runtime
     assert report["adapter_status"] == "REGISTERED"
     assert report["adapter_id"] == "test.qwen-image.v1"
     assert report["runtime_compatibility"] == "NOT_VERIFIED"
+
+
+def test_required_component_is_blocked_when_an_optional_dependency_is_missing(tmp_path):
+    _write_pack(
+        tmp_path,
+        payload=_manifest(components=[
+            {"id": "weights", "kind": "gguf", "path": "weights/model.gguf", "depends_on": ["vae"]},
+            {"id": "vae", "kind": "vae", "path": "vae/model.safetensors", "required": False},
+        ]),
+        files={"weights/model.gguf": b"weights"},
+    )
+
+    report = discovery.scan_model_pack_roots([tmp_path])["packs"][0]
+
+    assert report["status"] == "MISSING_COMPONENTS"
+    assert report["components"][0]["status"] == "MISSING_DEPENDENCY"
+    assert report["components"][0]["missing_dependencies"] == ["vae"]
+
+
+def test_optional_component_with_missing_dependency_does_not_block_base_model(tmp_path):
+    _write_pack(
+        tmp_path,
+        payload=_manifest(components=[
+            {"id": "weights", "kind": "gguf", "path": "weights/model.gguf"},
+            {"id": "lora", "kind": "lora", "path": "lora/detail.safetensors", "required": False, "depends_on": ["vae"]},
+            {"id": "vae", "kind": "vae", "path": "vae/model.safetensors", "required": False},
+        ]),
+        files={"weights/model.gguf": b"weights", "lora/detail.safetensors": b"lora"},
+    )
+
+    report = discovery.scan_model_pack_roots([tmp_path])["packs"][0]
+
+    assert report["discovery_status"] == "DISCOVERED"
+    assert report["components"][1]["status"] == "MISSING_DEPENDENCY"
+    assert report["components"][1]["missing_dependencies"] == ["vae"]
+
+
+def test_component_load_order_is_dependency_first_and_deterministic():
+    manifest = discovery.ModelPackManifest.model_validate(_manifest(components=[
+        {"id": "controlnet", "kind": "controlnet", "path": "controlnet/model.safetensors", "depends_on": ["vae", "clip"]},
+        {"id": "vae", "kind": "vae", "path": "vae/model.safetensors", "depends_on": ["weights"]},
+        {"id": "weights", "kind": "gguf", "path": "weights/model.gguf"},
+        {"id": "clip", "kind": "clip", "path": "clip/model.safetensors", "depends_on": ["weights"]},
+    ]))
+
+    assert discovery.resolve_component_load_order(manifest) == ["weights", "vae", "clip", "controlnet"]

@@ -45,6 +45,7 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
                 "kind": kind,
                 "required": bool(component.get("required", True)),
                 "depends_on": list(component.get("depends_on") or []),
+                "missing_dependencies": list(component.get("missing_dependencies") or []),
                 "status": status,
                 "size_bytes": component.get("size_bytes"),
                 "sha256": component.get("sha256"),
@@ -92,6 +93,7 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
             "selection_blocker": selection_blocker,
             "dispatch_blocker": dispatch_blocker,
             "components": components,
+            "component_load_order": list(pack.get("component_load_order") or []),
             # Scanner exceptions can include absolute paths from the host OS. Keep
             # diagnostics path-free; status and component checks remain explicit.
             "errors": (["One or more model-pack checks failed; filesystem details are hidden."]

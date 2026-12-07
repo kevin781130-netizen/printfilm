@@ -115,7 +115,7 @@ export function ModelLibraryPanel({onClose,onCatalog}:{onClose:()=>void;onCatalo
           <p className="pf-model-library-family">{model.family} / {model.architecture}</p>
           <div className="pf-model-library-tags">{model.capabilities.map(cap=><span key={cap}>{capabilityLabel[cap] || cap}</span>)}</div>
           <dl><dt>引擎適配器</dt><dd>{model.adapter_id || statusLabel(model.adapter_status)}</dd><dt>檔案相容性</dt><dd>{statusLabel(model.status)}</dd><dt>執行驗證</dt><dd>{model.runtime_compatibility}</dd><dt>元件</dt><dd>{model.components.length} 個</dd></dl>
-          <details className="pf-model-library-components"><summary>元件與依賴（{model.components.length}）</summary><ul>{model.components.map(component=><li key={component.id}><b>{component.kind}</b> · {component.id} · {statusLabel(component.status)}{component.required?' · 必要':' · 選配'}{component.depends_on.length? ` · 依賴：${component.depends_on.join(', ')}` : ''}</li>)}</ul></details>
+          <details className="pf-model-library-components"><summary>元件與依賴（{model.components.length}）</summary>{model.component_load_order?.length ? <small>建議載入順序：{model.component_load_order.join(' → ')}</small> : null}<ul>{model.components.map(component=><li key={component.id}><b>{component.kind}</b> · {component.id} · {statusLabel(component.status)}{component.required?' · 必要':' · 選配'}{component.depends_on.length? ` · 依賴：${component.depends_on.join(', ')}` : ''}{component.missing_dependencies?.length? ` · 缺少依賴：${component.missing_dependencies.join(', ')}` : ''}</li>)}</ul></details>
           {model.errors.length>0&&<details><summary>檢查訊息（{model.errors.length}）</summary><ul>{model.errors.map((message,index)=><li key={index}>{message}</li>)}</ul></details>}
         </article>)}
       </div>
