@@ -120,16 +120,22 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 | UNI-02D | OpenAI-compatible 文字 Provider | LIVE_PASS (Local) | 已於 RTX 5090 本機 LM Studio 實機通過非串流與 SSE 串流驗證 |
 | UNI-02E-A | Agent ↔ Provider 多輪工具循環 | LIVE_PASS (Local) | 已於 RTX 5090 本機 LM Studio (`test_live_local_agent_acceptance.py`) 實機通過 `add_canvas_node` 多輪工具循環 |
 | UNI-03A | LocalAI 本地 Image Adapter | DONE (PRE_REAL_MACHINE_READY) / REAL_MACHINE_ONLY (Live Image) | OpenAI Images API、正式路徑預設強制 `/models` 預檢 (`verify_readiness=True` 失敗回報 `MODEL_NOT_READY` 並釋放 Lease)、取消轉發與逾時 Fail-Closed 保留 GPU Lease (`MANUAL_RECOVERY_REQUIRED`)、Artifact PNG/解碼/SHA-256 驗證已完成；實機 RTX 5090 FLUX 生圖保留為實機驗收 |
-| UNI-03B | 本地 Video Adapter | DONE (PRE_REAL_MACHINE_READY) / REAL_MACHINE_ONLY (Live Video) | `OpenAICompatibleVideoAdapter`、`SdCppVideoAdapter`（`sdcpp` 協議持久還原與 Schema 支援）、模糊狀態 (`error`/`timeout`/`timed_out`) 嚴格映射為 `unknown`、正式提交路徑強制 Model Readiness 預檢與落盤 ffprobe (`nb_frames`/`format_name`) + Frame Decode 驗證已完成；實機 RTX 5090 出片保留為實機驗收 |
+| UNI-03B | 本地 Video Adapter | DONE (PRE_REAL_MACHINE_READY) / REAL_MACHINE_ONLY (Live Video) | **同步完成回應**（提交即回傳成品）終態結果經 `local_video_sync_results.py` 原子持久化，後續 poll／fetch 與重啟後均可交付同一份成品，不再 404；持久化失敗即釋放 Lease 並拒絕；`OpenAICompatibleVideoAdapter`、`SdCppVideoAdapter`（`sdcpp` 協議持久還原與 Schema 支援）、模糊狀態 (`error`/`timeout`/`timed_out`) 嚴格映射為 `unknown`、正式提交路徑強制 Model Readiness 預檢與落盤 ffprobe (`nb_frames`/`format_name`) + Frame Decode 驗證已完成；實機 RTX 5090 出片保留為實機驗收 |
 | UNI-03C | GPU Residency / Engine Handoff & P2-01B-C / P2-05A | DONE (PRE_REAL_MACHINE_READY) / REAL_MACHINE_ONLY (VRAM Handoff) | `GpuLeaseManager` 完成跨進程原子鎖、Two-Phase WAL、單調 `state_revision`、存活 Peer Multi-Worker Recovery Barrier、嚴格 HTTP Hook 契約 (`ok===true` + `LOADED`/`UNLOADED`/`RELEASED` + ID 核對)、重啟 Residency 降級 `UNKNOWN` 與 `/status` 核實、`docs/ENGINE_CONTROLLER_PROTOCOL.md`、最小真實子進程 `LocalEngineController`（零平行 Scheduler/Lease）、Admin 顯式錯誤呈現與安全解除介面 |
-| UNI-04A–D | 四階段短劇製作工作流 | DONE | `production_pipeline.py` + `director3d` 畫布節點與軟體 3D 預演渲染器已完成，`record_video_output` 已正式接入 `evaluate_shot_qc`（壞檔拒收 `VIDEO_QC_FAILED`、未探測標 `NOT_RUN`、`resume_production` 區分 `qc_complete`） |
+| UNI-04A–D | 四階段短劇製作工作流 | DONE | `production_pipeline.py` + `director3d` 畫布節點與軟體 3D 預演渲染器已完成；**Final Convergence 修復**：`shot_id` 白名單 + resolve 後目錄邊界檢查（封堵 Previs 路徑越界）、Previs SHA256 變更使舊影片 stale 並存入 `previs_history`、`resume_production` 以 previs SHA256／分鏡修訂比對、`record_video_output(expected_previs_sha256/expected_storyboard_revision)` 拒收晚到舊版輸出；Stage 4 以 MCP `production_prepare_video`／`production_record_video` 正式接入 HTTP 端點（媒體檔限專案目錄內純檔名、強制 ffprobe QC）；`record_video_output` 已正式接入 `evaluate_shot_qc`（壞檔拒收 `VIDEO_QC_FAILED`、未探測標 `NOT_RUN`、`resume_production` 區分 `qc_complete`） |
 | UNI-05 | 角色/場景一致性、QC、重拍 | DONE | `continuity_qc.py` 全部預設值改為 `NOT_RUN`、`evaluate_shot_qc` 預設 `require_media_probe=True`、補齊 `nb_frames`/`format_name` ffprobe 檢查與首幀解碼，正式接線至 `record_video_output`、`save_video_assets_from_result` 與 MCP `evaluate_shot_qc` |
-| UNI-06A | MCP Server/Client 整合 | DONE | `mcp_server.py` 與 `POST /api/admin/mcp` 完成必填參數統一驗證（回 `-32602` 不爆 `KeyError`）、同時輸出 `json` / 標準 `text` / `structuredContent`、暴露 `evaluate_shot_qc` 工具、預設唯讀與顯式 `project_id` 隔離；Frontend 接入 `/api/capabilities/runtime-status` 權威狀態模組並納入 GitHub Actions CI |
+| UNI-06A | MCP Server/Client 整合 | DONE | `mcp_server.py` 與 `POST /api/admin/mcp` 完成必填參數統一驗證（回 `-32602` 不爆 `KeyError`）、`tools/call` 僅輸出標準 `text` 內容區塊 + `structuredContent`（移除非規範 `type:json`）、`initialize` 協議版本協商（2025-06-18／2024-11-05）、`ping`、`notifications/*` 通知回 202、暴露 `evaluate_shot_qc` 工具、預設唯讀與顯式 `project_id` 隔離；Frontend 接入 `/api/capabilities/runtime-status` 權威狀態模組並納入 GitHub Actions CI |
 | UNI-06B | 未來模型與上游同步 | DONE | 已驗證新增第二個相容 Video Architecture Adapter 無須重寫畫布或核心工作流；保留獨立開發分支未動 `main` |
 | UAT-01 | Windows RTX 5090 實機驗收 | LIVE_PARTIAL / EXTERNAL_BLOCKED | LM Studio + Agent 工具循環 + Model Library CLI 已實機通過；LocalAI Image (`:8080`) 與 Local Video (`:8090`) 服務未啟動，標記 `EXTERNAL_BLOCKED` |
 | UAT-02 | macOS 遠端控制/前端 | EXTERNAL_BLOCKED | 當前僅有 Windows 執行環境，無 macOS 測試機 |
 | UAT-03 | 無 ComfyUI 主流程驗收 | DONE (Engineering) / EXTERNAL_BLOCKED (Live Media) | 核心工程已完全不依賴 ComfyUI；實機媒體生成待啟動 LocalAI / Local Video 服務 |
 | UAT-04 | 新模型替換驗收 | DONE (Adapter Contract) | 已在 UNI-06 測試驗證第二個相容架構無須修改核心即可註冊並切換 |
+
+### Final Convergence（2026-12）已知設計邊界
+
+- **GPU Lease TTL**：非 upstream-tracked 租約（如本地圖片）於 TTL 到期且 owner 存活時仍會被 `reconcile` 回收（防止 hung worker 永久佔用 GPU）；upstream-tracked 影片租約則一律保留直到上游終態確認。`GpuLeaseManager` 以 `_active_leases` 為唯一所有權來源，無獨立 `asyncio.Lock`，不存在「記錄移除但鎖未釋放」的狀態。
+- **Stage 4 自動回寫尚未接線**：現行由外部 MCP Client／Agent 先以 `production_prepare_video` 取得計畫、經既有生成通道產出影片檔，再以 `production_record_video` 回寫並強制 QC。`TaskRuntime` 完成後自動回寫 canvas shot 的 hook 尚未實作，需於實機驗證生成回呼後再設計（列為實機後 follow-up）。
+- `resume_production.complete` 表示產線階段齊備，`qc_complete` 才表示全部影片通過 ffprobe/解碼 QC；正式 MCP 寫入路徑不接受僅有 URL 的影片。
 
 ### UNI-03A 技術選型與接線
 

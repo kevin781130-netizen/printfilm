@@ -81,7 +81,9 @@ jobs:
           tests/test_local_video_provider.py
           tests/test_uni04_production_pipeline.py
           tests/test_uni05_continuity_qc.py
+          tests/test_uni04_previs_hardening.py
           tests/test_uni06_mcp_server.py
+          tests/test_uni06_stage4_http_e2e.py
           tests/test_live_local_agent_acceptance.py
 
   admin:

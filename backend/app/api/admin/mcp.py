@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -95,7 +95,7 @@ async def admin_mcp_jsonrpc(
     ),
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(get_current_admin),
-) -> dict[str, Any]:
+) -> Any:
     allowed_projects = frozenset({project_id}) if project_id is not None else frozenset()
     auth = McpAuthContext(
         principal_id=f"admin:{_admin.id}",
@@ -123,6 +123,10 @@ async def admin_mcp_jsonrpc(
             status_code=500,
             detail={"code": -32603, "message": f"Internal MCP server error ({type(exc).__name__})"},
         ) from None
+
+    if result is None:
+        # JSON-RPC 通知：依 MCP Streamable HTTP 規範回 202 且無 body。
+        return Response(status_code=202)
 
     if "error" in result and isinstance(result["error"], dict):
         code = result["error"].get("code", -32603)

@@ -16,6 +16,7 @@ Security invariants:
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -30,10 +31,13 @@ from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     confirm_asset,
     create_storyboard_shot,
+    prepare_video_generation,
+    record_video_output,
     render_previs_3d,
     resume_production,
     upsert_asset,
 )
+from app.services import storage
 from app.services.gpu_lease import get_gpu_lease_manager
 from app.services.media_models import (
     MediaAdapterRequiredError,
@@ -43,6 +47,9 @@ from app.services.media_models import (
 )
 from app.services.model_settings import get_routing_snapshot
 from app.services.provider_adapters import provider_adapters
+
+
+_SAFE_MEDIA_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class McpPermissionError(PermissionError):
@@ -228,6 +235,54 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
         },
     ),
     McpToolSpec(
+        name="production_prepare_video",
+        description=(
+            "Stage 4 (read-only): build a capability-validated video generation plan for a shot from its "
+            "saved previs and locked asset revisions. The returned previs_sha256 / storyboard_revision must be "
+            "echoed back to production_record_video."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "model_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "model_id": {"type": "string"},
+                "resolution": {"type": "string"},
+                "aspect_ratio": {"type": "string"},
+                "generate_audio": {"type": "boolean"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_record_video",
+        description=(
+            "Stage 4 (write): record a generated video for a shot after mandatory ffprobe/decode QC. "
+            "media_file must be a plain file name inside the project media directory. Output generated from an "
+            "outdated previs or storyboard revision is rejected (STALE_VIDEO_OUTPUT); QC failure rejects the file."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": [
+                "project_id", "shot_id", "task_id", "model_id", "media_file",
+                "expected_previs_sha256", "expected_storyboard_revision",
+            ],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "task_id": {"type": "string"},
+                "model_id": {"type": "string"},
+                "media_file": {"type": "string"},
+                "expected_previs_sha256": {"type": "string"},
+                "expected_storyboard_revision": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
         name="production_targeted_retake",
         description="Execute a bounded targeted retake for one shot while preserving prior outputs.",
         mutating=True,
@@ -252,7 +307,9 @@ CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
 class UniversalDirectorMcpServer:
     """MCP JSON-RPC 2.0 handler sharing PrintFilm's single authority and services."""
 
-    PROTOCOL_VERSION = "2024-11-05"
+    PROTOCOL_VERSION = "2025-06-18"
+    # initialize 時依 client 要求協商；不在清單內則回傳伺服器最新版本。
+    SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2024-11-05")
 
     def __init__(
         self,
@@ -262,6 +319,21 @@ class UniversalDirectorMcpServer:
     ) -> None:
         self._canvas_resolver = canvas_resolver
         self._previs_output_dir = previs_output_dir
+
+    def _media_root(self, project_id: int) -> Path:
+        """專案媒體根目錄：測試可注入固定目錄，正式環境為各專案獨立的 generated/p{id}。"""
+        return Path(self._previs_output_dir) if self._previs_output_dir is not None else storage.project_dir(project_id)
+
+    def _resolve_media_file(self, project_id: int, media_file: str) -> Path:
+        """把純檔名解析為專案媒體目錄內的檔案；任何路徑分隔符、上層參照或目錄外結果皆拒絕。"""
+        name = (media_file or "").strip()
+        if not _SAFE_MEDIA_FILE_RE.fullmatch(name):
+            raise ValueError("INVALID_MEDIA_FILE: media_file must be a plain file name inside the project media directory")
+        root = self._media_root(project_id).resolve()
+        path = (root / name).resolve()
+        if path.parent != root or not path.is_file():
+            raise ValueError("INVALID_MEDIA_FILE: media_file does not exist inside the project media directory")
+        return path
 
     def list_tools(self, auth: McpAuthContext) -> list[dict[str, Any]]:
         result = []
@@ -479,6 +551,35 @@ class UniversalDirectorMcpServer:
             version = await canvas.save(updated)
             return {"version": version, "previs": previs}
 
+        if name == "production_prepare_video":
+            return prepare_video_generation(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                model_id=str(args["model_id"]),
+                resolution=str(args.get("resolution") or "480p"),
+                aspect_ratio=str(args.get("aspect_ratio") or "16:9"),
+                generate_audio=bool(args.get("generate_audio") or False),
+            )
+
+        if name == "production_record_video":
+            media_path = self._resolve_media_file(project_id, str(args["media_file"]))
+            updated, video = record_video_output(
+                doc,
+                project_id=project_id,
+                shot_id=str(args["shot_id"]),
+                task_id=str(args["task_id"]),
+                output_url=storage.to_public_url(f"/static/{media_path.relative_to(storage.STATIC_ROOT).as_posix()}")
+                if self._previs_output_dir is None
+                else str(media_path),
+                model_id=str(args["model_id"]),
+                media_path=media_path,
+                expected_previs_sha256=str(args["expected_previs_sha256"]),
+                expected_storyboard_revision=int(args["expected_storyboard_revision"]),
+            )
+            version = await canvas.save(updated)
+            return {"version": version, "video": video}
+
         if name == "production_targeted_retake":
             updated, shot = execute_targeted_retake(
                 doc,
@@ -491,21 +592,32 @@ class UniversalDirectorMcpServer:
 
         raise ValueError(f"UNHANDLED_TOOL: {name}")
 
+    def _negotiate_protocol_version(self, requested: Any) -> str:
+        """回傳 client 要求且伺服器支援的協定版本，否則回傳伺服器最新版本。"""
+        if isinstance(requested, str) and requested in self.SUPPORTED_PROTOCOL_VERSIONS:
+            return requested
+        return self.PROTOCOL_VERSION
+
     async def handle_jsonrpc(
         self, auth: McpAuthContext, payload: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Handle one MCP JSON-RPC 2.0 request envelope."""
+    ) -> dict[str, Any] | None:
+        """Handle one MCP JSON-RPC 2.0 request envelope; notifications (no id) return None."""
         req_id = payload.get("id")
         method = str(payload.get("method") or "")
         params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
 
+        # JSON-RPC 通知（無 id，例如 notifications/initialized）不產生回應。
+        if "id" not in payload and method.startswith("notifications/"):
+            return None
         try:
+            if method == "ping":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {}}
             if method == "initialize":
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
-                        "protocolVersion": self.PROTOCOL_VERSION,
+                        "protocolVersion": self._negotiate_protocol_version(params.get("protocolVersion")),
                         "serverInfo": {"name": "printfilm-universal-director", "version": "1.0.0"},
                         "capabilities": {"tools": {"listChanged": False}},
                     },
@@ -524,10 +636,8 @@ class UniversalDirectorMcpServer:
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
-                        "content": [
-                            {"type": "json", "json": data},
-                            {"type": "text", "text": json.dumps(data, ensure_ascii=False)},
-                        ],
+                        # 規範僅定義 text/image/resource 內容區塊；資料以 text 序列化並附 structuredContent。
+                        "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
                         "structuredContent": data,
                         "isError": False,
                     },

@@ -1,6 +1,8 @@
 """Tests for UNI-06 MCP Server permissions, project scope, model discovery, and 4-stage control."""
 from __future__ import annotations
 
+import json
+
 from copy import deepcopy
 from typing import Any
 
@@ -260,6 +262,20 @@ async def test_admin_mcp_http_route_auth_scope_errors_and_db_backed_write(tmp_pa
             )
             assert r_bad_rpc.status_code == 422
 
+            # 3b) 通知（無 id，如 notifications/initialized）→ 202 無 body；真實 MCP client 握手必送
+            r_notify = await client.post(
+                "/api/admin/mcp",
+                headers=admin_headers,
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            )
+            assert r_notify.status_code == 202 and r_notify.content == b""
+            r_init = await client.post(
+                "/api/admin/mcp",
+                headers=admin_headers,
+                json={"jsonrpc": "2.0", "id": 21, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            )
+            assert r_init.status_code == 200 and r_init.json()["result"]["protocolVersion"] == "2025-06-18"
+
             # 4) Unknown method -> 400 (-32601)
             r_bad_method = await client.post(
                 "/api/admin/mcp",
@@ -300,7 +316,7 @@ async def test_admin_mcp_http_route_auth_scope_errors_and_db_backed_write(tmp_pa
             assert r_unknown_model.status_code == 200
             payload_u = r_unknown_model.json()
             assert payload_u["jsonrpc"] == "2.0" and payload_u["id"] == 4
-            assert payload_u["result"]["content"][0]["json"]["status"] == "ADAPTER_REQUIRED"
+            assert payload_u["result"]["structuredContent"]["status"] == "ADAPTER_REQUIRED"
 
             # 7) Unauthorized write (default allow_write=false) -> 403
             r_ro_write = await client.post(
@@ -360,7 +376,7 @@ async def test_admin_mcp_http_route_auth_scope_errors_and_db_backed_write(tmp_pa
                 },
             )
             assert r_write.status_code == 200, r_write.text
-            assert r_write.json()["result"]["content"][0]["json"]["asset"]["asset_id"] == "char-db-1"
+            assert r_write.json()["result"]["structuredContent"]["asset"]["asset_id"] == "char-db-1"
 
             # 10) Authorized DB-backed read observes persisted asset
             r_read = await client.post(
@@ -374,7 +390,7 @@ async def test_admin_mcp_http_route_auth_scope_errors_and_db_backed_write(tmp_pa
                 },
             )
             assert r_read.status_code == 200
-            assert "char-db-1" in r_read.json()["result"]["content"][0]["json"]["unconfirmed_assets"]
+            assert "char-db-1" in r_read.json()["result"]["structuredContent"]["unconfirmed_assets"]
 
             # 11) DB failure -> 500 without leaking credentials
             from app.api.admin import mcp as mcp_route
@@ -451,6 +467,17 @@ async def test_p5_mcp_missing_required_args_returns_32602_and_evaluate_shot_qc_a
     assert ok_call["result"]["isError"] is False
     assert ok_call["result"]["structuredContent"]["asset"]["asset_id"] == "char-qc"
     assert any(c.get("type") == "text" for c in ok_call["result"]["content"])
+    # 2024-11-05 / 2025-06-18 規範僅允許 text/image/resource 內容區塊，不得出現 type=json
+    assert {c.get("type") for c in ok_call["result"]["content"]} == {"text"}
+    assert json.loads(ok_call["result"]["content"][0]["text"]) == ok_call["result"]["structuredContent"]
+
+    # 握手：版本協商、ping、notifications/initialized（無 id 通知不得回錯誤）
+    init_new = await server.handle_jsonrpc(rw_auth, {"jsonrpc": "2.0", "id": 90, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
+    assert init_new["result"]["protocolVersion"] == "2024-11-05"
+    init_unknown = await server.handle_jsonrpc(rw_auth, {"jsonrpc": "2.0", "id": 91, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}})
+    assert init_unknown["result"]["protocolVersion"] == server.PROTOCOL_VERSION
+    assert (await server.handle_jsonrpc(rw_auth, {"jsonrpc": "2.0", "id": 92, "method": "ping"}))["result"] == {}
+    assert await server.handle_jsonrpc(rw_auth, {"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
     # Create confirmed asset -> shot -> previs -> evaluate_shot_qc returns PASS for previs image & FAIL for missing video
     await server.call_tool(rw_auth, "production_confirm_asset", {"project_id": 77, "asset_id": "char-qc"})

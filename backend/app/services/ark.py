@@ -561,6 +561,24 @@ class ImageResult:
     upstream_cost_fen: int | None = None
 
 
+
+class _StoredResultAdapter:
+    """以已持久化的終態結果回應 poll/cancel，其餘行為（deliver）委派給真實 Adapter。"""
+
+    def __init__(self, inner: Any, stored: Any) -> None:
+        self._inner = inner
+        self._stored = stored
+
+    async def poll(self, connection: Any, provider_task_id: str) -> Any:
+        return self._stored
+
+    async def cancel(self, connection: Any, provider_task_id: str) -> Any:
+        return self._stored
+
+    async def deliver(self, connection: Any, result: Any) -> Any:
+        return await self._inner.deliver(connection, result)
+
+
 class ArkGateway:
     def __init__(self, settings: Settings | None = None) -> None:
         self._settings_override = settings
@@ -2052,6 +2070,23 @@ class ArkGateway:
             else f"{LOCAL_VIDEO_TASK_PREFIX}{raw_task_id}"
         )
         if submission.status in TERMINAL_TASK_RESULT_STATUSES:
+            # 同步完成：先把終態結果持久化，之後的 poll 才能交付同一份成品而非向上游查詢得到 404。
+            from dataclasses import replace
+
+            from app.services import local_video_sync_results as sync_results
+            from app.services.provider_adapters import ProviderResult
+
+            terminal = submission.result or ProviderResult(status=submission.status)
+            terminal = replace(terminal, provider_task_id=raw_task_id)
+            try:
+                sync_results.save_terminal_result(scoped_task_id, terminal)
+            except BaseException as exc:
+                await gpu_manager.release_lease(
+                    lease.lease_id,
+                    status="failed",
+                    reason=f"sync_result_persist_failed:{type(exc).__name__}",
+                )
+                raise RuntimeError("无法持久化本地视频同步结果") from exc
             await gpu_manager.release_lease(
                 lease.lease_id,
                 status="released" if submission.status == "succeeded" else submission.status,
@@ -2140,6 +2175,12 @@ class ArkGateway:
         connection = ProviderConnection.from_route(resolved_route)
         adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "video")
         raw_id = task_id[len(LOCAL_VIDEO_TASK_PREFIX) :] if task_id.startswith(LOCAL_VIDEO_TASK_PREFIX) else task_id
+        from app.services import local_video_sync_results as sync_results
+
+        stored_terminal = sync_results.load_terminal_result(task_id)
+        if stored_terminal is not None:
+            # 提交時即同步完成的任務：以持久化的終態結果代替向上游查詢（上游並無此任務資源）。
+            adapter = _StoredResultAdapter(adapter, stored_terminal)
         gpu_manager = get_gpu_lease_manager()
         lease = gpu_manager.lease_for_task(task_id)
         if lease and lease.upstream_endpoint and lease.upstream_endpoint != connection.base_url.rstrip("/"):

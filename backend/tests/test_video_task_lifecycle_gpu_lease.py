@@ -493,3 +493,79 @@ async def test_h_concurrent_worker_waits_until_upstream_terminates(tmp_path, mon
                 pass
         for lease in worker_b_lease_holder:
             await manager.release_lease(lease.lease_id, status="released", reason="cleanup")
+
+
+# ---------------- 同步完成（提交即回傳成品）必須保留結果，不得讓後續 poll 變成 404 ----------------
+
+def _sync_server(body: dict[str, Any]) -> ControlledUpstreamVideoServer:
+    server = ControlledUpstreamVideoServer()
+    original = server.handler
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and str(request.url).endswith("/videos/generations"):
+            server.requests.append((request.method, str(request.url)))
+            return httpx.Response(200, json=body)
+        return original(request)
+
+    server.handler = handler  # type: ignore[method-assign]
+    return server
+
+
+@pytest.mark.parametrize("with_provider_id", [True, False])
+async def test_sync_completed_video_result_is_preserved_for_poll_and_survives_restart(
+    tmp_path, monkeypatch, with_provider_id
+):
+    monkeypatch.setattr("app.services.local_video_sync_results.default_root", lambda: tmp_path / "sync")
+    body: dict[str, Any] = {"video_url": f"{_ENDPOINT}/files/sync.mp4", "usage": {"total_tokens": 7}}
+    if with_provider_id:
+        body["id"] = "sync-job-9"
+    server = _sync_server(body)
+    gateway, manager, _ = _setup_gateway(tmp_path, monkeypatch, server)
+
+    task_id = await asyncio.wait_for(_submit_video(gateway), timeout=5.0)
+    assert task_id.startswith(LOCAL_VIDEO_TASK_PREFIX)
+    if with_provider_id:
+        assert task_id == f"{LOCAL_VIDEO_TASK_PREFIX}sync-job-9"
+    # 同步成功：GPU 租約已釋放，且後續 poll 不得再打上游任務資源（上游並沒有該任務）
+    assert manager.active_lease("gpu:0") is None
+    server.requests.clear()
+
+    for _ in range(2):  # poll 冪等；fetch_task_once 與 poll_task 皆走同一路徑
+        result = await asyncio.wait_for(gateway.fetch_task_once(task_id), timeout=5.0)
+        assert result.status == "succeeded"
+        assert result.url == f"{_ENDPOINT}/files/sync.mp4"
+        assert result.lifecycle_state == VideoTaskState.COMPLETED.value
+    polled = await asyncio.wait_for(gateway.poll_task(task_id), timeout=5.0)
+    assert polled.status == "succeeded" and polled.url == f"{_ENDPOINT}/files/sync.mp4"
+    assert not any("/videos/generations/" in url for _, url in server.requests)
+
+    # 重啟後（全新 gateway 與 manager）仍可交付同一份結果
+    gateway2, manager2, _ = _setup_gateway(tmp_path, monkeypatch, _sync_server(body))
+    again = await asyncio.wait_for(gateway2.fetch_task_once(task_id), timeout=5.0)
+    assert again.status == "succeeded" and again.url == f"{_ENDPOINT}/files/sync.mp4"
+    assert manager2.active_lease("gpu:0") is None
+
+
+async def test_sync_failed_video_result_is_preserved_as_terminal_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.services.local_video_sync_results.default_root", lambda: tmp_path / "sync")
+    server = _sync_server({"id": "sync-bad", "status": "failed", "fail_reason": "out of memory"})
+    gateway, manager, _ = _setup_gateway(tmp_path, monkeypatch, server)
+
+    task_id = await asyncio.wait_for(_submit_video(gateway), timeout=5.0)
+    assert manager.active_lease("gpu:0") is None
+    result = await asyncio.wait_for(gateway.fetch_task_once(task_id), timeout=5.0)
+    assert result.status == "failed"
+    assert "out of memory" in (result.error or "")
+
+
+async def test_sync_result_persist_failure_releases_lease_and_raises(tmp_path, monkeypatch):
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("app.services.local_video_sync_results.save_terminal_result", boom)
+    server = _sync_server({"id": "sync-x", "video_url": f"{_ENDPOINT}/files/x.mp4"})
+    gateway, manager, _ = _setup_gateway(tmp_path, monkeypatch, server)
+    with pytest.raises(RuntimeError, match="持久化"):
+        await asyncio.wait_for(_submit_video(gateway), timeout=5.0)
+    assert manager.active_lease("gpu:0") is None
+    assert manager.history()[-1].status == "failed"
