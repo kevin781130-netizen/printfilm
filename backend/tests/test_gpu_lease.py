@@ -918,3 +918,122 @@ async def test_unload_retains_ownership_until_hook_finishes(tmp_path, outcome):
         assert peer.residency().engine == "video"
         await peer.release_lease(owner.lease_id)
     assert (await _claim(peer, "second")).operation_id == "second"
+
+
+# ---------------- P1-A：expired lease reconcile 後所有權與互斥一致（無殘留鎖） ----------------
+
+async def test_expired_lease_reconcile_clears_ownership_and_new_acquire_succeeds(tmp_path):
+    manager = GpuLeaseManager(state_file=tmp_path / "leases.json")
+    stale = await manager.acquire_lease(
+        task_id="t-stale", operation_id="op-stale", engine="localai-image",
+        model_id="flux", capability="image", ttl_sec=30,
+    )
+    assert stale.expires_at > 0
+
+    reconciled = manager.reconcile(now=stale.expires_at + 1)
+    assert [r.lease_id for r in reconciled] == [stale.lease_id]
+    assert reconciled[0].status == "reconciled"
+    assert reconciled[0].release_reason == "expired"
+    assert manager.active_lease("gpu:0") is None
+    assert manager.lease_for_task("t-stale") is None
+
+    # 到期的舊持有者之後才釋放：不得報錯，且回傳 None（已被 reconcile）
+    assert await manager.release_lease(stale.lease_id) is None
+
+    fresh = await manager.acquire_lease(
+        task_id="t-fresh", operation_id="op-fresh", engine="local-video",
+        model_id="wan", capability="video", wait_timeout_sec=1.0,
+    )
+    assert manager.active_lease("gpu:0").lease_id == fresh.lease_id
+
+    # 新持有者在舊持有者遲到釋放後仍保有互斥：舊 lease_id 的釋放不得影響新 lease
+    assert await manager.release_lease(stale.lease_id) is None
+    assert manager.active_lease("gpu:0").lease_id == fresh.lease_id
+    with pytest.raises(GpuLeaseTimeoutError):
+        await manager.acquire_lease(
+            task_id="t-third", operation_id="op-third", engine="localai-image",
+            model_id="flux", capability="image", wait_timeout_sec=0.05,
+        )
+    await manager.release_lease(fresh.lease_id)
+    assert manager.active_lease("gpu:0") is None
+
+
+async def test_reconcile_does_not_release_unexpired_live_lease_or_handoff_reservation(tmp_path):
+    manager = GpuLeaseManager(state_file=tmp_path / "leases.json")
+    held = await manager.acquire_lease(
+        task_id="t-live", operation_id="op-live", engine="local-video",
+        model_id="wan", capability="video", ttl_sec=600,
+    )
+    # 未到期且 owner 存活 → 不得被 reconcile
+    assert manager.reconcile(now=held.expires_at - 1) == []
+    assert manager.active_lease("gpu:0").lease_id == held.lease_id
+    with pytest.raises(GpuLeaseTimeoutError):
+        await manager.acquire_lease(
+            task_id="t-other", operation_id="op-other", engine="localai-image",
+            model_id="flux", capability="image", wait_timeout_sec=0.05,
+        )
+    await manager.release_lease(held.lease_id)
+
+    # Handoff 預留租約（expires_at == 0）只在 owner 死亡時回收，不因時間流逝而釋放
+    state_file = tmp_path / "handoff.json"
+    mgr = GpuLeaseManager(state_file=state_file)
+    lease, _ = await mgr._try_acquire_atomic(
+        task_id="t-h", operation_id="op-h", engine="localai-image", model_id="flux",
+        capability="image", owner_id="agent", device_id="gpu:0", deadline=time.monotonic() + 1,
+    )
+    assert lease is not None and lease.expires_at == 0
+    assert mgr.reconcile(now=time.time() + 10_000_000) == []
+    assert mgr.active_lease("gpu:0").lease_id == lease.lease_id
+
+
+async def test_waiting_worker_acquires_after_expired_lease_is_reconciled(tmp_path):
+    state_file = tmp_path / "leases.json"
+    manager = GpuLeaseManager(state_file=state_file)
+    stale = await manager.acquire_lease(
+        task_id="t-a", operation_id="op-a", engine="local-video",
+        model_id="wan", capability="video", ttl_sec=30,
+    )
+
+    async def waiter():
+        return await manager.acquire_lease(
+            task_id="t-b", operation_id="op-b", engine="localai-image",
+            model_id="flux", capability="image", wait_timeout_sec=5.0,
+        )
+
+    task = asyncio.create_task(waiter())
+    await asyncio.sleep(0.05)
+    assert not task.done()  # 租約仍有效 → 等待者被擋住
+
+    manager.reconcile(now=stale.expires_at + 1)  # 到期回收
+    got = await asyncio.wait_for(task, timeout=3.0)
+    assert got.task_id == "t-b"
+    assert manager.active_lease("gpu:0").lease_id == got.lease_id
+
+    # 重啟：新 manager 讀同一狀態檔，只看到新的持有者
+    restarted = GpuLeaseManager(state_file=state_file)
+    assert restarted.active_lease("gpu:0").lease_id == got.lease_id
+    await manager.release_lease(got.lease_id)
+    assert GpuLeaseManager(state_file=state_file).active_lease("gpu:0") is None
+
+
+async def test_concurrent_reconcile_and_release_are_idempotent(tmp_path):
+    manager = GpuLeaseManager(state_file=tmp_path / "leases.json")
+    stale = await manager.acquire_lease(
+        task_id="t-c", operation_id="op-c", engine="local-video",
+        model_id="wan", capability="video", ttl_sec=30,
+    )
+    results = await asyncio.gather(
+        asyncio.to_thread(manager.reconcile, now=stale.expires_at + 1),
+        manager.release_lease(stale.lease_id),
+        asyncio.to_thread(manager.reconcile, now=stale.expires_at + 1),
+    )
+    # 同一租約只會被其中一方結案，另一方得到空結果；最終無任何殘留所有權
+    finished = len(results[0]) + len(results[2]) + (1 if results[1] is not None else 0)
+    assert finished == 1
+    assert manager.active_lease("gpu:0") is None
+    assert manager.history()[-1].lease_id == stale.lease_id
+    again = await manager.acquire_lease(
+        task_id="t-d", operation_id="op-d", engine="localai-image",
+        model_id="flux", capability="image", wait_timeout_sec=1.0,
+    )
+    await manager.release_lease(again.lease_id)

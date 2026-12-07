@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import time
+import uuid
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,45 @@ class ProductionPipelineError(ValueError):
     def __init__(self, code: str, message: str):
         self.code = code
         super().__init__(f"{code}: {message}")
+
+
+# shot_id 只允許安全識別碼：禁止路徑分隔符、"."、".." 與絕對路徑／磁碟機前綴。
+_SAFE_SHOT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def validate_shot_id(shot_id: str) -> str:
+    """驗證並回傳安全的 shot_id；含路徑分隔符、點號或過長時拋出 INVALID_SHOT_ID。"""
+    sid = (shot_id or "").strip() if isinstance(shot_id, str) else ""
+    if not sid:
+        raise ProductionPipelineError("INVALID_SHOT_ID", "shot_id is required")
+    if not _SAFE_SHOT_ID_RE.fullmatch(sid):
+        raise ProductionPipelineError(
+            "INVALID_SHOT_ID",
+            "shot_id must match [A-Za-z0-9][A-Za-z0-9_-]{0,63} (no path separators or dots)",
+        )
+    return sid
+
+
+def _confined_path(base_dir: Path, filename: str) -> Path:
+    """組合輸出路徑並確認 resolve 後仍位於 base_dir 之內，否則拒絕寫入。"""
+    base = base_dir.resolve()
+    dest = (base / filename).resolve()
+    if dest.parent != base:
+        raise ProductionPipelineError("PATH_OUTSIDE_PROJECT", "output path escapes the authorized project directory")
+    return dest
+
+
+def _video_is_current(shot: dict[str, Any]) -> bool:
+    """影片是否仍對應目前的 previs SHA256 與分鏡修訂號（僅看 stale 旗標不足以防舊檔誤判完成）。"""
+    video = shot.get("video")
+    previs = shot.get("previs")
+    if not isinstance(video, dict) or not video.get("output_url") or video.get("stale"):
+        return False
+    if not isinstance(previs, dict) or previs.get("stale"):
+        return False
+    if video.get("previs_sha256") != previs.get("sha256"):
+        return False
+    return int(video.get("storyboard_revision") or 0) == int(shot.get("revision") or 0)
 
 
 def _ensure_production_state(document: dict[str, Any], project_id: int) -> dict[str, Any]:
@@ -195,9 +236,7 @@ def create_storyboard_shot(
     camera: str = "medium_shot",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Bind confirmed assets and their exact revisions into a storyboard shot."""
-    sid = (shot_id or "").strip()
-    if not sid:
-        raise ProductionPipelineError("INVALID_SHOT_ID", "shot_id is required")
+    sid = validate_shot_id(shot_id)
     if not asset_ids:
         raise ProductionPipelineError("ASSET_REQUIRED", "storyboard shot must reference at least one confirmed asset")
     doc = _ensure_production_state(document, project_id)
@@ -345,6 +384,7 @@ def render_previs_3d(
     output_dir: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stage 3: Activate director3d node and produce a persisted 3D previs artifact bound to shot."""
+    shot_id = validate_shot_id(shot_id)
     doc = _ensure_production_state(document, project_id)
     shot = doc["production"]["shots"].get(shot_id)
     if not shot:
@@ -362,8 +402,9 @@ def render_previs_3d(
         [{"name": "Subject", "kind": "person", "x": 0.0, "y": 0.0, "z": 0.0, "scale": 1.0, "color": "#b7a0ce"}],
     )
     target_dir = output_dir or storage.project_dir(project_id)
-    filename = f"previs_{shot_id}_rev{shot['revision']}_{int(time.time() * 1000)}.png"
-    dest = target_dir / filename
+    # 檔名由已驗證的 shot_id + 修訂號 + 毫秒時間 + 隨機尾碼組成；舊 Artifact 永不被覆寫。
+    filename = f"previs_{shot_id}_rev{shot['revision']}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.png"
+    dest = _confined_path(Path(target_dir), filename)
     size_bytes, sha256 = _render_simple_3d_previs_png(dest, shot_id=shot_id, scene_spec=spec)
     artifact_url = (
         storage.publish_local(dest, sync=True)
@@ -385,6 +426,18 @@ def render_previs_3d(
         "stale_reason": "",
         "rendered_at": time.time(),
     }
+    old_previs = shot.get("previs")
+    if isinstance(old_previs, dict) and old_previs.get("sha256") != sha256:
+        # 預演內容改變：舊預演存入歷史（保留舊檔案），下游影片標記 stale 並需重新生成。
+        shot.setdefault("previs_history", []).append(deepcopy(old_previs))
+        reason = (
+            f"previs changed from sha256 {str(old_previs.get('sha256', ''))[:12]} "
+            f"to {sha256[:12]}; regenerate video"
+        )
+        video = shot.get("video")
+        if isinstance(video, dict):
+            video["stale"] = True
+            video["stale_reason"] = reason
     shot["previs"] = previs
 
     previs_node_id = f"director3d:{shot_id}"
@@ -511,6 +564,8 @@ def record_video_output(
     output_url: str,
     model_id: str,
     media_path: Path | str | None = None,
+    expected_previs_sha256: str | None = None,
+    expected_storyboard_revision: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Persist stage-4 video task output on the shot and canvas node while enforcing real QC when media_path is provided."""
     from app.printfilm_studio.continuity_qc import (
@@ -524,6 +579,19 @@ def record_video_output(
     shot = doc["production"]["shots"].get(shot_id)
     if not shot:
         raise ProductionPipelineError("SHOT_NOT_FOUND", f"shot {shot_id!r} does not exist")
+
+    # 晚到的舊任務輸出（previs 或分鏡修訂已變更）不得覆蓋新版本。
+    current_previs_sha = (shot.get("previs") or {}).get("sha256", "")
+    if expected_previs_sha256 is not None and expected_previs_sha256 != current_previs_sha:
+        raise ProductionPipelineError(
+            "STALE_VIDEO_OUTPUT",
+            f"video output for shot {shot_id!r} was generated from an outdated previs",
+        )
+    if expected_storyboard_revision is not None and int(expected_storyboard_revision) != int(shot["revision"]):
+        raise ProductionPipelineError(
+            "STALE_VIDEO_OUTPUT",
+            f"video output for shot {shot_id!r} was generated from an outdated storyboard revision",
+        )
 
     qc_status = QC_STATUS_NOT_RUN
     qc_summary: dict[str, Any] = {
@@ -661,15 +729,9 @@ def resume_production(document: dict[str, Any]) -> dict[str, Any]:
         if not s.get("stale")
         and isinstance(s.get("previs"), dict)
         and not s["previs"].get("stale")
-        and (not isinstance(s.get("video"), dict) or s["video"].get("stale"))
+        and not _video_is_current(s)
     ]
-    completed_shots = [
-        sid for sid, s in shots.items()
-        if not s.get("stale")
-        and isinstance(s.get("video"), dict)
-        and not s["video"].get("stale")
-        and bool(s["video"].get("output_url"))
-    ]
+    completed_shots = [sid for sid, s in shots.items() if not s.get("stale") and _video_is_current(s)]
     qc_passed_shots = [
         sid for sid in completed_shots
         if (shots[sid].get("video") or {}).get("qc_status") == "PASS"
