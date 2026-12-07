@@ -1,0 +1,617 @@
+{
+ "cancel_requested": {
+  "billing_owner_id": 1,
+  "operator_user_id": 1,
+  "platform_task_id": 1,
+  "project_id": 1,
+  "result": "cancel_requested",
+  "shot_id": "shot-01",
+  "shot_task_status": "pending",
+  "status": "cancel_requested",
+  "task_id": "task-1",
+  "upstream_termination": "pending_confirmation"
+ },
+ "cancel_terminal": {
+  "billing_owner_id": 1,
+  "operator_user_id": 2,
+  "platform_task_id": 1,
+  "project_id": 1,
+  "result": "already_terminal",
+  "shot_id": "shot-01",
+  "shot_task_status": "completed",
+  "status": "succeeded",
+  "task_id": "task-1"
+ },
+ "dispatch": {
+  "attempt": 1,
+  "billing_owner_id": 1,
+  "document_version": 2,
+  "operator_user_id": 2,
+  "platform_task_id": 1,
+  "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+  "project_id": 1,
+  "retry_of": null,
+  "run_id": 1,
+  "shot_id": "shot-01",
+  "status": "pending",
+  "storyboard_revision": 1,
+  "task_id": "task-1"
+ },
+ "eligibility": {
+  "code": "OK",
+  "eligible": true,
+  "message": "retry allowed",
+  "mode": "redispatch",
+  "project_id": 1,
+  "shot_id": "shot-02",
+  "task_id": "task-3"
+ },
+ "retry": {
+  "attempt": 2,
+  "billing_owner_id": 1,
+  "document_version": 5,
+  "operator_user_id": 1,
+  "platform_task_id": 2,
+  "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+  "project_id": 1,
+  "retry_of": "task-1",
+  "run_id": 2,
+  "shot_id": "shot-01",
+  "status": "pending",
+  "storyboard_revision": 1,
+  "task_id": "task-2"
+ },
+ "task_cancelled": {
+  "document_version": 4,
+  "failure": {
+   "auto_retry": false,
+   "category": "cancelled",
+   "error_message": "cancelled",
+   "error_type": "cancelled",
+   "retryable": true
+  },
+  "project_id": 1,
+  "retry": {
+   "code": "OK",
+   "eligible": true,
+   "message": "retry allowed",
+   "mode": "redispatch"
+  },
+  "shot_id": "shot-01",
+  "shot_task": {
+   "created_at": 1796624855.241666,
+   "error_message": "cancelled",
+   "error_type": "cancelled",
+   "finished_at": 1796624855.362785,
+   "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+   "project_id": 1,
+   "shot_id": "shot-01",
+   "status": "cancelled",
+   "storyboard_revision": 1,
+   "task_id": "task-1",
+   "updated_at": 1796624855.362785
+  },
+  "task": {
+   "attempt": 1,
+   "billing_owner_id": 1,
+   "cancel_requested": true,
+   "error_code": null,
+   "error_message": null,
+   "operator_user_id": 1,
+   "platform_task_id": 1,
+   "provider_status": "cancelled",
+   "retry_of": null,
+   "status": "cancelled",
+   "task_id": "task-1",
+   "writeback": "cancelled",
+   "writeback_attempts": 0,
+   "writeback_error": null
+  },
+  "upstream": {
+   "lease_state": null,
+   "provider_task_id": "local-video:job-1",
+   "submitted": true,
+   "terminated": true,
+   "verified": true
+  }
+ },
+ "task_done": {
+  "document_version": 3,
+  "failure": null,
+  "project_id": 1,
+  "retry": {
+   "code": "NOT_RETRYABLE_STATE",
+   "eligible": false,
+   "message": "task state 'completed' cannot be retried (completed/stale: use dispatch)",
+   "mode": null
+  },
+  "shot_id": "shot-01",
+  "shot_task": {
+   "artifact_sha256": "a1c546c373c51756192aea4752a837141860aff2e82a7d4f77f90d9a7f6bbea4",
+   "created_at": 1796624853.24766,
+   "error_message": "",
+   "error_type": "",
+   "finished_at": 1796624853.5390403,
+   "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+   "project_id": 1,
+   "shot_id": "shot-01",
+   "status": "completed",
+   "storyboard_revision": 1,
+   "task_id": "task-1",
+   "updated_at": 1796624853.5390403
+  },
+  "task": {
+   "attempt": 1,
+   "billing_owner_id": 1,
+   "cancel_requested": false,
+   "error_code": null,
+   "error_message": null,
+   "operator_user_id": 2,
+   "platform_task_id": 1,
+   "provider_status": "succeeded",
+   "retry_of": null,
+   "status": "succeeded",
+   "task_id": "task-1",
+   "writeback": "written",
+   "writeback_attempts": 0,
+   "writeback_error": null
+  },
+  "upstream": {
+   "lease_state": null,
+   "provider_task_id": "local-video:job-1",
+   "submitted": true,
+   "terminated": true,
+   "verified": true
+  }
+ },
+ "task_failed": {
+  "document_version": 8,
+  "failure": {
+   "auto_retry": false,
+   "category": "unknown",
+   "error_message": "RuntimeError: engine crashed",
+   "error_type": "RuntimeError",
+   "retryable": true
+  },
+  "project_id": 1,
+  "retry": {
+   "code": "OK",
+   "eligible": true,
+   "message": "retry allowed",
+   "mode": "redispatch"
+  },
+  "shot_id": "shot-02",
+  "shot_task": {
+   "created_at": 1796624855.657177,
+   "error_message": "RuntimeError: engine crashed",
+   "error_type": "RuntimeError",
+   "finished_at": 1796624855.7318769,
+   "previs_sha256": "6b0048010d6358435ee1466fbfbca3787a6b75ba9c8dc04f4b2b7b21468041a7",
+   "project_id": 1,
+   "shot_id": "shot-02",
+   "status": "failed",
+   "storyboard_revision": 1,
+   "task_id": "task-3",
+   "updated_at": 1796624855.7318769
+  },
+  "task": {
+   "attempt": 1,
+   "billing_owner_id": 1,
+   "cancel_requested": false,
+   "error_code": "RuntimeError",
+   "error_message": "RuntimeError: engine crashed",
+   "operator_user_id": 1,
+   "platform_task_id": 3,
+   "provider_status": "failed",
+   "retry_of": null,
+   "status": "failed",
+   "task_id": "task-3",
+   "writeback": "failed",
+   "writeback_attempts": 0,
+   "writeback_error": null
+  },
+  "upstream": {
+   "lease_state": null,
+   "provider_task_id": "local-video:job-3",
+   "submitted": true,
+   "terminated": true,
+   "verified": true
+  }
+ },
+ "task_giveup": {
+  "document_version": 9,
+  "failure": null,
+  "project_id": 1,
+  "retry": {
+   "code": "WRITEBACK_GIVEUP",
+   "eligible": true,
+   "message": "write-back gave up; shot will be marked failed and redispatched",
+   "mode": "recover_giveup"
+  },
+  "shot_id": "shot-02",
+  "shot_task": {
+   "created_at": 1796624855.7761796,
+   "error_message": "",
+   "error_type": "",
+   "previs_sha256": "6b0048010d6358435ee1466fbfbca3787a6b75ba9c8dc04f4b2b7b21468041a7",
+   "project_id": 1,
+   "shot_id": "shot-02",
+   "status": "pending",
+   "storyboard_revision": 1,
+   "task_id": "task-4",
+   "updated_at": 1796624855.7761796
+  },
+  "task": {
+   "attempt": 2,
+   "billing_owner_id": 1,
+   "cancel_requested": false,
+   "error_code": null,
+   "error_message": null,
+   "operator_user_id": 1,
+   "platform_task_id": 4,
+   "provider_status": "succeeded",
+   "retry_of": "task-3",
+   "status": "succeeded",
+   "task_id": "task-4",
+   "writeback": "giveup",
+   "writeback_attempts": 2,
+   "writeback_error": "RuntimeError: canvas storage unavailable"
+  },
+  "upstream": {
+   "lease_state": null,
+   "provider_task_id": "local-video:job-4",
+   "submitted": true,
+   "terminated": true,
+   "verified": true
+  }
+ },
+ "task_pending": {
+  "document_version": 2,
+  "failure": null,
+  "project_id": 1,
+  "retry": {
+   "code": "SHOT_TASK_IN_FLIGHT",
+   "eligible": false,
+   "message": "the shot's video task is still active",
+   "mode": null
+  },
+  "shot_id": "shot-01",
+  "shot_task": {
+   "created_at": 1796624853.24766,
+   "error_message": "",
+   "error_type": "",
+   "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+   "project_id": 1,
+   "shot_id": "shot-01",
+   "status": "pending",
+   "storyboard_revision": 1,
+   "task_id": "task-1",
+   "updated_at": 1796624853.24766
+  },
+  "task": {
+   "attempt": 1,
+   "billing_owner_id": 1,
+   "cancel_requested": false,
+   "error_code": null,
+   "error_message": null,
+   "operator_user_id": 2,
+   "platform_task_id": 1,
+   "provider_status": null,
+   "retry_of": null,
+   "status": "pending",
+   "task_id": "task-1",
+   "writeback": null,
+   "writeback_attempts": 0,
+   "writeback_error": null
+  },
+  "upstream": {
+   "provider_task_id": null,
+   "submitted": false,
+   "terminated": true,
+   "verified": true
+  }
+ },
+ "task_qc_failed": {
+  "document_version": 14,
+  "failure": {
+   "auto_retry": false,
+   "category": "qc_failed",
+   "error_message": "VIDEO_QC_FAILED: shot 'shot-03' output failed QC (file header does not match a supported video container (MP4/WebM))",
+   "error_type": "VIDEO_QC_FAILED",
+   "retryable": true
+  },
+  "project_id": 1,
+  "qc_report": {
+   "issues": [
+    {
+     "code": "WRONG_MEDIA_TYPE",
+     "message": "file header does not match a supported video container (MP4/WebM)",
+     "severity": "error"
+    }
+   ],
+   "passed": false,
+   "recommended_action": "targeted_retake",
+   "status": "FAIL"
+  },
+  "retry": {
+   "code": "OK",
+   "eligible": true,
+   "message": "retry allowed",
+   "mode": "redispatch"
+  },
+  "shot_id": "shot-03",
+  "shot_task": {
+   "created_at": 1796624856.0962641,
+   "error_message": "VIDEO_QC_FAILED: shot 'shot-03' output failed QC (file header does not match a supported video container (MP4/WebM))",
+   "error_type": "VIDEO_QC_FAILED",
+   "finished_at": 1796624856.1609051,
+   "previs_sha256": "9487f6576a9bdb96bc4d122038c775dee163c8541e24f75a9818e3fb8c72a0ea",
+   "project_id": 1,
+   "qc_report": {
+    "issues": [
+     {
+      "code": "WRONG_MEDIA_TYPE",
+      "message": "file header does not match a supported video container (MP4/WebM)",
+      "severity": "error"
+     }
+    ],
+    "passed": false,
+    "recommended_action": "targeted_retake",
+    "status": "FAIL"
+   },
+   "shot_id": "shot-03",
+   "status": "qc_failed",
+   "storyboard_revision": 1,
+   "task_id": "task-6",
+   "updated_at": 1796624856.1609051
+  },
+  "task": {
+   "attempt": 1,
+   "billing_owner_id": 1,
+   "cancel_requested": false,
+   "error_code": null,
+   "error_message": null,
+   "operator_user_id": 1,
+   "platform_task_id": 6,
+   "provider_status": "succeeded",
+   "retry_of": null,
+   "status": "succeeded",
+   "task_id": "task-6",
+   "writeback": "qc_failed",
+   "writeback_attempts": 0,
+   "writeback_error": null
+  },
+  "upstream": {
+   "lease_state": null,
+   "provider_task_id": "local-video:job-6",
+   "submitted": true,
+   "terminated": true,
+   "verified": true
+  }
+ },
+ "task_running": {
+  "document_version": 2,
+  "failure": null,
+  "project_id": 1,
+  "retry": {
+   "code": "SHOT_TASK_IN_FLIGHT",
+   "eligible": false,
+   "message": "the shot's video task is still active",
+   "mode": null
+  },
+  "shot_id": "shot-01",
+  "shot_task": {
+   "created_at": 1796624853.24766,
+   "error_message": "",
+   "error_type": "",
+   "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+   "project_id": 1,
+   "shot_id": "shot-01",
+   "status": "pending",
+   "storyboard_revision": 1,
+   "task_id": "task-1",
+   "updated_at": 1796624853.24766
+  },
+  "task": {
+   "attempt": 1,
+   "billing_owner_id": 1,
+   "cancel_requested": false,
+   "error_code": null,
+   "error_message": null,
+   "operator_user_id": 2,
+   "platform_task_id": 1,
+   "provider_status": "queued",
+   "retry_of": null,
+   "status": "awaiting_poll",
+   "task_id": "task-1",
+   "writeback": null,
+   "writeback_attempts": 0,
+   "writeback_error": null
+  },
+  "upstream": {
+   "lease_state": "running",
+   "provider_task_id": "local-video:job-1",
+   "submitted": true,
+   "terminated": false,
+   "verified": true
+  }
+ },
+ "view_done": {
+  "assets": {
+   "char-hero": {
+    "asset_id": "char-hero",
+    "kind": "character",
+    "media_url": "http://127.0.0.1:8000/static/hero.png",
+    "name": "林岚",
+    "revision": 1,
+    "status": "confirmed",
+    "updated_at": 1796624852.525039
+   }
+  },
+  "document_version": 3,
+  "shots": {
+   "shot-01": {
+    "asset_ids": [
+     "char-hero"
+    ],
+    "asset_revisions": {
+     "char-hero": 1
+    },
+    "camera": "medium_shot",
+    "duration": 5,
+    "order": 1,
+    "previs": {
+     "artifact_url": "/tmp/pytest-of-root/pytest-49/test_logged_in_user_full_journ0/static/generated/p1/previs/previs_shot-01_rev1_1796624852525_0bdbb42a.png",
+     "asset_revisions": {
+      "char-hero": 1
+     },
+     "rendered_at": 1796624852.5610518,
+     "sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+     "size_bytes": 9496,
+     "stale": false,
+     "stale_reason": "",
+     "storyboard_revision": 1
+    },
+    "prompt": "林岚走进雨夜窄巷",
+    "revision": 1,
+    "shot_id": "shot-01",
+    "stale": false,
+    "stale_reason": "",
+    "title": "镜头1",
+    "video": {
+     "asset_revisions": {
+      "char-hero": 1
+     },
+     "completed_at": 1796624853.5390372,
+     "model_id": "wan2.1-t2v",
+     "output_url": "/static/generated/p0/tools/u1/v_ideo:job-1.mp4",
+     "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+     "probe": {
+      "codec": "h264",
+      "container_format": "mov,mp4,m4a,3gp,3g2,mj2",
+      "duration_sec": 0.52,
+      "error_code": "",
+      "frame_count": 13,
+      "frame_decoded": true,
+      "frame_rate": 25.0,
+      "height": 90,
+      "mime_type": "video/mp4",
+      "sha256": "a1c546c373c51756192aea4752a837141860aff2e82a7d4f77f90d9a7f6bbea4",
+      "size_bytes": 1949,
+      "width": 160
+     },
+     "project_id": 1,
+     "qc_report": {
+      "issues": [],
+      "passed": true,
+      "recommended_action": "accept",
+      "status": "PASS"
+     },
+     "qc_status": "PASS",
+     "shot_id": "shot-01",
+     "stale": false,
+     "stale_reason": "",
+     "storyboard_revision": 1,
+     "task_id": "task-1"
+    },
+    "video_task": {
+     "artifact_sha256": "a1c546c373c51756192aea4752a837141860aff2e82a7d4f77f90d9a7f6bbea4",
+     "created_at": 1796624853.24766,
+     "error_message": "",
+     "error_type": "",
+     "finished_at": 1796624853.5390403,
+     "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+     "project_id": 1,
+     "shot_id": "shot-01",
+     "status": "completed",
+     "storyboard_revision": 1,
+     "task_id": "task-1",
+     "updated_at": 1796624853.5390403
+    }
+   }
+  },
+  "status": {
+   "complete": true,
+   "completed_shots": [
+    "shot-01"
+   ],
+   "failed_shots": [],
+   "in_flight_shots": [],
+   "needs_previs": [],
+   "needs_video": [],
+   "project_id": 1,
+   "qc_complete": true,
+   "qc_failed_shots": [],
+   "qc_passed_shots": [
+    "shot-01"
+   ],
+   "qc_pending_shots": [],
+   "stale_shots": [],
+   "unconfirmed_assets": []
+  }
+ },
+ "view_ready": {
+  "assets": {
+   "char-hero": {
+    "asset_id": "char-hero",
+    "kind": "character",
+    "media_url": "http://127.0.0.1:8000/static/hero.png",
+    "name": "林岚",
+    "revision": 1,
+    "status": "confirmed",
+    "updated_at": 1796624852.525039
+   }
+  },
+  "document_version": 1,
+  "shots": {
+   "shot-01": {
+    "asset_ids": [
+     "char-hero"
+    ],
+    "asset_revisions": {
+     "char-hero": 1
+    },
+    "camera": "medium_shot",
+    "duration": 5,
+    "order": 1,
+    "previs": {
+     "artifact_url": "/tmp/pytest-of-root/pytest-49/test_logged_in_user_full_journ0/static/generated/p1/previs/previs_shot-01_rev1_1796624852525_0bdbb42a.png",
+     "asset_revisions": {
+      "char-hero": 1
+     },
+     "rendered_at": 1796624852.5610518,
+     "sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
+     "size_bytes": 9496,
+     "stale": false,
+     "stale_reason": "",
+     "storyboard_revision": 1
+    },
+    "prompt": "林岚走进雨夜窄巷",
+    "revision": 1,
+    "shot_id": "shot-01",
+    "stale": false,
+    "stale_reason": "",
+    "title": "镜头1",
+    "video": null,
+    "video_task": null
+   }
+  },
+  "status": {
+   "complete": false,
+   "completed_shots": [],
+   "failed_shots": [],
+   "in_flight_shots": [],
+   "needs_previs": [],
+   "needs_video": [
+    "shot-01"
+   ],
+   "project_id": 1,
+   "qc_complete": false,
+   "qc_failed_shots": [],
+   "qc_passed_shots": [],
+   "qc_pending_shots": [],
+   "stale_shots": [],
+   "unconfirmed_assets": []
+  }
+ }
+}

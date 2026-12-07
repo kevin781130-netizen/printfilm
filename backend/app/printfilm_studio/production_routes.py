@@ -166,15 +166,45 @@ async def production_status(
     )
     if row is None:
         raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
-    doc = dict(row.document or {})
+    return production_view(dict(row.document or {}), int(row.document_version))
+
+
+def _public_previs(previs: object) -> dict | None:
+    """Previs 對外視圖：只含展示與派發綁定所需欄位（不含伺服器檔案路徑）。"""
+    if not isinstance(previs, dict):
+        return None
+    keys = ("sha256", "artifact_url", "storyboard_revision", "asset_revisions", "stale", "stale_reason", "rendered_at", "size_bytes")
+    return {k: previs.get(k) for k in keys}
+
+
+def _public_video(video: object) -> dict | None:
+    """成片對外視圖：去除伺服器本機路徑，保留播放網址、QC 與綁定資訊。"""
+    if not isinstance(video, dict):
+        return None
+    return {k: v for k, v in video.items() if k != "media_path"}
+
+
+def production_view(doc: dict, document_version: int) -> dict:
+    """前端產線視圖（唯讀）：階段 1–3 的資產／分鏡／Previs 與階段 4 的影片任務，皆為後端持久化結果。"""
+    prod = doc.get("production") or {}
+    assets = {
+        aid: {k: a.get(k) for k in ("asset_id", "kind", "name", "media_url", "revision", "status", "updated_at")}
+        for aid, a in (prod.get("assets") or {}).items() if isinstance(a, dict)
+    }
+    shots = {}
+    for sid, shot in (prod.get("shots") or {}).items():
+        if not isinstance(shot, dict):
+            continue
+        shots[sid] = {
+            **{k: shot.get(k) for k in ("shot_id", "order", "title", "prompt", "duration", "camera", "revision",
+                                         "stale", "stale_reason", "asset_ids", "asset_revisions")},
+            "previs": _public_previs(shot.get("previs")),
+            "video_task": shot.get("video_task"),
+            "video": _public_video(shot.get("video")),
+        }
     return {
-        "document_version": int(row.document_version),
+        "document_version": document_version,
         "status": resume_production(doc),
-        "shots": {
-            sid: {
-                "video_task": shot.get("video_task"),
-                "video": shot.get("video"),
-            }
-            for sid, shot in ((doc.get("production") or {}).get("shots") or {}).items()
-        },
+        "assets": assets,
+        "shots": shots,
     }
