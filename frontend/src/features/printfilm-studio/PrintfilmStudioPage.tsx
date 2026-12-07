@@ -27,7 +27,7 @@ import { dramaApi } from '../../api/drama'
 import { points, pointUnitRate } from '../../lib/points'
 import { decodeCanvasDocument, encodeCanvasDocument } from './canvas/canvasCodec'
 import { CanvasMergeConflict, canvasValuesEqual, mergeCanvasDocuments, persistedCanvas } from './canvas/canvasMerge'
-import { printfilmStudioApi } from './api'
+import { printfilmStudioApi, type ModelLibraryCatalog } from './api'
 import type { CanvasResponse, AgentOptions, MediaOperation, ProjectAsset, FrameAnalysisReport } from './types'
 import { AgentPanel, type AgentEvent } from './agent/AgentPanel'
 import { eventFromWire, sessionEvents } from './agent/conversation'
@@ -91,7 +91,7 @@ import { newNodePosition, nodeMenuPosition } from './canvas/nodePlacement'
 import { canvasShortcut, isCanvasKeyboardTarget } from './canvas/canvasShortcuts'
 import { StudioComposerContext, StudioNodeActionsContext, type StudioComposerState, type StudioNodeActions } from './canvas/studioNodeContext'
 import type { ComposerAction } from './canvas/PromptComposer'
-import { estimateStudioTool, queryStudioTasks, resolveToolMediaUrl, runStudioTool, type ToolReferenceInput, type ToolRunRecord } from '../../api/tools'
+import { estimateStudioTool, getGenerationConfig, queryStudioTasks, resolveToolMediaUrl, runStudioTool, type ToolReferenceInput, type ToolRunRecord } from '../../api/tools'
 import { catalogImageModels, catalogModelLabel, catalogVideoModels, resolveCatalogModelSelection, useMediaModelsCatalog } from '../../hooks/useMediaModelsCatalog'
 import './printfilmStudio.css'
 import './studioEditors.css'
@@ -185,8 +185,25 @@ function PrintfilmStudioWorkspace() {
   const [composerChips, setComposerChips] = useState<{ id: string; label: string; text?: string }[]>([])
   const [estimateText, setEstimateText] = useState('预计消耗 —')
   const [genModel, setGenModel] = useState('')
+  const [loraSelections, setLoraSelections] = useState<{ id: string; weight: number }[]>([])
+  const [modelLibraryCatalog, setModelLibraryCatalog] = useState<ModelLibraryCatalog | null>(null)
+  const [audioModelOptions, setAudioModelOptions] = useState<{ id: string; label: string }[]>([])
   const [submissionError, setSubmissionError] = useState<{ nodeId: string; message: string } | null>(null)
   const mediaCatalog = useMediaModelsCatalog()
+  useEffect(() => {
+    const controller = new AbortController()
+    void printfilmStudioApi.modelLibrary(controller.signal).then(setModelLibraryCatalog).catch(() => {})
+    return () => controller.abort()
+  }, [])
+  useEffect(() => {
+    let active = true
+    void getGenerationConfig().then(config => {
+      if (!active) return
+      const options = config.audio_models?.filter(item => item.id && item.label) || []
+      setAudioModelOptions(options.length ? options : config.models.audio ? [{ id: config.models.audio, label: config.models.audio }] : [])
+    }).catch(() => {})
+    return () => { active = false }
+  }, [])
   const [status, setStatus] = useState(validProjectId ? '加载中' : '缺少项目 ID')
   const [tool, setTool] = useState<'select' | 'hand' | 'nodes'>('select')
   const [spacePan, setSpacePan] = useState(false)
@@ -556,13 +573,16 @@ function PrintfilmStudioWorkspace() {
     if (nodeId) setSelectedNodeId(nodeId)
     setNodes((current) => current.map((node) => node.selected === (node.id === nodeId) ? node : { ...node, selected: node.id === nodeId }))
     setSelectionAction(action)
+    setLoraSelections(Array.isArray(source?.data.loraSelections) ? source.data.loraSelections.filter((item): item is { id: string; weight: number } => !!item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string' && typeof (item as { weight?: unknown }).weight === 'number') : [])
     if (source) {
-      setGenModel(String(source.data.modelId || resolveCatalogModelSelection(mediaCatalog, action === 'video' ? 'video' : 'image', '')))
+      setGenModel(String(source.data.modelId || (action === 'audio' ? audioModelOptions[0]?.id : resolveCatalogModelSelection(mediaCatalog, action === 'video' ? 'video' : 'image', '')) || ''))
       setOutputVideoMode(VIDEO_MODES.some((mode) => mode.id === source.data.videoMode) ? source.data.videoMode as StudioVideoMode : undefined)
       setOutputVoice(String(source.data.voice || 'narrator_calm'))
       setOutputAudio(source.data.generateAudio !== false)
       setOutputRatio(String(source.data.ratio || (['video','reference','compose'].includes(action)?'16:9':'2:3'))); setOutputCount(String(source.data.count || '1')); setOutputDuration(String(source.data.duration || '7'))
       if (source.data.resolution) { setOutputResolution(String(source.data.resolution)); setImageResolution(String(source.data.resolution)) }
+    } else {
+      setGenModel(action === 'audio' ? audioModelOptions[0]?.id || '' : resolveCatalogModelSelection(mediaCatalog, action === 'video' ? 'video' : 'image', ''))
     }
     setComposerOpen(true)
     setBottomOpen(false)
@@ -1109,6 +1129,15 @@ function PrintfilmStudioWorkspace() {
     const reportError = (message: string) => { setStatus(message); setSubmissionError({nodeId:submittingId,message}) }
     const invalidInput = referenceValidation || videoValidation
     if (invalidInput) { reportError(invalidInput); return }
+    const selectedPack = modelLibraryCatalog?.models.find(item => item.id === genModel)
+    if (selectedPack && !selectedPack.dispatchable) {
+      reportError(`本機模型尚未通過實機推論驗證（${selectedPack.dispatch_blocker || 'RUNTIME_NOT_VERIFIED'}）；目前禁止派發。`)
+      return
+    }
+    if (loraSelections.length) {
+      reportError('LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED：LoRA 設定已保存，但引擎尚未支援權重注入。')
+      return
+    }
     if (generationRunningRef.current.has(submittingId) || (action !== 'compose' && !liveComposerPrompt.trim())) return
     const setGenerationRunning = (value: boolean) => {
       if (value) generationRunningRef.current.add(submittingId)
@@ -1251,7 +1280,7 @@ function PrintfilmStudioWorkspace() {
       const reuseSource = source && nodeMediaKind(source) === outputKind
       if (reuseSource && ['queued', 'running', 'awaiting_composite'].includes(String(source.data.status))) throw new Error('该节点已有任务，请等待完成或创建新节点')
       const targetNodeId = reuseSource ? source.id : `node-${crypto.randomUUID()}`
-      const result = await runStudioTool({ projectId, editHeaders: editLockRequestHeaders(canvasTarget), toolId, prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: action === 'audio' ? '' : genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
+      const result = await runStudioTool({ projectId, editHeaders: editLockRequestHeaders(canvasTarget), toolId, loraSelections, prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
       if (!mountedRef.current) return
       const type = action === 'audio' ? 'audio' : isVideoAction || toolId === 't2v' ? 'video' : source?.type === 'inpaint' || source?.type === 'outpaint' || action === 'inpaint' || action === 'outpaint' ? (source?.type === 'inpaint' || action === 'inpaint' ? 'inpaint' : 'outpaint') : 'image'
       const resultUrls = (result.urls || []).map((item) => resolveToolMediaUrl(item) || item).filter(Boolean)
@@ -1269,7 +1298,8 @@ function PrintfilmStudioWorkspace() {
         mediaIndex: 0,
         mediaType: type === 'inpaint' || type === 'outpaint' ? 'image' : type,
         editor: action,
-        modelId: action === 'audio' ? '' : genModel,
+        modelId: genModel,
+        loraSelections,
         ratio: requestRatio,
         duration: outputDuration,
         generateAudio: outputAudio,
@@ -1812,15 +1842,37 @@ function PrintfilmStudioWorkspace() {
   ]
   const isVideoComposer = selectionAction === 'video' || selectionAction === 'reference' || selectionAction === 'compose'
   const composerModels = useMemo(() => {
-    if (selectionAction === 'audio') return []
-    const list = isVideoComposer ? catalogVideoModels(mediaCatalog) : catalogImageModels(mediaCatalog)
-    return list.filter((item) => item.available !== false).map((item) => ({ id: item.id, label: item.label || item.id }))
-  }, [isVideoComposer, mediaCatalog, selectionAction])
+    const capability = selectionAction === 'audio' ? 'audio' : isVideoComposer ? 'video' : 'image'
+    const local = (modelLibraryCatalog?.models || []).filter(model => model.capabilities.includes(capability) || capability === 'image' && model.capabilities.includes('vision')).map(model => ({
+      id: model.id,
+      label: model.name + ' · 本機',
+      disabled: !(model.configurable ?? model.selectable),
+      hint: model.dispatchable ? '本機模型 · 已驗證' : (model.configurable ?? model.selectable) ? '本機模型 · 待實機驗證' : model.selection_blocker || '缺少引擎適配器',
+    }))
+    const remote = selectionAction === 'audio'
+      ? audioModelOptions
+      : (isVideoComposer ? catalogVideoModels(mediaCatalog) : catalogImageModels(mediaCatalog))
+          .filter(item => item.available !== false).map(item => ({ id: item.id, label: item.label || item.id }))
+    const seen = new Set(remote.map(item => item.id))
+    return [...remote, ...local.filter(item => !seen.has(item.id))]
+  }, [audioModelOptions, isVideoComposer, mediaCatalog, modelLibraryCatalog, selectionAction])
   useEffect(() => {
-    if (selectionAction === 'audio') return
+    if (selectionAction === 'audio') {
+      if (composerOpen && !genModel && audioModelOptions[0]) setGenModel(audioModelOptions[0].id)
+      return
+    }
+    if (modelLibraryCatalog?.models.some(item => item.id === genModel)) return
     const next = resolveCatalogModelSelection(mediaCatalog, isVideoComposer ? 'video' : 'image', genModel)
     if (next !== genModel) setGenModel(next)
-  }, [genModel, isVideoComposer, mediaCatalog, selectionAction])
+  }, [audioModelOptions, composerOpen, genModel, isVideoComposer, mediaCatalog, modelLibraryCatalog, selectionAction])
+  const selectedLocalModel = modelLibraryCatalog?.models.find(item => item.id === genModel)
+  const loraOptions = (modelLibraryCatalog?.loras || []).filter(item => item.model_id === genModel)
+  const modelValidation = selectedLocalModel && !selectedLocalModel.dispatchable
+    ? '本機模型尚未通過實機推論驗證；可保存配置，但不能派發。'
+    : undefined
+  const loraValidation = loraSelections.length
+    ? 'LoRA 權重設定已保存；目前引擎尚未實作權重注入，因此生成派發已鎖定。'
+    : undefined
   useEffect(() => {
     if (isVideoComposer || !mediaCatalog || !genModel) return
     const model = catalogImageModels(mediaCatalog).find((item) => item.id === genModel)
@@ -1920,7 +1972,7 @@ function PrintfilmStudioWorkspace() {
     }
   }, [composerOpen, selectionAction, selectedGenerationModel, isVideoComposer, outputRatio, outputResolution, outputDuration, imageResolution, genModel, canEdit, selectedNodeId])
 
-  const rememberParameter = (key: string, value: string | boolean) => { if (!canEdit || !selectedNodeId) return; setNodes((current) => updateStudioNode(current, selectedNodeId, { [key]: value }) as Node<Data>[]); dirtyRef.current = true }
+  const rememberParameter = (key: string, value: unknown) => { if (!canEdit || !selectedNodeId) return; setNodes((current) => updateStudioNode(current, selectedNodeId, { [key]: value }) as Node<Data>[]); dirtyRef.current = true }
   const linkedPromptNode = nodes.find((node) => node.id === selectedNode?.data.promptNodeId && ['text', 'script'].includes(node.type || ''))
   const strictStoryPrompt = selectedNode?.data.storyKind === 'shot_video' || ['character','scene'].includes(String(selectedNode?.data.storyKind))
   const rawComposerPrompt = linkedPromptNode && (strictStoryPrompt || String(linkedPromptNode.data.text || '').trim()) ? String(linkedPromptNode.data.text || '') : connectedGenerationPrompt(genPrompt, linkedRefs.filter(node => !hiddenRefIds.includes(node.id)), isVideoComposer)
@@ -1964,7 +2016,7 @@ function PrintfilmStudioWorkspace() {
     },
     onMention: pickMention,
     onPasteText: value => ['edit', 'video', 'reference', 'inpaint', 'outpaint'].includes(selectionAction) ? (linkedPromptNode && selectedNode?.data.storyKind === 'shot_video' ? bindNamedAssets(value, linkedPromptNode.id, true) : bindNamedAssets(value, selectedNodeId, false)) : value,
-    modelId: selectionAction === 'audio' ? '' : genModel,
+    modelId: genModel,
     controls,
     videoMode: effectiveVideoMode,
     onVideoModeChange: (value) => {
@@ -1983,11 +2035,18 @@ function PrintfilmStudioWorkspace() {
         : undefined
       return { ...mode, disabled, hint }
     }),
-    validationMessage: referenceValidation || videoValidation || (incompatibleRefs.length ? '参考类型不兼容，请移除不支持的连线' : undefined) || (submissionError?.nodeId === selectedNodeId ? submissionError.message : undefined),
+    validationMessage: referenceValidation || videoValidation || (incompatibleRefs.length ? '参考类型不兼容，请移除不支持的连线' : undefined) || modelValidation || loraValidation || (submissionError?.nodeId === selectedNodeId ? submissionError.message : undefined),
     voice: outputVoice,
     onVoiceChange: (value) => { setOutputVoice(value); rememberParameter('voice', value) },
-    modelOptions: composerModels.length ? composerModels : [{ id: selectionAction === 'audio' ? '' : genModel || '', label: selectionAction === 'audio' ? '默认语音模型' : catalogModelLabel(genModel, composerModels, isVideoComposer ? '默认视频模型' : '默认生图模型') }],
-    onModelChange: (value) => { setGenModel(value); rememberParameter('modelId', value) },
+    modelOptions: composerModels.length ? composerModels : [{ id: genModel || '', label: selectionAction === 'audio' ? '默认语音模型' : catalogModelLabel(genModel, composerModels, isVideoComposer ? '默认视频模型' : '默认生图模型') }],
+    onModelChange: (value) => {
+      setGenModel(value); rememberParameter('modelId', value)
+      const next = loraSelections.filter(item => modelLibraryCatalog?.loras.some(lora => lora.id === item.id && lora.model_id === value))
+      setLoraSelections(next); rememberParameter('loraSelections', next)
+    },
+    loraOptions,
+    loraSelections,
+    onLoraSelectionsChange: (next) => { setLoraSelections(next); rememberParameter('loraSelections', next) },
     ratio: outputRatio,
     onRatioChange: (value) => { setOutputRatio(value); rememberParameter('ratio', value) },
     count: outputCount,
@@ -2007,7 +2066,7 @@ function PrintfilmStudioWorkspace() {
         void applyCrop(ratio)
       } else void runNodeGeneration(selectionAction)
     },
-    canSubmit: canEdit && !generationRunning && !referenceValidation && !videoValidation && !incompatibleRefs.length && !['queued', 'running', 'awaiting_composite'].includes(String(selectedNode?.data.status)) && (selectionAction === 'crop' || selectionAction === 'compose' || !!liveComposerPrompt.trim()),
+    canSubmit: canEdit && !generationRunning && !referenceValidation && !videoValidation && !incompatibleRefs.length && !modelValidation && !loraValidation && !['queued', 'running', 'awaiting_composite'].includes(String(selectedNode?.data.status)) && (selectionAction === 'crop' || selectionAction === 'compose' || !!liveComposerPrompt.trim()),
   } : null
 
 
