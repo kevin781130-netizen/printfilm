@@ -5,6 +5,7 @@ import { dramaApi, type DramaProjectListItem } from '../../api/drama'
 import { points } from '../../lib/points'
 import { catalogImageModels, catalogVideoModels, useMediaModelsCatalog } from '../../hooks/useMediaModelsCatalog'
 import { printfilmStudioApi, type ModelLibraryCatalog, type ModelLibraryModel } from './api'
+import { getModelLibraryCatalog } from './modelLibraryStore'
 import { filterModelLibraryModels, modelMatchesCategory, type ModelLibraryCategory } from './modelLibraryView'
 import './modelLibrary.css'
 import { projectSharingApi } from './projectSharing'
@@ -41,7 +42,7 @@ export function DefaultModelPanel({onClose}:{onClose:()=>void}) {
   return <WorkspaceDialog title="新建节点的默认模型" onClose={onClose} kind="defaults"><p className="pf-muted">按节点类型分别记住。</p>{groups.map(({kind,label,Icon,options,fallback})=><section className="pf-default-field" key={kind}><div className="pf-default-field-heading"><b><Icon size={19}/>{label}</b><button type="button" className="pf-default-reset" disabled={!options.length} onClick={()=>change(kind,options.find(model=>model.id===fallback)?.id || options[0]?.id || '')}>恢复平台默认</button></div><StudioModelSelect label={`${label}默认模型`} value={resolved[kind]} options={options} onChange={id=>change(kind,id)} large/><small>新建时使用</small></section>)}<footer className="pf-panel-note">已自动保存到此浏览器。</footer>{error&&<p role="alert">{error}</p>}</WorkspaceDialog>
 }
 
-export function ModelLibraryPanel({onClose}:{onClose:()=>void}) {
+export function ModelLibraryPanel({onClose,onCatalog}:{onClose:()=>void;onCatalog?:(catalog:ModelLibraryCatalog)=>void}) {
   const [catalog,setCatalog] = useState<ModelLibraryCatalog | null>(null)
   const [category,setCategory] = useState<ModelLibraryCategory>('all')
   const [query,setQuery] = useState('')
@@ -50,15 +51,14 @@ export function ModelLibraryPanel({onClose}:{onClose:()=>void}) {
   const [reload,setReload] = useState(0)
 
   useEffect(() => {
-    const controller = new AbortController()
     let active = true
     setBusy(true); setError('')
-    void printfilmStudioApi.modelLibrary(controller.signal)
-      .then(value => { if(active) setCatalog(value) })
-      .catch(cause => { if(active && !controller.signal.aborted) setError(cause instanceof Error ? cause.message : '模型目录读取失败') })
+    void getModelLibraryCatalog(reload > 0)
+      .then(value => { if(active) { setCatalog(value); onCatalog?.(value) } })
+      .catch(cause => { if(active) setError(cause instanceof Error ? cause.message : '模型目录读取失败') })
       .finally(() => { if(active) setBusy(false) })
-    return () => { active = false; controller.abort() }
-  },[reload])
+    return () => { active = false }
+  },[reload,onCatalog])
 
   const models = catalog?.models || []
   const visibleModels = filterModelLibraryModels(models,category,query)

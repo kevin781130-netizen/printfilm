@@ -28,6 +28,7 @@ import { points, pointUnitRate } from '../../lib/points'
 import { decodeCanvasDocument, encodeCanvasDocument } from './canvas/canvasCodec'
 import { CanvasMergeConflict, canvasValuesEqual, mergeCanvasDocuments, persistedCanvas } from './canvas/canvasMerge'
 import { printfilmStudioApi, type ModelLibraryCatalog } from './api'
+import { getModelLibraryCatalog } from './modelLibraryStore'
 import type { CanvasResponse, AgentOptions, MediaOperation, ProjectAsset, FrameAnalysisReport } from './types'
 import { AgentPanel, type AgentEvent } from './agent/AgentPanel'
 import { eventFromWire, sessionEvents } from './agent/conversation'
@@ -191,10 +192,11 @@ function PrintfilmStudioWorkspace() {
   const [submissionError, setSubmissionError] = useState<{ nodeId: string; message: string } | null>(null)
   const mediaCatalog = useMediaModelsCatalog()
   useEffect(() => {
-    const controller = new AbortController()
-    void printfilmStudioApi.modelLibrary(controller.signal).then(setModelLibraryCatalog).catch(() => {})
-    return () => controller.abort()
-  }, [])
+    if (!composerOpen || modelLibraryCatalog) return
+    let active = true
+    void getModelLibraryCatalog().then(value => { if(active) setModelLibraryCatalog(value) }).catch(() => {})
+    return () => { active = false }
+  }, [composerOpen, modelLibraryCatalog])
   useEffect(() => {
     let active = true
     void getGenerationConfig().then(config => {
@@ -2174,7 +2176,7 @@ function PrintfilmStudioWorkspace() {
       else setAgentOpen(false)
     }} />}
     {workspacePanel === 'defaults' && <DefaultModelPanel onClose={() => setWorkspacePanel(null)} />}
-    {workspacePanel === 'models' && <ModelLibraryPanel onClose={() => setWorkspacePanel(null)} />}
+    {workspacePanel === 'models' && <ModelLibraryPanel onClose={() => setWorkspacePanel(null)} onCatalog={setModelLibraryCatalog} />}
     {workspacePanel === 'wallet' && <WalletPanel balance={points(wallet?.balance_fen)} onClose={() => setWorkspacePanel(null)} onNavigate={navigateWorkspace} />}
     {workspacePanel === 'share' && <SharePanel projectId={projectId} onClose={() => setWorkspacePanel(null)} />}
     {workspacePanel === 'production' && <ProductionPanel projectId={projectId} canEdit={canEdit} onClose={() => setWorkspacePanel(null)} />}
