@@ -15,6 +15,9 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+# CI（REQUIRE_E2E_INFRA=1）缺 ffmpeg 時失敗而非 skip；本機未設定時維持原 skip 行為。
+if shutil.which("ffmpeg") is None and os.environ.get("REQUIRE_E2E_INFRA") == "1":
+    raise RuntimeError("ffmpeg is required when REQUIRE_E2E_INFRA=1 (no silent skip of real artifact QC)")
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg required for real artifact QC")
 
 

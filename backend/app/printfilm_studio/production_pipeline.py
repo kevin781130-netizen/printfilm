@@ -31,8 +31,9 @@ from app.services.media_models import MediaValidationError, get_strategy
 class ProductionPipelineError(ValueError):
     """Domain validation error for four-stage production workflow transitions."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, details: dict[str, Any] | None = None):
         self.code = code
+        self.details = dict(details or {})
         super().__init__(f"{code}: {message}")
 
 
@@ -60,6 +61,143 @@ def _confined_path(base_dir: Path, filename: str) -> Path:
     if dest.parent != base:
         raise ProductionPipelineError("PATH_OUTSIDE_PROJECT", "output path escapes the authorized project directory")
     return dest
+
+
+# 影片任務狀態（shot["video_task"]["status"]）：pending/generating 為進行中，其餘為終態。
+VIDEO_TASK_ACTIVE = frozenset({"pending", "generating"})
+VIDEO_TASK_TERMINAL = frozenset({"completed", "qc_failed", "failed", "cancelled", "stale"})
+_FAILURE_STATUSES = frozenset({"failed", "cancelled", "qc_failed"})
+
+
+def _require_task_id(task_id: Any) -> str:
+    tid = task_id.strip() if isinstance(task_id, str) else ""
+    if not tid or len(tid) > 128:
+        raise ProductionPipelineError("INVALID_TASK_ID", "task_id is required (1-128 chars)")
+    return tid
+
+
+def _stale_active_video_task(shot: dict[str, Any], reason: str) -> None:
+    """上游（資產／Previs／分鏡修訂）變更時，進行中的任務標為 stale；之後晚到的輸出一律拒收。"""
+    task = shot.get("video_task")
+    if isinstance(task, dict) and task.get("status") in VIDEO_TASK_ACTIVE:
+        task["status"] = "stale"
+        task["stale_reason"] = reason[:300]
+        task["updated_at"] = time.time()
+
+
+def _get_shot(doc: dict[str, Any], shot_id: str) -> dict[str, Any]:
+    shot = doc["production"]["shots"].get(shot_id)
+    if not shot:
+        raise ProductionPipelineError("SHOT_NOT_FOUND", f"shot {shot_id!r} does not exist")
+    return shot
+
+
+def mark_video_pending(
+    document: dict[str, Any],
+    *,
+    project_id: int,
+    shot_id: str,
+    task_id: str,
+    expected_previs_sha256: str,
+    expected_storyboard_revision: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """派發前登記影片任務（同一 Shot 同時僅允許一個進行中任務）；相同 task_id 重複登記為冪等。"""
+    shot_id = validate_shot_id(shot_id)
+    tid = _require_task_id(task_id)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, shot_id)
+    if shot.get("stale"):
+        raise ProductionPipelineError(
+            "STALE_UPSTREAM_ASSET", f"shot {shot_id!r} is stale ({shot.get('stale_reason')})"
+        )
+    previs = shot.get("previs")
+    if not isinstance(previs, dict) or not previs.get("sha256") or previs.get("stale"):
+        raise ProductionPipelineError("PREVIS_REQUIRED", f"shot {shot_id!r} requires a current previs before video generation")
+    if not expected_previs_sha256 or expected_previs_sha256 != previs["sha256"]:
+        raise ProductionPipelineError("STALE_VIDEO_TASK", f"previs of shot {shot_id!r} changed before dispatch")
+    if expected_storyboard_revision is None or int(expected_storyboard_revision) != int(shot["revision"]):
+        raise ProductionPipelineError("STALE_VIDEO_TASK", f"storyboard revision of shot {shot_id!r} changed before dispatch")
+
+    history = shot.setdefault("video_task_history", [])
+    current = shot.get("video_task")
+    if isinstance(current, dict):
+        if current.get("task_id") == tid:
+            return encode_canvas_document(doc), deepcopy(current)
+        if current.get("status") in VIDEO_TASK_ACTIVE:
+            raise ProductionPipelineError(
+                "SHOT_TASK_IN_FLIGHT",
+                f"shot {shot_id!r} already has an active video task {current.get('task_id')!r}",
+            )
+        history.append(deepcopy(current))
+    if any(isinstance(h, dict) and h.get("task_id") == tid for h in history):
+        raise ProductionPipelineError("STALE_VIDEO_TASK", f"task {tid!r} was already used for shot {shot_id!r}")
+
+    now = time.time()
+    record = {
+        "task_id": tid,
+        "project_id": int(project_id),
+        "shot_id": shot_id,
+        "status": "pending",
+        "previs_sha256": previs["sha256"],
+        "storyboard_revision": int(shot["revision"]),
+        "created_at": now,
+        "updated_at": now,
+        "error_type": "",
+        "error_message": "",
+    }
+    shot["video_task"] = record
+    return encode_canvas_document(doc), deepcopy(record)
+
+
+def mark_video_generating(
+    document: dict[str, Any], *, project_id: int, shot_id: str, task_id: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """pending → generating；終態不降級、相同狀態冪等；非當前任務一律拒絕。"""
+    shot_id = validate_shot_id(shot_id)
+    tid = _require_task_id(task_id)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, shot_id)
+    current = shot.get("video_task")
+    if not isinstance(current, dict) or current.get("task_id") != tid:
+        raise ProductionPipelineError("STALE_VIDEO_TASK", f"task {tid!r} is not the current video task of shot {shot_id!r}")
+    if current.get("status") == "pending":
+        current["status"] = "generating"
+        current["updated_at"] = time.time()
+    return encode_canvas_document(doc), deepcopy(current)
+
+
+def mark_video_failed(
+    document: dict[str, Any],
+    *,
+    project_id: int,
+    shot_id: str,
+    task_id: str,
+    error_type: str,
+    error_message: str,
+    status: str = "failed",
+    qc_report: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """持久化任務失敗／取消／QC 失敗；已完成任務不降級，終態重複送達為冪等，非當前任務拒絕。"""
+    if status not in _FAILURE_STATUSES:
+        raise ProductionPipelineError("INVALID_VIDEO_TASK_STATUS", f"status must be one of {sorted(_FAILURE_STATUSES)}")
+    shot_id = validate_shot_id(shot_id)
+    tid = _require_task_id(task_id)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, shot_id)
+    current = shot.get("video_task")
+    if not isinstance(current, dict) or current.get("task_id") != tid:
+        raise ProductionPipelineError("STALE_VIDEO_TASK", f"task {tid!r} is not the current video task of shot {shot_id!r}")
+    if current.get("status") in VIDEO_TASK_TERMINAL:
+        return encode_canvas_document(doc), deepcopy(current)
+    now = time.time()
+    current["status"] = status
+    current["error_type"] = str(error_type or "")[:64]
+    current["error_message"] = str(error_message or "")[:500]
+    current["updated_at"] = now
+    current["finished_at"] = now
+    if qc_report is not None:
+        current["qc_report"] = deepcopy(qc_report)
+    return encode_canvas_document(doc), deepcopy(current)
 
 
 def _video_is_current(shot: dict[str, Any]) -> bool:
@@ -121,6 +259,7 @@ def _invalidate_downstream_for_asset(
             continue
         shot["stale"] = True
         shot["stale_reason"] = reason
+        _stale_active_video_task(shot, reason)
         if isinstance(shot.get("previs"), dict):
             shot["previs"]["stale"] = True
             shot["previs"]["stale_reason"] = reason
@@ -274,6 +413,16 @@ def create_storyboard_shot(
         "video_history": list(previous.get("video_history") or []) if previous else [],
         "updated_at": time.time(),
     }
+    if previous:
+        # 分鏡被重建（修訂號 +1）：進行中任務作廢並與歷史任務一併保留。
+        task_history = list(previous.get("video_task_history") or [])
+        old_task = previous.get("video_task")
+        if isinstance(old_task, dict):
+            _stale_active_video_task(previous, "storyboard shot re-created")
+            task_history.append(deepcopy(old_task))
+        shot["video_task_history"] = task_history
+        if previous.get("previs_history"):
+            shot["previs_history"] = list(previous["previs_history"])
     doc["production"]["shots"][sid] = shot
     shot_node_id = f"shot:{sid}"
     _upsert_canvas_node(
@@ -438,6 +587,7 @@ def render_previs_3d(
         if isinstance(video, dict):
             video["stale"] = True
             video["stale_reason"] = reason
+        _stale_active_video_task(shot, reason)
     shot["previs"] = previs
 
     previs_node_id = f"director3d:{shot_id}"
@@ -566,8 +716,16 @@ def record_video_output(
     media_path: Path | str | None = None,
     expected_previs_sha256: str | None = None,
     expected_storyboard_revision: int | None = None,
+    strict: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Persist stage-4 video task output on the shot and canvas node while enforcing real QC when media_path is provided."""
+    """Persist stage-4 video task output on the shot and canvas node while enforcing real QC when media_path is provided.
+
+    - 冪等：同一 task_id 重複送達回傳既有結果、不重複加入 video_history；
+      已被取代而進入 video_history 的舊 task_id 一律拒收（STALE_VIDEO_OUTPUT）。
+    - strict=True（自動回寫）：缺少 task_id／expected_*／media_path 即 fail closed；Shot 必須有現行 Previs
+      （檔案存在且 SHA256 吻合）；task_id 必須是該 Shot 進行中的 video_task 且綁定的 Previs/修訂與 expected 一致；
+      QC 必須為 PASS 才寫入。
+    """
     from app.printfilm_studio.continuity_qc import (
         QC_STATUS_FAIL,
         QC_STATUS_NOT_RUN,
@@ -575,10 +733,23 @@ def record_video_output(
         evaluate_shot_qc,
     )
 
+    if strict:
+        raw_pid = (document.get("production") or {}).get("project_id") if isinstance(document, dict) else None
+        if raw_pid is not None and int(raw_pid) != int(project_id):
+            raise ProductionPipelineError("PROJECT_MISMATCH", f"document belongs to project {raw_pid}, not {project_id}")
+    shot_id = validate_shot_id(shot_id)
     doc = _ensure_production_state(document, project_id)
-    shot = doc["production"]["shots"].get(shot_id)
-    if not shot:
-        raise ProductionPipelineError("SHOT_NOT_FOUND", f"shot {shot_id!r} does not exist")
+    shot = _get_shot(doc, shot_id)
+    tid = task_id.strip() if isinstance(task_id, str) else ""
+    if strict:
+        if not tid:
+            raise ProductionPipelineError("INCOMPLETE_BINDING", "task_id is required for automatic write-back")
+        if not expected_previs_sha256 or expected_storyboard_revision is None:
+            raise ProductionPipelineError(
+                "INCOMPLETE_BINDING", "expected_previs_sha256 and expected_storyboard_revision are required"
+            )
+        if media_path is None:
+            raise ProductionPipelineError("INCOMPLETE_BINDING", "media_path is required so the artifact can be QC'd")
 
     # 晚到的舊任務輸出（previs 或分鏡修訂已變更）不得覆蓋新版本。
     current_previs_sha = (shot.get("previs") or {}).get("sha256", "")
@@ -592,6 +763,33 @@ def record_video_output(
             "STALE_VIDEO_OUTPUT",
             f"video output for shot {shot_id!r} was generated from an outdated storyboard revision",
         )
+
+    # 冪等：同一 task_id 重複送達回傳既有結果；已被取代的舊 task_id 拒收。
+    existing = shot.get("video")
+    if tid and isinstance(existing, dict) and existing.get("task_id") == tid:
+        return encode_canvas_document(doc), deepcopy(existing)
+    if tid and any(isinstance(h, dict) and h.get("task_id") == tid for h in shot.get("video_history") or []):
+        raise ProductionPipelineError("STALE_VIDEO_OUTPUT", f"task {tid!r} was superseded for shot {shot_id!r}")
+
+    video_task = shot.get("video_task")
+    if strict:
+        previs = shot.get("previs")
+        if not isinstance(previs, dict) or previs.get("stale") or not previs.get("sha256"):
+            raise ProductionPipelineError("PREVIS_REQUIRED", f"shot {shot_id!r} has no current previs; refusing video")
+        previs_file = Path(str(previs.get("artifact_path") or ""))
+        if not previs_file.is_file() or hashlib.sha256(previs_file.read_bytes()).hexdigest() != previs["sha256"]:
+            raise ProductionPipelineError("PREVIS_ARTIFACT_MISMATCH", f"previs artifact of shot {shot_id!r} is missing or altered")
+        if not isinstance(video_task, dict) or video_task.get("task_id") != tid:
+            raise ProductionPipelineError("STALE_VIDEO_TASK", f"task {tid!r} is not the current video task of shot {shot_id!r}")
+        if video_task.get("status") not in VIDEO_TASK_ACTIVE:
+            raise ProductionPipelineError(
+                "STALE_VIDEO_TASK", f"task {tid!r} is {video_task.get('status')!r}; late output rejected"
+            )
+        if (
+            video_task.get("previs_sha256") != expected_previs_sha256
+            or int(video_task.get("storyboard_revision") or 0) != int(expected_storyboard_revision)
+        ):
+            raise ProductionPipelineError("STALE_VIDEO_OUTPUT", f"task {tid!r} is bound to a different previs/revision")
 
     qc_status = QC_STATUS_NOT_RUN
     qc_summary: dict[str, Any] = {
@@ -639,6 +837,13 @@ def record_video_output(
             raise ProductionPipelineError(
                 "VIDEO_QC_FAILED",
                 f"shot {shot_id!r} output failed QC ({first_msg})",
+                details={"qc_report": qc_summary, "probe": probe_meta},
+            )
+        if strict and report.status != QC_STATUS_PASS:
+            raise ProductionPipelineError(
+                "VIDEO_QC_NOT_PASSED",
+                f"shot {shot_id!r} QC status is {report.status}; automatic write-back requires PASS",
+                details={"qc_report": qc_summary, "probe": probe_meta},
             )
 
     if isinstance(shot.get("video"), dict) and shot["video"].get("output_url"):
@@ -647,7 +852,7 @@ def record_video_output(
     video_record = {
         "shot_id": shot_id,
         "project_id": int(project_id),
-        "task_id": task_id,
+        "task_id": tid or task_id,
         "model_id": model_id,
         "output_url": output_url,
         "media_path": str(media_path) if media_path is not None else "",
@@ -662,6 +867,12 @@ def record_video_output(
         "completed_at": time.time(),
     }
     shot["video"] = video_record
+    if isinstance(video_task, dict) and video_task.get("task_id") == tid and tid:
+        now = time.time()
+        video_task["status"] = "completed"
+        video_task["updated_at"] = now
+        video_task["finished_at"] = now
+        video_task["artifact_sha256"] = probe_meta.get("sha256", "")
     video_node_id = f"video:{shot_id}"
     node_status = "completed" if qc_status in {QC_STATUS_PASS, QC_STATUS_NOT_RUN} else "qc_blocked"
     _upsert_canvas_node(
@@ -703,6 +914,7 @@ def regenerate_shot(
         if not asset or asset.get("status") != "confirmed":
             raise ProductionPipelineError("ASSET_NOT_CONFIRMED", f"asset {aid!r} must be confirmed before regeneration")
         shot["asset_revisions"][aid] = int(asset["revision"])
+    _stale_active_video_task(shot, "shot regenerated (storyboard revision bumped)")
     shot["revision"] = int(shot["revision"]) + 1
     shot["stale"] = False
     shot["stale_reason"] = ""
@@ -740,8 +952,17 @@ def resume_production(document: dict[str, Any]) -> dict[str, Any]:
         sid for sid in completed_shots
         if (shots[sid].get("video") or {}).get("qc_status") != "PASS"
     ]
+    def _task_shots(*statuses: str) -> list[str]:
+        return sorted(
+            sid for sid, sh in shots.items()
+            if isinstance(sh.get("video_task"), dict) and sh["video_task"].get("status") in statuses
+        )
+
     return {
         "project_id": prod.get("project_id"),
+        "in_flight_shots": _task_shots(*VIDEO_TASK_ACTIVE),
+        "qc_failed_shots": _task_shots("qc_failed"),
+        "failed_shots": _task_shots("failed", "cancelled"),
         "unconfirmed_assets": sorted(unconfirmed_assets),
         "stale_shots": sorted(stale_shots),
         "needs_previs": sorted(needs_previs),

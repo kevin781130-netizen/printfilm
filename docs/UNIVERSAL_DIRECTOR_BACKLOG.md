@@ -126,6 +126,8 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 | UNI-05 | 角色/場景一致性、QC、重拍 | DONE | `continuity_qc.py` 全部預設值改為 `NOT_RUN`、`evaluate_shot_qc` 預設 `require_media_probe=True`、補齊 `nb_frames`/`format_name` ffprobe 檢查與首幀解碼，正式接線至 `record_video_output`、`save_video_assets_from_result` 與 MCP `evaluate_shot_qc` |
 | UNI-06A | MCP Server/Client 整合 | DONE | `mcp_server.py` 與 `POST /api/admin/mcp` 完成必填參數統一驗證（回 `-32602` 不爆 `KeyError`）、`tools/call` 僅輸出標準 `text` 內容區塊 + `structuredContent`（移除非規範 `type:json`）、`initialize` 協議版本協商（2025-06-18／2024-11-05）、`ping`、`notifications/*` 通知回 202、暴露 `evaluate_shot_qc` 工具、預設唯讀與顯式 `project_id` 隔離；Frontend 接入 `/api/capabilities/runtime-status` 權威狀態模組並納入 GitHub Actions CI |
 | UNI-06B | 未來模型與上游同步 | DONE | 已驗證新增第二個相容 Video Architecture Adapter 無須重寫畫布或核心工作流；保留獨立開發分支未動 `main` |
+| UNI-07 S1 | Production State Layer | DONE (Engineering) | `production_pipeline.py` 新增 Shot 級影片任務狀態 pending/generating/completed/qc_failed/failed/cancelled/stale：`mark_video_pending`（無 Previs 不得派發、同 Shot 同時僅一個進行中任務、相同 task_id 冪等）、`mark_video_generating`、`mark_video_failed`（終態不降級）、`record_video_output(strict=True)`（缺綁定即 fail-closed、須為已登記進行中任務、Previs/修訂綁定一致、QC 必須 PASS）；資產／Previs／分鏡修訂變更會把進行中任務標為 `stale` 並拒收晚到輸出；`resume_production` 回報 `in_flight_shots`/`qc_failed_shots`/`failed_shots` |
+| UNI-07 S2 | 自動 QC 與 Canvas 回寫 | DONE (Engineering) / S3 pending | `services/production_writeback.py`（薄層，沿用 TaskRuntime/TaskRun/ProductionPipeline/evaluate_shot_qc/Canvas Codec，無新排程器或 QC 引擎）：executor `_complete_task`/`_fail_task`/`_fail_task_before_start`/`_mark_cancelled` 通知掛點（背景處理、例外隔離、不阻塞收尾與計費）+ `scheduler._tick` 週期補償；回寫在單一 PG 交易內完成文件 CAS（`document_version`）與 TaskRun 處理標記，失敗整體回滾並累計嘗試次數（上限 20 後 `giveup`）；`FOR UPDATE SKIP LOCKED` 防同任務雙 Worker；SQLite + 真實 PostgreSQL 16 驗證 15 項情境 |
 | UAT-01 | Windows RTX 5090 實機驗收 | LIVE_PARTIAL / EXTERNAL_BLOCKED | LM Studio + Agent 工具循環 + Model Library CLI 已實機通過；LocalAI Image (`:8080`) 與 Local Video (`:8090`) 服務未啟動，標記 `EXTERNAL_BLOCKED` |
 | UAT-02 | macOS 遠端控制/前端 | EXTERNAL_BLOCKED | 當前僅有 Windows 執行環境，無 macOS 測試機 |
 | UAT-03 | 無 ComfyUI 主流程驗收 | DONE (Engineering) / EXTERNAL_BLOCKED (Live Media) | 核心工程已完全不依賴 ComfyUI；實機媒體生成待啟動 LocalAI / Local Video 服務 |
@@ -134,7 +136,7 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 ### Final Convergence（2026-12）已知設計邊界
 
 - **GPU Lease TTL**：非 upstream-tracked 租約（如本地圖片）於 TTL 到期且 owner 存活時仍會被 `reconcile` 回收（防止 hung worker 永久佔用 GPU）；upstream-tracked 影片租約則一律保留直到上游終態確認。`GpuLeaseManager` 以 `_active_leases` 為唯一所有權來源，無獨立 `asyncio.Lock`，不存在「記錄移除但鎖未釋放」的狀態。
-- **Stage 4 自動回寫尚未接線**：現行由外部 MCP Client／Agent 先以 `production_prepare_video` 取得計畫、經既有生成通道產出影片檔，再以 `production_record_video` 回寫並強制 QC。`TaskRuntime` 完成後自動回寫 canvas shot 的 hook 尚未實作，需於實機驗證生成回呼後再設計（列為實機後 follow-up）。
+- **Stage 4 自動 QC 與 Canvas 回寫（S1/S2 已實作，S3 待做）**：`production_writeback.py` 在任務進入終態後（executor 收尾掛點 + `scheduler._tick` 週期補償）自動 ffprobe／首幀解碼／SHA256／Previs SHA／分鏡修訂／既有 Shot QC，PASS 才以文件版本 CAS 與 TaskRun 完成標記同交易回寫；FAIL 持久化為 `qc_failed` 並保留產物。**尚未接線的是 S3 正式派發端**：目前沒有任何正式入口建立帶 `payload.production` 的 `studio/tool_video` TaskRun，故自動回寫僅對符合契約的任務生效，尚未經真實 RTX 5090 生成驗證。MCP `production_record_video` 手動路徑維持原行為（非 strict）。
 - `resume_production.complete` 表示產線階段齊備，`qc_complete` 才表示全部影片通過 ffprobe/解碼 QC；正式 MCP 寫入路徑不接受僅有 URL 的影片。
 
 ### UNI-03A 技術選型與接線

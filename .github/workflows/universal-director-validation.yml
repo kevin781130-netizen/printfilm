@@ -42,6 +42,8 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/printfilm
       SECRET_KEY: universal-director-ci-only-secret
       E2E_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/printfilm
+      # 缺 ffmpeg / PostgreSQL 時 E2E 直接失敗，不以 skip 掩蓋。
+      REQUIRE_E2E_INFRA: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -87,6 +89,8 @@ jobs:
           tests/test_uni04_previs_hardening.py
           tests/test_uni06_mcp_server.py
           tests/test_uni06_stage4_http_e2e.py
+          tests/test_uni07_stage4_state.py
+          tests/test_uni07_stage4_writeback.py
           tests/test_live_local_agent_acceptance.py
 
   admin:

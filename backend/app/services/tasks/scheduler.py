@@ -248,6 +248,13 @@ async def _tick() -> None:
             await reconcile_creation_sessions(db)
     except Exception:
         logger.exception("creation workflow reconciliation failed")
+    # Production 影片任务的自动 QC 与 Canvas 回写补偿：事件遗失、重启或回写中断时由此接手（幂等）。
+    try:
+        from app.services.production_writeback import reconcile_production_video_tasks
+        async with AsyncSessionLocal() as db:
+            await reconcile_production_video_tasks(db)
+    except Exception:
+        logger.exception("production video writeback reconciliation failed")
     await _claim_direct_llm_tasks(now)
 
     # Each lane owns its capacity; a blocked image/video lane never blocks text.
