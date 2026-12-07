@@ -86,5 +86,15 @@ Chrome 158 實際播放（`fix05-pg/chrome_playback_download.json`，正式 Fast
 
 ## 8. Commit 與 CI
 
-- 整合 Commit：`PENDING`（推送後補記）
-- GitHub Actions：`PENDING`（推送後補記）
+- 整合 Commit：`99e668993aa3054fd652e67edaa3b86c9456c1da`（`fix(filmprint): close final regression and real-machine blockers`），fast-forward 推送 `ad1f173..99e6689`，未 force push、未修改 main、無 PR。
+- GitHub Actions：[run 47907614866](https://github.com/kevin781130-netizen/printfilm/actions/runs/47907614866)（push，`99e6689`）`completed / success`：
+
+| Job | 結果 | 測試 |
+|---|---|---|
+| Backend routing and credential isolation（Ubuntu，PostgreSQL 16 service，`REQUIRE_E2E_INFRA=1`） | success | 476 passed、2 skipped |
+| Admin model settings tests and production build | success | 54 passed，build 通過 |
+| Frontend unit tests and production build | success | 394 passed，build 通過 |
+
+CI 的 2 個 skip 與前一次 run（`ad1f173`，[47810564132](https://github.com/kevin781130-netizen/printfilm/actions/runs/47810564132)）完全相同，非本次新增：`test_gpu_lease.py:322`（Windows kernel32 專屬，Linux 上不適用；本機 Windows 實際執行通過）與 `test_live_local_agent_acceptance.py:46`（需操作員啟用 LM Studio）。
+
+本記錄以獨立的文件 Commit 補記（Commit 無法包含自身 SHA）。
