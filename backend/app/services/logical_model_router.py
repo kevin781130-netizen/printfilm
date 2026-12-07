@@ -429,15 +429,24 @@ def recommend_logical_model(
     configured model/channel/upstream identities may enter selection.
     The caller must collect current trusted evidence and revalidate on admission.
     """
+    routes = configured_recommendation_routes(capability)
+    return select_model(
+        tuple(routes), evidence, mode=mode, workload_key=workload_key,
+        preference=preference, allow_remote=allow_remote, required_loras=required_loras,
+    )
+
+
+def configured_recommendation_routes(
+    capability: LogicalModelCapability,
+) -> dict[RouteKey, ResolvedModelRoute]:
+    """Internal exact route identities shared by observation and recommendation."""
     snapshot = get_routing_snapshot()
-    keys: set[RouteKey] = set()
+    routes: dict[RouteKey, ResolvedModelRoute] = {}
     for logical in snapshot.logical_models:
         if not logical.enabled or logical.capability != capability:
             continue
         for route in resolve_logical_model_candidates(capability, logical.id):
             if route.logical_model_id == logical.id and route.capability == capability:
-                keys.add((route.logical_model_id, route.channel_id, route.upstream_model))
-    return select_model(
-        tuple(keys), evidence, mode=mode, workload_key=workload_key,
-        preference=preference, allow_remote=allow_remote, required_loras=required_loras,
-    )
+                key = (route.logical_model_id, route.channel_id, route.upstream_model)
+                routes[key] = route
+    return routes

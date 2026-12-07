@@ -1,6 +1,6 @@
 # FILMPRINT Smart Model Router — implementation contract
 
-Status: MODEL-01 policy implementation submitted; validation and runtime integration pending.
+Status: MODEL-01 policy and MODEL-02 read-only observation implementation submitted; validation and runtime admission integration pending.
 Base: 0b28ec2d3dff37b0a842d33108a1fecd6131b936
 Keep S6 and existing production gates unchanged.
 
@@ -46,3 +46,11 @@ Do not touch main, merge PR #1, force-push, or reopen accepted S1–S6 architect
 - `logical_model_router.recommend_logical_model`: opt-in internal entry, uses existing configured route resolution; no change to manual or production dispatch behavior. No credentials returned by the selector.
 - Evidence must come from trusted server-side collectors for the exact workload and route; caller must revalidate freshness, configuration, adapter parameters, and GPU lease at admission. No production evidence collector, HTTP API, LoRA strength/application, task pinning, frontend, or new-engine integration in MODEL-01. Do not expose this function directly to a client.
 - Targeted regression cases added in `backend/tests/test_model_selection_policy.py`; execution not claimed in this commit. No Actions changes.
+
+
+## MODEL-02 implementation record
+- `model_selection_evidence.py` reads the existing configured watcher catalog (bounded, sanitized inventory-only IDs), optionally invokes existing pack discovery, and obtains backend-host GPU telemetry via the existing nvidia-smi helper. The reported memory is observational, never a workload admission budget.
+- Reuses configured exact routes and provider registry for authorized local /models probes (maximum 32 per call, four concurrent, no cloud calls or engine load/unload). Provider list presence is not inference acceptance, and probe latency is not generation speed.
+- `narrow_workload_evidence` can revoke previously accepted evidence based on live checks; it cannot create verified workload, VRAM, LoRA, or component evidence. No name-based pack-to-provider binding. No profile store or fresh acceptance collector exists yet, so observations alone cannot produce an eligible model.
+- Catalog requires existing LOCAL_TEXT_CATALOG_FILE; optional manifest scan uses MODEL_PACK_ROOTS. Raw pack scan remains internal; no endpoint exposing paths or triggering weight hashing. No watcher/Launcher/UI/dispatch changes.
+- Added focused regression tests; no test execution claimed. No Actions changes.
