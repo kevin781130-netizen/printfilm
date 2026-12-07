@@ -234,3 +234,15 @@ test('讀取失敗：顯示後端錯誤並結束 loading，不假裝有資料', 
   const c = new ProductionController({ api, ...nothing }); await c.open(1)
   assert.equal(c.state.loading, false); assert.equal(c.state.view, null); assert.match(c.state.error, /无权限/)
 })
+
+test('StrictMode 回歸：元件卸載（dispose）後重新掛載仍能重新載入，在途結果被作廢而不是卡在 loading', async () => {
+  const b = fakeBackend(); const c = mk(b)
+  const gate = deferred(); const real = b.api.view
+  b.api.view = async (pid) => { await gate.promise; return real(pid) }
+  const first = c.open(1)          // 第一次掛載：請求在途
+  c.dispose()                      // StrictMode 模擬卸載：作廢在途請求
+  b.api.view = real
+  await c.open(1)                  // 重新掛載：必須重新載入
+  gate.resolve(); await first
+  assert.equal(c.state.loading, false); assert.ok(c.state.view); assert.equal(c.state.shotId, SHOT)
+})

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { WorkspaceDialog } from '../WorkspacePanels'
 import { catalogVideoModels, resolveCatalogModelSelection, useMediaModelsCatalog } from '../../../hooks/useMediaModelsCatalog'
 import { resolveToolMediaUrl } from '../../../api/tools'
@@ -14,9 +14,8 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
   const catalog = useMediaModelsCatalog()
   const models = catalogVideoModels(catalog).filter((m) => !('available' in m) || m.available !== false)
   const [modelId, setModelId] = useState('')
-  const opened = useRef<number | null>(null)
-  useEffect(() => { if (opened.current !== projectId) { opened.current = projectId; void controller.open(projectId) } }, [controller, projectId])
-  useEffect(() => () => controller.dispose(), [controller])
+  // 每次掛載都（重新）開啟：StrictMode 會模擬卸載後重掛，卸載只作廢在途請求（dispose），重掛必須重新載入
+  useEffect(() => { void controller.open(projectId); return () => controller.dispose() }, [controller, projectId])
   useEffect(() => {
     if (modelId && models.some((m) => m.id === modelId)) return
     const next = resolveCatalogModelSelection(catalog, 'video', modelId) || models[0]?.id || ''

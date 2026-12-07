@@ -160,7 +160,8 @@ export class ProductionController {
     if (epoch === this.epoch) this.schedulePolling()
   }
   stopPolling() { if (this.timer !== null) { this.clearTimer(this.timer); this.timer = null } }
-  dispose() { this.epoch += 1; this.stopPolling(); this.listeners.clear() }
+  /** 作廢所有在途請求並停止輪詢（不清訂閱：元件重掛後可再 open）。 */
+  dispose() { this.epoch += 1; this.stopPolling() }
 
   /** 取得（或沿用）同一意圖的 client_request_id。 */
   private requestId(key: string) {
