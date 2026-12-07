@@ -158,3 +158,60 @@ CI 工作流 `universal-director-validation.yml`（3 個 job：Backend routing a
 詳細根因、修改檔案、測試矩陣與 Commit／CI：[FILMPRINT_POST_FIX_AUDIT_REPAIR.md](./FILMPRINT_POST_FIX_AUDIT_REPAIR.md)、[FILMPRINT_FIX05_FINAL_ACCEPTANCE.md](./FILMPRINT_FIX05_FINAL_ACCEPTANCE.md)。
 
 S7 啟動條件（§11）不變；第 1 點的程式版本改為本分支收斂後的 HEAD。
+
+## 14. 最終收斂與推送（2026-12-08，分支 `feat/model-library-bootstrap-20261207`）
+
+狀態：**`ENGINEERING_CONVERGED_S7_PENDING`**，不是 `RELEASE_READY`。工程修改已全部提交並推送；以正式平台全鏈（PostgreSQL + 登入 + Production 面板派發 → QC → Canvas 回寫）在 RTX 5090 上實機出片尚未執行。
+
+**基準**：開工時本地 = `origin/feat/model-library-bootstrap-20261207` = `18e0694`，工作區乾淨、無暫存、無未追蹤檔案。FIX 01–05 與十項既有失敗修復的原始碼已逐項於 HEAD 核對存在（commit `99e6689`）；本輪無新增產品程式碼，僅本文件與 BACKLOG／ROADMAP。`main` 未動、無 force push、未合併 PR。
+
+**憑證檢查**：本機 PostgreSQL 兩組密碼與 FIX 03 Engine Hook Token 逐字比對 HEAD 與本分支全部提交，0 命中；通用金鑰／連線字串樣式掃描 0 命中；`.work/`、`.env`、`backend/static/generated/`、GPU Lease 狀態檔皆被 `.gitignore` 排除且未被追蹤。S7 啟動腳本留在 `.work/real-machine/`（本機專用），未提交。
+
+### A. 已完成且有測試證據
+
+| 項目 | 證據（本輪，PostgreSQL 16.16 `printfilm_uat_test`，非 SQLite） |
+|---|---|
+| FIX 01／02／04／05 定向套件（檔名、ownership、sd-cpp 契約、容器／MIME、Local Video Provider） | 82 passed |
+| UNI-08／09／10 正式派發、取消／重試／恢復、前端旅程後端 E2E | 85 passed |
+| 含 `studio_tools` 的全部 8 個測試檔 | 158 passed |
+| Poller 派發、Engine Hooks、Engine Controller、連續性 QC、口播 QC | 30 passed |
+| CI 同組 Backend 37 檔 | 477 passed／1 skipped（需人工啟用的 LM Studio live 端點，與既有一致） |
+| Frontend `npm test`／`tsc -b`／`npm run build` | 394 passed／0 failed；型別檢查與建置通過 |
+| FIX 03 RTX 5090 + `sd-server.exe` 經 `SdCppVideoAdapter` 正式 Adapter 鏈 | 實機出片、ffprobe／解碼 QC PASS、Chrome 播放、GPU 釋放（§13） |
+| FIX 05 WebM（VP8+Opus）與 MP4 於 Chrome 158 實播；依 `Content-Type` 決定下載副檔名 | §13、`FILMPRINT_FIX05_FINAL_ACCEPTANCE.md` |
+
+### B. 已完成但尚未實機驗證
+
+| 項目 | 現況 |
+|---|---|
+| WebM／VP8／PCM 最終處理 | 程式：依內容判定容器；VP8+PCM（WebM 不允許 PCM）以 `-c:v copy -c:a libopus` remux 為 WebM+Opus，remux 後再驗證容器，失敗則不發布。FIX 05 以 FIX 03 真實引擎輸出的位元組經正式 `poll_video_task` 重放驗證；**尚未在一次即時引擎任務中觸發** |
+| Ownership Sidecar | 單元／PG 測試與上述重放驗證通過；**尚未在即時 RTX 5090 任務上核對** |
+| PostgreSQL 正式派發與回寫（Production 面板 → TaskRun → 本地引擎 → QC → Canvas） | PG E2E 以受控上游通過；**真實引擎全鏈待 S7** |
+| 真實前端 `ProductionPanel` 操作 | S6 以 Playwright 對受控上游通過；**真實引擎下未操作** |
+| 真實 Image ↔ Video VRAM 交接、Controller 重啟恢復、真實取消終止 GPU 工作 | 需實機 |
+
+### C. 測試失敗
+
+本輪無。
+
+### D. 環境阻塞
+
+| 項目 | 原因 |
+|---|---|
+| Safari／iOS 播放（含 WebM VP8+Opus 相容性） | `EXTERNAL_BLOCKED`：無 macOS／iOS 裝置；Chrome 結果不代表 Safari |
+| macOS 遠端控制（UAT-02） | `EXTERNAL_BLOCKED` |
+| S7 全鏈實機 | 未執行（使用者決定暫停）。S7 啟動腳本 `preflight` 已通過：PG 16.16 與 `printfilm_uat` 連線、`pg_dump`、venv、ffmpeg／ffprobe、Controller 設定與全部模型路徑、9100／8000／5173／8090 連接埠；但 RTX 5090 已有約 12.5 GB VRAM 被其他程序（`llama-server.exe`）占用，S7 前應先關閉 |
+
+### E. 尚未實作
+
+- 管理端 `giveup` 回寫任務入口；Operator 在「我的任務」看到 Owner 名下任務（§9）。
+- 角色／場景參考圖轉為多參考生成輸入（`omni_reference`）。
+- Production 面板階段 1–3 的 UI 寫入（目前僅導演 Agent／MCP）。
+
+### F. Commit／Push／CI
+
+| 項目 | 值 |
+|---|---|
+| 本輪 Commit | 本文件所在提交（僅文件，3 檔）；文件無法引用自己的 SHA，以 `git log -1 -- docs/FILMPRINT_FINAL_ACCEPTANCE.md` 取得，遠端 SHA 與 CI 結果記於最終回報 |
+| 前一程式提交 | `99e6689`（FIX 01–05 與十項失敗修復），CI run 47907614866 success |
+| Push | fast-forward 至 `origin/feat/model-library-bootstrap-20261207`，以 `git ls-remote` 核對 |

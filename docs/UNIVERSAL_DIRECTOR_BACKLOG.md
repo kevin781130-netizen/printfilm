@@ -137,6 +137,7 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 | UAT-04 | 新模型替換驗收 | DONE (Adapter Contract) | 已在 UNI-06 測試驗證第二個相容架構無須修改核心即可註冊並切換 |
 | FIX 01–05 | RTX 5090 本地影片實機修復 | DONE / LIVE_PASS (sd-server Adapter 鏈) | Windows 檔名相容、`SdCppVideoAdapter` 真實引擎契約（`generating`、`result.b64_json`）、Provider task ID 以 SHA-256 命名 + ownership sidecar、依內容判定容器（MP4／WebM，VP8+PCM remux WebM+Opus）與前端下載副檔名；RTX 5090 + `sd-server.exe` 正式 Adapter 鏈實機出片、QC、Chrome 播放、GPU 釋放 PASS。見 `FILMPRINT_POST_FIX_AUDIT_REPAIR.md` |
 | POST-FIX-AUDIT | 十項既有測試失敗根因修復 | DONE | 1 項產品缺陷（科普 Seedance 內建口播改旁白後沿用舊影片 → 寫回生成腳本並作廢該鏡影片，`backend/app/api/projects.py`）、9 項過時測試／Fixture；本機 PostgreSQL 16.16 回歸全綠。見 `FILMPRINT_POST_FIX_AUDIT_REPAIR.md` |
+| FINAL-CONVERGENCE | 最終收斂與推送（2026-12-08） | DONE (Engineering) / S7 pending | 工作區全部已提交並推送；PostgreSQL 16.16 定向回歸（FIX 82、UNI-08–10 85、studio_tools 158、poller／hooks／QC 30、CI 37 檔 477／1 既有 skip）與 Frontend 394、`tsc -b`、build 全綠；憑證掃描 0 命中。待 S7：即時引擎任務的 VP8+PCM remux 與 ownership sidecar、PG 正式派發全鏈、真實 ProductionPanel 操作；Safari／iOS `EXTERNAL_BLOCKED`。見 `FILMPRINT_FINAL_ACCEPTANCE.md` §14 |
 
 ### Final Convergence（2026-12）已知設計邊界
 
