@@ -127,6 +127,7 @@ export type ToolRunPayload = {
   generateAudio?: boolean
   priceVersion?: number
   nodeId?: string
+  loraSelections?: { id: string; weight: number }[]
 }
 
 /** 上传仅提交文件索引，资产仅提交 ID；媒体地址由服务端校验归属后读取。 */
@@ -147,6 +148,14 @@ export type StudioToolEstimatePayload = {
   video_mode: NonNullable<ToolRunPayload['videoMode']>
   references: ToolReferenceInput[]
 }
+export type GenerationConfig = {
+  models: { image: string; video: string; audio: string }
+  audio_models?: { id: string; label: string }[]
+}
+export function getGenerationConfig(): Promise<GenerationConfig> {
+  return requestToolJson('/api/tools/config', '模型配置读取失败')
+}
+
 export type StudioToolEstimate = {
   estimate_fen: number
   estimate_yuan: number | string
@@ -190,6 +199,7 @@ export async function runStudioTool(payload: ToolRunPayload): Promise<ToolRunRes
   if (payload.videoMode) body.append('video_mode', payload.videoMode)
   if (payload.references) body.append('references', JSON.stringify(payload.references))
   if (payload.priceVersion !== undefined) body.append('price_version', String(payload.priceVersion))
+  if (payload.loraSelections !== undefined) body.append('lora_selections', JSON.stringify(payload.loraSelections))
   for (const file of payload.files || []) {
     body.append('files', file)
   }
