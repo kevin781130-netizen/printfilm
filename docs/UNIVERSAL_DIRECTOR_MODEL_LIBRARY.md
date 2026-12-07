@@ -12,12 +12,12 @@ Use the backend Python environment. The library has a per-user default root and 
 python scripts/model_library.py init
 
 # Optional: choose another drive
-$env:FILMPRINT_MODEL_ROOT = "E:\\FILMPRINT\\models"
+$env:FILMPRINT_MODEL_ROOT = "E:\FILMPRINT\models"
 python scripts/model_library.py init
 python scripts/model_library.py watch --import-models
 ```
 
-`FILMPRINT_MODEL_ROOT` must be an absolute path. If it is not set, the default is `~/PrintFilm/models` (for example, `C:\\Users\\<user>\\PrintFilm\\models` on Windows). The `--root` option remains available for one-off overrides.
+`FILMPRINT_MODEL_ROOT` must be an absolute path. If it is not set, the default is `~/PrintFilm/models` (for example, `C:\Users\<user>\PrintFilm\models` on Windows). The `--root` option remains available for one-off overrides.
 
 Starting `scripts/local_engine_controller.py` also initializes this directory before starting the local controller; pass `--model-root` to override it. This is the current host-side startup integration. A future packaged desktop EXE must call the same initializer before showing the app; this repository does not yet contain that desktop launcher.
 

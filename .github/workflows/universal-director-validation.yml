@@ -5,6 +5,7 @@ on:
     branches:
       - universal-director
       - universal-director-resume
+      - 'feat/model-library-bootstrap-*'
   pull_request:
     branches:
       - universal-director
