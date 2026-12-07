@@ -1,4 +1,4 @@
-"""Shared in-memory model-library request cache for the Studio workspace."""
+// Shared in-memory model-library request cache for the Studio workspace.
 import { printfilmStudioApi } from './api'
 import type { ModelLibraryCatalog } from './api'
 
