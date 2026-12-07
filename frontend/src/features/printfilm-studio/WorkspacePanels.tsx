@@ -87,7 +87,7 @@ export function ModelLibraryPanel({onClose}:{onClose:()=>void}) {
     while(value>=1024 && index<units.length-1){value/=1024;index++}
     return `${value.toFixed(1)} ${units[index]}`
   }
-  const modelStatus = (model:ModelLibraryModel) => model.selectable ? '可用於推論' : model.runtime_compatibility !== 'VERIFIED' ? '尚未驗證' : statusLabel(model.status)
+  const modelStatus = (model:ModelLibraryModel) => model.dispatchable ? '可用於推論' : model.configurable ? '可配置 · 待實機驗證' : statusLabel(model.selection_blocker || model.status)
 
   return <WorkspaceDialog title="AI 模型中心" onClose={onClose} kind="model-library">
     <div className="pf-model-library">
@@ -109,13 +109,13 @@ export function ModelLibraryPanel({onClose}:{onClose:()=>void}) {
       {!busy && !error && !visibleModels.length && <p className="pf-model-library-empty">{models.length?'沒有符合條件的模型':'目前沒有已辨識的模型包。請確認 modelpack.json 與模型檔案。'}</p>}
       <div className="pf-model-library-grid">
         {visibleModels.map(model=><article className="pf-model-library-card" key={model.id}>
-          <header><span className="pf-model-library-icon"><Database size={19}/></span><span className={`pf-model-library-status ${model.selectable?'is-ready':'is-blocked'}`}>{modelStatus(model)}</span></header>
+          <header><span className="pf-model-library-icon"><Database size={19}/></span><span className={`pf-model-library-status ${model.dispatchable?'is-ready':model.configurable?'is-configurable':'is-blocked'}`}>{modelStatus(model)}</span></header>
           <h3>{model.name}</h3>
           <p className="pf-model-library-id">{model.id} · {model.version || '版本未標示'}</p>
           <p className="pf-model-library-family">{model.family} / {model.architecture}</p>
           <div className="pf-model-library-tags">{model.capabilities.map(cap=><span key={cap}>{capabilityLabel[cap] || cap}</span>)}</div>
           <dl><dt>引擎適配器</dt><dd>{model.adapter_id || statusLabel(model.adapter_status)}</dd><dt>檔案相容性</dt><dd>{statusLabel(model.status)}</dd><dt>執行驗證</dt><dd>{model.runtime_compatibility}</dd><dt>元件</dt><dd>{model.components.length} 個</dd></dl>
-          {model.components.some(component=>component.kind==='lora')&&<div className="pf-model-library-component-note"><Layers3 size={14}/>{model.components.filter(component=>component.kind==='lora').length} 個 LoRA 元件</div>}
+          <details className="pf-model-library-components"><summary>元件與依賴（{model.components.length}）</summary><ul>{model.components.map(component=><li key={component.id}><b>{component.kind}</b> · {component.id} · {statusLabel(component.status)}{component.required?' · 必要':' · 選配'}{component.depends_on.length? ` · 依賴：${component.depends_on.join(', ')}` : ''}</li>)}</ul></details>
           {model.errors.length>0&&<details><summary>檢查訊息（{model.errors.length}）</summary><ul>{model.errors.map((message,index)=><li key={index}>{message}</li>)}</ul></details>}
         </article>)}
       </div>
@@ -123,7 +123,7 @@ export function ModelLibraryPanel({onClose}:{onClose:()=>void}) {
         <header><h3><Layers3 size={18}/>LoRA 元件</h3><span>{loras.length} 個</span></header>
         {!loras.length ? <p className="pf-muted">目前篩選範圍內沒有已辨識的 LoRA。</p> : loras.map(lora=><article key={lora.id}>
           <div><b>{lora.name}</b><small>{lora.model_id} · {formatBytes(lora.size_bytes)} · {lora.sha256 ? `SHA256 ${lora.sha256.slice(0,12)}…` : '尚無雜湊'}</small></div>
-          <span className="pf-model-library-status is-blocked">{lora.selectable?'可選用':'尚未接入推論'}</span>
+          <span className={`pf-model-library-status ${lora.dispatchable?'is-ready':lora.selectable?'is-configurable':'is-blocked'}`}>{lora.dispatchable?'可派發':lora.selectable?'可配置 · 引擎未接入':statusLabel(lora.selection_blocker || lora.status)}</span>
         </article>)}
       </section>
       {catalog?.runtime_note&&<footer className="pf-model-library-footnote"><AlertTriangle size={15}/>{catalog.runtime_note}</footer>}
