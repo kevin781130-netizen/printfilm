@@ -62,17 +62,18 @@ def _from_pipeline(exc: ProductionPipelineError) -> ProductionDispatchError:
     return ProductionDispatchError(exc.code, str(exc).split(": ", 1)[-1], _STATUS_BY_CODE.get(exc.code, 422))
 
 
-async def _project_and_owner(db: AsyncSession, project_id: int, operator: User) -> tuple[DramaProject, User]:
-    """載入專案（行鎖序列化同專案派發）、驗證 Operator 專案權限、確認 Project Owner。"""
+async def _project_and_owner(
+    db: AsyncSession, project_id: int, operator: User, *, lock: bool = True
+) -> tuple[DramaProject, User]:
+    """載入專案（lock=True 時以行鎖序列化同專案派發）、驗證 Operator 專案權限、確認 Project Owner。"""
     from fastapi import HTTPException
 
     from app.printfilm_studio import ensure_enabled
     from app.printfilm_studio.sharing import require_canvas_access
 
     ensure_enabled()
-    project = await db.scalar(
-        select(DramaProject).where(DramaProject.id == int(project_id)).with_for_update().execution_options(populate_existing=True)
-    )
+    stmt = select(DramaProject).where(DramaProject.id == int(project_id)).execution_options(populate_existing=True)
+    project = await db.scalar(stmt.with_for_update() if lock else stmt)
     if project is None:
         raise ProductionDispatchError("PROJECT_NOT_FOUND", "project does not exist", 404)
     try:
@@ -114,8 +115,14 @@ async def dispatch_production_video(
     resolution: str = "480p",
     aspect_ratio: str = "16:9",
     generate_audio: bool = False,
+    client_request_id: str | None = None,
+    retry_of: str | None = None,
 ) -> dict[str, Any]:
-    """派發單一 Shot 的影片生成（不提交交易）；成功回傳任務識別與歸屬。"""
+    """派發單一 Shot 的影片生成（不提交交易）；成功回傳任務識別與歸屬。
+
+    client_request_id：同一專案內相同請求識別碼的重送回放既有任務，不再建立 TaskRun／不重複計費。
+    retry_of：正式重試（S4）。須為該 Shot 目前已終止且可重試的任務；以新 task_id 重新派發。
+    """
     from app.services.studio_generation import enqueue_generation
 
     if not expected_previs_sha256 or expected_storyboard_revision is None:
@@ -138,6 +145,30 @@ async def dispatch_production_video(
     shot = ((document.get("production") or {}).get("shots") or {}).get(sid)
     if not isinstance(shot, dict):
         raise ProductionDispatchError("SHOT_NOT_FOUND", f"shot {sid!r} does not exist", 404)
+    request_key = (client_request_id or "").strip()[:128] or None
+    if request_key:
+        replay = await db.scalar(
+            select(TaskRun).where(
+                TaskRun.drama_project_id == project.id, TaskRun.domain == "studio", TaskRun.task_type == "tool_video",
+                TaskRun.client_request_id == request_key,
+            )
+        )
+        if replay is not None:
+            prod = (replay.payload or {}).get("production") or {}
+            if prod.get("shot_id") != sid:
+                raise ProductionDispatchError("REQUEST_ID_CONFLICT", "client_request_id was used for another shot", 409)
+            return {
+                "task_id": prod.get("task_id"), "platform_task_id": int(replay.id), "status": replay.status, "replayed": True,
+                "project_id": project.id, "shot_id": sid, "previs_sha256": prod.get("previs_sha256"),
+                "storyboard_revision": prod.get("storyboard_revision"), "billing_owner_id": prod.get("billing_owner_id"),
+                "operator_user_id": prod.get("operator_user_id"), "document_version": version,
+            }
+    attempt = 1
+    if retry_of:
+        from app.printfilm_studio.production_lifecycle import apply_retry_preconditions
+
+        document, attempt = await apply_retry_preconditions(db, document, project_id=project.id, shot_id=sid, retry_of=retry_of)
+        shot = document["production"]["shots"][sid]
     current = shot.get("video_task")
     if isinstance(current, dict) and current.get("status") in VIDEO_TASK_ACTIVE:
         raise ProductionDispatchError(
@@ -162,7 +193,9 @@ async def dispatch_production_video(
     production = build_production_payload(
         project_id=project.id, shot_id=sid, previs_sha256=previs_sha, storyboard_revision=int(shot["revision"])
     )
-    production.update({"billing_owner_id": int(owner.id), "operator_user_id": int(operator.id)})
+    production.update({"billing_owner_id": int(owner.id), "operator_user_id": int(operator.id), "attempt": attempt})
+    if retry_of:
+        production["retry_of"] = retry_of
     try:
         # 既有 Studio 生成入口（I2V：Previs 作為首幀）；以 Project Owner 作為既有個人錢包流程的主體。
         queued = await enqueue_generation(
@@ -184,6 +217,9 @@ async def dispatch_production_video(
     tid = production_task_id(task.id)
     production["task_id"] = tid
     task.payload = {**(task.payload or {}), "production": production}
+    task.cancelable = True  # S4：production 影片任務支援正式取消（沿用既有 cancel_requested 流程）
+    if request_key:
+        task.client_request_id = request_key
     try:
         new_doc, record = mark_video_pending(
             document, project_id=project.id, shot_id=sid, task_id=tid,
@@ -207,6 +243,7 @@ async def dispatch_production_video(
             "project_id": project.id, "shot_id": sid, "task_id": tid, "billing_owner_id": int(owner.id),
             "operator_user_id": int(operator.id), "billing_subject": "project_owner",
             "previs_sha256": previs_sha, "storyboard_revision": int(shot["revision"]), "model_id": model_id,
+            "attempt": attempt, "retry_of": retry_of,
         },
     )
     await db.flush()
@@ -214,5 +251,5 @@ async def dispatch_production_video(
         "task_id": tid, "platform_task_id": int(task.id), "run_id": queued["run_id"], "status": record["status"],
         "project_id": project.id, "shot_id": sid, "previs_sha256": previs_sha,
         "storyboard_revision": int(shot["revision"]), "billing_owner_id": int(owner.id),
-        "operator_user_id": int(operator.id), "document_version": version + 1,
+        "operator_user_id": int(operator.id), "document_version": version + 1, "attempt": attempt, "retry_of": retry_of,
     }

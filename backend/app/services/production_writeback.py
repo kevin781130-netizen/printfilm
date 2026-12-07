@@ -241,7 +241,7 @@ async def _reconcile_inner(db: AsyncSession, task_id: int) -> str:
     raise RuntimeError("canvas document version conflict persisted across retries")
 
 
-async def _bump_attempts(db: AsyncSession, task_id: int) -> None:
+async def _bump_attempts(db: AsyncSession, task_id: int, error: BaseException | None = None) -> None:
     """例外時累計嘗試次數；超過上限標記 giveup（不再重試，保留日誌供人工處理）。"""
     try:
         task = await db.scalar(select(TaskRun).where(TaskRun.id == task_id))
@@ -249,12 +249,13 @@ async def _bump_attempts(db: AsyncSession, task_id: int) -> None:
             return
         prod = (task.payload or {}).get(PRODUCTION_KEY) or {}
         attempts = int(prod.get("writeback_attempts") or 0) + 1
+        reason = f"{type(error).__name__}: {error}"[:300] if error is not None else prod.get("writeback_error")
         if attempts >= MAX_ATTEMPTS:
-            _mark(task, "giveup", writeback_attempts=attempts)
+            _mark(task, "giveup", writeback_attempts=attempts, writeback_error=reason)
             logger.error("production writeback gave up task_id=%s after %s attempts", task_id, attempts)
         else:
             payload = dict(task.payload or {})
-            payload[PRODUCTION_KEY] = {**prod, "writeback_attempts": attempts}
+            payload[PRODUCTION_KEY] = {**prod, "writeback_attempts": attempts, "writeback_error": reason}
             task.payload = payload
         await db.commit()
     except Exception:  # noqa: BLE001
@@ -269,10 +270,10 @@ async def reconcile_one_production_video_task(db: AsyncSession, task_id: int) ->
     except asyncio.CancelledError:
         await _safe_rollback(db)
         raise
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         await _safe_rollback(db)
         logger.exception("production writeback failed task_id=%s", task_id)
-        await _bump_attempts(db, int(task_id))
+        await _bump_attempts(db, int(task_id), exc)
         return "error"
 
 

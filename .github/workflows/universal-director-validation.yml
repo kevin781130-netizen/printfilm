@@ -92,6 +92,7 @@ jobs:
           tests/test_uni07_stage4_state.py
           tests/test_uni07_stage4_writeback.py
           tests/test_uni08_production_dispatch.py
+          tests/test_uni09_production_recovery.py
           tests/test_live_local_agent_acceptance.py
 
   admin:

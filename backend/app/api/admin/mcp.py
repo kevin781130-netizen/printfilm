@@ -75,28 +75,40 @@ def _build_mcp_server(db: AsyncSession, user: User) -> UniversalDirectorMcpServe
     async def _canvas_resolver(project_id: int):
         return _DbCanvasPort(db, project_id, user)
 
-    async def _dispatcher(args: dict[str, Any]) -> dict[str, Any]:
+    async def _service(action: str, args: dict[str, Any]) -> dict[str, Any]:
         """Operator = 此端點的已認證使用者（Admin 不會因角色自動取得專案權限或成為計費主體）。"""
-        from app.printfilm_studio.production_dispatch import ProductionDispatchError, dispatch_production_video
+        from app.printfilm_studio import production_lifecycle as lifecycle
+        from app.printfilm_studio.production_dispatch import dispatch_production_video
 
+        common = {"operator": user, "project_id": int(args["project_id"]), "shot_id": str(args["shot_id"])}
+        binding = {
+            "model_id": str(args.get("model_id") or ""), "expected_previs_sha256": str(args.get("expected_previs_sha256") or ""),
+            "expected_storyboard_revision": args.get("expected_storyboard_revision"),
+            "resolution": str(args.get("resolution") or "480p"), "aspect_ratio": str(args.get("aspect_ratio") or "16:9"),
+            "generate_audio": bool(args.get("generate_audio") or False),
+            "client_request_id": args.get("client_request_id"),
+        }
+        task_id = str(args["task_id"]) if args.get("task_id") else None
         try:
-            result = await dispatch_production_video(
-                db, operator=user, project_id=int(args["project_id"]), shot_id=str(args["shot_id"]),
-                model_id=str(args["model_id"]), expected_previs_sha256=str(args["expected_previs_sha256"]),
-                expected_storyboard_revision=int(args["expected_storyboard_revision"]),
-                resolution=str(args.get("resolution") or "480p"), aspect_ratio=str(args.get("aspect_ratio") or "16:9"),
-                generate_audio=bool(args.get("generate_audio") or False),
-            )
+            if action == "status":
+                return await lifecycle.get_task_status(db, task_id=task_id, **common)
+            if action == "dispatch":
+                result = await dispatch_production_video(db, **common, **binding)
+            elif action == "retry":
+                result = await lifecycle.retry_production_video(
+                    db, **common, **binding, retry_of=str(args["retry_of"]) if args.get("retry_of") else None
+                )
+            elif action == "cancel":
+                result = await lifecycle.cancel_production_video(db, task_id=task_id, **common)
+            else:
+                raise ValueError(f"UNKNOWN_PRODUCTION_ACTION: {action}")
             await db.commit()
             return result
-        except ProductionDispatchError:
-            await db.rollback()
-            raise
         except Exception:
             await db.rollback()
             raise
 
-    return UniversalDirectorMcpServer(_canvas_resolver, production_dispatcher=_dispatcher)
+    return UniversalDirectorMcpServer(_canvas_resolver, production_service=_service)
 
 
 @router.post(

@@ -426,7 +426,10 @@ async def _run_cancel_request(task_id: int) -> None:
                 lease_until = getattr(task, "lease_until", None)
                 if lease_until is not None and lease_until.tzinfo is None:
                     lease_until = lease_until.replace(tzinfo=UTC)
-                if lease_until and lease_until > datetime.now(UTC):
+                # 已交棒給 poller（awaiting_poll）的任務沒有仍在寫入的 executor；其租約只是殘留，
+                # 不能讓取消請求空等到租約到期（上游引擎會繼續佔用 GPU）。
+                handed_off_to_poller = str(getattr(task, "current_step_status", None) or "") == "awaiting_poll"
+                if lease_until and lease_until > datetime.now(UTC) and not handed_off_to_poller:
                     # Any live executor may still be writing media/usage in another
                     # process. Its heartbeat observes cancel_requested and cancels
                     # the owner coroutine; only that owner may settle until expiry.

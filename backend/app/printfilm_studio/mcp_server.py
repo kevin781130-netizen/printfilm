@@ -282,6 +282,67 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
         },
     ),
     McpToolSpec(
+        name="production_cancel_video",
+        description=(
+            "Stage 4 (write): request cancellation of a shot's active video task through the shared lifecycle service. "
+            "Idempotent. The shot becomes cancelled only after the upstream engine is confirmed terminated."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "task_id": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_retry_video",
+        description=(
+            "Stage 4 (write): retry a failed / qc_failed / cancelled shot video with a NEW task_id through the formal dispatch "
+            "flow (same previs/revision validation, Project Owner billing). Refused while the upstream is not confirmed terminated."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "model_id", "expected_previs_sha256", "expected_storyboard_revision"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "model_id": {"type": "string"},
+                "expected_previs_sha256": {"type": "string"},
+                "expected_storyboard_revision": {"type": "integer"},
+                "retry_of": {"type": "string"},
+                "client_request_id": {"type": "string"},
+                "resolution": {"type": "string"},
+                "aspect_ratio": {"type": "string"},
+                "generate_audio": {"type": "boolean"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_get_task_status",
+        description=(
+            "Stage 4 (read-only): task status, failure reason (category / retryable) and retry eligibility of a shot's "
+            "current video task."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "task_id": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
         name="production_record_video",
         description=(
             "Stage 4 (write): record a generated video for a shot after mandatory ffprobe/decode QC. "
@@ -326,6 +387,14 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
 
 _TOOLS_BY_NAME: dict[str, McpToolSpec] = {spec.name: spec for spec in MCP_TOOLS}
 
+# 由宿主注入的正式服務處理的工具（工具名 → 服務動作）。
+_PRODUCTION_SERVICE_ACTIONS = {
+    "production_dispatch_video": "dispatch",
+    "production_cancel_video": "cancel",
+    "production_retry_video": "retry",
+    "production_get_task_status": "status",
+}
+
 CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
 
 
@@ -341,12 +410,12 @@ class UniversalDirectorMcpServer:
         canvas_resolver: CanvasResolver,
         *,
         previs_output_dir: Path | None = None,
-        production_dispatcher: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+        production_service: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     ) -> None:
         self._canvas_resolver = canvas_resolver
         self._previs_output_dir = previs_output_dir
-        # 正式派發由宿主注入（綁定已認證 Operator 與 DB 交易），與 REST 共用 production_dispatch 服務。
-        self._production_dispatcher = production_dispatcher
+        # 正式派發／取消／重試／狀態由宿主注入（綁定已認證 Operator 與 DB 交易），與 REST 共用同一組服務。
+        self._production_service = production_service
 
     def _media_root(self, project_id: int) -> Path:
         """專案媒體根目錄：測試可注入固定目錄，正式環境為各專案獨立的 generated/p{id}。"""
@@ -468,8 +537,8 @@ class UniversalDirectorMcpServer:
             return get_gpu_lease_manager().snapshot()
 
         project_id = int(args["project_id"])
-        if name == "production_dispatch_video":
-            return await self._dispatch_video(project_id, args)
+        if name in _PRODUCTION_SERVICE_ACTIONS:
+            return await self._production_call(_PRODUCTION_SERVICE_ACTIONS[name], project_id, args)
         canvas = await self._canvas_resolver(project_id)
         doc, _ = await canvas.load()
 
@@ -622,14 +691,14 @@ class UniversalDirectorMcpServer:
 
         raise ValueError(f"UNHANDLED_TOOL: {name}")
 
-    async def _dispatch_video(self, project_id: int, args: dict[str, Any]) -> dict[str, Any]:
-        """委派給宿主注入的正式派發服務；權限不足回報 -32003，其餘驗證失敗回 -32602。"""
+    async def _production_call(self, action: str, project_id: int, args: dict[str, Any]) -> dict[str, Any]:
+        """委派給宿主注入的正式服務；權限不足回報 -32003，其餘驗證失敗回 -32602。"""
         from app.printfilm_studio.production_dispatch import ProductionDispatchError
 
-        if self._production_dispatcher is None:
-            raise ValueError("DISPATCH_UNAVAILABLE: this MCP endpoint has no production dispatcher configured")
+        if self._production_service is None:
+            raise ValueError("PRODUCTION_SERVICE_UNAVAILABLE: this MCP endpoint has no production service configured")
         try:
-            return await self._production_dispatcher({**args, "project_id": project_id})
+            return await self._production_service(action, {**args, "project_id": project_id})
         except ProductionDispatchError as exc:
             if exc.status == 403:
                 raise McpPermissionError(exc.code, exc.message) from None

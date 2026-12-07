@@ -30,6 +30,19 @@ class DispatchVideoRequest(BaseModel):
     resolution: str = Field(default="480p", max_length=16)
     aspect_ratio: str = Field(default="16:9", max_length=16)
     generate_audio: bool = False
+    client_request_id: str | None = Field(default=None, max_length=128)
+
+
+class RetryVideoRequest(DispatchVideoRequest):
+    """重試請求：沿用派發綁定；retry_of 省略時重試 Shot 目前的影片任務。"""
+
+    retry_of: str | None = Field(default=None, max_length=128)
+
+
+class CancelVideoRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    task_id: str | None = Field(default=None, max_length=128)
 
 
 def _http(exc: ProductionDispatchError) -> HTTPException:
@@ -57,6 +70,84 @@ async def dispatch_shot_video(
         await db.rollback()
         raise
     return result
+
+
+async def _commit_or_http(db: AsyncSession, call):
+    """執行共用服務並提交；業務拒絕轉為 HTTP 錯誤，其他例外回滾後原樣拋出。"""
+    try:
+        result = await call
+        await db.commit()
+        return result
+    except ProductionDispatchError as exc:
+        await db.rollback()
+        raise _http(exc) from None
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def _read_or_http(db: AsyncSession, call):
+    try:
+        return await call
+    except ProductionDispatchError as exc:
+        await db.rollback()
+        raise _http(exc) from None
+
+
+@router.post("/projects/{project_id}/production/shots/{shot_id}/cancel")
+async def cancel_shot_video(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    body: CancelVideoRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """請求取消 Shot 的進行中影片任務（冪等）；終止確認與 Shot 狀態寫回由既有 scheduler／S2 完成。"""
+    from app.printfilm_studio.production_lifecycle import cancel_production_video
+
+    return await _commit_or_http(db, cancel_production_video(
+        db, operator=user, project_id=project_id, shot_id=shot_id, task_id=body.task_id if body else None))
+
+
+@router.post("/projects/{project_id}/production/shots/{shot_id}/retry", status_code=202)
+async def retry_shot_video(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    body: RetryVideoRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """正式重試：新 task_id、沿用派發流程與 Project Owner 計費；client_request_id 重送回放不重複計費。"""
+    from app.printfilm_studio.production_lifecycle import retry_production_video
+
+    return await _commit_or_http(db, retry_production_video(
+        db, operator=user, project_id=project_id, shot_id=shot_id, **body.model_dump()))
+
+
+@router.get("/projects/{project_id}/production/shots/{shot_id}/task")
+async def shot_task_status(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    task_id: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """任務狀態 + 失敗原因（含可重試分類）+ 上游終止狀態 + 重試資格。"""
+    from app.printfilm_studio.production_lifecycle import get_task_status
+
+    return await _read_or_http(db, get_task_status(db, operator=user, project_id=project_id, shot_id=shot_id, task_id=task_id))
+
+
+@router.get("/projects/{project_id}/production/shots/{shot_id}/retry-eligibility")
+async def shot_retry_eligibility(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    from app.printfilm_studio.production_lifecycle import get_retry_eligibility
+
+    return await _read_or_http(db, get_retry_eligibility(db, operator=user, project_id=project_id, shot_id=shot_id))
 
 
 @router.get("/projects/{project_id}/production/status")

@@ -39,8 +39,12 @@ class VideoServer(ControlledUpstreamVideoServer):
     def __init__(self, video_bytes: bytes) -> None:
         super().__init__()
         self.video_bytes = video_bytes
+        self.submit_behavior = None  # 可注入提交階段行為（例如 503／429），回傳 httpx.Response
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and str(request.url).endswith("/videos/generations") and callable(self.submit_behavior):
+            self.requests.append((request.method, str(request.url)))
+            return self.submit_behavior()
         if request.method == "GET" and str(request.url).endswith(".mp4"):
             self.requests.append((request.method, str(request.url)))
             return httpx.Response(200, content=self.video_bytes, headers={"content-type": "video/mp4"})
@@ -155,17 +159,18 @@ async def d(request, tmp_path, monkeypatch):
     app.dependency_overrides[get_db] = _db
     video = make_mp4(static / "generated" / "upstream-src.mp4", "green")
     server = VideoServer(video.read_bytes())
-    gateway, _manager, route = _setup_gateway(tmp_path, monkeypatch, server)  # 可控上游 + GpuLeaseManager + 全域 httpx MockTransport
+    gateway, manager, route = _setup_gateway(tmp_path, monkeypatch, server)  # 可控上游 + GpuLeaseManager + 全域 httpx MockTransport
     register_local_video_strategy(_MODEL)
     # 路由固定到可控的本地影片上游（既有 pin/restore 接縫；其餘派發、執行、輪詢、計費流程全為正式程式碼）。
     monkeypatch.setattr("app.services.media_models.planning.pin_route", lambda cap, model: route.model_dump(exclude={"api_key"}))
     monkeypatch.setattr("app.services.media_models.runtime.restore_route", lambda saved: route)
     monkeypatch.setattr("app.services.ark.restore_route", lambda saved: route)
+    monkeypatch.setattr("app.services.gpu_lease.get_gpu_lease_manager", lambda: manager)  # scheduler／生命週期服務共用同一租約管理器
     monkeypatch.setattr("app.services.studio_tools.get_ark", lambda: gateway)
     monkeypatch.setattr("app.services.ark.get_ark", lambda: gateway)
     client = _RealAsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test")
 
-    env = D(factory=factory, client=client, server=server, tmp=tmp_path, static=static, pid=pid, other_pid=other_pid,
+    env = D(factory=factory, client=client, server=server, manager=manager, gateway=gateway, tmp=tmp_path, static=static, pid=pid, other_pid=other_pid,
             owner=ids["owner"], operator=ids["operator"], outsider=ids["outsider"], admin=ids["admin"])
     doc = build_document(static / "generated" / f"p{pid}", project_id=pid)
     async with factory() as db:
@@ -204,7 +209,7 @@ async def test_dispatch_creates_task_with_complete_production_contract(d):
     sha, rev = (await d.binding())["expected_previs_sha256"], (await d.binding())["expected_storyboard_revision"]
     assert prod == {
         "project_id": d.pid, "shot_id": SHOT, "task_id": f"task-{task.id}", "previs_sha256": sha,
-        "storyboard_revision": rev, "billing_owner_id": d.owner, "operator_user_id": d.operator,
+        "storyboard_revision": rev, "billing_owner_id": d.owner, "operator_user_id": d.operator, "attempt": 1,
     }
     assert (task.domain, task.task_type, task.drama_project_id, task.status) == ("studio", "tool_video", d.pid, "pending")
     # 計費歸屬：Project Owner 為既有個人錢包流程的主體；Operator 另行留痕；Admin 非計費主體
