@@ -156,6 +156,7 @@ async def test_explicit_tts_model_does_not_fallback_to_another_model_or_edge(tmp
     monkeypatch.setattr("app.services.storage.publish_local", lambda p: f"/static/{Path(p).name}")
     monkeypatch.setattr("app.services.ark.is_near_silent_audio", lambda _p: False)
     monkeypatch.setattr(gw, "_resolved_audio_model", lambda _model=None: "selected-tts-model")
+    monkeypatch.setattr("app.services.ark.resolve_upstream_model", lambda _capability, model_id=None: model_id or "selected-tts-model")
     speech = AsyncMock(return_value=False)
     monkeypatch.setattr(gw, "_tts_openai_speech", speech)
     edge = AsyncMock()
