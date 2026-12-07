@@ -46,3 +46,25 @@ async def test_generation_config_keeps_environment_audio_default_when_no_logical
     result = await tools.generation_config(user=SimpleNamespace(id=1))
 
     assert result["audio_models"] == [{"id": "audio-default", "label": "audio-default"}]
+
+
+def test_generation_config_does_not_offer_a_disabled_audio_default_when_other_models_are_enabled(monkeypatch):
+    monkeypatch.setattr(
+        "app.config.get_settings",
+        lambda: SimpleNamespace(model_video="video-default", model_image="image-default", model_audio="audio-disabled"),
+    )
+    monkeypatch.setattr(
+        "app.services.model_settings.get_routing_snapshot",
+        lambda: SimpleNamespace(
+            logical_models=[
+                SimpleNamespace(id="audio-disabled", name="Disabled", capability="audio", enabled=False),
+                SimpleNamespace(id="audio-ready", name="Ready TTS", capability="audio", enabled=True),
+            ],
+            default_models=SimpleNamespace(audio_model="audio-disabled"),
+        ),
+    )
+
+    result = await tools.generation_config(user=SimpleNamespace(id=1))
+
+    assert result["models"]["audio"] == "audio-ready"
+    assert result["audio_models"] == [{"id": "audio-ready", "label": "Ready TTS"}]

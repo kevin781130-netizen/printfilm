@@ -45,9 +45,13 @@ async def generation_config(user: User = Depends(get_current_user)) -> dict:
         for item in snapshot.logical_models
         if item.capability == "audio" and item.enabled
     ]
-    default_audio = snapshot.default_models.audio_model or settings.model_audio
-    if default_audio and not any(item["id"] == default_audio for item in audio_models):
-        audio_models.insert(0, {"id": default_audio, "label": default_audio})
+    configured_default_audio = snapshot.default_models.audio_model or settings.model_audio
+    if audio_models:
+        default_audio = configured_default_audio if any(item["id"] == configured_default_audio for item in audio_models) else audio_models[0]["id"]
+    else:
+        default_audio = configured_default_audio
+        if default_audio:
+            audio_models.append({"id": default_audio, "label": default_audio})
     return {
         "models": {"video": settings.model_video, "image": settings.model_image, "audio": default_audio},
         "audio_models": audio_models,
