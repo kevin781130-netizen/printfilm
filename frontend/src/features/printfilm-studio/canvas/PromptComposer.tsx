@@ -158,7 +158,7 @@ export function MentionMenu({ query, mentions, onPick, onLibrary, anchor, fromBu
 
 export function PromptComposer({
   action, prompt, onPrompt, chips, onRemoveChip, onAddChip, refs, onFocusRef, onRemoveRef, onAddRef, mentions, onMention, onPasteText,
-  modelId, modelOptions, onModelChange, ratio, onRatioChange, count, onCountChange,
+  modelId, modelOptions, onModelChange, loraOptions, loraSelections, onLoraSelectionsChange, ratio, onRatioChange, count, onCountChange,
   resolution, onResolutionChange, duration, onDurationChange, estimate, isVideo, onClose, onSubmit, canSubmit, attached, controls, voice, onVoiceChange, videoMode, onVideoModeChange, videoModeOptions, validationMessage, generateAudio, onAudioChange,
 }: Props) {
   const choices = controls || generationControls(undefined, isVideo)
