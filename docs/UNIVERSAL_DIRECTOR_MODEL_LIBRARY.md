@@ -98,10 +98,12 @@ and `dispatchable=false` until runtime compatibility is VERIFIED. The current
 scanner reports runtime compatibility as NOT_VERIFIED; discovery alone never
 enables inference. LoRA components may be saved as pending configuration when
 present, but remain `selectable=false` and `dispatchable=false` with
-`LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED` until an engine/provider contract
-explicitly supports applying them. The current local
-video adapters do not accept LoRA weights, so the API must not imply that
-selecting one would affect generated output.
+`LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED` until an engine/provider contract explicitly supports applying them. LocalAI's
+Diffusers documentation describes `lora_adapters` and `lora_scales` as model
+configuration parameters; this project does not assume an undocumented
+per-request payload. The current local video adapters do not accept LoRA
+weights, so the API must not imply that selecting one would affect generated
+output. See [LocalAI image generation configuration](https://localai.io/docs/features/image-generation/).
 
 Discovery returns an empty catalog with `discovery_enabled=false` when
 `MODEL_PACK_ROOTS` is empty. Configure explicit roots in the local backend

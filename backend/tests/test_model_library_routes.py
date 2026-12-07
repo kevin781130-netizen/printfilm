@@ -64,3 +64,9 @@ async def test_model_library_route_respects_studio_feature_gate(monkeypatch):
 
 def test_model_library_route_is_registered_on_printfilm_studio_router():
     assert any(route.path == "/printfilm-studio/model-library" for route in routes.router.routes)
+
+
+def test_main_app_mounts_the_authenticated_model_library_endpoint():
+    from app.main import app
+
+    assert any(route.path == "/api/printfilm-studio/model-library" for route in app.routes)
