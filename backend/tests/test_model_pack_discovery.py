@@ -287,6 +287,7 @@ def test_required_component_is_blocked_when_an_optional_dependency_is_missing(tm
     assert report["status"] == "MISSING_COMPONENTS"
     assert report["components"][0]["status"] == "MISSING_DEPENDENCY"
     assert report["components"][0]["missing_dependencies"] == ["vae"]
+    assert report["component_load_order"] == []
 
 
 def test_optional_component_with_missing_dependency_does_not_block_base_model(tmp_path):
@@ -305,6 +306,7 @@ def test_optional_component_with_missing_dependency_does_not_block_base_model(tm
     assert report["discovery_status"] == "DISCOVERED"
     assert report["components"][1]["status"] == "MISSING_DEPENDENCY"
     assert report["components"][1]["missing_dependencies"] == ["vae"]
+    assert report["component_load_order"] == ["weights"]
 
 
 def test_component_load_order_is_dependency_first_and_deterministic():

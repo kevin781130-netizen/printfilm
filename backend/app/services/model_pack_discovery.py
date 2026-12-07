@@ -350,7 +350,7 @@ def _scan_pack(pack_dir: Path) -> dict:
         report["adapter_error"] = str(error)
     components = [_scan_component(pack_dir, item) for item in manifest.components]
     report["components"] = components
-    report["component_load_order"] = resolve_component_load_order(manifest)
+    component_load_order = resolve_component_load_order(manifest)
 
     status_by_id = {item["id"]: item["status"] for item in components}
     required_dependency_missing = False
@@ -372,6 +372,10 @@ def _scan_pack(pack_dir: Path) -> dict:
         if not changed:
             break
 
+    report["component_load_order"] = [
+        component_id for component_id in component_load_order
+        if status_by_id.get(component_id) == "PRESENT"
+    ]
     statuses = {item["status"] for item in components}
     if "UNSAFE_PATH" in statuses:
         report["status"] = report["discovery_status"] = "UNSAFE_PATH"
