@@ -82,3 +82,24 @@ Full Universal Director release remains blocked on native image/video adapters,
 actual outputs on target hardware, GPU handoff, four-stage media/QC acceptance,
 and external MCP acceptance. Live cloud API and macOS control remain unverified.
 Do not label this candidate a completed full-product release.
+
+
+## Model Center API contract
+
+Authenticated frontend clients can read `GET /api/printfilm-studio/model-library`.
+The response exposes model-pack metadata, declared capabilities, component
+presence and LoRA component identities. It deliberately omits both absolute
+and relative filesystem paths.
+
+A model is selectable for inference only after its trusted adapter is
+registered and runtime compatibility is VERIFIED. The current scanner reports
+runtime compatibility as NOT_VERIFIED; discovery alone never enables
+inference. LoRA components are listed for inspection, but
+`selectable=false` with `LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED` until an
+engine/provider contract explicitly supports applying them. The current local
+video adapters do not accept LoRA weights, so the API must not imply that
+selecting one would affect generated output.
+
+The endpoint is disabled when `MODEL_PACK_ROOTS` is empty. Configure explicit
+roots in the local backend environment; the API returns only error codes and
+messages, never root paths.
