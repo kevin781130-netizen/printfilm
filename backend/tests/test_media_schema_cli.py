@@ -25,8 +25,15 @@ async def test_check_mode_is_read_only_and_prepare_verifies_before_commit(monkey
     verify = AsyncMock()
     monkeypatch.setattr(media_schema, "apply_media_schema_patches", patches)
     monkeypatch.setattr(media_schema, "assert_media_schema_ready", verify, raising=False)
+    from app import engine_schema
+    engine_apply, engine_verify = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(engine_schema, "apply_engine_schema", engine_apply)
+    monkeypatch.setattr(engine_schema, "assert_engine_schema_ready", engine_verify)
     await cli.prepare(check_only=check_only)
     verify.assert_awaited_once_with(conn)
+    # 本機模型引擎設定表：遷移時建立，檢查模式只做唯讀確認
+    engine_verify.assert_awaited_once_with(conn)
+    assert engine_apply.await_count == int(not check_only)
     assert patches.await_count == int(not check_only)
     assert conn.run_sync.await_count == int(not check_only)
     if check_only:

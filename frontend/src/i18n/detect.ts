@@ -6,13 +6,16 @@ export const LOCALES: Locale[] = ['zh', 'en']
 
 export const LOCALE_STORAGE_KEY = 'printfilm.locale'
 
+/** 未手动选择语言时的预设语言 */
+export const DEFAULT_LOCALE: Locale = 'zh'
+
 export const LOCALE_HTML: Record<Locale, string> = {
   zh: 'zh-CN',
   en: 'en',
 }
 
 export const LOCALE_DATE: Record<Locale, string> = {
-  zh: 'zh-CN',
+  zh: 'zh-TW',
   en: 'en-US',
 }
 
@@ -40,13 +43,11 @@ export function readStoredLocale(): Locale | null {
   }
 }
 
-// 首次进入：有手动选择用手动，否则跟浏览器
+// 首次进入：有手动选择用手动，否则预设中文（字形由 chineseScript 决定，预设繁体台湾用语）。
+// 不再跟随浏览器语言，避免英文系统的使用者首次进入就看到英文介面；仍可从语言切换改为英文。
 export function detectLocale(): Locale {
   const stored = typeof window === 'undefined' ? null : readStoredLocale()
-  if (stored) return stored
-  if (typeof navigator === 'undefined') return 'zh'
-  const hint = navigator.language || navigator.languages?.[0] || 'zh'
-  return localeFromBrowser(hint)
+  return stored ?? DEFAULT_LOCALE
 }
 
 export function getActiveLocale(): Locale {

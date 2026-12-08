@@ -15,6 +15,7 @@ async def prepare(*, check_only: bool = False) -> None:
     from app.config import get_settings
     from app.models_settings import MediaPriceVersion
     from app.media_schema import apply_media_schema_patches, assert_media_schema_ready
+    from app import engine_schema
 
     engine = create_async_engine(get_settings().database_url, connect_args={"server_settings": {
         "application_name": "printfilm-media-schema", "statement_timeout": "45000",
@@ -27,7 +28,9 @@ async def prepare(*, check_only: bool = False) -> None:
             else:
                 await conn.run_sync(lambda sync: MediaPriceVersion.__table__.create(sync, checkfirst=True))
                 await apply_media_schema_patches(conn)
+                await engine_schema.apply_engine_schema(conn)  # 本機模型引擎設定表（只新增）
             await assert_media_schema_ready(conn)
+            await engine_schema.assert_engine_schema_ready(conn)
     finally:
         await engine.dispose()
 

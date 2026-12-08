@@ -2038,6 +2038,9 @@ class ArkGateway:
             params["last_frame"] = last_frame
         if reference_images:
             params["reference_images"] = list(reference_images)
+        # 由目前套用的 Engine Adapter 補上模型專屬參數（例如 H3 固定 24 fps）；主流程不寫死任何模型規則
+        from app.services.engines.active import engine_generation_parameters
+        params = engine_generation_parameters(LOCAL_VIDEO_CHANNEL_ID, params)
 
         request = ProviderRequest(
             operation_id=operation_id,

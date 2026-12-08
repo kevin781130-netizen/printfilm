@@ -7,8 +7,11 @@ let pending: Promise<Convert> | null = null
 export function loadScriptConverter(): Promise<Convert> {
   pending ??= import('opencc-js/cn2t').then(({ Converter }) => {
     const base = Converter({ from: 'cn', to: 'twp' }) as Convert
-    // 台灣慣用「帳」（帳號／帳戶／帳單），OpenCC 預設輸出「賬」，在此統一修正
-    return ((text: string) => base(text).replace(/賬/g, '帳')) as Convert
+    // 台灣用語後處理（OpenCC twp 的 IT 詞彙對本產品語意錯誤）：
+    //  - 「賬」→「帳」：台灣慣用帳號／帳戶／帳單
+    //  - 「引數」→「參數」：本產品的「参数」指生成／設定參數（parameter），不是函式引數（argument）
+    //  - 「解除安裝」→「卸載」：本產品的「卸载」指模型自 GPU 卸載（unload），不是解除安裝軟體
+    return ((text: string) => base(text).replace(/賬/g, '帳').replace(/引數/g, '參數').replace(/解除安裝/g, '卸載')) as Convert
   })
   return pending
 }

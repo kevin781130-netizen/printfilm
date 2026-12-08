@@ -21,4 +21,6 @@ oss2==2.19.1
 # 授权函 PDF。reportlab 会一并使用 Pillow。
 reportlab==4.4.4
 Pillow==11.3.0
+# API 文件（Swagger／ReDoc）簡→繁（台灣用語）顯示轉換，純 Python；缺少時文件維持簡體。
+opencc-python-reimplemented==0.1.7
 # Optional: pip install "volcengine-python-sdk[ark]" if you prefer official SDK

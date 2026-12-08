@@ -15,6 +15,8 @@ import {
 
   Clapperboard,
 
+  Cpu,
+
   FileVideo,
 
   Film,
@@ -51,6 +53,7 @@ import { clearAuth, getCachedUser } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { AdminNavigationSearch } from "./AdminNavigationSearch";
 import { ChangePasswordDialog } from "@/components/admin/ChangePasswordDialog";
+import { ScriptToggle } from "@/i18n/ScriptProvider";
 
 type NavItem = {
 
@@ -144,7 +147,10 @@ const navGroups: NavGroup[] = [
 
     label: "系统",
 
-    items: [{ to: "/settings", label: "系统设置", icon: Settings }],
+    items: [
+      { to: "/engines", label: "模型管理", icon: Cpu },
+      { to: "/settings", label: "系统设置", icon: Settings },
+    ],
 
   },
 
@@ -182,6 +188,8 @@ const titles: Record<string, string> = {
   "/settings": "系统设置",
 
   "/queues": "任务中心",
+
+  "/engines": "模型管理",
 
 };
 
@@ -350,6 +358,7 @@ export function AdminLayout() {
               if (!document.fullscreenElement) void document.documentElement.requestFullscreen().catch(() => undefined);
               else void document.exitFullscreen().catch(() => undefined);
             }}><Maximize2 size={17} /></button>
+            <ScriptToggle className="admin-icon-btn text-[13px] font-semibold" />
             <button type="button" className="admin-icon-btn" title="修改登录密码" aria-label="修改登录密码"
               onClick={() => setPasswordOpen(true)}><KeyRound size={17} /></button>
             <div className="admin-topbar-avatar" title={user?.email}>{initial}</div>

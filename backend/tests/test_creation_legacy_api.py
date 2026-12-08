@@ -51,8 +51,9 @@ def test_only_legacy_project_handoff_is_registered_and_documented():
     creation_paths = {path for path in paths if path.startswith("/api/creation-sessions")}
     assert creation_paths == {"/api/creation-sessions/{session_id}/open-editor"}
     operation = paths["/api/creation-sessions/{session_id}/open-editor"]["post"]
-    assert operation["tags"] == ["科普项目与作品"]
-    assert "历史" in operation["description"]
+    # 文件顯示為繁體中文（台灣用語），見 app/openapi_zh_tw.py
+    assert operation["tags"] == ["科普專案與作品"]
+    assert "歷史" in operation["description"]
     assert operation["security"]
 
 

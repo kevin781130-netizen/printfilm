@@ -120,3 +120,23 @@ test('ProductionPanel 實際文案（來自後端契約與面板）轉為繁體�
   assert.deepEqual([...doc.querySelectorAll('button')].map((b) => b.textContent), ['生成影片', '取消', '重試'])
   assert.equal(doc.querySelector('p').textContent, '自動回寫已放棄：canvas storage unavailable'); dm.stop()
 })
+
+test('first visit defaults to Chinese even when the browser language is English', async () => {
+  const store = new Map()
+  globalThis.window = {}
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', { value: { language: 'en-US', languages: ['en-US'] }, configurable: true })
+  try {
+    const { detectLocale, DEFAULT_LOCALE, LOCALE_STORAGE_KEY } = await import('../src/i18n/detect.ts')
+    assert.equal(DEFAULT_LOCALE, 'zh')
+    assert.equal(detectLocale(), 'zh')
+    store.set(LOCALE_STORAGE_KEY, 'en')
+    assert.equal(detectLocale(), 'en')
+  } finally {
+    delete globalThis.window
+    delete globalThis.localStorage
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)
+    else delete globalThis.navigator
+  }
+})

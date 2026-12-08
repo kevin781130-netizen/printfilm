@@ -12,6 +12,8 @@ test('project categories, asset pagination and project teams use project APIs',a
   install('IS_REACT_ACT_ENVIRONMENT',true)
   dom.window.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}})
   localStorage.setItem('token','test')
+  // 本測試驗證專案 API，不驗證字形；固定為原本 jsdom（en-US）環境下的語言，避免預設繁體轉換改寫 aria-label
+  localStorage.setItem('printfilm.locale','en')
   const calls=[],projects=[{id:1,title:'我创建的画布',is_owner:true,workflow:'canvas',asset_count:1,episode_count:0,has_script:true},{id:2,title:'参与的画布',is_owner:false,workflow:'canvas',asset_count:1,episode_count:0,has_script:true}]
   install('fetch',async(input)=>{
     const url=new URL(String(input),'http://localhost');calls.push(url)

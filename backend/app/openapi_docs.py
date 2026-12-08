@@ -3,6 +3,8 @@
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 
+from app.openapi_zh_tw import convert_openapi_schema
+
 
 # 仅在生成文档时转换显示分组，路由和业务调用保持原有定义。
 TAG_DESCRIPTIONS = {
@@ -119,5 +121,7 @@ def build_openapi(app: FastAPI) -> dict:
     }.items():
         if name in schemas:
             schemas[name].setdefault("description", description)
+    # 原始文案為簡體；文件顯示統一轉為繁體中文（台灣用語），欄位名稱與值不變
+    convert_openapi_schema(schema)
     app.openapi_schema = schema
     return schema

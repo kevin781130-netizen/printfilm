@@ -163,3 +163,34 @@ For `action == "unload"`:
 - Standalone launcher: `scripts/local_engine_controller.py`
 - Backend hook client: `backend/app/services/engine_hooks.py`
 - Integration tests: `backend/tests/test_engine_controller.py`
+
+---
+
+## 6. Management API (Unified Engine Architecture, 2026-12)
+
+Added so the admin "模型管理" page can manage model paths **without a second controller**. The same process,
+GPU Lease authority and `/hook` lifecycle are reused; these endpoints only read/replace launch specs and browse files.
+
+Security rules (all management endpoints):
+- Enabled **only when the controller has a token** (`FILMPRINT_ENGINE_HOOK_TOKEN` / `--token`). Without a token they return
+  `403 {"detail":{"code":"MANAGEMENT_DISABLED"}}`; `/hook`, `/status`, `/health` behave exactly as before.
+- Same `Authorization: Bearer <token>` check as `/status` (`401` on mismatch).
+- File access is limited to **browse roots**: `--browse-root` (repeatable), `"browse_roots"` in the config file, the
+  `--model-root`, or — when none are given — the top-level folders of paths already in the config (system folders excluded).
+  Paths must be absolute; `..` traversal and symlinks escaping the roots are rejected (`PATH_OUTSIDE_ROOTS`).
+- The **controller builds argv itself** from a trusted runtime driver (`backend/app/services/engines/runtimes.py`) plus the
+  Model Manifest and Profile. Clients never send a raw command line. Host is loopback-only; `extra_args` may not contain paths.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /engines` | Configured slots with `command`, `health_url`, `cwd`, `log_file`, `allowed_models`, `manifest`, `profile_id`, `profile_revision` |
+| `PUT /engines/{slot}` body `{manifest, profile}` | Validate every component path (exists, kind, extension, GGUF/safetensors header) inside browse roots, build the launch spec, replace it in memory and persist atomically to the config file (previous file kept as `*.bak`; unknown top-level keys preserved). `409 ENGINE_BUSY` if that engine is running with a different command. Errors: `INVALID_PAYLOAD`, `MANIFEST_MISMATCH`, `SLOT_MISMATCH`, `RUNTIME_DRIVER_REQUIRED`, `PATH_VALIDATION_FAILED`, `LAUNCH_SPEC_INVALID`, `LOG_DIR_MISSING` |
+| `GET /fs/list?path=&extensions=.gguf,.safetensors` | List a folder inside the roots (empty `path` lists the roots); max 500 entries |
+| `POST /fs/validate` body `{manifest, profile}` | Per-component status: `OK`, `NOT_SET`, `PATH_NOT_FOUND`, `PATH_OUTSIDE_ROOTS`, `KIND_MISMATCH`, `EXTENSION_MISMATCH`, `FORMAT_MISMATCH`, … |
+
+`GET /health` additionally returns `"management": {"enabled": bool, "browse_roots": <count>}`.
+
+`--read-only-config` keeps changes in memory only (nothing written to disk).
+
+Backend side: `backend/app/services/engines/` (manifest, registry, adapters, runtimes, profile store, ops) and
+`backend/app/api/admin/engines.py` (`/api/admin/engines/*`). Tests: `backend/tests/test_unified_engine_architecture.py`.

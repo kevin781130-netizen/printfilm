@@ -333,17 +333,24 @@ def _bootstrap_logical_from_channels(channels: list[SystemModelChannel]) -> tupl
 # 历史渠道协议已下线，读库时收成仍支持的值，避免校验失败
 _LIVE_CHANNEL_PROTOCOLS = {"openai", "auto"}
 _LIVE_API_FORMATS = {"openai"}
+# 本機引擎保留渠道（與 GPU Lease 引擎名稱一致）可使用本機 Runtime 協定；雲端渠道不受影響。
+LOCAL_ENGINE_CHANNEL_IDS = frozenset({"local-video", "localai-image"})
+_LOCAL_ENGINE_PROTOCOLS = {"sdcpp"}
 
 
-def _coerce_channel_protocol(value: str | None) -> str:
-    """把已删除的渠道协议收成 auto。"""
+def _coerce_channel_protocol(value: str | None, channel_id: str | None = None) -> str:
+    """把已删除的渠道协议收成 auto；本機引擎渠道允許 sdcpp。"""
     raw = (value or "auto").strip().lower() or "auto"
+    if raw in _LOCAL_ENGINE_PROTOCOLS and (channel_id or "") in LOCAL_ENGINE_CHANNEL_IDS:
+        return raw
     return raw if raw in _LIVE_CHANNEL_PROTOCOLS else "auto"
 
 
-def _coerce_api_format(value: str | None) -> str:
-    """把已删除的调用格式收成 openai。"""
+def _coerce_api_format(value: str | None, channel_id: str | None = None) -> str:
+    """把已删除的调用格式收成 openai；本機引擎渠道允許 sdcpp。"""
     raw = (value or "openai").strip().lower() or "openai"
+    if raw in _LOCAL_ENGINE_PROTOCOLS and (channel_id or "") in LOCAL_ENGINE_CHANNEL_IDS:
+        return raw
     return raw if raw in _LIVE_API_FORMATS else "openai"
 
 
@@ -356,8 +363,8 @@ def _channel_row_to_admin(row: SystemModelChannelRow) -> SystemModelChannel:
         base_url=row.base_url or "",
         api_key="",
         has_api_key=bool(api_key),
-        api_format=_coerce_api_format(row.api_format),
-        protocol=_coerce_channel_protocol(row.protocol),
+        api_format=_coerce_api_format(row.api_format, row.id),
+        protocol=_coerce_channel_protocol(row.protocol, row.id),
         models=list(row.models or []),
         enabled=bool(row.enabled),
         sort_order=int(row.sort_order or 0),
@@ -969,8 +976,10 @@ async def patch_admin_routing_settings(
             row.name = name
             row.base_url = base_url
             row.api_key_ciphertext = _encrypt_secret(api_key) if api_key else None
-            row.api_format = "openai"
-            row.protocol = _coerce_channel_protocol(incoming.protocol)
+            row.protocol = _coerce_channel_protocol(incoming.protocol, channel_id)
+            if row.protocol in _LOCAL_ENGINE_PROTOCOLS and not loopback:
+                raise ValueError(f"渠道 {channel_id} 的本機協定只允許 localhost")
+            row.api_format = row.protocol if row.protocol in _LOCAL_ENGINE_PROTOCOLS else "openai"
             row.models = models
             row.enabled = bool(incoming.enabled)
             row.sort_order = int(incoming.sort_order)

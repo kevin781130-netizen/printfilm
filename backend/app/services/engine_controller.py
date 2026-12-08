@@ -51,6 +51,9 @@ class EngineProcessSpec:
     health_poll_interval_sec: float = 0.25
     allowed_models: tuple[str, ...] = ()
     log_file: str = ""
+    manifest: str = ""
+    profile_id: str = ""
+    profile_revision: int = 0
 
     @classmethod
     def from_dict(cls, engine: str, data: dict[str, Any]) -> "EngineProcessSpec":
@@ -75,7 +78,19 @@ class EngineProcessSpec:
             health_poll_interval_sec=max(0.05, float(data.get("health_poll_interval_sec", 0.25))),
             allowed_models=tuple(str(m).strip() for m in raw_models if str(m).strip()),
             log_file=str(data.get("log_file") or "").strip(),
+            manifest=str(data.get("manifest") or "").strip(),
+            profile_id=str(data.get("profile_id") or "").strip(),
+            profile_revision=int(data.get("profile_revision") or 0),
         )
+
+    def describe(self) -> dict[str, Any]:
+        """管理端用的規格描述（不含環境變數）。"""
+        return {
+            "command": list(self.command), "cwd": self.cwd, "health_url": self.health_url,
+            "startup_timeout_sec": self.startup_timeout_sec, "shutdown_timeout_sec": self.shutdown_timeout_sec,
+            "allowed_models": list(self.allowed_models), "log_file": self.log_file,
+            "manifest": self.manifest, "profile_id": self.profile_id, "profile_revision": self.profile_revision,
+        }
 
 
 def query_nvidia_smi() -> dict[str, Any]:
@@ -135,11 +150,18 @@ class LocalEngineController:
         specs: dict[str, EngineProcessSpec],
         *,
         auth_token: str = "",
+        config_path: Path | None = None,
+        browse_roots: list[str] | None = None,
     ) -> None:
+        from app.services.engine_controller_management import derive_browse_roots
+        from app.services.engines.paths import AllowedRoots
+
         self._specs: dict[str, EngineProcessSpec] = {
             k.strip().casefold(): v for k, v in specs.items()
         }
         self._auth_token = (auth_token or "").strip()
+        self.config_path = config_path
+        self.browse_roots = AllowedRoots.from_strings(browse_roots or derive_browse_roots(self._specs))
         self._lock = asyncio.Lock()
         self._active: dict[str, _ManagedProcess] = {}
         self._idempotency: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -147,6 +169,33 @@ class LocalEngineController:
     @property
     def configured_engines(self) -> list[str]:
         return sorted(self._specs.keys())
+
+    @property
+    def management_enabled(self) -> bool:
+        """管理端點（改寫啟動規格、瀏覽檔案）只在設定 Token 時開放。"""
+        return bool(self._auth_token)
+
+    def describe_specs(self) -> dict[str, Any]:
+        return {name: spec.describe() for name, spec in sorted(self._specs.items())}
+
+    def spec_for(self, engine: str) -> EngineProcessSpec | None:
+        return self._specs.get(engine.strip().casefold())
+
+    async def replace_spec(self, engine: str, data: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """替換一個引擎的啟動規格；該引擎正在執行且命令不同時拒絕（409），不會中斷推論。"""
+        key = engine.strip().casefold()
+        try:
+            new_spec = EngineProcessSpec.from_dict(key, data)
+        except (TypeError, ValueError) as exc:
+            return 400, {"ok": False, "code": "INVALID_SPEC", "message": str(exc)[:300]}
+        async with self._lock:
+            old = self._specs.get(key)
+            changed = old is None or old.describe() != new_spec.describe()
+            for managed in self._active.values():
+                if managed.engine == key and managed.proc.poll() is None and old is not None and old.command != new_spec.command:
+                    return 409, {"ok": False, "code": "ENGINE_BUSY", "message": "此引擎正在執行，請先卸載再套用新設定"}
+            self._specs[key] = new_spec
+        return 200, {"ok": True, "engine": key, "changed": changed, "spec": new_spec.describe()}
 
     def verify_auth(self, authorization: str | None) -> None:
         if not self._auth_token:
@@ -545,7 +594,15 @@ def load_specs_from_file(path: Path) -> dict[str, EngineProcessSpec]:
     return {
         name: EngineProcessSpec.from_dict(name, spec_dict)
         for name, spec_dict in engines_map.items()
+        if not name.startswith("_") and name != "browse_roots"
     }
+
+
+def load_browse_roots_from_file(path: Path) -> list[str]:
+    """設定檔可選的 browse_roots（字串陣列）：允許瀏覽與引用模型檔案的根目錄。"""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    roots = raw.get("browse_roots") if isinstance(raw, dict) else None
+    return [str(item) for item in roots] if isinstance(roots, list) else []
 
 
 def create_engine_controller_app(controller: LocalEngineController) -> FastAPI:
@@ -565,6 +622,7 @@ def create_engine_controller_app(controller: LocalEngineController) -> FastAPI:
             "service": "filmprint-engine-controller",
             "configured_engines": controller.configured_engines,
             "gpu": query_nvidia_smi(),
+            "management": {"enabled": controller.management_enabled, "browse_roots": len(controller.browse_roots.roots)},
         }
 
     @app.get("/status")
@@ -589,4 +647,7 @@ def create_engine_controller_app(controller: LocalEngineController) -> FastAPI:
         )
         return JSONResponse(status_code=code, content=payload)
 
+    from app.services.engine_controller_management import register_management_routes
+
+    register_management_routes(app, controller)
     return app

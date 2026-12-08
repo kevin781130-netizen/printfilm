@@ -344,6 +344,13 @@ def register_production_engine_hooks(
 
     target_manager = manager if manager is not None else get_gpu_lease_manager()
     engines = (LOCAL_VIDEO_CHANNEL_ID, LOCALAI_IMAGE_CHANNEL_ID)
+    # 大型模型的 Runtime 啟動可能超過 30 秒：允許以環境變數延長（不改變逾時不重試的語意）
+    env_timeout = os.environ.get("FILMPRINT_ENGINE_HOOK_TIMEOUT_SEC", "").strip()
+    if env_timeout:
+        try:
+            timeout_sec = max(5.0, min(3600.0, float(env_timeout)))
+        except ValueError:
+            pass
 
     if raw_url:
         validated_url = _validate_controller_url(raw_url)

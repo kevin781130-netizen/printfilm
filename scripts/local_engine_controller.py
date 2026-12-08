@@ -26,6 +26,7 @@ from model_library import default_model_root, initialize as initialize_model_lib
 from app.services.engine_controller import (  # noqa: E402
     LocalEngineController,
     create_engine_controller_app,
+    load_browse_roots_from_file,
     load_specs_from_file,
 )
 
@@ -46,6 +47,20 @@ def main() -> int:
         default=os.environ.get("FILMPRINT_ENGINE_HOOK_TOKEN", ""),
         help="Optional bearer token (defaults to FILMPRINT_ENGINE_HOOK_TOKEN)",
     )
+    parser.add_argument(
+        "--browse-root",
+        action="append",
+        default=[],
+        help=(
+            "Directory the admin model manager may browse and reference (repeatable). "
+            "Defaults to config 'browse_roots', else the top-level folders of configured model paths."
+        ),
+    )
+    parser.add_argument(
+        "--read-only-config",
+        action="store_true",
+        help="Apply admin engine updates in memory only; never rewrite the --config file",
+    )
     args = parser.parse_args()
 
     try:
@@ -55,8 +70,22 @@ def main() -> int:
         parser.error(f"Unable to initialize the FILMPRINT model library: {error}")
     print(f"FILMPRINT model library ready: {model_root}", flush=True)
 
-    specs = load_specs_from_file(Path(args.config))
-    controller = LocalEngineController(specs, auth_token=args.token)
+    config_path = Path(args.config).absolute()
+    specs = load_specs_from_file(config_path)
+    roots = [*args.browse_root, *load_browse_roots_from_file(config_path)]
+    if model_root not in [Path(r) for r in roots] and roots:
+        roots.append(str(model_root))
+    controller = LocalEngineController(
+        specs,
+        auth_token=args.token,
+        config_path=None if args.read_only_config else config_path,
+        browse_roots=roots or None,
+    )
+    print(
+        f"FILMPRINT engine management: {'enabled' if args.token else 'disabled (no token)'}; "
+        f"browse roots: {[str(r) for r in controller.browse_roots.roots]}",
+        flush=True,
+    )
     app = create_engine_controller_app(controller)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

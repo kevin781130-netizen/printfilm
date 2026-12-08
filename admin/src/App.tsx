@@ -16,6 +16,7 @@ import { DramaFragmentDetailPage } from "@/pages/drama/DramaFragmentDetailPage";
 import { DramaFragmentsPage } from "@/pages/drama/DramaFragmentsPage";
 import { DramaProjectDetailPage } from "@/pages/drama/DramaProjectDetailPage";
 import { QueuesPage } from "@/pages/QueuesPage";
+import { ModelManagementPage } from "@/pages/engines/ModelManagementPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { TemplatesPage } from "@/pages/TemplatesPage";
 import { UsersPage } from "@/pages/UsersPage";
@@ -61,6 +62,7 @@ export default function App() {
           <Route path="marketplace" element={<MarketplaceAdmin />} />
           <Route path="templates" element={<TemplatesPage />} />
           <Route path="queues" element={<QueuesPage />} />
+          <Route path="engines" element={<ModelManagementPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
       </Route>

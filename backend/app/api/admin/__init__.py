@@ -8,6 +8,7 @@ from app.api.admin import (
     drama_episodes,
     drama_fragments,
     drama_projects,
+    engines,
     ledger,
     mcp,
     orders,
@@ -29,6 +30,7 @@ router.include_router(queues.router)
 router.include_router(mcp.router)
 router.include_router(tasks.router)
 router.include_router(settings.router)
+router.include_router(engines.router)
 from app.api.admin import wallet_migration
 router.include_router(wallet_migration.router)
 router.include_router(users.router)

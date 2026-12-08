@@ -186,6 +186,9 @@ async def on_startup() -> None:
     from app.services.gpu_lease import get_gpu_lease_manager
 
     get_gpu_lease_manager().mark_startup_recovery_pending()
+    if settings.secret_key == "dev-secret-change-me":
+        # 不影響驗證邏輯；只提示：以預設金鑰簽發的 JWT 在換成正式 SECRET_KEY 的程序上會一律回 401「登录已失效」
+        logger.warning("SECRET_KEY 使用预设值；请在 .env 或环境变量设定固定的 SECRET_KEY，否则不同进程签发的登录令牌互不承认")
 
     database_steps = (_load_startup_model_settings,)
     seed_steps: tuple = ()
@@ -224,11 +227,20 @@ async def on_startup() -> None:
 
     register_production_engine_hooks()
     await run_step("GPU 视频租约启动恢复", run_startup_gpu_lease_recovery(), 15)
+    await run_step("本機引擎設定還原", _restore_engine_selection(), 10)
     await run_step("App 服务启动", start_app_services(), 15)
     await run_step("任务运行时启动", start_task_runtime(), 15)
     from app.marketplace.bootstrap import apply_marketplace_switch
     # 补列完成后再按系统设置建市场表并启动 Worker。关闭时不建表。
     await run_step("数字资产市场启动", apply_marketplace_switch(), 20)
+
+
+async def _restore_engine_selection() -> None:
+    """依資料庫的運算來源還原各引擎槽位套用中的 Manifest（供 Adapter 調整生成參數）。"""
+    from app.services.engines.active import restore_active_manifests
+
+    async with AsyncSessionLocal() as db:
+        await restore_active_manifests(db)
 
 
 @app.on_event("shutdown")

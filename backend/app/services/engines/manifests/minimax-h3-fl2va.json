@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "manifest_id": "minimax-h3-fl2va",
+  "manifest_version": "1.0.0",
+  "engine_id": "minimax-h3",
+  "engine_version": "h3",
+  "model_id": "minimax-h3-fl2va",
+  "model_name": "MiniMax H3 FL2VA（本機 sd.cpp）",
+  "architecture": "minimax-h3.fl2va",
+  "model_format": "gguf",
+  "capability": "video",
+  "adapter_id": "minimax-h3.sdcpp.v1",
+  "api_protocol": "sdcpp",
+  "runtime": {
+    "kind": "sdcpp-server",
+    "served_model_id": "sd-cpp-local",
+    "min_version": "stable-diffusion.cpp commit 32d516c",
+    "health_path": "/v1/models",
+    "default_port": 8090,
+    "startup_timeout_sec": 180,
+    "shutdown_timeout_sec": 30,
+    "executable_hint": "sd-server.exe"
+  },
+  "components": [
+    {
+      "id": "diffusion_model",
+      "label": "Diffusion 模型",
+      "role": "diffusion_model",
+      "kind": "file",
+      "required": true,
+      "extensions": [".gguf", ".safetensors"],
+      "formats": ["gguf", "safetensors"],
+      "binding": "--diffusion-model",
+      "description": "H3 主擴散模型（例如 minimax_h3_fl2va-Q4_K_M.gguf）"
+    },
+    {
+      "id": "llm",
+      "label": "LLM／文字編碼器",
+      "role": "text_encoder",
+      "kind": "file",
+      "required": true,
+      "extensions": [".gguf", ".safetensors"],
+      "formats": ["gguf", "safetensors"],
+      "binding": "--llm",
+      "description": "Qwen3-VL 文字編碼器（例如 qwen3vl_32b_minimax_h3-Q4_K_M.gguf）"
+    },
+    {
+      "id": "video_vae",
+      "label": "影片 VAE",
+      "role": "video_vae",
+      "kind": "file",
+      "required": true,
+      "extensions": [".safetensors", ".gguf"],
+      "formats": ["safetensors", "gguf"],
+      "binding": "--vae",
+      "description": "H3 影片 VAE（例如 minimax_h3_video_vae_fp16.safetensors）"
+    },
+    {
+      "id": "audio_vae",
+      "label": "音訊 VAE",
+      "role": "audio_vae",
+      "kind": "file",
+      "required": true,
+      "extensions": [".safetensors", ".gguf"],
+      "formats": ["safetensors", "gguf"],
+      "binding": "--audio-vae",
+      "description": "H3 音訊 VAE（例如 minimax_h3_audio_vae_fp32.safetensors）；H3 會同時產生音軌"
+    },
+    {
+      "id": "lora_dir",
+      "label": "LoRA 模型資料夾",
+      "role": "lora_dir",
+      "kind": "dir",
+      "required": false,
+      "binding": "--lora-model-dir",
+      "description": "選填；sd.cpp 只從此資料夾讀取 LoRA，目前生成請求不會自動套用 LoRA"
+    }
+  ],
+  "options": [
+    {
+      "id": "offload_to_cpu",
+      "label": "權重暫存於系統記憶體（--offload-to-cpu）",
+      "type": "bool",
+      "default": true,
+      "binding": "--offload-to-cpu",
+      "description": "降低常駐 VRAM；RTX 5090 32 GB 實測需開啟"
+    },
+    {
+      "id": "flash_attn",
+      "label": "Flash Attention 配置（--flash-attn）",
+      "type": "enum",
+      "default": "off,diffusion=on",
+      "choices": ["off,diffusion=on", "auto", "on", "off"],
+      "binding": "--flash-attn",
+      "description": "預設等同舊參數 --diffusion-fa（sd-server 說明已標示 --diffusion-fa 為 --flash-attn off,diffusion=on 的舊名）"
+    },
+    {
+      "id": "max_vram",
+      "label": "VRAM 上限（--max-vram，GiB）",
+      "type": "string",
+      "default": "",
+      "binding": "--max-vram",
+      "description": "選填；留空表示由 sd.cpp 依可用 VRAM 自動配置"
+    }
+  ],
+  "hardware": {
+    "accelerator": "cuda",
+    "min_vram_gb": 24,
+    "recommended_vram_gb": 32,
+    "notes": "Q4_K_M + offload-to-cpu 於 RTX 5090 實測推論峰值約 23.8 GB"
+  },
+  "quantization": "Q4_K_M",
+  "supported_capabilities": ["text_to_video", "image_to_video", "first_last_frame_to_video", "audio_generation"],
+  "input_formats": ["text/plain", "image/png", "image/jpeg", "image/webp"],
+  "output_formats": ["video/webm", "video/mp4"],
+  "generation_defaults": {"fps": 24, "resolution": "480p", "aspect_ratio": "16:9",
+    "negative_prompt": "blurry, low quality, distorted, watermark, text"},
+  "generation_notes": "2026-12-09 實機確認：sd-server（commit 32d516c）H3 文生影片在負向提示詞為空時回報 failed to encode negative video prompt，故提供預設負向提示詞。",
+  "description": "MiniMax H3 首尾幀／影音生成模型，透過 stable-diffusion.cpp 的 sd-server 執行。"
+}
