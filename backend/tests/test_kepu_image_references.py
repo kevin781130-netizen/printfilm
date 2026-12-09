@@ -230,3 +230,44 @@ async def test_image_admission_reserves_style_subject_and_previous_slots_without
     assert items[0]["params"]["reference_images"] == ["/static/subject.png"]
     assert items[1]["params"]["reference_images"] == ["pending://shot-1-image", "/static/subject.png"]
     assert all(item["params"]["style_ref_urls"] == ["/static/style.png"] for item in items)
+
+
+def test_local_image_route_needs_no_public_style_reference_and_drops_style(monkeypatch, tmp_path):
+    """路由到本機 ComfyUI 時，不要求雲端可存取的畫風圖（S7 實機：無公網位址時科普分鏡圖必然失敗）。"""
+    from app.schemas_routing import ResolvedModelRoute
+    from app.services import kepu_image_references as refs
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "ark_mock", False)
+    monkeypatch.setattr(settings, "local_media_mock", False)
+    monkeypatch.setattr(settings, "public_base_url", "")
+    monkeypatch.setattr(storage, "STATIC_ROOT", tmp_path)
+    (tmp_path / "templates/covers").mkdir(parents=True)
+    (tmp_path / "templates/covers/anim_3d.png").write_bytes(b"cover")
+    (tmp_path / "uploads").mkdir()
+    (tmp_path / "uploads/subject.png").write_bytes(b"subject")
+    route = ResolvedModelRoute(capability="image", logical_model_id="localai-image:minimax-h3-image", upstream_model="minimax-h3-image",
+                               channel_id="localai-image", channel_name="LocalAI", base_url="http://127.0.0.1:8188", api_key="",
+                               protocol="comfyui", api_format="comfyui")
+    monkeypatch.setattr(refs, "resolve_logical_model_id", lambda *_a, **_k: "localai-image:minimax-h3-image")
+    monkeypatch.setattr(refs, "resolve_logical_model", lambda *_a, **_k: route)
+    # 沒有主體圖：不再因畫風圖不可公網存取而丟錯
+    assert project_image_references(_project()) == ([], [])
+    # 有主體圖：以本機 /static 路徑傳遞
+    assert project_image_references(_project(ref_image_url="/static/uploads/subject.png")) == (["/static/uploads/subject.png"], [])
+    # 主體圖不可讀：仍然報錯，不靜默退回純文字
+    with pytest.raises(ValueError, match="主体参考图"):
+        project_image_references(_project(ref_image_url="/static/uploads/missing.png"))
+
+
+def test_cloud_image_route_still_requires_public_style_reference(monkeypatch, tmp_path):
+    """雲端路由（或無本機路由）維持原本規則：畫風圖必須公網可存取。"""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "ark_mock", False)
+    monkeypatch.setattr(settings, "local_media_mock", False)
+    monkeypatch.setattr(settings, "public_base_url", "")
+    monkeypatch.setattr(storage, "STATIC_ROOT", tmp_path)
+    (tmp_path / "templates/covers").mkdir(parents=True)
+    (tmp_path / "templates/covers/anim_3d.png").write_bytes(b"cover")
+    with pytest.raises(ValueError, match="画风参考图"):
+        project_image_references(_project())

@@ -117,6 +117,19 @@ async def admin_reconcile_gpu_lease(
     if target is None:
         raise HTTPException(status_code=404, detail=f"Active GPU lease not found: {lease_id}")
     ark = get_ark()
+    if target.engine == "localai-image":
+        # ComfyUI 圖片租約不走影片 Provider：以 Engine Controller／ComfyUI 的獨立證據對帳，有證據才釋放
+        outcome = await ark._reconcile_local_image_lease(manager, target)
+        still_held = manager.lease_for_task(target.task_id)
+        return {
+            "lease_id": lease_id,
+            "provider_task_id": target.task_id,
+            "status": outcome["status"],
+            "lifecycle_state": outcome["lifecycle_state"],
+            "error": outcome.get("retention_reason"),
+            "lease_retained": still_held is not None,
+            "lease": still_held.diagnostic_dict() if still_held is not None else None,
+        }
     if request_cancel:
         result = await ark.cancel_video_task(target.task_id)
     else:

@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from app.config import get_settings
 from app.services import storage
+from app.services.logical_model_router import resolve_logical_model, resolve_logical_model_id
 from app.services.style_lock import seedream_ref_urls
 from app.services.tokenfree_image import is_tokenfree_image_url
 
@@ -64,9 +65,40 @@ def project_image_reference_inputs(project: Any) -> tuple[list[str], list[str]]:
     return subjects, styles
 
 
+def _uses_local_image_route(project: Any) -> bool:
+    """專案的圖片模型是否路由到本機圖片引擎（ComfyUI）。"""
+    from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID
+
+    try:
+        model = (getattr(project, "image_model", None) or "").strip() or None
+        route = resolve_logical_model("image", resolve_logical_model_id("image", model))
+    except Exception:
+        return False
+    return bool(route and route.channel_id == LOCALAI_IMAGE_CHANNEL_ID)
+
+
+def _local_static_reference(url: str) -> str | None:
+    """本機引擎只讀本機檔：接受存在於 STATIC_ROOT 內的 /static 路徑，不需要公網位址。"""
+    if not storage.is_local_static_url(url):
+        return None
+    local = storage.local_path_from_url(url)
+    if not local or not local.resolve().is_relative_to(storage.STATIC_ROOT.resolve()) or not local.is_file():
+        return None
+    return url
+
+
 def project_image_references(project: Any) -> tuple[list[str], list[str]]:
-    """解析用户主体图与独立画风图；真实生成不可静默退回纯文字模式。"""
+    """解析用户主体图与独立画风图；真实生成不可静默退回纯文字模式。
+
+    路由到本機圖片引擎時：參考圖由本機讀取，不要求公網位址／OSS；畫風圖是雲端 Seedream 的
+    風格錨點，本機文生圖 Workflow 沒有對應槽位，故不傳（主體圖仍必須可讀，否則報錯）。
+    """
     subjects, styles = project_image_reference_inputs(project)
+    if _uses_local_image_route(project):
+        subject_refs = [value for url in subjects if (value := _local_static_reference(url))]
+        if subjects and not subject_refs:
+            raise ValueError("主体参考图无法访问，请重新上传参考图")
+        return subject_refs, []
     settings = get_settings()
     mocked = bool(settings.ark_mock or settings.local_media_mock)
 

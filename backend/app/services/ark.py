@@ -631,6 +631,27 @@ class ArkGateway:
             return False  # Media has its own branches; storyboard/expansion must use real LLM.
         return self.settings.ark_mock or not self._ark_api_key()
 
+    @property
+    def text_mock(self) -> bool:
+        """文字路徑的 mock 判斷。
+
+        ark_mock 仍強制 mock；沒有雲端 Key 時，只要預設文字模型已路由到「可真實呼叫」的渠道
+        （本機回送位址如 LM Studio，或渠道自帶 Key）就走真實文字模型，不可被 mock 攔截
+        （真實文字路徑 llm_client 本來就支援本機路由；S7 實機發現劇本／分鏡仍產出 mock 範本）。
+        """
+        if not self.mock:
+            return False
+        if self.settings.ark_mock:
+            return True
+        try:
+            route = resolve_logical_model("text", resolve_logical_model_id("text", None))
+        except Exception:
+            return True
+        if route is None:
+            return True
+        from app.services.local_text import loopback_request
+        return not ((route.api_key or "").strip() or loopback_request(route.base_url))
+
     def _headers(self) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {self._ark_api_key()}",
@@ -798,7 +819,7 @@ class ArkGateway:
         shot_range_override: tuple[int, int] | None = None,
         allow_source_names: bool = False,
     ) -> StoryboardResult:
-        if self.mock:
+        if self.text_mock:
             resolve_upstream_model("text", None)
             return await asyncio.to_thread(
                 self._mock_storyboard,
@@ -1031,8 +1052,10 @@ class ArkGateway:
         else:
             ark_model = resolved
 
-        if self.mock:
-            self._resolve_ark_route("image", ark_model)
+        image_route = self._resolve_ark_route("image", ark_model) if self.mock else None
+        # 本機圖片（ComfyUI）路由不需要雲端 Key：沒有 TokenFree Key 時也必須走真實引擎，
+        # 不能被 mock 攔截（影片路徑早已先判斷本機路由；此處補齊圖片）。
+        if self.mock and not (image_route and image_route.channel_id == LOCALAI_IMAGE_CHANNEL_ID):
             local = await asyncio.to_thread(self._write_mock_image, prompt, size)
             # _write_mock_image returns /static/...; publish to OSS when enabled
             path = storage.local_path_from_url(local)
@@ -1156,6 +1179,13 @@ class ArkGateway:
         connection = ProviderConnection.from_route(route)
         operation = current_operation.get() or {}
         operation_id = str(operation.get("operation_id") or f"localai-image:{uuid.uuid4().hex}")
+        # 計價快照的 operation_id 只是「image:0」這類任務內序號，會讓所有 TaskRun 共用同一個 ComfyUI
+        # prompt_id（第二個任務 IDEMPOTENCY_CONFLICT，參數相同時甚至沿用他人輸出）。
+        # 以 TaskRun 範圍化：同一任務的重試／恢復仍冪等，不同任務互不干擾。
+        from app.services.billing.context import get_current_task_run_id
+        task_run_id = get_current_task_run_id()
+        if task_run_id is not None:
+            operation_id = f"{operation_id}:task-{task_run_id}"
         request = ProviderRequest(
             operation_id=operation_id,
             capability="image",
@@ -1178,6 +1208,7 @@ class ArkGateway:
             engine=LOCALAI_IMAGE_CHANNEL_ID,
             model_id=connection.upstream_model,
             capability="image",
+            wait_timeout_sec=float(self.settings.local_gpu_lease_wait_sec),
         )
         if verify_readiness:
             try:
@@ -2070,6 +2101,7 @@ class ArkGateway:
             engine=LOCAL_VIDEO_CHANNEL_ID,
             model_id=connection.upstream_model,
             capability="video",
+            wait_timeout_sec=float(self.settings.local_gpu_lease_wait_sec),
         )
         if verify_readiness:
             try:
@@ -2497,6 +2529,90 @@ class ArkGateway:
             )
         return None
 
+    async def _verify_local_image_termination(
+        self, lease: GpuLease, *, max_age_sec: float = DEFAULT_EVIDENCE_MAX_AGE_SEC,
+    ) -> VerifiedTerminationEvidence:
+        """ComfyUI 圖片租約的獨立終止證據（重啟後孤兒租約恢復用）。
+
+        證據來源是系統自己查詢的 Engine Controller /status，不採信操作員文字：
+        - Controller 回報 GPU 上已不是 ComfyUI 常駐（UNLOADED 或換成別的引擎）→ ComfyUI 程序已終止，
+          該 prompt 不可能還在 GPU 上執行；
+        - ComfyUI 仍常駐 → 改以 ComfyUI Provider 契約查該 prompt，必須已是終態才發證據。
+        查不到、逾時、狀態不明一律 fail closed（維持租約）。
+        """
+        import os
+        from app.services.engine_hooks import query_controller_residency
+        from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
+
+        hook_url = os.environ.get("FILMPRINT_ENGINE_HOOK_URL", "").strip()
+        if not hook_url:
+            raise GpuLeaseError("MANUAL_RECOVERY_REQUIRED: Engine Controller is not configured; cannot confirm ComfyUI termination")
+        residency = await query_controller_residency(
+            hook_url, device_id=lease.device_id, token=os.environ.get("FILMPRINT_ENGINE_HOOK_TOKEN", "").strip(),
+        )
+        if not residency.get("verified"):
+            raise GpuLeaseError(
+                f"MANUAL_RECOVERY_REQUIRED: Engine Controller residency is unavailable ({residency.get('error') or residency.get('status')})"
+            )
+        endpoint = (lease.upstream_endpoint or "").rstrip("/")
+        if residency.get("status") == "LOADED" and str(residency.get("engine") or "") == LOCALAI_IMAGE_CHANNEL_ID:
+            if not endpoint:
+                raise GpuLeaseError("MANUAL_RECOVERY_REQUIRED: ComfyUI is still resident and the lease has no upstream endpoint to verify")
+            proto = lease.upstream_protocol or "comfyui"
+            connection = ProviderConnection.from_route(ResolvedModelRoute(
+                capability="image", logical_model_id=f"{LOCALAI_IMAGE_CHANNEL_ID}:{lease.model_id}",
+                channel_id=LOCALAI_IMAGE_CHANNEL_ID, channel_name="Local Image", base_url=endpoint, api_key="",
+                protocol=proto, api_format=lease.upstream_api_format or proto, upstream_model=lease.model_id or "local-image",
+                binding_id=f"{LOCALAI_IMAGE_CHANNEL_ID}:{lease.model_id}",
+            ))
+            adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "image")
+            try:
+                result = await adapter.poll(connection, lease.task_id)
+            except (httpx.RequestError, RuntimeError) as exc:
+                raise GpuLeaseError(
+                    f"MANUAL_RECOVERY_REQUIRED: provider unavailable during ComfyUI verification ({type(exc).__name__})"
+                ) from None
+            if result.status not in TERMINAL_TASK_RESULT_STATUSES:
+                raise GpuLeaseError(
+                    f"MANUAL_RECOVERY_REQUIRED: ComfyUI did not confirm terminal state (observed={result.status})"
+                )
+            observed, source = result.status, f"provider_adapter:{adapter.adapter_id}"
+        else:
+            observed, source = "cancelled", "engine_verifier:controller_status"
+        return VerifiedTerminationEvidence.issue(
+            lease_id=lease.lease_id,
+            device_id=lease.device_id,
+            operation_id=lease.operation_id,
+            provider_task_id=lease.task_id,
+            upstream_status=observed,
+            source=source,
+            endpoint=endpoint or "engine-controller",
+            detail=f"verified ComfyUI image work is no longer running (controller residency={residency.get('status')}, observed={observed})",
+            max_age_sec=max_age_sec,
+            lease_revision=lease.state_revision,
+        )
+
+    async def _reconcile_local_image_lease(self, gpu_manager: Any, lease: GpuLease) -> dict[str, Any]:
+        """重啟後對孤兒 ComfyUI 圖片租約做一次對帳：有獨立終止證據才釋放，否則維持租約（fail closed）。"""
+        outcome: dict[str, Any] = {"lease_id": lease.lease_id, "task_id": lease.task_id, "lease_retained": True}
+        try:
+            evidence = await self.verify_engine_termination(lease)
+            await gpu_manager.manual_release_lease(
+                lease_id=lease.lease_id,
+                operator_id="system:startup-recovery",
+                reason="重啟後 Engine Controller／ComfyUI 已確認此圖片工作終止，自動釋放孤兒租約",
+                termination_evidence=evidence,
+                device_id=lease.device_id,
+                operation_id=lease.operation_id,
+                expected_task_id=lease.task_id,
+            )
+            outcome.update(status="cancelled", lifecycle_state="cancelled", lease_retained=False, recovery_status="RELEASED_VERIFIED")
+        except GpuLeaseError as exc:
+            logger.warning("ComfyUI image lease %s kept after startup reconcile: %s", lease.lease_id, exc)
+            outcome.update(status="unknown", lifecycle_state="unknown", recovery_status=MANUAL_RECOVERY_REQUIRED,
+                           retention_reason=f"image_recovery:{str(exc)[:80]}")
+        return outcome
+
     async def verify_engine_termination(
         self,
         lease: GpuLease,
@@ -2511,6 +2627,8 @@ class ArkGateway:
         """
         from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
 
+        if lease.engine == LOCALAI_IMAGE_CHANNEL_ID:
+            return await self._verify_local_image_termination(lease, max_age_sec=max_age_sec)
         target_route = self._resolve_local_video_route_for_lease(lease, route=route)
         if target_route is None or target_route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
             raise GpuLeaseError(
@@ -2575,6 +2693,9 @@ class ArkGateway:
         outcomes: list[dict[str, Any]] = []
         now = time.time()
         for lease in gpu_manager.active_leases():
+            if lease.engine == LOCALAI_IMAGE_CHANNEL_ID:
+                outcomes.append(await self._reconcile_local_image_lease(gpu_manager, lease))
+                continue
             if not (
                 lease.engine == LOCAL_VIDEO_CHANNEL_ID
                 or lease.task_id.startswith(LOCAL_VIDEO_TASK_PREFIX)
@@ -3540,7 +3661,7 @@ class ArkGateway:
         """按原始输入语言扩写；可选时长和风格兼容旧的两参数调用。"""
         topic = (topic or "").strip() or "人工智能如何改变日常生活"
         mode = "script" if mode == "script" else "theme"
-        if self.mock:
+        if self.text_mock:
             resolve_upstream_model("text", None)
             return self._mock_expand_content(
                 topic, mode, target_duration_sec=target_duration_sec, style=style,

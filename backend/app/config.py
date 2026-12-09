@@ -118,6 +118,8 @@ class Settings(BaseSettings):
     task_team_max_concurrency: int = 4
     # Selector 每轮并发非阻塞查询上游的上限（类似 NIO select 就绪 channel 批处理）。
     task_poll_max_concurrency: int = 20
+    # 本機單 GPU 任務等待租約的秒數（同一使用者連續送出多個本機圖片／影片任務時排隊用；需小於 TaskRun 租約 10 分鐘）
+    local_gpu_lease_wait_sec: float = 240.0
     # 孤儿恢复：leased/running 超过该秒数无更新、且本进程无执行协程时重排队。
     task_runtime_recover_grace_sec: int = 30
     # 运行中每隔多少秒扫描一次孤儿任务（调度 tick 内执行）。
