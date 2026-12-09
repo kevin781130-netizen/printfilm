@@ -1136,8 +1136,8 @@ function PrintfilmStudioWorkspace() {
       reportError(`本機模型尚未通過實機推論驗證（${selectedPack.dispatch_blocker || 'RUNTIME_NOT_VERIFIED'}）；目前禁止派發。`)
       return
     }
-    if (loraSelections.length) {
-      reportError('LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED：LoRA 設定已保存，但引擎尚未支援權重注入。')
+    if (loraValidation) {
+      reportError(loraValidation)
       return
     }
     if (generationRunningRef.current.has(submittingId) || (action !== 'compose' && !liveComposerPrompt.trim())) return
@@ -1872,8 +1872,11 @@ function PrintfilmStudioWorkspace() {
   const modelValidation = selectedLocalModel && !selectedLocalModel.dispatchable
     ? '本機模型尚未通過實機推論驗證；可保存配置，但不能派發。'
     : undefined
-  const loraValidation = loraSelections.length
-    ? 'LoRA 權重設定已保存；目前引擎尚未實作權重注入，因此生成派發已鎖定。'
+  /* LoRA 派發閘門：依目前模型的實際引擎能力（catalog 的 dispatchable），後端仍會再驗證一次 */
+  const blockedLoraIndex = loraSelections.findIndex(item => !loraOptions.find(option => option.id === item.id)?.dispatchable)
+  const blockedLora = blockedLoraIndex >= 0 ? loraOptions.find(option => option.id === loraSelections[blockedLoraIndex].id) : undefined
+  const loraValidation = blockedLoraIndex >= 0
+    ? `LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED：${blockedLora?.name || '已選 LoRA'} 無法用於目前模型的推論引擎（${blockedLora?.dispatch_blocker || '只有本機 ComfyUI Workflow 支援 LoRA 注入'}）。設定已保存，但不會派發。`
     : undefined
   useEffect(() => {
     if (isVideoComposer || !mediaCatalog || !genModel) return

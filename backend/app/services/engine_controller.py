@@ -54,12 +54,30 @@ class EngineProcessSpec:
     manifest: str = ""
     profile_id: str = ""
     profile_revision: int = 0
+    # managed：Controller 啟停程序；external：使用者自行啟動的 Runtime，只做健康檢查與 free_url 釋放，不終止程序
+    mode: str = "managed"
+    free_url: str = ""
+    busy_url: str = ""
+    verify_sha256: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, engine: str, data: dict[str, Any]) -> "EngineProcessSpec":
-        raw_cmd = data.get("command")
-        if not isinstance(raw_cmd, list) or not raw_cmd or not all(isinstance(x, str) and x for x in raw_cmd):
+        mode = str(data.get("mode") or "managed").strip().casefold()
+        if mode not in {"managed", "external"}:
+            raise ValueError(f"Engine {engine!r} 'mode' must be managed or external")
+        raw_cmd = data.get("command") or []
+        if mode == "external":
+            if raw_cmd:
+                raise ValueError(f"Engine {engine!r} external mode must not declare a command")
+        elif not isinstance(raw_cmd, list) or not raw_cmd or not all(isinstance(x, str) and x for x in raw_cmd):
             raise ValueError(f"Engine {engine!r} requires a non-empty string list 'command'")
+        raw_pins = data.get("verify_sha256") or {}
+        if not isinstance(raw_pins, dict) or not all(isinstance(v, str) and len(v) == 64 for v in raw_pins.values()):
+            raise ValueError(f"Engine {engine!r} 'verify_sha256' must map paths to SHA256 hex digests")
+        for key in ("free_url", "busy_url"):
+            value = str(data.get(key) or "").strip()
+            if value and not _is_loopback_url(value):
+                raise ValueError(f"Engine {engine!r} '{key}' must be a loopback http(s) URL")
         health_url = str(data.get("health_url") or "").strip()
         if not health_url.startswith(("http://", "https://")):
             raise ValueError(f"Engine {engine!r} requires a valid http(s) 'health_url'")
@@ -81,6 +99,10 @@ class EngineProcessSpec:
             manifest=str(data.get("manifest") or "").strip(),
             profile_id=str(data.get("profile_id") or "").strip(),
             profile_revision=int(data.get("profile_revision") or 0),
+            mode=mode,
+            free_url=str(data.get("free_url") or "").strip(),
+            busy_url=str(data.get("busy_url") or "").strip(),
+            verify_sha256={str(k): str(v).lower() for k, v in raw_pins.items()},
         )
 
     def describe(self) -> dict[str, Any]:
@@ -90,7 +112,80 @@ class EngineProcessSpec:
             "startup_timeout_sec": self.startup_timeout_sec, "shutdown_timeout_sec": self.shutdown_timeout_sec,
             "allowed_models": list(self.allowed_models), "log_file": self.log_file,
             "manifest": self.manifest, "profile_id": self.profile_id, "profile_revision": self.profile_revision,
+            "mode": self.mode, "free_url": self.free_url, "busy_url": self.busy_url,
+            "verify_sha256": dict(self.verify_sha256),
         }
+
+
+def _is_loopback_url(url: str) -> bool:
+    from urllib.parse import urlsplit
+    import ipaddress
+
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").casefold()
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = host == "localhost"
+    return parsed.scheme in {"http", "https"} and loopback and not parsed.username and not parsed.password
+
+
+def sha256_file(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def validate_trusted_runtimes(raw: Any) -> dict[str, dict[str, Any]]:
+    """Controller 本機設定的 trusted_runtimes（目前支援 comfyui）：只在啟動時從本機檔案載入，絕不來自 HTTP。
+
+    每項需要絕對路徑的 python 與 entry（入口腳本），兩者必須存在、不是符號連結／Reparse Point、不是 UNC；
+    啟動時計算 SHA256；若設定檔提供 python_sha256／entry_sha256，必須一致，否則整項拒絕（fail closed）。
+    args 只能是不含路徑的旗標或值；output_dir／input_dir 必須是已存在的本機資料夾。
+    """
+    from app.services.engines.paths import is_reparse_point
+
+    if raw in (None, {}):
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("trusted_runtimes must be a JSON object")
+    result: dict[str, dict[str, Any]] = {}
+    for kind, item in raw.items():
+        if kind != "comfyui" or not isinstance(item, dict):
+            raise ValueError(f"trusted_runtimes.{kind} is not supported")
+        identity: dict[str, Any] = {}
+        for key in ("python", "entry"):
+            text = str(item.get(key) or "").strip()
+            path = Path(text)
+            if not text or not path.is_absolute() or text.startswith(("\\\\", "//")) or ".." in path.parts:
+                raise ValueError(f"trusted_runtimes.{kind}.{key} must be an absolute local path")
+            if not path.is_file() or is_reparse_point(path) or is_reparse_point(path.parent):
+                raise ValueError(f"trusted_runtimes.{kind}.{key} must be an existing regular file")
+            digest = sha256_file(path)
+            pinned = str(item.get(f"{key}_sha256") or "").strip().lower()
+            if pinned and pinned != digest:
+                raise ValueError(f"trusted_runtimes.{kind}.{key} SHA256 mismatch")
+            identity[key] = str(path)
+            identity[f"{key}_sha256"] = digest
+        if Path(identity["entry"]).name.casefold() != "main.py":
+            raise ValueError(f"trusted_runtimes.{kind}.entry must be ComfyUI main.py")
+        args = item.get("args") or []
+        if not isinstance(args, list) or not all(isinstance(a, str) and a and ":" not in a and "/" not in a and "\\" not in a for a in args):
+            raise ValueError(f"trusted_runtimes.{kind}.args must be path-free strings")
+        identity["args"] = list(args)
+        for key in ("output_dir", "input_dir"):
+            text = str(item.get(key) or "").strip()
+            if text:
+                path = Path(text)
+                if not path.is_absolute() or not path.is_dir() or is_reparse_point(path):
+                    raise ValueError(f"trusted_runtimes.{kind}.{key} must be an existing local directory")
+                identity[key] = str(path)
+        result[kind] = identity
+    return result
 
 
 def query_nvidia_smi() -> dict[str, Any]:
@@ -120,6 +215,16 @@ def query_nvidia_smi() -> dict[str, Any]:
         }
     except Exception:  # noqa: BLE001
         return {"available": False, "name": "", "memory_used_mib": None, "memory_total_mib": None}
+
+
+class _ExternalRuntimeHandle:
+    """External 模式的佔位程序物件：Controller 不擁有該程序，poll() 永遠回報仍在執行、pid 不明。"""
+
+    pid = None
+    returncode = None
+
+    def poll(self) -> None:
+        return None
 
 
 @dataclass
@@ -154,6 +259,7 @@ class LocalEngineController:
         browse_roots: list[str] | None = None,
         log_roots: list[str] | None = None,
         registry: Any | None = None,
+        trusted_runtimes: dict[str, Any] | None = None,
     ) -> None:
         from app.services.engine_controller_management import derive_browse_roots
         from app.services.engines.paths import AllowedRoots, validate_log_roots
@@ -167,6 +273,8 @@ class LocalEngineController:
         # D-01 / D-04：log_roots 與 browse_roots 完全分離，未設定或明確 [] 均為空允許集（fail closed）
         self.log_roots_mode, self.log_roots = validate_log_roots(log_roots)
         self._registry = registry
+        # 直譯器型 Runtime（ComfyUI）的受信任身分：只由本機設定提供，啟動時驗證並記錄 SHA256
+        self.trusted_runtimes: dict[str, dict[str, Any]] = validate_trusted_runtimes(trusted_runtimes)
         self._lock = asyncio.Lock()
         self._active: dict[str, _ManagedProcess] = {}
         self._idempotency: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -223,6 +331,10 @@ class LocalEngineController:
                 for idx, token in enumerate(spec.command[:-1]):
                     if token in _PATH_FLAGS:
                         targets.append(Path(spec.command[idx + 1]))
+        for identity in getattr(self, "trusted_runtimes", {}).values():
+            for key in ("python", "entry"):
+                if identity.get(key):
+                    targets.append(Path(identity[key]))
         for raw in extra_paths:
             if str(raw or "").strip():
                 targets.append(Path(raw))
@@ -295,7 +407,27 @@ class LocalEngineController:
                 pass
             managed.log_handle = None
 
+    async def _release_external(self, managed: _ManagedProcess) -> tuple[bool, str]:
+        """External Runtime：確認沒有進行中的工作後要求 free_url 卸載模型；絕不終止外部程序。"""
+        spec = managed.spec
+        try:
+            async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+                if spec.busy_url:
+                    queue = (await client.get(spec.busy_url)).json()
+                    if (queue.get("queue_running") or []) or (queue.get("queue_pending") or []):
+                        return False, "EXTERNAL_RUNTIME_BUSY"
+                if spec.free_url:
+                    resp = await client.post(spec.free_url, json={"unload_models": True, "free_memory": True})
+                    if resp.status_code >= 400:
+                        return False, f"EXTERNAL_FREE_FAILED: HTTP {resp.status_code}"
+        except Exception as exc:  # noqa: BLE001
+            return False, f"EXTERNAL_FREE_FAILED: {type(exc).__name__}"
+        await asyncio.sleep(2.0)  # ComfyUI 在下一次佇列迴圈處理 free 旗標
+        return True, ""
+
     async def _terminate_process(self, managed: _ManagedProcess) -> bool:
+        if managed.spec.mode == "external":
+            return True  # 不擁有外部程序：交由 _do_unload 以 free_url 釋放模型
         proc = managed.proc
         if proc.poll() is not None:
             self._close_log_handle(managed)
@@ -385,6 +517,7 @@ class LocalEngineController:
                 "engine": managed.engine,
                 "model_id": managed.model_id,
                 "pid": managed.proc.pid,
+                "external": managed.spec.mode == "external",
                 "vram_used_mib": gpu["memory_used_mib"],
             }
 
@@ -497,6 +630,43 @@ class LocalEngineController:
                     "operation_id": operation_id,
                     "request_id": request_id,
                     "error": f"ANOTHER_ENGINE_LOADED: {existing.engine}:{existing.model_id}",
+                }
+
+        if spec.mode == "external":
+            if not await self._probe_health(spec.health_url):
+                return 503, {
+                    "ok": False,
+                    "state": "FAILED",
+                    "engine": engine,
+                    "device_id": device_id,
+                    "operation_id": operation_id,
+                    "request_id": request_id,
+                    "error": "EXTERNAL_RUNTIME_UNAVAILABLE: 外部 Runtime 未啟動或健康檢查失敗",
+                }
+            self._active[device_id] = _ManagedProcess(engine=engine, model_id=model_id, device_id=device_id, spec=spec,
+                                                      proc=_ExternalRuntimeHandle(), started_at=time.time())  # type: ignore[arg-type]
+            gpu = query_nvidia_smi()
+            return 200, {
+                "ok": True, "state": "LOADED", "action": "load", "engine": engine, "model_id": model_id,
+                "device_id": device_id, "operation_id": operation_id, "request_id": request_id,
+                "pid": None, "external": True, "vram_used_mib": gpu["memory_used_mib"],
+            }
+
+        for raw_path, expected in spec.verify_sha256.items():
+            # 啟動前重新核對受信任 Runtime 的 SHA256（避免啟動後被替換）
+            try:
+                actual = await asyncio.to_thread(sha256_file, Path(raw_path))
+            except OSError:
+                actual = ""
+            if actual != expected:
+                return 500, {
+                    "ok": False,
+                    "state": "FAILED",
+                    "engine": engine,
+                    "device_id": device_id,
+                    "operation_id": operation_id,
+                    "request_id": request_id,
+                    "error": f"RUNTIME_INTEGRITY_FAILED: {Path(raw_path).name}",
                 }
 
         proc_env = dict(os.environ)
@@ -640,6 +810,35 @@ class LocalEngineController:
                 "error": f"ENGINE_MISMATCH: loaded={existing.engine!r}, requested_unload={engine!r}",
             }
 
+        if existing.spec.mode == "external":
+            released, error = await self._release_external(existing)
+            if not released:
+                return 409 if error == "EXTERNAL_RUNTIME_BUSY" else 500, {
+                    "ok": False,
+                    "state": "FAILED",
+                    "engine": engine,
+                    "device_id": device_id,
+                    "operation_id": operation_id,
+                    "request_id": request_id,
+                    "error": error,
+                }
+            self._active.pop(device_id, None)
+            gpu = query_nvidia_smi()
+            # RELEASED：外部 Runtime 已卸載模型，但程序（與其 CUDA context）仍在；回報實際 VRAM，不宣稱程序已結束
+            return 200, {
+                "ok": True,
+                "state": "RELEASED",
+                "action": "unload",
+                "engine": engine,
+                "model_id": model_id or existing.model_id,
+                "device_id": device_id,
+                "operation_id": operation_id,
+                "request_id": request_id,
+                "external": True,
+                "process_terminated": False,
+                "vram_used_mib": gpu["memory_used_mib"],
+            }
+
         exited = await self._terminate_process(existing)
         if not exited:
             return 500, {
@@ -682,7 +881,7 @@ def load_specs_from_file(path: Path) -> dict[str, EngineProcessSpec]:
     return {
         name: EngineProcessSpec.from_dict(name, spec_dict)
         for name, spec_dict in engines_map.items()
-        if not name.startswith("_") and name not in {"browse_roots", "log_roots"}
+        if not name.startswith("_") and name not in {"browse_roots", "log_roots", "trusted_runtimes"}
     }
 
 
@@ -691,6 +890,13 @@ def load_browse_roots_from_file(path: Path) -> list[str]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     roots = raw.get("browse_roots") if isinstance(raw, dict) else None
     return [str(item) for item in roots] if isinstance(roots, list) else []
+
+
+def load_trusted_runtimes_from_file(path: Path) -> dict[str, Any] | None:
+    """設定檔可選的 trusted_runtimes（只從本機檔案讀取）。"""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    value = raw.get("trusted_runtimes") if isinstance(raw, dict) else None
+    return value if isinstance(value, dict) else None
 
 
 def load_log_roots_from_file(path: Path) -> list[str] | None:

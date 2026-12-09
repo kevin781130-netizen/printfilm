@@ -316,5 +316,40 @@ class OpenAICompatibleEngineAdapter(ManagedLocalEngineAdapter):
         return problems
 
 
+class ComfyUIEngineAdapter(ManagedLocalEngineAdapter):
+    """ComfyUI Runtime（圖片）：模型清單不是 /v1/models，而是「有可執行 Workflow Template 的 served model」。
+
+    Runtime 健康以 /system_stats 判斷；模型可用以 /object_info 檢查 Template 的節點與權重是否存在。
+    """
+
+    adapter_id = "comfyui.image.v1"
+    label = "ComfyUI 圖片 Workflow"
+    capability = "image"
+    runtime_kinds = ("comfyui",)
+    api_protocols = ("comfyui",)
+
+    async def discover_models(self, ctx: EngineContext) -> list[str]:
+        from app.services.comfyui.client import ComfyUIClient
+        from app.services.comfyui.provider import cached_object_info
+        from app.services.comfyui.workflow_registry import compatibility, get_workflow_registry
+
+        client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
+        await client.system_stats()
+        info = await cached_object_info(client, refresh=True)
+        served = ctx.runtime.served_model_id(ctx.manifest)
+        ok = [t for t in get_workflow_registry().templates()
+              if served in t.served_model_ids and t.output_type == self.capability and compatibility(t, info)["status"] == "COMPATIBLE"]
+        return [served] if ok else []
+
+
+class ComfyUIVideoEngineAdapter(ComfyUIEngineAdapter):
+    """ComfyUI Runtime（影片）：與圖片共用同一個 ComfyUI 程序與 Workflow Registry。"""
+
+    adapter_id = "comfyui.video.v1"
+    label = "ComfyUI 影片 Workflow"
+    capability = "video"
+
+
 def builtin_engine_adapters() -> list[EngineAdapter]:
-    return [SdCppVideoEngineAdapter(), MiniMaxH3Adapter(), OpenAICompatibleEngineAdapter()]
+    return [SdCppVideoEngineAdapter(), MiniMaxH3Adapter(), OpenAICompatibleEngineAdapter(),
+            ComfyUIEngineAdapter(), ComfyUIVideoEngineAdapter()]

@@ -10,6 +10,7 @@ RUNTIME_DRIVER_REQUIRED，不會假裝可以啟動。
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import Any
 
 from .manifest import EngineManifest
@@ -75,8 +76,11 @@ class RuntimeDriver(ABC):
     def build_command(self, manifest: EngineManifest, profile: EngineProfile) -> list[str]:
         """組出 argv（不經 shell）。"""
 
-    def build_launch_spec(self, manifest: EngineManifest, profile: EngineProfile) -> dict[str, Any]:
-        """產生 Controller 的 EngineProcessSpec 字典。"""
+    requires_trusted_identity: bool = False  # True：執行檔只能來自 Controller 本機設定的受信任 Runtime 身分
+
+    def build_launch_spec(self, manifest: EngineManifest, profile: EngineProfile,
+                          trusted: dict[str, Any] | None = None) -> dict[str, Any]:
+        """產生 Controller 的 EngineProcessSpec 字典（trusted 只由 Controller 本機設定提供，一般 Driver 不使用）。"""
         if not profile.runtime.executable.strip():
             raise RuntimeConfigError("尚未設定 Runtime 執行檔路徑")
         missing = [c.label for c in manifest.components
@@ -169,13 +173,82 @@ class OpenAICompatibleServerRuntime(RuntimeDriver):
         return command + list(profile.runtime.extra_args)
 
 
+def runtime_mode(profile: EngineProfile) -> str:
+    """Profile 的 Runtime 模式：managed（Controller 啟停）或 external（使用者自行啟動，只做健康檢查與模型釋放）。"""
+    mode = str(getattr(profile.runtime, "mode", "") or "managed").strip().casefold()
+    if mode not in {"managed", "external"}:
+        raise RuntimeConfigError("runtime.mode 只能是 managed 或 external")
+    return mode
+
+
+class ComfyUIRuntime(RuntimeDriver):
+    """ComfyUI：Python 直譯器 + 固定的 main.py。
+
+    R-01：Python 直譯器仍不允許由請求指定。Managed 模式的 python 與 main.py 只來自 Controller 本機設定檔的
+    `trusted_runtimes.comfyui`（啟動時記錄 SHA256，每次啟動前重新核對）；Profile 只能沿用該身分。
+    固定參數（自訂節點白名單、離線、輸入輸出目錄）也只來自本機設定；Profile 的 extra_args 仍受 Manifest 白名單限制。
+    External 模式不啟動任何程序，只對使用者已啟動的 ComfyUI 做健康檢查，卸載時要求 /free 釋放模型、不終止程序。
+    """
+
+    kind = "comfyui"
+    label = "ComfyUI"
+    provider_protocol = "comfyui"
+    allowed_executable_names = ()
+    requires_trusted_identity = True
+
+    def provider_base_url(self, manifest: EngineManifest, profile: EngineProfile) -> str:
+        return self.origin(manifest, profile)
+
+    def build_command(self, manifest: EngineManifest, profile: EngineProfile, trusted: dict[str, Any] | None = None) -> list[str]:
+        identity = trusted or {}
+        python = str(identity.get("python") or "<受信任 ComfyUI Python>")
+        entry = str(identity.get("entry") or "<受信任 ComfyUI main.py>")
+        host = profile.runtime.host or "127.0.0.1"
+        command = [python, "-s", entry, "--listen", host, "--port", str(self.port(manifest, profile)), "--disable-auto-launch"]
+        command += [str(item) for item in identity.get("args") or []]
+        if identity.get("output_dir"):
+            command += ["--output-directory", str(identity["output_dir"])]
+        if identity.get("input_dir"):
+            command += ["--input-directory", str(identity["input_dir"])]
+        return command + list(profile.runtime.extra_args)
+
+    def build_launch_spec(self, manifest: EngineManifest, profile: EngineProfile,
+                          trusted: dict[str, Any] | None = None) -> dict[str, Any]:
+        mode = runtime_mode(profile)
+        origin = self.origin(manifest, profile)
+        spec: dict[str, Any] = {
+            "health_url": self.health_url(manifest, profile),
+            "startup_timeout_sec": float(profile.runtime.startup_timeout_sec or manifest.runtime.startup_timeout_sec),
+            "shutdown_timeout_sec": float(manifest.runtime.shutdown_timeout_sec),
+            "allowed_models": [self.served_model_id(manifest)],
+            "free_url": origin + "/free",
+            "busy_url": origin + "/queue",
+        }
+        if mode == "external":
+            return {**spec, "mode": "external", "command": []}
+        missing = [c.label for c in manifest.components
+                   if c.required and not profile.component_paths.get(c.id, "").strip()]
+        if missing:
+            raise RuntimeConfigError("必要元件尚未設定：" + "、".join(missing))
+        if trusted is not None and not (trusted.get("python") and trusted.get("entry")):
+            raise RuntimeConfigError("Controller 未設定受信任的 ComfyUI Runtime（trusted_runtimes.comfyui）")
+        spec["command"] = self.build_command(manifest, profile, trusted)
+        spec["mode"] = "managed"
+        if trusted:
+            spec["cwd"] = str(Path(str(trusted["entry"])).parent)
+            pins = {str(trusted["python"]): trusted.get("python_sha256"), str(trusted["entry"]): trusted.get("entry_sha256")}
+            spec["verify_sha256"] = {path: digest for path, digest in pins.items() if digest}
+        if profile.runtime.log_file.strip():
+            spec["log_file"] = profile.runtime.log_file.strip()
+        return spec
+
+
 # 已知但尚未實作 Driver 的 Runtime 種類（列於管理介面，明確標示無法啟動）
 KNOWN_UNIMPLEMENTED_RUNTIMES: dict[str, str] = {
-    "comfyui": "ComfyUI（需工作流程模板與自訂節點，尚未實作 Driver）",
     "sglang": "SGLang（尚未實作 Driver）",
     "vllm": "vLLM（尚未實作 Driver）",
 }
 
 
 def builtin_runtime_drivers() -> list[RuntimeDriver]:
-    return [SdCppServerRuntime(), OpenAICompatibleServerRuntime()]
+    return [SdCppServerRuntime(), OpenAICompatibleServerRuntime(), ComfyUIRuntime()]

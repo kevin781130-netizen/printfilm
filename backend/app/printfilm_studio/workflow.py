@@ -83,14 +83,25 @@ def plan_nodes(document, targets, settings=None, *, text_only=False):
 def params_for(node, settings):
     from app.printfilm_studio.media_defaults import media_ratio
     data = node['data']
-    if data.get('loraSelections'):
-        raise ValueError('LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED: 当前引擎尚未实现 LoRA 权重注入')
     video = node.get('type') in {'video', 'videoGeneration'}
     kind = 'text' if node.get('type') in TEXT else 'video' if video else 'image'
     from app.services.media_model_presets import current_model_selection
     if kind == 'text':
+        if data.get('loraSelections'):
+            raise ValueError('LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED: 文字节点不支援 LoRA')
         return kind, {'model_id': current_model_selection(kind, data.get('writingModel') or settings.get('textModel'), settings.get('textModel')) or None}
-    return kind, {'model_id': current_model_selection(kind, data.get('modelId') or settings.get(f'{kind}Model')) or None,
+    model_id = current_model_selection(kind, data.get('modelId') or settings.get(f'{kind}Model')) or None
+    lora = {}
+    if data.get('loraSelections'):
+        # 依實際路由的 Engine 能力決定（本機 ComfyUI Workflow 宣告 LoRA 錨點才可派發）
+        from app.services.comfyui.dispatch import lora_dispatch_blocker
+        selections = [{'lora': item.get('id'), 'strength_model': item.get('weight', 1.0), 'enabled': item.get('enabled', True)}
+                      for item in data['loraSelections'] if isinstance(item, dict)]
+        blocker = lora_dispatch_blocker(kind, model_id, selections)
+        if blocker:
+            raise ValueError(blocker)
+        lora = {'lora_selections': selections}
+    return kind, {'model_id': model_id, **lora,
                   'resolution': data.get('resolution') or settings.get(f'{kind}Resolution'),
                   'ratio': media_ratio(kind, data.get('ratio') or settings.get(f'{kind}Ratio')),
                   **({'generate_audio': data.get('generateAudio'), 'duration': str(data.get('duration') or settings.get('duration') or '5')} if video else {'count': 1})}
@@ -98,6 +109,7 @@ def params_for(node, settings):
 
 async def estimate_node(db, user, project_id, node, document, settings):
     kind, params = params_for(node, settings)
+    params.pop('lora_selections', None)  # LoRA 不影響報價；報價請求模型不接受此欄位
     if kind == 'text':
         from app.services.billing.settlement import billing_active
         from app.services.logical_model_router import resolve_logical_model

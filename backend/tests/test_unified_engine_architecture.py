@@ -76,13 +76,19 @@ def test_builtin_manifests_load_and_h3_is_compatible():
                       "runtime_kind": "sdcpp-server", "engine_slot": "local-video"}
 
 
-def test_image_manifest_is_reported_blocked_not_faked():
+def test_image_manifest_is_runnable_only_after_comfyui_driver_and_adapter_exist():
+    """2026-12：ComfyUI Runtime Driver 與 comfyui.image.v1 Adapter 已實作，H3 Image Manifest 才變為相容；
+    未實作的 Runtime（例如 sglang）仍必須明確回報 RUNTIME_DRIVER_REQUIRED／ADAPTER_REQUIRED，不能假裝可執行。"""
     registry = get_engine_registry()
     compat = registry.compatibility(registry.manifest("minimax-h3-image-comfyui"))
+    assert compat["compatible"] is True and compat["engine_slot"] == "localai-image"
+    data = registry.manifest("minimax-h3-image-comfyui").public_dict()
+    data.update(manifest_id="virtual-sglang-image", adapter_id="sglang.image.v1", test_only=True)
+    data["runtime"] = {**data["runtime"], "kind": "sglang"}
+    compat = registry.compatibility(parse_manifest(data))
     codes = {p["code"] for p in compat["problems"]}
     assert compat["compatible"] is False
     assert {"ADAPTER_REQUIRED", "RUNTIME_DRIVER_REQUIRED"} <= codes
-    assert compat["engine_slot"] == "localai-image"
 
 
 def test_manifest_preserves_unknown_fields_and_rejects_duplicates():

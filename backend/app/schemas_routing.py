@@ -8,8 +8,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 LogicalModelCapability = Literal["text", "image", "video", "audio"]
-ChannelProtocol = Literal["openai", "auto", "sdcpp"]
-ApiCallFormat = Literal["openai", "sdcpp"]
+ChannelProtocol = Literal["openai", "auto", "sdcpp", "comfyui"]
+ApiCallFormat = Literal["openai", "sdcpp", "comfyui"]
 
 
 class LogicalModelBinding(BaseModel):

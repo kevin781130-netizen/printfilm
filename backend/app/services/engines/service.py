@@ -221,7 +221,7 @@ async def upsert_local_channel(db: AsyncSession, slot: str, manifest: EngineMani
     row.api_format = protocol
     row.models = [served_model_id]
     row.enabled = True
-    row.advanced_config = {"protocol": protocol if protocol in {"openai", "sdcpp"} else "auto",
+    row.advanced_config = {"protocol": protocol if protocol in {"openai", "sdcpp", "comfyui"} else "auto",
                            "supported_capabilities": [manifest.capability],
                            "model_capabilities": {served_model_id: manifest.capability}}
     db.add(row)

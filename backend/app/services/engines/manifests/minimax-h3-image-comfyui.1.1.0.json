@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "manifest_id": "minimax-h3-image-comfyui",
+  "manifest_version": "1.1.0",
+  "engine_id": "minimax-h3-image",
+  "engine_version": "h3-image",
+  "model_id": "minimax-h3-image",
+  "model_name": "MiniMax H3 Image（本機 ComfyUI）",
+  "architecture": "minimax-h3.image",
+  "model_format": "safetensors-w4a8",
+  "capability": "image",
+  "adapter_id": "comfyui.image.v1",
+  "api_protocol": "comfyui",
+  "runtime": {
+    "kind": "comfyui",
+    "served_model_id": "minimax-h3-image",
+    "health_path": "/system_stats",
+    "default_port": 8188,
+    "startup_timeout_sec": 300,
+    "shutdown_timeout_sec": 30,
+    "executable_hint": "由 Engine Controller 本機設定 trusted_runtimes.comfyui 指定（python + ComfyUI main.py）；Profile 不能指定任意直譯器",
+    "allowed_extra_args": [
+      "--lowvram",
+      "--normalvram",
+      "--highvram",
+      "--reserve-vram"
+    ]
+  },
+  "components": [
+    {
+      "id": "unet",
+      "label": "Diffusion（UNet）模型",
+      "role": "diffusion_model",
+      "kind": "file",
+      "required": true,
+      "extensions": [
+        ".safetensors"
+      ],
+      "formats": [
+        "safetensors"
+      ],
+      "description": "例如 minimax_h3_image_pruned_w4a8.safetensors（ComfyUI 專用 w4a8 量化）"
+    },
+    {
+      "id": "text_encoder",
+      "label": "文字編碼器",
+      "role": "text_encoder",
+      "kind": "file",
+      "required": true,
+      "extensions": [
+        ".safetensors"
+      ],
+      "formats": [
+        "safetensors"
+      ],
+      "description": "例如 p-h3-image_text_encoder_w4a8.safetensors"
+    },
+    {
+      "id": "image_vae",
+      "label": "圖片 VAE",
+      "role": "image_vae",
+      "kind": "file",
+      "required": true,
+      "extensions": [
+        ".safetensors"
+      ],
+      "formats": [
+        "safetensors"
+      ],
+      "description": "例如 minimax_h3_image_vae_fp16.safetensors"
+    },
+    {
+      "id": "lora_dir",
+      "label": "LoRA 模型資料夾",
+      "role": "lora_dir",
+      "kind": "dir",
+      "required": false,
+      "description": "選填；LoRA 實際以 ComfyUI models/loras 清單與 Workflow Template 宣告的相容清單為準"
+    }
+  ],
+  "options": [],
+  "hardware": {
+    "accelerator": "cuda",
+    "min_vram_gb": 16,
+    "recommended_vram_gb": 24,
+    "notes": "權重為 ComfyUI 自訂節點專用格式，sd.cpp 無法直接載入"
+  },
+  "quantization": "w4a8",
+  "supported_capabilities": [
+    "text_to_image",
+    "image_edit"
+  ],
+  "input_formats": [
+    "text/plain",
+    "image/png",
+    "image/jpeg",
+    "image/webp"
+  ],
+  "output_formats": [
+    "image/png"
+  ],
+  "generation_defaults": {
+    "workflow_text_to_image": "minimax-h3-image.t2i",
+    "workflow_image_edit": "minimax-h3-image.edit"
+  },
+  "description": "MiniMax H3 Image 的 ComfyUI 權重。由 ComfyUI Runtime Driver（受信任身分啟動或 External 模式）與 Workflow Template（minimax-h3-image.t2i／.edit）執行；LoRA 只在 Template 宣告的 MODEL 錨點以 LoraLoaderModelOnly 注入。"
+}

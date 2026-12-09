@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "workflow_id": "minimax-h3-image.edit",
+  "version": "1.0.0",
+  "name": "MiniMax H3 Image 參考圖編輯",
+  "runtime": "comfyui",
+  "task_category": "image_edit",
+  "output_type": "image",
+  "model_family": "minimax-h3-image",
+  "served_model_ids": ["minimax-h3-image"],
+  "source": "依 Comfy-Org image_minimax_h3_image_edit 範本的核心路徑（不含提示詞擴寫）改寫為 API Prompt；參考圖以 ImageScaleToTotalPixels 縮放，寬高 0 表示沿用參考圖尺寸",
+  "required_models": [
+    {"node": "29", "input": "unet_name", "role": "diffusion_model", "folder": "diffusion_models"},
+    {"node": "30", "input": "clip_name", "role": "text_encoder", "folder": "text_encoders"},
+    {"node": "31", "input": "vae_name", "role": "image_vae", "folder": "vae"}
+  ],
+  "parameters": {
+    "prompt": {"type": "string", "label": "編輯指令", "required": true, "targets": [["32", "prompt"]], "max_length": 7000},
+    "seed": {"type": "seed", "label": "Seed", "targets": [["38", "seed"]]},
+    "steps": {"type": "int", "label": "步數", "default": 6, "min": 1, "max": 60, "advanced": true, "targets": [["38", "steps"]]},
+    "megapixels": {"type": "float", "label": "參考圖解析度（百萬像素）", "default": 1.0, "min": 0.25, "max": 4.0, "advanced": true, "targets": [["56", "megapixels"]]}
+  },
+  "reference_media": [{"param": "reference_images", "node": "45", "input": "image", "required": true, "label": "參考圖 1"}],
+  "lora_anchors": [{"id": "model", "kind": "model_only", "model": ["29", 0], "label": "Diffusion 模型（僅 MODEL）"}],
+  "lora_policy": {"mode": "declared", "compatible_loras": ["minimax_h3_pdmd_2nfe_comfyui.safetensors", "h3_character_swap_v1.5.safetensors"]},
+  "outputs": [{"node": "9", "kind": "image"}],
+  "prompt": {
+    "29": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_image_pruned_w4a8.safetensors", "weight_dtype": "default"}},
+    "30": {"class_type": "CLIPLoader", "inputs": {"clip_name": "p-h3-image_text_encoder_w4a8.safetensors", "type": "minimax", "device": "default"}},
+    "31": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_image_vae_fp16.safetensors"}},
+    "45": {"class_type": "LoadImage", "inputs": {"image": ""}},
+    "56": {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": ["45", 0], "upscale_method": "area", "megapixels": 1.0, "resolution_steps": 32}},
+    "32": {"class_type": "MiniMaxH3ImageConditioning", "inputs": {"clip": ["30", 0], "vae": ["31", 0], "prompt": "", "width": 0, "height": 0, "images.image_1": ["56", 0]}},
+    "33": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["32", 0]}},
+    "38": {"class_type": "KSampler", "inputs": {"model": ["29", 0], "seed": 0, "steps": 6, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": ["32", 0], "negative": ["33", 0], "latent_image": ["32", 1], "denoise": 1.0}},
+    "42": {"class_type": "VAEDecode", "inputs": {"samples": ["38", 0], "vae": ["31", 0]}},
+    "9": {"class_type": "SaveImage", "inputs": {"images": ["42", 0], "filename_prefix": "filmprint/h3_edit"}}
+  },
+  "verification": {"status": "UNVERIFIED"}
+}

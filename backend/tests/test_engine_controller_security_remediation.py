@@ -591,15 +591,18 @@ def test_r01_numeric_free_text_option_still_accepted(uat):
 
 
 def test_r01_runtime_without_driver_has_no_trusted_executable(uat):
+    """2026-12 起 ComfyUI 有 Driver，但仍不能由請求指定直譯器：Controller 沒有本機 trusted_runtimes.comfyui 時，
+    任何 python 執行檔都被拒絕（TRUSTED_RUNTIME_NOT_CONFIGURED），PUT 也不會產生啟動規格。"""
     controller, client = _controller(uat)
     registry = get_engine_registry()
     comfy = next(m for m in registry.manifests() if m.runtime.kind == "comfyui")
     profile = {"id": "comfy", "name": "comfy", "manifest_id": comfy.manifest_id, "manifest_version": comfy.manifest_version,
                "runtime": {"executable": str(uat.interpreter)}}
     checks = client.post("/fs/validate", json={"profile": profile}, headers=AUTH).json()["components"]
-    assert checks["executable"]["status"] in {"EXECUTABLE_FORBIDDEN", "EXECUTABLE_ALLOWLIST_EMPTY"}
+    assert checks["executable"]["status"] == "TRUSTED_RUNTIME_NOT_CONFIGURED"
     resp = client.put(f"/engines/{'localai-image'}", json={"profile": profile}, headers=AUTH)
-    assert resp.status_code == 400 and resp.json()["detail"]["code"] == "RUNTIME_DRIVER_REQUIRED"
+    assert resp.status_code == 400 and resp.json()["detail"]["code"] == "TRUSTED_RUNTIME_NOT_CONFIGURED"
+    assert controller.spec_for("localai-image") is None or str(uat.interpreter) not in controller.spec_for("localai-image").command
 
 
 def test_r01_trusted_legacy_h3_launch_is_unchanged(uat):

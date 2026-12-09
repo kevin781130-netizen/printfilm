@@ -335,11 +335,11 @@ _LIVE_CHANNEL_PROTOCOLS = {"openai", "auto"}
 _LIVE_API_FORMATS = {"openai"}
 # 本機引擎保留渠道（與 GPU Lease 引擎名稱一致）可使用本機 Runtime 協定；雲端渠道不受影響。
 LOCAL_ENGINE_CHANNEL_IDS = frozenset({"local-video", "localai-image"})
-_LOCAL_ENGINE_PROTOCOLS = {"sdcpp"}
+_LOCAL_ENGINE_PROTOCOLS = {"sdcpp", "comfyui"}
 
 
 def _coerce_channel_protocol(value: str | None, channel_id: str | None = None) -> str:
-    """把已删除的渠道协议收成 auto；本機引擎渠道允許 sdcpp。"""
+    """把已删除的渠道协议收成 auto；本機引擎渠道允許 sdcpp／comfyui。"""
     raw = (value or "auto").strip().lower() or "auto"
     if raw in _LOCAL_ENGINE_PROTOCOLS and (channel_id or "") in LOCAL_ENGINE_CHANNEL_IDS:
         return raw
@@ -347,7 +347,7 @@ def _coerce_channel_protocol(value: str | None, channel_id: str | None = None) -
 
 
 def _coerce_api_format(value: str | None, channel_id: str | None = None) -> str:
-    """把已删除的调用格式收成 openai；本機引擎渠道允許 sdcpp。"""
+    """把已删除的调用格式收成 openai；本機引擎渠道允許 sdcpp／comfyui。"""
     raw = (value or "openai").strip().lower() or "openai"
     if raw in _LOCAL_ENGINE_PROTOCOLS and (channel_id or "") in LOCAL_ENGINE_CHANNEL_IDS:
         return raw

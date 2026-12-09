@@ -125,6 +125,35 @@ def check_working_dir(roots: AllowedRoots, raw_path: str, exe_check: dict[str, A
     return info
 
 
+def check_trusted_runtime_identity(kind: str, profile: EngineProfile, identity: dict[str, Any] | None) -> dict[str, Any]:
+    """直譯器型 Runtime（ComfyUI）的執行檔檢查：Profile 不能指定任意 python／腳本。
+
+    - external 模式：不啟動程序，不需要執行檔。
+    - managed 模式：Controller 本機設定必須有通過啟動驗證的 trusted_runtimes.<kind>；Profile 的 executable
+      只能留空或等於該身分的 python 路徑，入口腳本固定為該身分的 entry。
+    """
+    from app.services.engines.runtimes import RuntimeConfigError, runtime_mode
+
+    base: dict[str, Any] = {"path": "", "exists": False, "kind_ok": False, "extension_ok": None, "format": None,
+                            "format_ok": None, "size_bytes": None}
+    try:
+        mode = runtime_mode(profile)
+    except RuntimeConfigError as exc:
+        return {**base, "status": "INVALID_RUNTIME_MODE", "message": str(exc)}
+    if mode == "external":
+        return {**base, "exists": True, "kind_ok": True, "status": "OK", "message": "External 模式：使用已在執行的 Runtime，不由 Controller 啟動"}
+    if not identity or not identity.get("python") or not identity.get("entry"):
+        return {**base, "status": "TRUSTED_RUNTIME_NOT_CONFIGURED",
+                "message": f"Controller 本機設定未提供受信任的 {kind} Runtime（trusted_runtimes.{kind}）"}
+    python = str(identity["python"])
+    requested = str(profile.runtime.executable or "").strip().strip('"')
+    if requested and os.path.normcase(os.path.normpath(requested)) != os.path.normcase(os.path.normpath(python)):
+        return {**base, "path": requested, "status": "EXECUTABLE_NOT_TRUSTED_RUNTIME",
+                "message": "執行檔必須是 Controller 本機設定的受信任 Runtime，不能由設定檔另外指定"}
+    return {**base, "path": python, "exists": True, "kind_ok": True, "status": "OK",
+            "message": f"受信任 {kind} Runtime（SHA256 已於 Controller 啟動時核對）"}
+
+
 def check_extra_args(tokens: list[str], allowed_flags: frozenset[str]) -> dict[str, Any]:
     """R-01：額外參數只能使用受信任 Manifest 宣告的旗標；值不可像路徑、檔名或磁碟機相對路徑。"""
     result: dict[str, Any] = {"path": " ".join(tokens), "exists": True, "kind_ok": True, "status": "OK", "message": "符合受信任旗標"}
@@ -170,11 +199,13 @@ def validate_components(
     trusted_existing_executable: str = "",
     forbidden_log_paths: tuple[Path, ...] = (),
     registry: Any | None = None,
+    trusted_runtimes: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """逐一檢查執行檔（受信任白名單）、工作目錄、日誌路徑（獨立 log_roots）與元件；回傳每一項狀態。"""
+    """逐一檢查執行檔（受信任白名單或受信任 Runtime 身分）、工作目錄、日誌路徑（獨立 log_roots）與元件。"""
     active_registry = registry if registry is not None else get_engine_registry()
     allowed_exe_names: tuple[str, ...] = tuple(getattr(manifest.runtime, "allowed_executables", None) or ())
     allowed_flags: frozenset[str] = frozenset(getattr(manifest.runtime, "allowed_extra_args", None) or ())
+    driver = None
     try:
         driver = active_registry.runtime_for(manifest)
         allowed_exe_names = driver.trusted_executable_names(manifest)
@@ -183,15 +214,19 @@ def validate_components(
         pass
 
     result: dict[str, Any] = {}
-    # R-01：執行檔一律依受信任白名單檢查；沒有白名單（例如尚無 Driver 的 Runtime）即回報 EXECUTABLE_ALLOWLIST_EMPTY
-    exe = check_executable(
-        roots,
-        profile.runtime.executable,
-        allowed_names=allowed_exe_names,
-        trusted_existing_path=trusted_existing_executable,
-    )
+    if driver is not None and getattr(driver, "requires_trusted_identity", False):
+        # R-01（直譯器型 Runtime）：不放寬直譯器禁令；python 與入口腳本只能是 Controller 本機設定的受信任身分
+        exe = check_trusted_runtime_identity(driver.kind, profile, (trusted_runtimes or {}).get(driver.kind))
+    else:
+        # R-01：執行檔一律依受信任白名單檢查；沒有白名單（例如尚無 Driver 的 Runtime）即回報 EXECUTABLE_ALLOWLIST_EMPTY
+        exe = check_executable(
+            roots,
+            profile.runtime.executable,
+            allowed_names=allowed_exe_names,
+            trusted_existing_path=trusted_existing_executable,
+        )
     result["executable"] = {**exe, "label": "Runtime 執行檔", "required": True}
-    if profile.runtime.working_dir:
+    if profile.runtime.working_dir and not getattr(driver, "requires_trusted_identity", False):
         wd = check_working_dir(roots, profile.runtime.working_dir, exe)
         result["working_dir"] = {**wd, "label": "工作目錄", "required": False}
     if profile.runtime.extra_args:
@@ -230,6 +265,7 @@ def build_spec_dict(
     forbidden_log_paths: tuple[Path, ...] = (),
     log_roots_disabled: bool = False,
     registry: Any | None = None,
+    trusted_runtimes: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """以受信任的 Registry Driver 與受信任執行檔／日誌邊界組出啟動規格；任何違規即 fail closed。"""
     active_registry = registry if registry is not None else get_engine_registry()
@@ -253,12 +289,14 @@ def build_spec_dict(
         trusted_existing_executable=trusted_existing_executable,
         forbidden_log_paths=forbidden_log_paths,
         registry=active_registry,
+        trusted_runtimes=trusted_runtimes,
     )
     bad = [f"{info['label']}：{info['message']}" for info in checks.values()
            if info["status"] != "OK" and (info["required"] or info["status"] != "NOT_SET")]
     if bad:
         trust_codes = {"EXECUTABLE_NOT_ALLOWED", "EXECUTABLE_FORBIDDEN", "EXECUTABLE_ALLOWLIST_EMPTY",
-                       "WORKING_DIR_NOT_TRUSTED", "EXTRA_ARG_NOT_ALLOWED", "OPTION_VALUE_NOT_ALLOWED"}
+                       "WORKING_DIR_NOT_TRUSTED", "EXTRA_ARG_NOT_ALLOWED", "OPTION_VALUE_NOT_ALLOWED",
+                       "TRUSTED_RUNTIME_NOT_CONFIGURED", "EXECUTABLE_NOT_TRUSTED_RUNTIME", "INVALID_RUNTIME_MODE"}
         for key in ("executable", "working_dir", "extra_args", "options"):
             status = checks.get(key, {}).get("status", "")
             if status in trust_codes:
@@ -271,12 +309,17 @@ def build_spec_dict(
             raise HTTPException(status_code=400, detail={"code": "PATH_VALIDATION_FAILED", "reason": log_status,
                                                          "message": "；".join(bad)[:500]})
         raise HTTPException(status_code=400, detail={"code": "PATH_VALIDATION_FAILED", "message": "；".join(bad)[:500]})
+    identity_driver = getattr(driver, "requires_trusted_identity", False)
     try:
-        spec = driver.build_launch_spec(manifest, profile)
+        if identity_driver:
+            spec = driver.build_launch_spec(manifest, profile, trusted=(trusted_runtimes or {}).get(driver.kind) or {})
+        else:
+            spec = driver.build_launch_spec(manifest, profile)
     except (RuntimeConfigError, ValueError) as exc:
         raise HTTPException(status_code=400, detail={"code": "LAUNCH_SPEC_INVALID", "message": str(exc)}) from None
-    # 使用經 R-01 驗證並正規化後的執行檔真實路徑
-    spec["command"] = [checks["executable"]["path"], *spec["command"][1:]]
+    if not identity_driver:
+        # 使用經 R-01 驗證並正規化後的執行檔真實路徑
+        spec["command"] = [checks["executable"]["path"], *spec["command"][1:]]
     requested_log = profile.runtime.log_file.strip()
     if requested_log:
         try:
@@ -356,6 +399,7 @@ def register_management_routes(app: FastAPI, controller: "LocalEngineController"
             forbidden_log_paths=controller.protected_log_targets(),
             log_roots_disabled=controller.log_roots_mode == "disabled",
             registry=controller.engine_registry,
+            trusted_runtimes=controller.trusted_runtimes,
         )
         code, body = await controller.replace_spec(slot, spec_dict)
         if code == 200 and body.get("changed"):
@@ -393,5 +437,6 @@ def register_management_routes(app: FastAPI, controller: "LocalEngineController"
                 trusted_existing_executable=controller.trusted_legacy_executable_for(slot),
                 forbidden_log_paths=controller.protected_log_targets(),
                 registry=controller.engine_registry,
+                trusted_runtimes=controller.trusted_runtimes,
             ),
         }

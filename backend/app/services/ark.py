@@ -103,6 +103,9 @@ logger = logging.getLogger(__name__)
 register_openai_image_adapter()
 register_openai_video_adapter()
 register_sdcpp_video_adapter()
+from app.services.comfyui.provider import register_comfyui_adapter  # noqa: E402
+
+register_comfyui_adapter()
 # 画布生图在本地媒体模拟开启时仍走真实上游；视频和配音继续模拟。
 _force_real_image: contextvars.ContextVar[bool] = contextvars.ContextVar("force_real_image", default=False)
 

@@ -29,6 +29,7 @@ from app.services.engine_controller import (  # noqa: E402
     load_browse_roots_from_file,
     load_log_roots_from_file,
     load_specs_from_file,
+    load_trusted_runtimes_from_file,
 )
 
 
@@ -105,6 +106,7 @@ def build_controller(args: argparse.Namespace, model_root: Path) -> LocalEngineC
         config_path=None if args.read_only_config else config_path,
         browse_roots=roots or None,
         log_roots=effective_log_roots,
+        trusted_runtimes=load_trusted_runtimes_from_file(config_path),
     )
 
 
@@ -126,7 +128,8 @@ def main() -> int:
     print(
         f"FILMPRINT engine management: {'enabled' if args.token else 'disabled (no token)'}; "
         f"browse roots: {[str(r) for r in controller.browse_roots.roots]}; "
-        f"log roots ({controller.log_roots_mode}): {[str(r) for r in controller.log_roots.roots]}",
+        f"log roots ({controller.log_roots_mode}): {[str(r) for r in controller.log_roots.roots]}; "
+        f"trusted runtimes: {sorted(controller.trusted_runtimes)}",
         flush=True,
     )
     app = create_engine_controller_app(controller)

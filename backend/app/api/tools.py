@@ -138,7 +138,10 @@ async def run_tool(
     node_id: str = Form("", max_length=128, description="画布节点编号，供批量轮询按 node_id 回写"),
     video_mode: str = Form("", max_length=32, description="视频模式：text_to_video 文生视频、first_last_frame 首尾帧、omni_reference 全能参考；留空兼容旧流程"), references: str = Form("[]", max_length=8000, description="按当前模型数量限制提交 JSON 数组；每项包含 role，以及 file_index 或 asset_id 之一"),
     price_version: int | None = Form(default=None, ge=0, description="客户端确认的价格版本；传入有效版本时用于价格一致性校验"),
-    lora_selections: str = Form("[]", max_length=8000, description="LoRA 选择 JSON；当前引擎适配器尚未开放派发"),
+    lora_selections: str = Form("[]", max_length=8000, description="LoRA 选择 JSON 数组（依序注入）：[{lora, strength_model, strength_clip?, enabled?}]；只有本机 ComfyUI Workflow 宣告 LoRA 锚点时可派发"),
+    seed: str = Form("", max_length=20, description="本机 Workflow 的固定 Seed（0～2^53-1）；留空随机"),
+    steps: str = Form("", max_length=4, description="本机 Workflow 的取样步数；留空使用模板默认值"),
+    workflow_id: str = Form("", max_length=96, description="本机 Workflow Template ID；留空依模型与参考图自动选择"),
     files: list[UploadFile] | None = File(default=None, description="参考图片、视频或音频文件；单个文件最大 40 MB，格式由工具及素材角色决定"),
     db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
 ) -> ToolRunOut:
@@ -152,6 +155,17 @@ async def run_tool(
         raise HTTPException(422, "lora_selections 必须是 JSON 数组") from None
     if node_id.strip():
         params["node_id"] = node_id.strip()
+    for name, raw_value, upper in (("seed", seed, 2**53 - 1), ("steps", steps, 200)):
+        if raw_value.strip():
+            try:
+                number = int(raw_value.strip())
+            except ValueError:
+                raise HTTPException(422, f"{name} 必须是整数") from None
+            if not 0 <= number <= upper:
+                raise HTTPException(422, f"{name} 超出范围")
+            params[name] = number
+    if workflow_id.strip():
+        params["workflow_id"] = workflow_id.strip()
     saved = []
     try:
         if video_mode:

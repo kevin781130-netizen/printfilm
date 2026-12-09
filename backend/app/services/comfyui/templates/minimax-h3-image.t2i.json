@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "workflow_id": "minimax-h3-image.t2i",
+  "version": "1.0.0",
+  "name": "MiniMax H3 Image 文生圖",
+  "runtime": "comfyui",
+  "task_category": "text_to_image",
+  "output_type": "image",
+  "model_family": "minimax-h3-image",
+  "served_model_ids": ["minimax-h3-image"],
+  "source": "依 Comfy-Org image_minimax_h3_image_t2i 範本的核心取樣路徑（不含提示詞擴寫子圖）改寫為 API Prompt；權重為本機 w4a8 版本",
+  "required_models": [
+    {"node": "1", "input": "unet_name", "role": "diffusion_model", "folder": "diffusion_models"},
+    {"node": "2", "input": "clip_name", "role": "text_encoder", "folder": "text_encoders"},
+    {"node": "3", "input": "vae_name", "role": "image_vae", "folder": "vae"}
+  ],
+  "parameters": {
+    "prompt": {"type": "string", "label": "提示詞", "required": true, "targets": [["5", "prompt"]], "max_length": 7000},
+    "seed": {"type": "seed", "label": "Seed", "targets": [["7", "seed"]]},
+    "steps": {"type": "int", "label": "步數", "default": 6, "min": 1, "max": 60, "advanced": true, "targets": [["7", "steps"]]},
+    "cfg": {"type": "float", "label": "CFG", "default": 1.0, "min": 1.0, "max": 10.0, "advanced": true, "targets": [["7", "cfg"]]},
+    "width": {"type": "int", "label": "寬度", "default": 1024, "min": 512, "max": 3104, "multiple_of": 32, "targets": [["5", "width"]]},
+    "height": {"type": "int", "label": "高度", "default": 1024, "min": 512, "max": 3104, "multiple_of": 32, "targets": [["5", "height"]]}
+  },
+  "reference_media": [],
+  "lora_anchors": [{"id": "model", "kind": "model_only", "model": ["1", 0], "label": "Diffusion 模型（僅 MODEL，H3 文字編碼器不套 LoRA）"}],
+  "lora_policy": {"mode": "declared", "compatible_loras": ["minimax_h3_pdmd_2nfe_comfyui.safetensors", "h3_character_swap_v1.5.safetensors"]},
+  "outputs": [{"node": "9", "kind": "image"}],
+  "prompt": {
+    "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_image_pruned_w4a8.safetensors", "weight_dtype": "default"}},
+    "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "p-h3-image_text_encoder_w4a8.safetensors", "type": "minimax", "device": "default"}},
+    "3": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_image_vae_fp16.safetensors"}},
+    "5": {"class_type": "MiniMaxH3ImageConditioning", "inputs": {"clip": ["2", 0], "vae": ["3", 0], "prompt": "", "width": 1024, "height": 1024}},
+    "6": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["5", 0]}},
+    "7": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "seed": 0, "steps": 6, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": ["5", 0], "negative": ["6", 0], "latent_image": ["5", 1], "denoise": 1.0}},
+    "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+    "9": {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "filmprint/h3_t2i"}}
+  },
+  "verification": {"status": "UNVERIFIED"}
+}

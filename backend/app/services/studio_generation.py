@@ -36,11 +36,17 @@ def validate_generation(tool_id: str, prompt: str, params: dict, file_count: int
     lora_selections = params.get("lora_selections") or []
     if not isinstance(lora_selections, list) or len(lora_selections) > 32:
         raise ValueError("lora_selections 必须是最多 32 项的数组")
-    if lora_selections:
-        raise ValueError("LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED: 当前推论引擎尚未实现 LoRA 权重注入；设置会保留，但不会派发")
     if tool_id not in IMAGE_TOOLS | VIDEO_TOOLS | {"audio"}:
         raise ValueError("未知生成类型")
     kind = "image" if tool_id in IMAGE_TOOLS else "video" if tool_id in VIDEO_TOOLS else "audio"
+    if lora_selections:
+        # 依實際路由的 Engine 能力與 Workflow 錨點決定；不支援的引擎仍維持 LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED
+        from app.services.comfyui.dispatch import lora_dispatch_blocker
+        blocker = lora_dispatch_blocker(kind, params.get("model_id"), lora_selections,
+                                        has_reference=bool(file_count) or tool_id in {"i2i", "i2p", "v2v"},
+                                        workflow_id=params.get("workflow_id"))
+        if blocker:
+            raise ValueError(blocker)
     video_mode = params.get("video_mode") if kind == "video" else None
     if not quote and (tool_id in {"t2i", "t2v", "audio"} or video_mode) and not prompt.strip():
         raise ValueError("请填写生成内容")
@@ -158,11 +164,14 @@ async def execute_generation(task: TaskRun) -> dict:
                               estimated=True, domain="studio", raw={"characters": len(row.prompt)})
             data = {"kind": "audio", "urls": [ensure_public_url(url) or url], "status": "succeeded"}
         else:
-            data = await run_image_tool(db, user, tool_id=row.tool_id, prompt=row.prompt,
-                negative=str(params.get("negative") or ""), ratio=params.get("ratio"),
-                strength=params.get("strength"), mode=params.get("mode"), pack=params.get("pack"),
-                files=files, output_no=row.id, model_id=params.get("model_id"),
-                resolution=params.get("resolution"))
+            from app.services.comfyui.options import generation_options
+            # LoRA／Seed／Steps 等本機 Workflow 選項只在此任務範圍內傳給 ComfyUI Adapter；雲端請求格式不變
+            with generation_options(params):
+                data = await run_image_tool(db, user, tool_id=row.tool_id, prompt=row.prompt,
+                    negative=str(params.get("negative") or ""), ratio=params.get("ratio"),
+                    strength=params.get("strength"), mode=params.get("mode"), pack=params.get("pack"),
+                    files=files, output_no=row.id, model_id=params.get("model_id"),
+                    resolution=params.get("resolution"))
         urls = ensure_public_urls(data.get("urls"))
         if not urls or not all(urls):
             raise RuntimeError("上游未返回生成结果")

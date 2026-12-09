@@ -23,4 +23,10 @@ async def read_model_library(user: User = Depends(get_current_user)) -> dict:
     settings = get_settings()
     roots = list(settings.model_pack_roots or [])
     scan = scan_model_pack_roots(roots)
-    return public_model_library_catalog(scan, discovery_enabled=bool(roots))
+    catalog = public_model_library_catalog(scan, discovery_enabled=bool(roots))
+    # 本機 ComfyUI 路由的 LoRA 與 Workflow（依引擎能力，不靠模型包宣告）
+    from app.services.comfyui.dispatch import comfyui_lora_catalog
+    local = await comfyui_lora_catalog()
+    catalog["loras"] = [*catalog["loras"], *local["loras"]]
+    catalog["workflows"] = local["workflows"]
+    return catalog
