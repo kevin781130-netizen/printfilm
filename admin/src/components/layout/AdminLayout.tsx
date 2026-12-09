@@ -16,6 +16,7 @@ import {
   Clapperboard,
 
   Cpu,
+  Workflow,
 
   FileVideo,
 
@@ -149,6 +150,7 @@ const navGroups: NavGroup[] = [
 
     items: [
       { to: "/engines", label: "模型管理", icon: Cpu },
+      { to: "/workflows", label: "Workflow 管理", icon: Workflow },
       { to: "/settings", label: "系统设置", icon: Settings },
     ],
 
@@ -190,6 +192,7 @@ const titles: Record<string, string> = {
   "/queues": "任务中心",
 
   "/engines": "模型管理",
+  "/workflows": "Workflow 管理",
 
 };
 

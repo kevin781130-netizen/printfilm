@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -60,12 +60,20 @@ async def _live_object_info() -> tuple[dict[str, Any] | None, str | None]:
     return None, None
 
 
-@router.get("", summary="Workflow 清單", description="內建與管理員匯入的所有版本（含停用與待審核）；不含 API Prompt 內容。")
-async def list_workflows(_admin: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)) -> dict:
-    rows = (await db.execute(select(ComfyWorkflowTemplateRow).order_by(ComfyWorkflowTemplateRow.workflow_id, ComfyWorkflowTemplateRow.id.desc()))).scalars().all()
+@router.get("", summary="Workflow 清單", description="管理員匯入的版本（伺服器端分頁，含停用與待審核，不含 API Prompt）；內建 Template 另列於 builtin。")
+async def list_workflows(page: int = Query(1, ge=1), page_size: int = Query(10, ge=1, le=100), status: str | None = Query(None, pattern="^(PENDING_REVIEW|APPROVED|REJECTED)$"),
+                         _admin: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)) -> dict:
+    query = select(ComfyWorkflowTemplateRow)
+    count = select(func.count()).select_from(ComfyWorkflowTemplateRow)
+    if status:
+        query, count = query.where(ComfyWorkflowTemplateRow.status == status), count.where(ComfyWorkflowTemplateRow.status == status)
+    total = (await db.execute(count)).scalar_one()
+    rows = (await db.execute(query.order_by(ComfyWorkflowTemplateRow.workflow_id, ComfyWorkflowTemplateRow.id.desc())
+                             .offset((page - 1) * page_size).limit(page_size))).scalars().all()
     builtin = [{**t.public(), "status": "BUILTIN", "enabled": True, "import_format": "api"} for t in get_workflow_registry().templates()
                if t.status == "BUILTIN"]
-    return {"builtin": builtin, "imported": [store.row_summary(r) for r in rows], "trusted_custom_nodes": sorted(trusted_custom_nodes())}
+    return {"builtin": builtin, "imported": [store.row_summary(r) for r in rows], "meta": {"page": page, "page_size": page_size, "total": total},
+            "trusted_custom_nodes": sorted(trusted_custom_nodes())}
 
 
 @router.get("/object-info", summary="目前 ComfyUI 的節點清單", description="供管理端在瀏覽器內編譯與驗證 UI Workflow；Runtime 離線時 online=false。")
