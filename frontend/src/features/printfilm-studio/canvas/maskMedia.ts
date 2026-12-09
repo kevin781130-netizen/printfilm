@@ -1,8 +1,9 @@
+import { mediaCrossOrigin } from '../../../lib/mediaUrl'
 import { compositeMaskPixels, validateInpaintAspect } from './maskPixels'
 export type InpaintData = { originalUrl: string; maskUrl: string; guideUrl: string }
 
 export async function readCanvasImage(url: string) {
-  const image = new Image(); image.crossOrigin = 'anonymous'; image.src = url
+  const image = new Image(); image.crossOrigin = mediaCrossOrigin(url); image.src = url
   await image.decode().catch(() => { throw new Error('图片无法读取，请确认素材地址及跨域配置') })
   if (!image.naturalWidth || image.naturalWidth * image.naturalHeight > 16_777_216) throw new Error('编辑图片不能超过 1600 万像素')
   return image

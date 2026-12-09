@@ -165,6 +165,11 @@ def _platform_static_path(url: str) -> Path | None:
         if parsed.hostname.casefold() not in hosts:
             return None
         path = parsed.path.removeprefix("/static/")
+    from app.services import private_media
+
+    private = private_media.resolve_private("/static/" + unquote(path))
+    if private is not None:
+        return private
     return storage.confine_to_static(storage.STATIC_ROOT / unquote(path))
 
 

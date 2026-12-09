@@ -1,3 +1,4 @@
+import { mediaFetchCredentials } from './mediaUrl.ts'
 /** Client-side video download + zip (no server pack endpoint). */
 
 import JSZip from 'jszip'
@@ -24,7 +25,7 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
 }
 
 export async function fetchMediaBlob(url: string): Promise<Blob> {
-  const res = await fetch(url, { mode: 'cors', credentials: 'omit' })
+  const res = await fetch(url, { mode: 'cors', credentials: mediaFetchCredentials(url) })
   if (!res.ok) {
     throw new Error(`下载失败（${res.status}）`)
   }

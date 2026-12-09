@@ -103,6 +103,13 @@
 - 完整回歸：後端 3593 passed／0 failed／0 errors／13 skipped；Frontend 399/399；Admin 76/76；lint／build／migration check／`git diff --check`／`compileall` 通過。
 - 詳見 `docs/FILMPRINT_FINAL_KNIFE_REPORT.md`。
 
+## Final Knife 02 補記
+
+- 私有素材安全（P0）已修復：Studio 上傳改存 `backend/private_media/`（static 之外，OSS 開啟時亦不送 OSS），`/static` 掛載改為 `GuardedStaticFiles` 授權出檔（GET／HEAD／Range 一致），瀏覽器以短時 HttpOnly 媒體 Cookie 預覽；歷史檔啟動時遷入私有目錄。真實後端 E2E 21 Gate 全 PASS。
+- 回歸：Backend 3610／0／0／13 skipped；Frontend 401/401；Admin 76/76。
+- 誠實註記：未做瀏覽器 UI 實測（令牌注入被拒）；Studio 生成參考圖副本仍為公開能力 URL（供上游模型取用，既有設計）。
+- H3：可用 RAM 37.1 GB < 約 49 GB，維持 BLOCKED。狀態：`ENGINEERING_COMPLETE_PENDING_H3_REAL_MACHINE_ACCEPTANCE`。
+
 ## 最終狀態
 
 `RELEASE_BLOCKED` — 唯一阻塞項為需要使用者環境配合的：(1) H3 真實影片驗收（RAM／GPU 資源）及依賴它的匯出、取消／重試、GPU 交接；(2) Studio 匯入素材所需的 OSS 設定。其餘閘門（Backend、Frontend、Admin、Security、Database Migration、Production Build、Engine Controller、GPU Lease 失敗／重啟路徑、S7 已執行部分、媒體生成與匯出（非 H3）、素材持久化、TaskRun 恢復）皆 PASS。

@@ -1,3 +1,4 @@
+import { mediaCrossOrigin } from '../../../lib/mediaUrl'
 /** Read a local image file into a data URL that can be stored with the canvas. */
 export function fileToDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -12,7 +13,7 @@ export function fileToDataUrl(file: Blob): Promise<string> {
 export function cropImageToDataUrl(src: string, ratio: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const image = new Image()
-    image.crossOrigin = 'anonymous'
+    image.crossOrigin = mediaCrossOrigin(src)
     image.onload = () => {
       try {
       const sourceRatio = image.width / image.height

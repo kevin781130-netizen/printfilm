@@ -22,7 +22,8 @@ from app.services import oss, storage
 async def read_asset_file(asset, destination: Path, stopped):
     url = str(asset.url or '')
     local = storage.local_path_from_url(url)
-    if local and local.resolve().is_relative_to(storage.GENERATED_ROOT.resolve()) and local.is_file():
+    from app.services.private_media import PRIVATE_ROOT
+    if local and (local.resolve().is_relative_to(storage.GENERATED_ROOT.resolve()) or local.resolve().is_relative_to(PRIVATE_ROOT.resolve())) and local.is_file():
         if local.stat().st_size > 100 * 1024 * 1024:
             raise ValueError('源文件超过 100MB')
         await asyncio.to_thread(shutil.copyfile, local, destination)

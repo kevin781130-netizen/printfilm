@@ -1,4 +1,4 @@
-"""Studio 素材匯入：OSS 未啟用時改存本機媒體目錄；OSS 啟用時維持既有行為。"""
+"""Studio 素材匯入：一律存私有目錄（static 之外），OSS 是否啟用都不改變。"""
 import hashlib
 from io import BytesIO
 from types import SimpleNamespace
@@ -9,7 +9,7 @@ from fastapi import HTTPException, UploadFile
 from starlette.datastructures import Headers
 
 from app.printfilm_studio.integration import assets
-from app.services import storage
+from app.services import private_media
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
@@ -19,12 +19,10 @@ WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 32
 
 @pytest.fixture
 def local_root(tmp_path, monkeypatch):
-    static = tmp_path / "static"
-    (static / "generated").mkdir(parents=True)
-    monkeypatch.setattr(storage, "STATIC_ROOT", static)
-    monkeypatch.setattr(storage, "GENERATED_ROOT", static / "generated")
-    monkeypatch.setattr(assets.oss, "oss_enabled", lambda: False)
-    return static
+    root = tmp_path / "private"
+    root.mkdir()
+    monkeypatch.setattr(private_media, "PRIVATE_ROOT", root)
+    return root
 
 
 def upload(data, content_type="image/png", name="a.png"):
@@ -42,10 +40,10 @@ async def test_local_upload_persists_file_with_matching_hash(local_root, data, c
     session = db()
     asset = await assets.upload_asset(session, SimpleNamespace(id=7), upload(data, ctype, "素材" + ext))
     name = asset.url.rsplit("/", 1)[1]
-    stored = local_root / "generated" / "p7" / name
+    stored = local_root / "p7" / name
     assert asset.url == f"/static/generated/p7/{name}" and name.startswith("studio_") and name.endswith(ext)
     assert hashlib.sha256(stored.read_bytes()).hexdigest() == hashlib.sha256(data).hexdigest()
-    assert asset.asset_type == kind and asset.params["media_metadata"]["storage"] == "local"
+    assert asset.asset_type == kind and asset.params["media_metadata"]["storage"] == "private"
     assert (asset.cover == asset.url) == (kind == "image")
     assert not list(stored.parent.glob("*.part"))
     session.commit.assert_awaited_once()
@@ -58,7 +56,7 @@ async def test_mime_spoofing_is_rejected_without_writing_anything(local_root, da
     with pytest.raises(HTTPException) as error:
         await assets.upload_asset(db(), SimpleNamespace(id=7), upload(data, ctype))
     assert error.value.status_code == 422
-    assert not list((local_root / "generated").rglob("*.*"))
+    assert not [p for p in local_root.rglob("*") if p.is_file()]
 
 
 @pytest.mark.asyncio
@@ -69,7 +67,7 @@ async def test_oversize_and_empty_are_rejected(local_root, monkeypatch):
     assert error.value.status_code == 422
     with pytest.raises(HTTPException):
         await assets.upload_asset(db(), SimpleNamespace(id=7), upload(b""))
-    assert not list((local_root / "generated").rglob("*.*"))
+    assert not [p for p in local_root.rglob("*") if p.is_file()]
 
 
 @pytest.mark.asyncio
@@ -77,7 +75,7 @@ async def test_oversize_and_empty_are_rejected(local_root, monkeypatch):
 async def test_client_filename_never_controls_storage_path(local_root, name):
     asset = await assets.upload_asset(db(), SimpleNamespace(id=7), upload(PNG, name=name))
     files = [p for p in (local_root).rglob("*") if p.is_file()]
-    assert len(files) == 1 and files[0].parent == local_root / "generated" / "p7"
+    assert len(files) == 1 and files[0].parent == local_root / "p7"
     assert "/" not in asset.name and "\\" not in asset.name and ".." not in asset.name.replace("evil", "")
 
 
@@ -100,12 +98,14 @@ async def test_interrupted_write_leaves_no_partial_file(local_root):
 
 
 @pytest.mark.asyncio
-async def test_unsafe_directory_is_refused(local_root, monkeypatch):
-    monkeypatch.setattr(storage, "confine_to_static", lambda path: None)
+async def test_unsafe_directory_is_refused(local_root, tmp_path, monkeypatch):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    monkeypatch.setattr(private_media, "private_dir", lambda project_id: outside)
     with pytest.raises(HTTPException) as error:
         await assets.upload_asset(db(), SimpleNamespace(id=7), upload(PNG))
     assert error.value.status_code == 500
-    assert not [p for p in local_root.rglob("*") if p.is_file()]
+    assert not list(outside.iterdir())
 
 
 @pytest.mark.asyncio
@@ -118,40 +118,27 @@ async def test_database_failure_removes_the_stored_file(local_root):
 
 
 @pytest.mark.asyncio
-async def test_enabled_oss_keeps_existing_behaviour_and_never_falls_back_to_local(local_root, monkeypatch):
-    monkeypatch.setattr(assets.oss, "oss_enabled", lambda: True)
-    monkeypatch.setattr(assets.oss, "folder_prefix", lambda: "printfilm")
-    sent = {}
+async def test_enabled_oss_never_receives_private_uploads(local_root, monkeypatch):
+    """OSS 对象是 public-read，私有素材不得上传到那里：OSS 开启时仍只写私有目录。"""
+    from app.services import oss
 
-    def fake_upload(fileobj, key, content_type=None):
-        sent.update(key=key, content_type=content_type, body=fileobj.read())
-        return "https://cdn.example/" + key
-
-    monkeypatch.setattr(assets.oss, "upload_fileobj", fake_upload)
+    monkeypatch.setattr(oss, "oss_enabled", lambda: True)
+    monkeypatch.setattr(oss, "upload_fileobj", lambda *a, **k: pytest.fail("private upload must not reach OSS"))
     asset = await assets.upload_asset(db(), SimpleNamespace(id=7), upload(PNG))
-    assert asset.url.startswith("https://cdn.example/printfilm/generated/p7/studio_") and sent["body"] == PNG
-    assert asset.params["media_metadata"]["storage"] == "oss"
-    assert not [p for p in local_root.rglob("*") if p.is_file()]
-
-    def broken(*args, **kwargs):
-        raise OSError("oss down")
-
-    monkeypatch.setattr(assets.oss, "upload_fileobj", broken)
-    with pytest.raises(HTTPException) as error:
-        await assets.upload_asset(db(), SimpleNamespace(id=7), upload(PNG))
-    assert error.value.status_code == 502
-    assert not [p for p in local_root.rglob("*") if p.is_file()]
+    assert asset.url.startswith("/static/generated/p7/studio_") and asset.params["media_metadata"]["storage"] == "private"
+    assert len([p for p in local_root.rglob("*") if p.is_file()]) == 1
 
 
 def test_remove_local_upload_only_for_unshared_studio_files(local_root):
-    folder = local_root / "generated" / "p7"
+    folder = local_root / "p7"
     folder.mkdir()
-    mine, other, generated = folder / "studio_a.png", folder / "studio_b.png", folder / "shot_1.png"
-    for path in (mine, other, generated):
+    mine = folder / ("studio_" + "a" * 32 + ".png")
+    other = folder / ("studio_" + "b" * 32 + ".png")
+    for path in (mine, other):
         path.write_bytes(PNG)
     make = lambda path, source="upload": SimpleNamespace(url=f"/static/generated/p7/{path.name}", params={"source": source})
     assets.remove_local_upload(make(other), other_references=1)   # 仍被导入副本引用
-    assets.remove_local_upload(make(generated, "generated"), other_references=0)  # 非上传来源
-    assert other.exists() and generated.exists()
+    assets.remove_local_upload(make(mine, "generated"), other_references=0)  # 非上传来源
+    assert other.exists() and mine.exists()
     assets.remove_local_upload(make(mine), other_references=0)
-    assert not mine.exists()
+    assert not mine.exists() and other.exists()

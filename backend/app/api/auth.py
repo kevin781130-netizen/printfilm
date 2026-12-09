@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -264,3 +264,23 @@ async def upload_avatar(
     await db.commit()
     await db.refresh(user)
     return user
+
+
+@router.post("/media-session", status_code=204, summary="下发私有素材访问 Cookie", description="需要登录。返回 204 并设置 15 分钟有效的 HttpOnly 媒体 Cookie，供浏览器的图片/视频/音频标签读取私有素材；该 Cookie 不是登录令牌，只对素材读取有效。")
+async def create_media_session(request: Request, user: User = Depends(get_current_user)) -> Response:
+    from app.services import private_media
+
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    response = Response(status_code=204)
+    response.set_cookie(private_media.COOKIE_NAME, private_media.issue_cookie_value(user.id), max_age=private_media.COOKIE_TTL_SEC,
+                        httponly=True, samesite="lax", secure=secure, path="/")
+    return response
+
+
+@router.delete("/media-session", status_code=204, summary="清除私有素材访问 Cookie", description="退出登录时调用；无需登录，幂等。")
+async def delete_media_session() -> Response:
+    from app.services import private_media
+
+    response = Response(status_code=204)
+    response.delete_cookie(private_media.COOKIE_NAME, path="/")
+    return response

@@ -74,6 +74,7 @@ backend/ai_movie.db
 backend/*.db
 backend/.celery_autoscale/
 backend/static/generated/
+backend/private_media/
 backend/static/voice_previews/
 backend/static/.gpu_leases.json*
 backend/frontend/

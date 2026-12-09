@@ -75,7 +75,14 @@ def local_path_from_url(url: str) -> Path | None:
     """
     if not url:
         return None
-    from urllib.parse import unquote
+    from urllib.parse import unquote, urlsplit
+
+    # Studio 私有上传不在 static 目录下：先按私有映射解析（仅服务端内部读取使用）。
+    from app.services import private_media
+
+    private = private_media.resolve_private(urlsplit(url).path if url.startswith(("http://", "https://")) else url)
+    if private is not None:
+        return private
 
     if url.startswith("/static/"):
         return _confined(STATIC_ROOT / unquote(url.removeprefix("/static/").split("?", 1)[0]))

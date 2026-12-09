@@ -1,9 +1,10 @@
+import { mediaFetchCredentials } from '../../../lib/mediaUrl'
 import { useEffect, useState } from 'react'
 import { printfilmStudioApi } from '../api'
 
 export async function readProjectMedia(url: string, projectId?: number, assetId?: number, signal?: AbortSignal): Promise<Blob> {
   if (projectId) return printfilmStudioApi.readMedia(projectId, assetId && Number.isSafeInteger(assetId) ? assetId : 0, signal, url)
-  const response = await fetch(url, { signal })
+  const response = await fetch(url, { signal, credentials: mediaFetchCredentials(url) })
   if (!response.ok) throw new Error('源媒体无法读取')
   if (Number(response.headers.get('content-length')) > 100 * 1024 * 1024) throw new Error('源媒体不能超过 100MB')
   const blob = await response.blob()

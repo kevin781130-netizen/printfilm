@@ -1,7 +1,8 @@
 """Project-scoped asset import and durable upload.
 
-OSS 已启用 → 沿用既有 OSS 上传（失败返回 502，绝不静默改存本机）；
-OSS 未启用 → 复用既有本机媒体目录 ``static/generated/p{project_id}/``（FFmpeg/读取接口/导出都认这个位置）。
+Studio 上传一律是私有素材：写入 ``private_media/p{project_id}/``（不在公开 static 之下），
+无论 OSS 是否启用——OSS 对象为 public-read，会让私有素材可被任何人直接下载，因此不用于这类上传。
+资产 URL 保持 ``/static/generated/p{id}/studio_<uuid>.<ext>``，由 GuardedStaticFiles 授权后出文件。
 """
 from copy import deepcopy
 import os
@@ -15,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import User
 from app.models_drama import DramaAsset, DramaProject
 from app.services.drama.access import get_owned_asset
-from app.services import oss, storage
+from app.services import private_media
 
 
 def asset_out(asset: DramaAsset) -> dict:
@@ -77,14 +78,12 @@ def _display_name(filename: str | None) -> str:
 
 
 def _write_local(project_id: int, source, extension: str, limit: int) -> tuple[Path, str]:
-    """原子写入本机媒体目录：先写 .part 并 fsync，再 os.replace；任何中断都清理临时文件。"""
-    folder = storage.project_dir(project_id)
-    if folder.is_symlink() or storage.confine_to_static(folder) is None:
+    """原子写入私有目录：先写 .part 并 fsync，再 os.replace；任何中断都清理临时文件。"""
+    folder = private_media.private_dir(project_id)
+    if folder.is_symlink() or not folder.resolve().is_relative_to(private_media.PRIVATE_ROOT.resolve()):
         raise OSError('素材目录不安全')
     name = f'studio_{uuid.uuid4().hex}{extension}'
     final, partial = folder / name, folder / f'{name}.part'
-    if storage.confine_to_static(final) is None:
-        raise OSError('素材路径越界')
     try:
         written = 0
         with open(partial, 'xb') as target:
@@ -109,8 +108,8 @@ def remove_local_upload(asset: DramaAsset, other_references: int) -> None:
     """删除资产记录后回收本机上传文件；仍被其他资产（素材库导入副本）引用时保留。"""
     if (asset.params or {}).get('source') != 'upload' or other_references:
         return
-    path = storage.local_path_from_url(str(asset.url or ''))
-    if path and path.name.startswith('studio_') and path.resolve().is_relative_to(storage.GENERATED_ROOT.resolve()):
+    path = private_media.resolve_private(str(asset.url or ''))
+    if path:
         path.unlink(missing_ok=True)
 
 
@@ -130,31 +129,20 @@ async def upload_asset(db: AsyncSession, project: DramaProject, file: UploadFile
     if not sniff_matches(content_type, head):
         raise HTTPException(status_code=422, detail='文件内容与所选类型不符，请上传真实的图片、视频或音频文件')
     extension = _FORMATS[content_type]
-    local_file: Path | None = None
-    if oss.oss_enabled():
-        key = f'{oss.folder_prefix()}/generated/p{project.id}/studio_{uuid.uuid4().hex}{extension}'
-        try:
-            url = await run_in_threadpool(oss.upload_fileobj, file.file, key, content_type=content_type)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail='媒体上传失败，请稍后重试') from exc
-        storage_kind = 'oss'
-    else:
-        try:
-            local_file, url = await run_in_threadpool(_write_local, project.id, file.file, extension, limit)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail='素材保存失败，请稍后重试') from exc
-        storage_kind = 'local'
+    try:
+        local_file, url = await run_in_threadpool(_write_local, project.id, file.file, extension, limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail='素材保存失败，请稍后重试') from exc
     asset = DramaAsset(project_id=project.id, name=_display_name(file.filename), type='material',
                        asset_type=kind, url=url, cover=url if kind == 'image' else None,
-                       params={'source': 'upload', 'media_metadata': {'size': size, 'content_type': content_type, 'storage': storage_kind}})
+                       params={'source': 'upload', 'media_metadata': {'size': size, 'content_type': content_type, 'storage': 'private'}})
     db.add(asset)
     try:
         await db.commit()
     except BaseException:
-        if local_file is not None:
-            local_file.unlink(missing_ok=True)
+        local_file.unlink(missing_ok=True)
         raise
     await db.refresh(asset)
     return asset

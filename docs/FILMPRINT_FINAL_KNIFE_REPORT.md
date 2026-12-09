@@ -1,6 +1,6 @@
 # FILMPRINT Final Knife 報告
 
-日期：2026-12-10 ｜ 分支 `feat/model-library-bootstrap-20261207` ｜ 起點 `c166e91` ｜ 最終狀態：**`RELEASE_BLOCKED`**
+日期：2026-12-10 ｜ 分支 `feat/model-library-bootstrap-20261207` ｜ 起點 `c166e91` ｜ 最終狀態：**`RELEASE_BLOCKED`**（工程已完成，`ENGINEERING_COMPLETE_PENDING_H3_REAL_MACHINE_ACCEPTANCE`）
 
 ## 1. Studio 本機儲存實作
 
@@ -77,3 +77,80 @@ OSS 啟用路徑由單元測試覆蓋（上傳成功沿用雲端 URL、金鑰與
 ## 9. 解除 H3 阻塞
 
 關閉 Chrome／ChatGPT／Spotify／Steam 網頁元件等，使可用 RAM ≥ 約 49 GB，LM Studio 保持未載入；啟動棧 `PRINTFILM_STUDIO_ENABLED=true bash .work/real-machine/engines/start_engine_uat_comfy.sh start`，沿用記憶體看門狗，依 H3-01→16 順序執行。進度在 `.work/real-machine/release-recovery/checkpoint.json`。
+
+---
+
+# Final Knife 02：私有素材存取安全
+
+## A. 問題與結論
+
+Knife 01 把 Studio 上傳放在公開的 `static/generated/p{id}/`，知道網址者不需登入即可下載。本輪已關閉：**Studio 上傳的私有素材不再位於任何公開靜態目錄，任何 `/static` 路徑都需通過授權。**
+
+## B. 設計
+
+- 儲存位置：`backend/private_media/p{project_id}/studio_<uuid>.<ext>`（不在 static 之下，已加入 `.gitignore`）。**無論 OSS 是否啟用，Studio 上傳都不送 OSS**（OSS 物件為 public-read，會形成新的公開通道）。
+- 資產 URL 保持 `/static/generated/p{id}/studio_<uuid>.<ext>`（畫布引用、歷史資料、前端無需改資料格式）；`GuardedStaticFiles` 取代原 `/static` 掛載，攔截所有 `generated/` 下含 `studio_` 的路徑，授權後才出檔，其餘路徑行為不變。
+- 授權：Bearer（腳本）或短時媒體 Cookie；每次請求重新核對「資產存在＋使用者仍有該專案存取權」，被移出專案立即失效。不存在與無權限一律不區分（401 未登入／404 其餘）。GET、HEAD、Range 走同一套檢查；回應 `Cache-Control: private, no-store`、`nosniff`；寫入方法 405。
+- 媒體 Cookie：`POST /api/auth/media-session`（需登入）→ 204＋`pf_media`（HttpOnly、SameSite=Lax、HTTPS 時 Secure、15 分鐘、HMAC 簽名，綁使用者 ID，派生金鑰與登入 JWT 不同）；`DELETE` 清除。**不是登入令牌，不出現在 URL。**
+- 前端：`lib/mediaSession.ts` 於啟動／登入／登出事件同步（每 10 分鐘刷新）；首屏先申請再渲染；`lib/mediaUrl.ts` 讓私有素材的 `fetch`／圖片 `crossOrigin` 帶 Cookie；原生 `<img>/<video>/<audio>` 不需改，Range 與拖曳由 Starlette `FileResponse` 提供。不使用 Blob URL，故無 Blob 生命週期問題。
+- 歷史資料：啟動時把舊位置（公開 static）的 `studio_*` 檔案原子搬入私有目錄（冪等）；搬遷前這些檔案已被攔截層擋住，不會公開。
+- 服務端內部讀取（FFmpeg、參考圖、`read_asset_file`、ComfyUI provider）以 `private_media.resolve_private` 映射到私有檔（拒絕符號連結與越界）。
+- 素材庫導入副本共享同一檔案：任一引用該 URL 的專案可存取即可；刪除最後一個引用才刪檔。
+
+## C. 真實安全驗收（真實後端＋PostgreSQL，OSS 未啟用，中間重啟）
+
+21 個 `knife2.private.*` Gate 全 PASS（證據 `.work/real-machine/s7/final/results.json`）：
+
+| 項目 | 結果 |
+|---|---|
+| 上傳圖／影／音：落私有目錄、SHA256 一致、公開 static 下無檔 | PASS |
+| 擁有者（Cookie／Bearer）200；他人 404；匿名 401 | PASS（圖／影／音） |
+| HEAD：擁有者 200／匿名 401／他人 404；Range：206＋正確 `Content-Range`／匿名 401／他人 404 | PASS |
+| 影片拖曳（中段、末段 suffix Range 位元組正確）；FFprobe h264 320×240 2.0s | PASS |
+| 13 種 URL 變形（大小寫、百分號編碼、`./`、`//`、`..`、反斜線、`::$DATA`、尾斜線、目錄、他專案路徑、`/api/static/...`）匿名皆無法取得 | PASS |
+| 已知完整 UUID 網址：他人 404、匿名 401；竄改簽章／換使用者 Cookie 401 | PASS |
+| 公開媒體（一般生成檔）匿名仍 200，無回歸 | PASS |
+| 授權 API 讀取（既有接口）擁有者 200／他人拒絕／匿名拒絕 | PASS |
+| Canvas 引用保存、重開、後端重啟後仍在 | PASS |
+| 歷史公開位置的檔案：重啟前匿名 401，重啟後被遷入私有目錄且擁有者可讀 | PASS |
+| 刪除回收（含共享副本：刪原件保留、刪最後引用才刪檔） | PASS |
+| 簽發 Cookie：匿名 401；HttpOnly、SameSite=Lax；非 JWT | PASS |
+
+單元／回歸：`test_private_media_static_bypass.py`（17）、`test_studio_local_upload.py`（20，含「OSS 啟用也不送 OSS」）。
+
+## D. 既有私有素材是否有同類繞過
+
+- 已關閉：Studio 上傳（含歷史檔）。
+- **仍為公開，屬既有設計，未改**：Studio 生成參考圖被複製到 `static/generated/p0/tools/u{id}/`（`save_upload`→`publish_public`），因為上游模型供應商必須能以公開 URL 取得參考圖；檔名為 48 位元隨機。要改成短時簽名 URL 需動生成管線，超出本輪「最小修復」範圍。這是使用者主動發起生成時才產生的對外副本。
+- 一般生成媒體（分鏡、成片等）為公開能力 URL，屬產品既有契約，未變。
+- OSS 模式：Studio 上傳不進 OSS；其他經 OSS 的生成媒體維持既有 public-read 行為。
+
+## E. 未能驗證／偏差（如實）
+
+- **未做瀏覽器 UI 實測**：以真實瀏覽器開啟畫布驗證縮圖／播放需把登入令牌注入頁面，被安全分類器拒絕，因此未繞過。Cookie 授權的圖／影／音／Range 已在 HTTP 層以真實後端驗證，前端改動以型別檢查、lint、建置與 401 項前端測試保障；建議人工在瀏覽器開一次畫布確認縮圖與影片拖曳（開發環境 5173→8000 跨埠，Cookie 同站可用）。
+- 真實 OSS 雲端：未測（無憑證）。
+- Studio 無 ZIP 匯出，依範圍未新增；既有匯出契約未動。
+
+## F. 最終回歸（本輪）
+
+| 閘門 | 結果 |
+|---|---|
+| Backend 完整 | 3610 passed／0 failed／0 errors／13 skipped（基準 3593＋17 新測試；同一組 13 項 skip） |
+| Frontend | 401/401（基準 399＋2）；tsc、lint、build 通過 |
+| Admin | 76/76；tsc、lint 通過 |
+| `git diff --check` | 通過 |
+
+## G. H3
+
+資源重測：可用 RAM **37.1 GB**（需約 49 GB），Commit 剩 74.9 GB，VRAM 已用 2.2/32.6 GB，無 LM Studio／Cubase。H3-01～16 維持 BLOCKED，未載入、未終止任何程式。
+
+## H. 最終狀態
+
+`RELEASE_BLOCKED` → 僅剩 H3 硬體資源阻塞：**`ENGINEERING_COMPLETE_PENDING_H3_REAL_MACHINE_ACCEPTANCE`**
+
+## I. 部署注意
+
+- `backend/private_media/` 是使用者資料：必須持久化並納入備份（與 `static/generated/` 同級對待）；容器部署需掛載為卷。
+- 反向代理（nginx `location /static/`）已轉發至 API，不得改為由 nginx 直接讀磁碟，否則會繞過授權；也不要在代理層對 `/static/` 去除 Cookie。
+- 生產為同源時 Cookie 自動帶上；API 與前端不同站（跨站）時私有素材預覽需另行處理（SameSite=Lax）。
+- 升級後首次啟動會自動遷移歷史 `studio_*` 檔案；無需手動步驟，無資料庫結構變更。

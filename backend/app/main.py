@@ -135,7 +135,14 @@ static_dir.mkdir(parents=True, exist_ok=True)
 (static_dir / "mock").mkdir(exist_ok=True)
 (static_dir / "generated").mkdir(exist_ok=True)
 (static_dir / "site").mkdir(exist_ok=True)
-app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+# Studio 私有上传不在 static 目录内；GuardedStaticFiles 拦截所有 studio_ 路径并要求授权（详见 services/private_media.py）。
+from app.services import private_media as _private_media
+
+try:
+    _private_media.migrate_legacy(static_dir / "generated")  # 历史上落在公开目录的私有上传 → 私有目录（幂等）
+except Exception:  # noqa: BLE001 迁移失败不阻止服务；文件留在原处但仍被拦截层拒绝公开访问
+    logger.exception("私有素材历史迁移失败")
+app.mount("/static", _private_media.GuardedStaticFiles(directory=str(static_dir)), name="static")
 
 app.include_router(auth.router, prefix="/api")
 app.include_router(capabilities.router, prefix="/api")
