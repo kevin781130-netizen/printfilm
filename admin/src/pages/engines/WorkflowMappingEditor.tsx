@@ -127,4 +127,3 @@ export function WorkflowMappingEditor({ prompt, objectInfo, mapping, onChange }:
     </div>
   );
 }
-
