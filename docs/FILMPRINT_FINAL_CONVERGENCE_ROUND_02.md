@@ -21,7 +21,7 @@
 | ComfyUI Video | BLOCKED | 本機沒有相容權重；僅工程層契約測試 |
 | S7 | BLOCKED | 需管理員登入；依賴 TaskRun |
 | Regression | PASS（目標範圍）／既有失敗已與基準比對 | §9 |
-| Git Push | 見 §10 |
+| Git Push | PASS | 僅推送 `feat/model-library-bootstrap-20261207`，fast-forward（`eecccaf` → 程式碼提交 `85547fb`），以 `git ls-remote` 核對；本文件的修訂為其後一個文件提交 |
 
 ## 2. 安全（SEC-01～04）
 
