@@ -227,6 +227,42 @@ class _ExternalRuntimeHandle:
         return None
 
 
+
+def check_listen_port_bindable(command: list[str], health_url: str) -> str | None:
+    """啟動前確認 Runtime 要監聽的連接埠可以綁定；不可綁定時回傳錯誤碼與說明，否則回傳 None。
+
+    背景：Windows 的 Hyper-V／WinNAT 會保留連接埠範圍（例如 8001–8100），落在其中的連接埠 bind() 會得到
+    WinError 10013。sd-server 在這種情況下仍會印出 "listening" 然後以 exit code 0 結束，過去只能看到
+    ENGINE_EXITED_EARLY，容易被誤判成記憶體不足。只有命令列確實含有該連接埠時才檢查，避免誤判。
+    """
+    import errno
+    import socket
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(health_url)
+        host, port = (parsed.hostname or ""), parsed.port
+    except ValueError:
+        return None
+    if not port or host not in {"127.0.0.1", "localhost", "::1"} or str(port) not in [str(item) for item in command]:
+        return None
+    family = socket.AF_INET6 if host == "::1" else socket.AF_INET
+    probe = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        probe.bind(("::1" if host == "::1" else "127.0.0.1", port))
+    except OSError as exc:
+        code = getattr(exc, "winerror", None) or exc.errno
+        if code in (10013, errno.EACCES):
+            return (f"ENGINE_PORT_UNBINDABLE: 無法綁定 {host}:{port}（作業系統拒絕存取，Windows 常見原因是連接埠落在保留範圍；"
+                    "可用 `netsh int ipv4 show excludedportrange protocol=tcp` 查看），請在 Profile 改用其他連接埠")
+        if code in (10048, errno.EADDRINUSE):
+            return f"ENGINE_PORT_IN_USE: {host}:{port} 已被其他程序占用，請先關閉該程序或改用其他連接埠"
+        return None
+    finally:
+        probe.close()
+    return None
+
+
 @dataclass
 class _ManagedProcess:
     engine: str
@@ -701,6 +737,13 @@ class LocalEngineController:
                 }
             stdout_target = log_handle
             stderr_target = log_handle
+
+        port_problem = check_listen_port_bindable(list(spec.command), spec.health_url)
+        if port_problem:
+            if log_handle is not None:
+                log_handle.close()
+            return 500, {"ok": False, "state": "FAILED", "engine": engine, "device_id": device_id,
+                         "operation_id": operation_id, "request_id": request_id, "error": port_problem}
 
         try:
             proc = subprocess.Popen(
