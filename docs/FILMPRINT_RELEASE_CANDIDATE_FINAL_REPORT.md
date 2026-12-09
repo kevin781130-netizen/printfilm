@@ -51,3 +51,9 @@ Playwright 無頭 Chrome，獨立 Profile，**經正式登入表單**（未注�
 2. Claude Code／Codex／VERA 接入：待驗證（非必要閘門）。
 3. 真實 OSS 雲端：無憑證未測。
 4. 簽名參考網址由真實 ComfyUI／上游 Provider 消費的端到端：待引擎可用時驗證。
+
+## 7. 授權自動資源回收（Final Release Gate）
+
+已建立受保護清單（Claude Code 程序樹、PowerShell／終端、其他開發 Agent：codex、agy、DeepSeek Harness、PostgreSQL、系統服務、Avid Link／UA Connect 等音訊工具）後，只關閉非必要應用：Chrome、Edge、ChatGPT、Steam、Quark、百度網盤、LINE、Epic 啟動器、LM Studio（閒置、無載入模型）、NVIDIA Overlay、Yamaha Device Center（被一併關閉，無未儲存資料）。
+可用 RAM 由 44.7 GB 提升至 47.5～48.5 GB（波動），仍低於 49 GB 目標（H3 約 40.8 GB 常駐＋8 GB 看門狗底線）。其餘占用多屬受保護程序，依授權條款不再取得更多；未降低門檻、未強載。H3-01～H3-16 維持 BLOCKED。
+最終狀態不變：`ENGINEERING_COMPLETE_PENDING_H3_REAL_MACHINE_ACCEPTANCE`（`RELEASE_BLOCKED`：僅剩 H3 硬體資源）。
