@@ -53,3 +53,11 @@
 .pf-lora-weight input{flex:1;min-width:80px;accent-color:var(--accent)}
 .pf-lora-weight output{min-width:38px;text-align:right;font-variant-numeric:tabular-nums}
 .pf-lora-picker>p{margin:0;color:var(--muted);font-size:11px}
+
+.pf-lora-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.pf-lora-controls .pf-lora-weight{flex:1;min-width:150px}
+.pf-lora-actions{display:flex;align-items:center;gap:4px;margin-top:8px;font-size:11px;color:var(--muted)}
+.pf-lora-actions button{display:inline-grid;place-items:center;width:24px;height:24px;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit;cursor:pointer}
+.pf-lora-actions button:disabled{opacity:.35;cursor:not-allowed}
+.pf-lora-actions label{display:inline-flex;align-items:center;gap:3px;margin-left:4px;cursor:pointer}
+.pf-lora-picker article.is-disabled .pf-lora-option b{text-decoration:line-through;opacity:.6}

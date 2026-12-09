@@ -100,6 +100,7 @@ import './sourceParity.css'
 import './agent/agentPanel.css'
 import './canvas/canvasRefinements.css'
 import './workspaceChrome.css'
+import { firstIncompatible, restoreLoraSelections, toRequestSelections, type LoraSelection } from './loraSelections'
 
 type Data = { label?: string; name?: string; mediaUrl?: string; url?: string; cover?: string; prompt?: string; status?: string; assetId?: number; taskId?: string; [key: string]: unknown }
 type Asset = ProjectAsset
@@ -186,7 +187,7 @@ function PrintfilmStudioWorkspace() {
   const [composerChips, setComposerChips] = useState<{ id: string; label: string; text?: string }[]>([])
   const [estimateText, setEstimateText] = useState('预计消耗 —')
   const [genModel, setGenModel] = useState('')
-  const [loraSelections, setLoraSelections] = useState<{ id: string; weight: number }[]>([])
+  const [loraSelections, setLoraSelections] = useState<LoraSelection[]>([])
   const [modelLibraryCatalog, setModelLibraryCatalog] = useState<ModelLibraryCatalog | null>(null)
   const [audioModelOptions, setAudioModelOptions] = useState<{ id: string; label: string }[]>([])
   const [submissionError, setSubmissionError] = useState<{ nodeId: string; message: string } | null>(null)
@@ -575,7 +576,7 @@ function PrintfilmStudioWorkspace() {
     if (nodeId) setSelectedNodeId(nodeId)
     setNodes((current) => current.map((node) => node.selected === (node.id === nodeId) ? node : { ...node, selected: node.id === nodeId }))
     setSelectionAction(action)
-    setLoraSelections(Array.isArray(source?.data.loraSelections) ? source.data.loraSelections.filter((item): item is { id: string; weight: number } => !!item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string' && typeof (item as { weight?: unknown }).weight === 'number') : [])
+    setLoraSelections(restoreLoraSelections(source?.data.loraSelections))
     if (source) {
       setGenModel(String(source.data.modelId || (action === 'audio' ? audioModelOptions[0]?.id : resolveCatalogModelSelection(mediaCatalog, action === 'video' ? 'video' : 'image', '')) || ''))
       setOutputVideoMode(VIDEO_MODES.some((mode) => mode.id === source.data.videoMode) ? source.data.videoMode as StudioVideoMode : undefined)
@@ -1282,7 +1283,7 @@ function PrintfilmStudioWorkspace() {
       const reuseSource = source && nodeMediaKind(source) === outputKind
       if (reuseSource && ['queued', 'running', 'awaiting_composite'].includes(String(source.data.status))) throw new Error('该节点已有任务，请等待完成或创建新节点')
       const targetNodeId = reuseSource ? source.id : `node-${crypto.randomUUID()}`
-      const result = await runStudioTool({ projectId, editHeaders: editLockRequestHeaders(canvasTarget), toolId, loraSelections, prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
+      const result = await runStudioTool({ projectId, editHeaders: editLockRequestHeaders(canvasTarget), toolId, loraSelections: toRequestSelections(loraSelections), prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
       if (!mountedRef.current) return
       const type = action === 'audio' ? 'audio' : isVideoAction || toolId === 't2v' ? 'video' : source?.type === 'inpaint' || source?.type === 'outpaint' || action === 'inpaint' || action === 'outpaint' ? (source?.type === 'inpaint' || action === 'inpaint' ? 'inpaint' : 'outpaint') : 'image'
       const resultUrls = (result.urls || []).map((item) => resolveToolMediaUrl(item) || item).filter(Boolean)
@@ -1873,10 +1874,9 @@ function PrintfilmStudioWorkspace() {
     ? '本機模型尚未通過實機推論驗證；可保存配置，但不能派發。'
     : undefined
   /* LoRA 派發閘門：依目前模型的實際引擎能力（catalog 的 dispatchable），後端仍會再驗證一次 */
-  const blockedLoraIndex = loraSelections.findIndex(item => !loraOptions.find(option => option.id === item.id)?.dispatchable)
-  const blockedLora = blockedLoraIndex >= 0 ? loraOptions.find(option => option.id === loraSelections[blockedLoraIndex].id) : undefined
-  const loraValidation = blockedLoraIndex >= 0
-    ? `LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED：${blockedLora?.name || '已選 LoRA'} 無法用於目前模型的推論引擎（${blockedLora?.dispatch_blocker || '只有本機 ComfyUI Workflow 支援 LoRA 注入'}）。設定已保存，但不會派發。`
+  const blockedLora = firstIncompatible(loraSelections, loraOptions)
+  const loraValidation = blockedLora
+    ? `LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED：第 ${blockedLora.index + 1} 個 LoRA「${blockedLora.name}」目前無法派發（${blockedLora.reason}）。設定已保存，可停用該 LoRA 後再生成。`
     : undefined
   useEffect(() => {
     if (isVideoComposer || !mediaCatalog || !genModel) return

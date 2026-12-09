@@ -7,6 +7,8 @@ import { PromptInput } from './PromptInput'
 import { mentionQuery, mentionToken, promptCaret } from './promptMentions'
 import type { StudioVideoMode } from './generationReferences'
 import type { ComposerMention } from './studioNodeContext'
+import { LoraPicker } from './LoraPicker'
+import type { LoraSelection } from '../loraSelections'
 import { generationControls, type GenerationControls } from './generationControls'
 import '../modelLibrary.css'
 
@@ -15,7 +17,6 @@ export type ComposerAction = 'edit' | 'crop' | 'video' | 'reference' | 'audio' |
 type Chip = { id: string; label: string }
 type ModelOption = { id: string; label: string; disabled?: boolean; hint?: string }
 type LoraOption = { id: string; name: string; selectable: boolean; configurable?: boolean; dispatchable?: boolean; selection_blocker?: string | null; dispatch_blocker?: string | null }
-type LoraSelection = { id: string; weight: number }
 
 type Props = {
   action: ComposerAction
@@ -213,7 +214,7 @@ export function PromptComposer({
     <footer>
       <div className="pf-composer-controls">
       {action !== 'crop' && action !== 'compose' && <StudioModelSelect label="模型" value={modelId} options={modelOptions.length ? modelOptions : [{ id: '', label: '默认模型' }]} onChange={onModelChange} />}
-      {action !== 'crop' && action !== 'compose' && action !== 'audio' && !!loraOptions?.length && <ComposerMenu label="LoRA" wide value={<><Layers3 size={14}/> LoRA {loraSelections?.length || 0}</>}>{(close) => <div className="pf-lora-picker">{loraOptions.map(option => { const selected = loraSelections?.find(item => item.id === option.id); return <article key={option.id}><label className="pf-lora-option"><input type="checkbox" checked={!!selected} disabled={!option.configurable} onChange={event => { const current = loraSelections || []; onLoraSelectionsChange?.(event.target.checked ? [...current, { id: option.id, weight: 1 }] : current.filter(item => item.id !== option.id)) }}/><span><b>{option.name}</b><small>{option.dispatchable ? '已接入引擎 · 依序注入 Workflow' : option.configurable ? '可保存設定；目前引擎不支援注入' : option.selection_blocker || '目前不可選用'}</small></span></label>{selected && <label className="pf-lora-weight">權重 <input type="range" min="0" max="2" step="0.05" value={selected.weight} onChange={event => onLoraSelectionsChange?.((loraSelections || []).map(item => item.id === option.id ? { ...item, weight: Number(event.target.value) } : item))}/><output>{selected.weight.toFixed(2)}</output></label>}</article> })}<p>{loraOptions.some(option => option.dispatchable) ? 'LoRA 依勾選順序注入本機 ComfyUI Workflow；權重為模型強度（0～2）。' : '目前模型的推論引擎不支援 LoRA 注入；設定可保存，但不會派發生成任務。'}</p><button type="button" onClick={close}>完成</button></div>}</ComposerMenu>}
+      {action !== 'crop' && action !== 'compose' && action !== 'audio' && !!loraOptions?.length && <ComposerMenu label="LoRA" wide value={<><Layers3 size={14}/> LoRA {loraSelections?.filter(item => item.enabled !== false).length || 0}</>}>{(close) => <LoraPicker options={loraOptions} selections={loraSelections || []} onChange={next => onLoraSelectionsChange?.(next)} onDone={close} />}</ComposerMenu>}
       {action === 'compose' ? <span>输入片段按连线顺序拼接，当前片段放在末尾</span> : action === 'audio' ? <ComposerSelect label="配音音色" value={voice || 'narrator_calm'} options={[{ id: 'narrator_calm', label: '沉稳旁白' }, { id: 'warm_storyteller', label: '温暖叙事' }, { id: 'teacher_clear', label: '清晰讲解' }]} onChange={(value) => onVoiceChange?.(value)} /> : isVideo ? <>
         <ComposerSelect label="视频生成方式" value={videoMode || 'text_to_video'} options={videoModeOptions || []} onChange={(value) => onVideoModeChange?.(value as StudioVideoMode)} />
         <ComposerMenu label="视频参数" value={`${fixedRatio ? '跟随首帧' : ratio} · ${resolution} · ${duration} 秒`} wide>{() => <>
