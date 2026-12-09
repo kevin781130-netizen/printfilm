@@ -1,6 +1,6 @@
 # FILMPRINT 最終封版驗收
 
-日期：2026-12-10 ｜ 分支：`feat/model-library-bootstrap-20261207` ｜ 起點 `9df75df`
+日期：2026-12-10 ｜ 分支：`feat/model-library-bootstrap-20261207` ｜ 起點 `9df75df`；封版收尾輪起點 `338d019`，程式／測試修復提交 `816b1b1`
 
 ## 結論：`RELEASE_BLOCKED`
 
@@ -35,7 +35,7 @@
 
 | 閘門 | 結果 |
 |---|---|
-| Backend 完整回歸 | 3400 passed／97 failed／62 errors／5 skipped；與乾淨基準（`9df75df`）對照 **0 個可歸因回歸**，其餘為隔離庫既有失敗（見恢復報告 §3） |
+| Backend 完整回歸 | **PASS：3575 passed／0 failed／0 errors／13 skipped**（收尾輪，隔離測試庫＋`REQUIRE_E2E_INFRA=1`，不依賴 `FFMPEG_PATH`／Studio 旗標等本機環境）。對照：收尾前 3400 passed／97 failed／62 errors。12 項 skip 為已停用的團隊協作用例（見〈後端失敗收斂〉），1 項需操作員啟用的即時 LM Studio 端點 |
 | 本輪缺陷修復的回歸測試 | 43 passed（`test_ark_localai_image_dispatch.py`、`test_kepu_image_references.py`） |
 | Frontend | `npm test` 399／399；`lint` exit 0；`build`（含 `tsc -b`）exit 0 |
 | Admin | `npm test` 76／76；`lint` exit 0；`build` exit 0 |
@@ -55,11 +55,56 @@
 5. 本機圖片路由的參考圖不要求公網位址／OSS，畫風圖不傳；主體圖不可讀則明確報錯。
 6. 重啟後 ComfyUI 圖片孤兒 GPU 租約自動對帳：以 Engine Controller／ComfyUI 的獨立證據驗證後才釋放，證據不足維持租約（fail closed）；管理端 `reconcile` 對圖片租約走同一證據路徑。
 
+## 收尾輪（FINAL RELEASE CLOSURE）新增結果
+
+### H3 真實影片驗收：仍為 BLOCKED（資源安全，不強載）
+
+- 以正式產品路徑（`POST /api/tools/run`，`video_mode=text_to_video`／`first_last_frame`）實際提交 H3，並在過程中找到並修復 4 個真實缺陷（皆有回歸測試，`test_local_video_h3_closure.py`）：
+  1. 本機 `/static` 首尾幀被當成遠端 URL 傳給 sd-server → `HTTP 400 invalid init_image`；改為內嵌 base64（上限 20 MB）。
+  2. 影片 `operation_id` 未以 TaskRun 範圍化 → 第二個任務 `DuplicateGpuLeaseError video:0`。
+  3. 上游 4xx 後 GPU 租約卡在 `MANUAL_RECOVERY_REQUIRED`；現在 4xx（408 除外）立即釋放，5xx／逾時維持租約（fail closed）。
+  4. 重啟／被殺後影片孤兒租約；現在以 Engine Controller 的獨立 `UNLOADED`／他引擎證據驗證後才釋放，證據不足維持租約（實測於 01:18、01:20 及管理端 reconcile 端點驗證）。
+- H3 權重載入需約 40.8 GB 常駐 RAM（17.5＋17.0＋4.9＋0.6 GB）。實測載入時可用 RAM 在約 4 秒內由 32.6 GB 掉到 8.0 GB，兩次（含 `--mmap`）皆觸發記憶體看門狗，僅終止自己啟動的 `sd-server`；**未強行載入**。`--mmap` 對此沒有幫助。
+- 因此以下閘門維持 **BLOCKED**（需 ≥ 約 48 GB 可用 RAM 且遊戲／Cubase 關閉）：H3 T2V、I2V、Production 派發→QC→Canvas 回寫、真實引擎取消／重試、ComfyUI↔H3 GPU 交接、H3 影片合成匯出、含 H3 影片的專案 ZIP。GPU 租約釋放（失敗路徑／孤兒路徑）已由上述缺陷修復與單元＋真機證據覆蓋，但 **正常完成路徑的交接未實測**。
+- 取消：`awaiting_poll` 的 `tool_video` 任務回 `400 任务不支持取消`（既有能力界線，非本輪引入）。
+
+### 匯出／素材持久化證據（非 H3）
+
+科普 `image_text` 全鏈路（真實 ComfyUI 圖＋旁白＋FFmpeg）：生成→`/compose`→DONE，成片 `final.mp4` sha256 前綴 `ebbcb594d3be6b6d`，預覽播放、專案 ZIP（`POST /api/projects/download-zip`）、跨使用者隔離、重開專案後素材完整 — 全部 PASS（`results.json` `closure.kepu.*`）。
+
+### OSS 503 稽核
+
+- 生成媒體：先落本機 `backend/static/generated/p{id}/`，經 `/static/...` 提供；OSS 僅為選用的非同步上傳。**本機儲存是正式支援的路徑**，上述預覽／ZIP／重開／隔離已據此 PASS。
+- Studio 畫布「匯入素材」`printfilm_studio/integration/assets.py::upload_asset` **只有 OSS 路徑**：`oss.oss_enabled()` 為假即回 `503 媒體存儲未啟用`。架構上沒有本機替代，本輪未新增儲存架構、未偽造 OSS 成功。
+- 要實測匯入需設定：`OSS_ENABLED=true`、`OSS_BUCKET`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`，以及 endpoint／region／folder／public base。 → 該項 **BLOCKED（缺憑證／設定）**。
+
+### 後端失敗收斂（97 failed／62 errors → 0／0）
+
+「基準也失敗」不作為通過依據；逐項歸因後修復：
+
+| 類別 | 項數（約） | 根因 → 處置 |
+|---|---|---|
+| A 真實產品缺陷 | 1 | `marketplace/app_admin.listing()` 少接 `payment_client` 卻被多傳一參 → 記錄列表 TypeError 500。補參數並於該欄位存在時篩選 |
+| C 夾具隔離 | 約 17 | 模組級 asyncpg 連線池（含 `wallet_cutover_middleware._engine`）跨測試殘留 → `'NoneType' has no attribute 'send'`／`coroutine raised StopIteration`。conftest 每測試 `dispose` |
+| D PostgreSQL 結構 | 約 5 | 全新測試庫缺市場 App 增量結構（充值回調 503／缺表）。conftest 以線上同一路徑建表；同時修正 `test_payment_schema` 舊表欄數 |
+| E 執行順序 | 3 | LocalAI／本機影片測試向全域策略註冊表追加策略 → 「內置 9 策略」斷言依序失敗。conftest 每測試還原註冊表快照 |
+| G 外部環境 | 約 80 | 測試庫被誤用／缺 `E2E_DATABASE_URL`（62 ERROR，uni07–10）；`ffmpeg_path` 預設 `C:\ffmpeg` 不存在（改為回落 PATH）；Studio 旗標、`MARKETPLACE_APP_ENABLED` 依賴本機 `.env`（改為測試內顯式設定） |
+| F 過期合約 | 約 30 | 對齊現行產品合約：文字任務成功固定 5 分、裸 `seedream-5.0` 為標準檔（Pro 不是預設）、提交 prompt 不再附強制約束段落、Studio「參考素材」措辭、provider 路由／啟動步驟／付款簽章測試替身補齊、沙箱財務先於報表校驗拒絕、文字走 provider adapter 的 HTTP 縫合點、價目目錄 |
+| F′ 已停用功能 | 12 skip＋新測 10 | 獨立團隊已於 `efbafa9` 停用（`/api/teams` 410、成員不可代發任務、無團隊錢包／編輯鎖）。新增 `test_team_retirement_contract.py` 覆蓋停用後必須成立的邊界；12 項團隊協作舊用例以**明確理由標記 skip**（未刪除），其測試主體已不存在 |
+
+未放寬任何安全斷言；未刪除測試；未清空 UAT 庫（`printfilm_uat_test` 為隔離測試庫，重置前已 `pg_dump` 備份至 `.work`）。
+
+**需要使用者決定**：12 項 skip 的團隊舊用例是否應直接刪除（目前保留並標示原因）。
+
+## 最終狀態
+
+`RELEASE_BLOCKED` — 唯一阻塞項為需要使用者環境配合的：(1) H3 真實影片驗收（RAM／GPU 資源）及依賴它的匯出、取消／重試、GPU 交接；(2) Studio 匯入素材所需的 OSS 設定。其餘閘門（Backend、Frontend、Admin、Security、Database Migration、Production Build、Engine Controller、GPU Lease 失敗／重啟路徑、S7 已執行部分、媒體生成與匯出（非 H3）、素材持久化、TaskRun 恢復）皆 PASS。
+
 ## 已知限制
 
 - 重啟時被中斷的任務要等既有 10 分鐘 TaskRun 租約到期才重排（實測 633 秒收斂）；非本輪引入。
 - ComfyUI 圖片任務一旦執行，無法中途取消（明確回 409）。
-- 隔離測試庫 `printfilm_uat_test` 上存在 158 項既有失敗（庫內殘留資料／連線生命週期），需另案清理後才能作為乾淨的 CI 基準。
+- （已解決）隔離測試庫上的既有失敗已全部歸因並收斂，見〈後端失敗收斂〉。
 
 ## 解除阻塞所需（需要使用者）
 

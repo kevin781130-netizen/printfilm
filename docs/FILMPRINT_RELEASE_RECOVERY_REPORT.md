@@ -60,3 +60,7 @@
 2. H3 t2v／i2v → Production 派發→QC→Canvas 回寫 → 取消／重試 → ComfyUI↔H3 交接 → 影片合成匯出。
 3. 專案 ZIP 匯出（需要有影片素材）。
 4. 視需要在 OSS 環境驗證素材上傳。
+
+## 收尾輪補記（2026-12-10）
+
+見 `FILMPRINT_FINAL_RELEASE_ACCEPTANCE.md`〈收尾輪新增結果〉：後端回歸已收斂為 3575 passed／0 failed／0 errors／13 skipped；H3 真實影片與 OSS 匯入仍為 BLOCKED（資源／設定，已列出解除條件）。
