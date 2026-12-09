@@ -200,7 +200,9 @@ async def test_d01_applied_h3_profile_loads_and_appends_to_original_log(uat):
     controller, client = _controller(uat)
     assert client.put("/engines/local-video", json={"profile": _imported_profile(controller)}, headers=AUTH).status_code == 200
     factory, calls = _fake_popen_exiting(b"new H3 run\n")
-    with patch("app.services.engine_controller.subprocess.Popen", side_effect=factory):
+    # 本測試驗證「套用後的 Profile 能啟動並沿用原日誌」，與主機連接埠保留範圍無關（該預檢另有專屬測試）
+    with patch("app.services.engine_controller.subprocess.Popen", side_effect=factory), \
+            patch("app.services.engine_controller.check_listen_port_bindable", return_value=None):
         code, body = await _load(controller)
     assert code == 500 and body["error"].startswith("ENGINE_EXITED_EARLY"), body  # mock 程序立即結束
     assert len(calls) == 1 and calls[0]["argv"][0] == str(uat.exe.resolve())

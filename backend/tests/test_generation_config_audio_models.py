@@ -48,7 +48,8 @@ async def test_generation_config_keeps_environment_audio_default_when_no_logical
     assert result["audio_models"] == [{"id": "audio-default", "label": "audio-default"}]
 
 
-def test_generation_config_does_not_offer_a_disabled_audio_default_when_other_models_are_enabled(monkeypatch):
+@pytest.mark.asyncio
+async def test_generation_config_does_not_offer_a_disabled_audio_default_when_other_models_are_enabled(monkeypatch):
     monkeypatch.setattr(
         "app.config.get_settings",
         lambda: SimpleNamespace(model_video="video-default", model_image="image-default", model_audio="audio-disabled"),
