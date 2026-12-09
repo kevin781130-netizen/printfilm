@@ -222,3 +222,40 @@ Security rules (all management endpoints):
 Backend side: `backend/app/services/engines/` (manifest, registry, adapters, runtimes, profile store, ops) and
 `backend/app/api/admin/engines.py` (`/api/admin/engines/*`). Tests: `backend/tests/test_unified_engine_architecture.py`,
 `backend/tests/test_engine_controller_security.py`, `backend/tests/test_engine_controller_security_remediation.py`.
+
+## 7. ComfyUI trusted runtime and External mode (2026-12-09)
+
+ComfyUI is a Python application, so it cannot use the executable allowlist: interpreters stay forbidden for every
+request-supplied profile (R-01 unchanged). Instead the controller accepts **one locally configured identity**:
+
+```json
+"trusted_runtimes": {
+  "comfyui": {
+    "python": "<absolute path to the ComfyUI python.exe>",
+    "entry": "<absolute path to ComfyUI main.py>",
+    "python_sha256": "<optional pin>", "entry_sha256": "<optional pin>",
+    "args": ["--disable-all-custom-nodes", "--whitelist-custom-nodes", "<node>", "--offline"],
+    "output_dir": "<FILMPRINT-owned folder>", "input_dir": "<FILMPRINT-owned folder>"
+  }
+}
+```
+
+- Read **only from the controller config file at start-up** (never from HTTP). Both files must be absolute, local (no UNC),
+  regular (no symlink/junction/reparse point), `entry` must be `main.py`; SHA256 is computed at start-up and must match the
+  optional pins. `args` must be path-free. Invalid identity → controller refuses to start.
+- `PUT /engines/localai-image` with a `comfyui` Manifest builds `python -s main.py --listen 127.0.0.1 --port <port>
+  --disable-auto-launch <identity args> --output-directory … --input-directory … <manifest-allowed extra_args>`;
+  `cwd` = folder of `main.py`. `runtime.executable` in the profile must be empty or equal to the identity python
+  (`EXECUTABLE_NOT_TRUSTED_RUNTIME`); with no identity configured: `TRUSTED_RUNTIME_NOT_CONFIGURED`.
+- The spec carries `verify_sha256`; `_do_load` re-hashes both files right before `Popen` and returns
+  `500 RUNTIME_INTEGRITY_FAILED` (no process) on mismatch.
+
+**External mode** (`profile.runtime.mode = "external"`, spec `mode: "external"`, empty `command`): for a ComfyUI the user runs
+themselves. `load` only probes `health_url` (`503 EXTERNAL_RUNTIME_UNAVAILABLE` if down) and reports
+`LOADED` with `pid: null, external: true`. `unload` never terminates the process: it checks `busy_url` (`/queue`) is empty
+(`409 EXTERNAL_RUNTIME_BUSY` otherwise), POSTs `free_url` (`/free` with `unload_models` + `free_memory`) and answers
+`RELEASED` with `process_terminated: false` and the **measured** VRAM; it never claims the GPU is empty. `free_url`/`busy_url`
+must be loopback.
+
+Real-machine evidence (RTX 5090): see [FILMPRINT_AI_ENGINE_FINAL_ACCEPTANCE.md](./FILMPRINT_AI_ENGINE_FINAL_ACCEPTANCE.md) §3.
+Tests: `backend/tests/test_comfyui_runtime.py`, `backend/tests/test_comfyui_provider.py`.

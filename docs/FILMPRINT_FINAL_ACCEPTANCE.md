@@ -215,3 +215,7 @@ S7 啟動條件（§11）不變；第 1 點的程式版本改為本分支收斂�
 | 本輪 Commit | 本文件所在提交（僅文件，3 檔）；文件無法引用自己的 SHA，以 `git log -1 -- docs/FILMPRINT_FINAL_ACCEPTANCE.md` 取得，遠端 SHA 與 CI 結果記於最終回報 |
 | 前一程式提交 | `99e6689`（FIX 01–05 與十項失敗修復），CI run 47907614866 success |
 | Push | fast-forward 至 `origin/feat/model-library-bootstrap-20261207`，以 `git ls-remote` 核對 |
+
+## 狀態更新（2026-12-09）
+
+本文件結論不變。新增的本機 AI 引擎收斂（ComfyUI、Neko、LoRA、LM Studio）驗收另見 [FILMPRINT_AI_ENGINE_FINAL_ACCEPTANCE.md](./FILMPRINT_AI_ENGINE_FINAL_ACCEPTANCE.md)。S7 全鏈仍未執行（BLOCKED：本輪沒有管理員身分建立本機圖片渠道），H3 sd.cpp 當日因可用 RAM 不足無法常駐（BLOCKED）。

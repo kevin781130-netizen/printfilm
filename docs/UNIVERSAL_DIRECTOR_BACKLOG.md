@@ -185,3 +185,16 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 - 不建立第二套 Scheduler、Agent Engine、Router、Task Runtime 或 GPU Manager。
 - 不提交模型權重、API Key、私人 Token、私有程式碼、個人機器路徑或未授權第三方資產。
 - 不把 Mock 測試、CI 通過或 API Probe 宣稱為實機生成成功。
+
+## 狀態更新（2026-12-09，本機 AI 引擎收斂）
+
+以下為新增狀態，不修改上方既有結論。詳見 [FILMPRINT_AI_ENGINE_FINAL_ACCEPTANCE.md](./FILMPRINT_AI_ENGINE_FINAL_ACCEPTANCE.md)。
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| ComfyUI 可選 Workflow Adapter | PASS（Controller 層實機） | Managed／External Driver、ProviderAdapter、Workflow Registry；ComfyUI 仍是可選底座，不是必要依賴 |
+| LoRA 推論注入 | PASS（ComfyUI，單一 LoRA 實機） | 能力閘門取代全域拒絕；其他引擎（含 H3 sd.cpp）仍明確拒絕 |
+| Neko Workflow 匯入 | PASS（fail-closed 包裝與測試） | 管理端匯入 UI 尚未實作 |
+| TaskRun 層級 ComfyUI／S7 | BLOCKED | 需管理員建立 `localai-image`（protocol=comfyui）渠道 |
+| H3 sd.cpp 常駐 | BLOCKED | 本日可用 RAM 不足（需約 40.9 GB） |
+| ComfyUI 影片 | BLOCKED | 無相容權重 |
