@@ -391,8 +391,18 @@ async def delete_asset(
     from app.models_drama import DramaProject
 
     asset = await get_owned_asset(db, asset_id, user)
+    from sqlalchemy import func, select
+    from app.models_drama import DramaAsset
+    from app.printfilm_studio.integration.assets import remove_local_upload
+
+    others = 0
+    if asset.url and str(asset.url).startswith("/static/generated/"):
+        others = int(await db.scalar(select(func.count()).select_from(DramaAsset).where(
+            DramaAsset.url == asset.url, DramaAsset.id != asset.id)) or 0)
     await db.delete(asset)
     await db.commit()
+    # 本机上传的 Studio 素材随记录一起回收文件（仍被导入副本引用时保留）。
+    remove_local_upload(asset, others)
     return {"ok": True}
 
 

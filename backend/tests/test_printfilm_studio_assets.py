@@ -22,15 +22,6 @@ async def test_invalid_upload_never_contacts_storage(content_type, data, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_disabled_storage_returns_explicit_error(monkeypatch):
-    monkeypatch.setattr(assets.oss, 'oss_enabled', lambda: False)
-    file = UploadFile(BytesIO(b'png'), filename='image.png', headers=Headers({'content-type': 'image/png'}))
-    with pytest.raises(HTTPException) as error:
-        await assets.upload_asset(AsyncMock(), SimpleNamespace(id=1), file)
-    assert error.value.status_code == 503
-
-
-@pytest.mark.asyncio
 async def test_library_import_copies_asset_into_target_project(monkeypatch):
     source = SimpleNamespace(id=3, project_id=7, name='character', type='character', asset_type='image', url='https://example.com/image.png', cover=None, params={'tags': ['cast']})
     monkeypatch.setattr(assets, 'get_owned_asset', AsyncMock(return_value=source))
