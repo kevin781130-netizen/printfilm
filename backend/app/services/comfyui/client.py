@@ -146,6 +146,16 @@ class ComfyUIClient:
             raise ComfyUIError("COMFYUI_UPLOAD_FAILED", "參考圖上傳沒有回傳檔名")
         return f"{sub}/{name}" if sub else name
 
+    async def list_models(self, folder: str) -> list[dict[str, Any]] | None:
+        """`/experiment/models/{folder}`：每個模型檔的 name／size／modified（不含路徑）；端點不存在時回傳 None。"""
+        try:
+            data = await self._json("GET", "/experiment/models/" + quote(folder, safe=""), timeout=15.0)
+        except ComfyUIError as exc:
+            if exc.status_code in {400, 404}:
+                return None
+            raise
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else None
+
     async def view_metadata(self, folder: str, filename: str) -> dict[str, Any] | None:
         """safetensors 檔頭（張量名稱、形狀、offset、__metadata__）；不存在或非 safetensors 回傳 None。
 

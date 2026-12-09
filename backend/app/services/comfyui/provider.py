@@ -213,7 +213,7 @@ class ComfyUIProviderAdapter(ProviderAdapter):
                                        readiness_state="UNAVAILABLE")
         latency = (time.monotonic() - started) * 1000
         registry = get_workflow_registry()
-        usable = [t for t in registry.templates() if connection.upstream_model in t.served_model_ids
+        usable = [t for t in registry.active_templates() if connection.upstream_model in t.served_model_ids
                   and compatibility(t, info)["status"] == "COMPATIBLE"]
         if not usable:
             return ProviderProbeResult(reachable=True, latency_ms=latency, model_found=False, readiness_state="UNAVAILABLE",
@@ -222,7 +222,7 @@ class ComfyUIProviderAdapter(ProviderAdapter):
                                    available_models=(connection.upstream_model,))
 
     def capabilities(self, connection: ProviderConnection, model_id: str) -> ProviderCapabilities:
-        kinds = {t.output_type for t in get_workflow_registry().templates() if model_id in t.served_model_ids}
+        kinds = {t.output_type for t in get_workflow_registry().active_templates() if model_id in t.served_model_ids}
         return ProviderCapabilities(supported_capabilities=frozenset(kinds), supports_polling=True, supports_cancel=True)
 
     def effective_capabilities(self, connection: ProviderConnection, model_id: str, probe: ProviderProbeResult) -> ProviderCapabilities:

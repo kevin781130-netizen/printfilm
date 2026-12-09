@@ -85,3 +85,31 @@ class ModelStateEvidenceRow(Base):
     count: Mapped[int] = mapped_column(Integer, default=1)
     first_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ComfyWorkflowTemplateRow(Base):
+    """管理員匯入的 ComfyUI Workflow Template（只增不改）。
+
+    每個 workflow_id@version 是一份不可變的快照：內容（含 API Prompt 與錨點映射）寫入後不再修改，
+    變更一律產生新版本；舊版本永遠保留，已鎖定該版本的任務仍可重試。
+    只有 status=APPROVED 且 enabled=True 的版本會被 Workflow Registry 用於新任務的自動選擇。
+    """
+
+    __tablename__ = "comfy_workflow_templates"
+    __table_args__ = (UniqueConstraint("workflow_id", "version", name="uq_comfy_workflow_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workflow_id: Mapped[str] = mapped_column(String(80), index=True)
+    version: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(20), default="PENDING_REVIEW")  # PENDING_REVIEW／APPROVED／REJECTED
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    data: Mapped[dict] = mapped_column(JSON, nullable=False)
+    template_sha256: Mapped[str] = mapped_column(String(64), default="")
+    import_format: Mapped[str] = mapped_column(String(16), default="api")  # api／litegraph
+    import_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    review_note: Mapped[str] = mapped_column(String(500), default="")
+    imported_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reviewed_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

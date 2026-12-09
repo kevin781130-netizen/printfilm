@@ -241,6 +241,8 @@ async def _restore_engine_selection() -> None:
 
     async with AsyncSessionLocal() as db:
         await restore_active_manifests(db)
+        from app.services.comfyui.workflow_registry import reload_persisted_templates
+        await reload_persisted_templates(db)
 
 
 @app.on_event("shutdown")

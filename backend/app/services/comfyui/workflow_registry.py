@@ -36,6 +36,8 @@ class WorkflowTemplate:
 
     data: dict[str, Any]
     source: str
+    enabled: bool = True  # False：不參與新任務的自動選擇，但已鎖定此版本的任務仍可依精確版本取回
+    status: str = "BUILTIN"  # BUILTIN／APPROVED（管理員匯入並審核）
 
     @property
     def workflow_id(self) -> str:
@@ -144,13 +146,25 @@ class WorkflowRegistry:
                 logger.warning("ComfyUI workflow template skipped: %s (%s)", path.name, type(exc).__name__)
 
     def templates(self) -> list[WorkflowTemplate]:
+        """所有已登錄版本（含停用）；管理列表與精確版本取回使用。"""
         return sorted(self._templates.values(), key=lambda t: (t.workflow_id, _version_key(t.version)))
+
+    def active_templates(self) -> list[WorkflowTemplate]:
+        """可用於新任務的版本：已啟用。探測、能力判斷與自動選擇一律使用這份清單。"""
+        return [t for t in self.templates() if t.enabled]
+
+    def replace_persisted(self, templates: list[WorkflowTemplate]) -> None:
+        """以資料庫內容取代「管理員匯入」的那一批（內建與目錄載入的不動）。"""
+        for key in [k for k, t in self._templates.items() if t.status == "APPROVED"]:
+            del self._templates[key]
+        for template in templates:
+            self._templates.setdefault(template.key, template)
 
     def get(self, workflow_id: str, version: str | None = None) -> WorkflowTemplate:
         if version:
-            found = self._templates.get(f"{workflow_id}@{version}")
+            found = self._templates.get(f"{workflow_id}@{version}")  # 精確版本：不論啟用與否（任務鎖定版本後仍可重試）
         else:
-            candidates = [t for t in self._templates.values() if t.workflow_id == workflow_id]
+            candidates = [t for t in self._templates.values() if t.workflow_id == workflow_id and t.enabled]
             found = max(candidates, key=lambda t: _version_key(t.version)) if candidates else None
         if found is None:
             raise WorkflowRegistryError("WORKFLOW_REQUIRED", f"找不到 Workflow Template：{workflow_id}")
@@ -159,14 +173,15 @@ class WorkflowRegistry:
     def select(self, served_model_id: str, *, output_type: str, has_reference: bool, workflow_id: str | None = None) -> WorkflowTemplate:
         """依模型與是否有參考媒體選 Template；明確指定 workflow_id 時必須相符，否則 WORKFLOW_REQUIRED。"""
         if workflow_id:
-            template = self.get(workflow_id)
+            pinned_id, _, pinned_version = str(workflow_id).partition("@")  # 允許 "id@version" 精確鎖定
+            template = self.get(pinned_id, pinned_version or None)
             if served_model_id not in template.served_model_ids or template.output_type != output_type:
                 raise WorkflowRegistryError("WORKFLOW_MODEL_MISMATCH", "指定的 Workflow 不適用於此模型或輸出類型")
             return template
         wanted = ({"image_edit", "image_to_image"} if has_reference else {"text_to_image"}) if output_type == "image" \
             else ({"image_to_video"} if has_reference else {"text_to_video"})
         latest: dict[str, WorkflowTemplate] = {}
-        for template in self.templates():
+        for template in self.active_templates():
             if served_model_id in template.served_model_ids and template.output_type == output_type and template.task_category in wanted:
                 latest[template.workflow_id] = template
         if not latest:
@@ -222,6 +237,33 @@ def get_workflow_registry() -> WorkflowRegistry:
                 registry.load_dir(Path(raw.strip()), source="configured")
         _REGISTRY = registry
     return _REGISTRY
+
+
+def template_from_row(row: Any) -> WorkflowTemplate:
+    """資料庫列 → Template（內容雜湊與保存時不符就丟棄，避免被竄改的資料進入 Registry）。"""
+    from .contract import template_digest
+
+    template = _check_template(row.data, "imported")
+    if row.template_sha256 and template_digest(row.data) != row.template_sha256:
+        raise WorkflowRegistryError("TEMPLATE_TAMPERED", f"Template {row.workflow_id}@{row.version} 內容與審核時的雜湊不符")
+    return WorkflowTemplate(data=template.data, source="imported", enabled=bool(row.enabled and row.status == "APPROVED"), status="APPROVED")
+
+
+async def reload_persisted_templates(db: Any) -> int:
+    """從資料庫載入已審核通過的 Template（啟動與每次管理操作後呼叫）；回傳載入數量。"""
+    from sqlalchemy import select
+
+    from app.models_engines import ComfyWorkflowTemplateRow
+
+    rows = (await db.execute(select(ComfyWorkflowTemplateRow).where(ComfyWorkflowTemplateRow.status == "APPROVED"))).scalars().all()
+    loaded: list[WorkflowTemplate] = []
+    for row in rows:
+        try:
+            loaded.append(template_from_row(row))
+        except (WorkflowRegistryError, ValueError, KeyError) as exc:
+            logger.warning("persisted workflow skipped: %s@%s (%s)", row.workflow_id, row.version, type(exc).__name__)
+    get_workflow_registry().replace_persisted(loaded)
+    return len(loaded)
 
 
 def reset_workflow_registry() -> None:

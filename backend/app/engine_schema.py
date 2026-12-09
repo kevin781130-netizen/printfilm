@@ -13,12 +13,13 @@ def engine_tables():
     from app.models_engines import (
         EngineComputeSelectionRow,
         EngineModelProfileHistoryRow,
+        ComfyWorkflowTemplateRow,
         EngineModelProfileRow,
         ModelStateEvidenceRow,
     )
 
     return [EngineModelProfileRow.__table__, EngineModelProfileHistoryRow.__table__, EngineComputeSelectionRow.__table__,
-            ModelStateEvidenceRow.__table__]
+            ModelStateEvidenceRow.__table__, ComfyWorkflowTemplateRow.__table__]
 
 
 async def apply_engine_schema(conn) -> None:

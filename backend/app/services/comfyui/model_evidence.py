@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,14 +37,37 @@ async def runtime_identity(client: ComfyUIClient) -> str | None:
     return f"comfyui@{(stats.get('system') or {}).get('comfyui_version') or 'unknown'}"
 
 
+_LISTING_TTL = 20.0
+_listing_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]] | None]] = {}
+
+
+async def _listing(client: ComfyUIClient, folder: str) -> list[dict[str, Any]] | None:
+    key = (client.origin, folder)
+    cached = _listing_cache.get(key)
+    if cached and time.monotonic() - cached[0] < _LISTING_TTL:
+        return cached[1]
+    items = await client.list_models(folder)
+    _listing_cache[key] = (time.monotonic(), items)
+    return items
+
+
 async def file_identity(client: ComfyUIClient, folder: str, name: str) -> dict[str, Any]:
-    """單一模型檔的識別資料：檔名 + safetensors 檔頭雜湊（取不到時只含檔名，並標記 header=None）。"""
+    """單一模型檔的識別資料（模型檔案版本）：檔名 + 大小 + 修改時間（ComfyUI `/experiment/models`）。
+
+    取不到清單時退回 safetensors 內嵌 metadata 的雜湊；兩者都沒有就只剩檔名（identity 較弱，但不會誤判成「已驗證相同」，
+    因為指紋仍然隨檔名與可得資訊而定）。路徑不會出現在識別資料中。
+    """
+    try:
+        for item in await _listing(client, folder) or []:
+            if item.get("name") == name:
+                return {"folder": folder, "name": name, "size": item.get("size"), "modified": item.get("modified")}
+    except Exception:  # noqa: BLE001
+        pass
     header = None
     try:
         raw = await client.view_metadata(folder, name)
-        if raw is not None:
-            header = ms.fingerprint([raw])
-    except (ComfyUIError, Exception):  # noqa: BLE001 - 取不到檔頭不應中斷評估
+        header = ms.fingerprint([raw]) if raw is not None else None
+    except Exception:  # noqa: BLE001
         header = None
     return {"folder": folder, "name": name, "header": header}
 
@@ -95,7 +119,7 @@ async def collect(db: AsyncSession, *, actor_id: int | None = None) -> dict[str,
         entry = {"channel": channel.id, "online": online, "subjects": 0}
         for served in channel.models or []:
             logical = f"{channel.id}:{served}"
-            for template in registry.templates():
+            for template in registry.active_templates():
                 if served not in template.served_model_ids:
                     continue
                 wf = ms.StateContext("", "", template.key, template_digest(template.data))
@@ -195,7 +219,7 @@ async def report(db: AsyncSession) -> list[dict[str, Any]]:
         online = runtime is not None and info is not None
         for served in channel.models or []:
             logical = f"{channel.id}:{served}"
-            for template in registry.templates():
+            for template in registry.active_templates():
                 if served not in template.served_model_ids:
                     continue
                 ctx = await current_context(client, template, online=online)

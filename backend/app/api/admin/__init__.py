@@ -20,6 +20,7 @@ from app.api.admin import (
     templates,
     usage,
     users,
+    workflows,
     works,
 )
 
@@ -31,6 +32,7 @@ router.include_router(mcp.router)
 router.include_router(tasks.router)
 router.include_router(settings.router)
 router.include_router(engines.router)
+router.include_router(workflows.router)
 from app.api.admin import wallet_migration
 router.include_router(wallet_migration.router)
 router.include_router(users.router)

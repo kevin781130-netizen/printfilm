@@ -97,6 +97,13 @@ def validate_generation(tool_id: str, prompt: str, params: dict, file_count: int
 
 async def enqueue_generation(db, user, *, tool_id: str, prompt: str, params: dict, files: list[Path], drama_project_id: int | None = None) -> dict:
     kind = validate_generation(tool_id, prompt, params, len(files))
+    if kind in {"image", "video"}:
+        # 本機 ComfyUI 路由：建立任務時就鎖定 Workflow 版本，之後重試／恢復不會被新版本偷偷切換
+        from app.services.comfyui.dispatch import pin_workflow_version
+        pinned = pin_workflow_version(kind, params.get("model_id"), has_reference=bool(files) or tool_id in {"i2i", "i2p", "v2v"},
+                                      workflow_id=params.get("workflow_id"))
+        if pinned:
+            params = {**params, "workflow_id": pinned}
     row = ToolRun(user_id=user.id, tool_id=tool_id, kind=kind, status="queued", prompt=prompt.strip(),
                   params={**params, "file_paths": [str(p) for p in files]})
     db.add(row)

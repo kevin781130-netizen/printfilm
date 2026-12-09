@@ -60,6 +60,27 @@ def lora_dispatch_blocker(kind: str, model_id: str | None, raw_selections: Any, 
     return None
 
 
+def pin_workflow_version(kind: str, model_id: str | None, *, has_reference: bool, workflow_id: str | None = None) -> str | None:
+    """任務建立時鎖定 Workflow 版本：回傳 `workflow_id@version`（只在實際路由是本機 ComfyUI 時）。
+
+    之後的重試、恢復都使用同一個精確版本，即使期間管理員匯入了更新的版本或停用了此版本。
+    路由不是 ComfyUI 時回傳 None；ComfyUI 路由卻找不到可用 Template 時拋出 WorkflowError（建立任務當下就失敗，而不是排隊後才失敗）。
+    """
+    if kind not in {"image", "video"}:
+        return None
+    try:
+        route = resolve_media_route(kind, model_id)
+    except (ValueError, LookupError):
+        return None
+    if route is None or getattr(route, "protocol", "") != "comfyui":
+        return None
+    try:
+        return get_workflow_registry().select(route.upstream_model, output_type=kind, has_reference=has_reference,
+                                              workflow_id=workflow_id).key
+    except WorkflowRegistryError as exc:
+        raise WorkflowError(exc.code, str(exc)) from None
+
+
 async def comfyui_lora_catalog(db: Any = None) -> dict[str, Any]:
     """本機 ComfyUI 路由可用的 LoRA（不含任何路徑），並明確區分三件事：
 
@@ -97,7 +118,7 @@ async def comfyui_lora_catalog(db: Any = None) -> dict[str, Any]:
         runtime = await runtime_identity(client) if online else None
         for served in channel.models or []:
             logical_id = f"{channel.id}:{served}"
-            for template in registry.templates():
+            for template in registry.active_templates():
                 if served not in template.served_model_ids:
                     continue
                 compat = compatibility(template, info)
