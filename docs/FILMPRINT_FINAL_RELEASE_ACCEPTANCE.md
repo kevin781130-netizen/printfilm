@@ -1,6 +1,6 @@
 # FILMPRINT 最終封版驗收
 
-日期：2026-12-10 ｜ 分支：`feat/model-library-bootstrap-20261207` ｜ 起點 `9df75df`；封版收尾輪起點 `338d019`，程式／測試修復提交 `816b1b1`
+日期：2026-12-10 ｜ 分支：`feat/model-library-bootstrap-20261207` ｜ 起點 `9df75df`；封版收尾輪起點 `338d019`，程式／測試修復 `816b1b1`；Final Knife 本機素材儲存 `5f169c3`
 
 ## 結論：`RELEASE_BLOCKED`
 
@@ -28,7 +28,7 @@
 | 16 | **H3 影片 t2v／i2v（正式產品路徑）** | **BLOCKED** | 見下 |
 | 17 | Production 派發→QC→Canvas 回寫（真實 H3）、真實引擎取消／重試、ComfyUI↔H3 GPU 交接 | **BLOCKED**（依賴 16） | — |
 | 18 | 影片合成匯出／專案 ZIP 匯出 | **BLOCKED／NOT_RUN**（需影片素材） | export.* |
-| 19 | 素材上傳 | BLOCKED（本機 UAT 未設定 OSS，回 503；環境設定限制） | canvas.upload_video_assets |
+| 19 | Studio 素材匯入（OSS 未啟用） | **PASS（Final Knife）** | OSS 未啟用時改存本機媒體目錄；圖／影／音匯入、預覽下載、Canvas 引用、重開、後端重啟後持久、跨用戶隔離、非法／超限拒絕、刪除回收均實測，見 `FILMPRINT_FINAL_KNIFE_REPORT.md`。真實 OSS 雲端實機：未測（無憑證）|
 | 20 | Dev server 下 Canvas 圖片像素 | NOT_RUN（`:5173` 無 `/static` 代理，既有設計；圖檔經 `:8000` 取得為有效 PNG） | — |
 
 ## 工程閘門
@@ -76,7 +76,7 @@
 
 - 生成媒體：先落本機 `backend/static/generated/p{id}/`，經 `/static/...` 提供；OSS 僅為選用的非同步上傳。**本機儲存是正式支援的路徑**，上述預覽／ZIP／重開／隔離已據此 PASS。
 - Studio 畫布「匯入素材」`printfilm_studio/integration/assets.py::upload_asset` **只有 OSS 路徑**：`oss.oss_enabled()` 為假即回 `503 媒體存儲未啟用`。架構上沒有本機替代，本輪未新增儲存架構、未偽造 OSS 成功。
-- 要實測匯入需設定：`OSS_ENABLED=true`、`OSS_BUCKET`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`，以及 endpoint／region／folder／public base。 → 該項 **BLOCKED（缺憑證／設定）**。
+- （Final Knife 已解決）OSS 未啟用時現改存本機；以下僅適用於要實測真實 OSS 雲端時：`OSS_ENABLED=true`、`OSS_BUCKET`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`，以及 endpoint／region／folder／public base。 → 該項 **BLOCKED（缺憑證／設定）**。
 
 ### 後端失敗收斂（97 failed／62 errors → 0／0）
 
@@ -95,6 +95,13 @@
 未放寬任何安全斷言；未刪除測試；未清空 UAT 庫（`printfilm_uat_test` 為隔離測試庫，重置前已 `pg_dump` 備份至 `.work`）。
 
 **需要使用者決定**：12 項 skip 的團隊舊用例是否應直接刪除（目前保留並標示原因）。
+
+## Final Knife 補記
+
+- Studio 素材匯入已支援本機儲存（OSS 未啟用時自動使用；OSS 啟用時行為不變），OSS 未啟用條件下正式產品 E2E 全數 PASS。
+- H3 真實影片閘門仍 BLOCKED：可用 RAM 實測 40.3 GB，低於約 49 GB（H3 約 40.8 GB 常駐＋8 GB 安全底線）。
+- 完整回歸：後端 3593 passed／0 failed／0 errors／13 skipped；Frontend 399/399；Admin 76/76；lint／build／migration check／`git diff --check`／`compileall` 通過。
+- 詳見 `docs/FILMPRINT_FINAL_KNIFE_REPORT.md`。
 
 ## 最終狀態
 
