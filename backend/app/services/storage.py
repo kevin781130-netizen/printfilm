@@ -55,16 +55,34 @@ def to_public_url(rel_or_abs: str) -> str:
     return f"{settings.public_base_url.rstrip('/')}{rel_or_abs}"
 
 
+def _confined(path: Path) -> Path | None:
+    """候選路徑解析（含 .. 與符號連結）後必須仍在 STATIC_ROOT 內，否則視為不是本機素材。"""
+    try:
+        resolved = path.resolve(strict=False)
+        resolved.relative_to(STATIC_ROOT.resolve())
+    except (ValueError, OSError):
+        return None
+    return path
+
+
+confine_to_static = _confined
+
+
 def local_path_from_url(url: str) -> Path | None:
-    """Resolve DB/media URL to a local filesystem path when possible."""
+    """Resolve DB/media URL to a local filesystem path when possible.
+
+    安全：結果一律限制在 STATIC_ROOT 之內（URL 含 ``..``、百分比編碼或符號連結逃逸時回傳 None）。
+    """
     if not url:
         return None
+    from urllib.parse import unquote
+
     if url.startswith("/static/"):
-        return STATIC_ROOT / url.removeprefix("/static/")
+        return _confined(STATIC_ROOT / unquote(url.removeprefix("/static/").split("?", 1)[0]))
     settings = get_settings()
     prefix = settings.public_base_url.rstrip("/") + "/static/"
     if url.startswith(prefix):
-        return STATIC_ROOT / url.removeprefix(prefix)
+        return _confined(STATIC_ROOT / unquote(url.removeprefix(prefix).split("?", 1)[0]))
 
     # OSS public URL → kepu/generated/... → static/generated/...
     if url.startswith("http://") or url.startswith("https://"):
@@ -76,13 +94,13 @@ def local_path_from_url(url: str) -> Path | None:
             idx = url.find(marker)
             if idx >= 0:
                 rest = url[idx + len(marker) :].split("?", 1)[0]
-                return STATIC_ROOT / rest
+                return _confined(STATIC_ROOT / unquote(rest))
         # Generic: .../generated/pN/...
         marker2 = "/generated/"
         idx2 = url.find(marker2)
         if idx2 >= 0:
             rest = url[idx2 + 1 :].split("?", 1)[0]  # generated/pN/...
-            return STATIC_ROOT / rest
+            return _confined(STATIC_ROOT / unquote(rest))
     return None
 
 

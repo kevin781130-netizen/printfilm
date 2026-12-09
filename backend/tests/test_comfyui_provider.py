@@ -10,6 +10,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from app.services.comfyui.contract import TaskContract
 from app.services.comfyui.graph import WorkflowError
 from app.services.comfyui.options import generation_options
 from app.services.comfyui.provider import CLIENT_ID, ComfyUIProviderAdapter, prompt_id_for
@@ -30,6 +31,7 @@ class _FakeComfy:
         self.cancelled: list[str] = []
         self.fail = fail
         self.foreign: str | None = None
+        self.extras: dict[str, dict] = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -43,13 +45,15 @@ class _FakeComfy:
             body = json.loads(request.content)
             self.submitted.append(body)
             pid = body["prompt_id"]
+            extra = {**(body.get("extra_data") or {}), "client_id": body["client_id"]}  # ComfyUI 會把 client_id 併入 extra_data
+            self.extras[pid] = extra
             self.jobs[pid] = {"id": pid, "status": "pending"}
             if self.fail:
-                self.history[pid] = {"prompt": [0, pid, {}, {"client_id": body["client_id"]}, []], "outputs": {},
+                self.history[pid] = {"prompt": [0, pid, {}, extra, []], "outputs": {},
                                      "status": {"status_str": "error", "completed": False,
                                                 "messages": [["execution_error", {"node_type": "KSampler", "exception_message": self.fail}]]}}
             else:
-                self.history[pid] = {"prompt": [0, pid, {}, {"client_id": body["client_id"]}, []],
+                self.history[pid] = {"prompt": [0, pid, {}, extra, []],
                                      "outputs": {"9": {"images": [{"filename": "h3_t2i_00001_.png", "subfolder": "filmprint", "type": "output"}]},
                                                  "99": {"images": [{"filename": "temp.png", "subfolder": "", "type": "temp"}]}},
                                      "status": {"status_str": "success", "completed": True,
@@ -68,9 +72,25 @@ class _FakeComfy:
             return httpx.Response(200, json={pid: self.history[pid]} if pid in self.history else {})
         if path == "/queue":
             running = [[0, self.foreign, {}, {"client_id": "someone-else"}, []]] if self.foreign else []
-            pending = [[1, pid, {}, {"client_id": CLIENT_ID}, []] for pid, job in self.jobs.items() if job["status"] == "pending" and pid not in self.history]
+            pending = [[1, pid, {}, self.extras.get(pid, {"client_id": CLIENT_ID}), []] for pid, job in self.jobs.items()
+                       if job["status"] == "pending" and pid not in self.history]
             return httpx.Response(200, json={"queue_running": running, "queue_pending": pending})
         return httpx.Response(404)
+
+
+def _png(size: int = 8) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (size, size), (200, 30, 30)).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _contract(pid: str, op: str, *, nodes=("9",), output_type="image") -> TaskContract:
+    return TaskContract(prompt_id=pid, operation_id=op, workflow="minimax-h3-image.t2i@1.0.0", template_sha256="x",
+                        output_type=output_type, output_nodes=tuple(nodes), fingerprint="f")
 
 
 def _conn() -> ProviderConnection:
@@ -122,9 +142,9 @@ async def test_provider_execution_error_raises_runtime_error_for_lease_release()
 async def test_provider_edit_uploads_reference_and_uses_edit_template(tmp_path):
     fake = _FakeComfy()
     adapter = ComfyUIProviderAdapter(transport=httpx.MockTransport(fake.handler), poll_interval=0)
-    ref = tmp_path / "ref.png"
-    ref.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
-    with patch("app.services.storage.local_path_from_url", return_value=ref):
+    (tmp_path / "generated").mkdir()
+    (tmp_path / "generated" / "ref.png").write_bytes(_png())
+    with patch("app.services.storage.STATIC_ROOT", tmp_path):
         result = await adapter.submit(_conn(), _request("op-4", reference_images=["/static/generated/ref.png"]))
     assert fake.submitted[0]["prompt"]["45"]["inputs"]["image"] == "filmprint/pf_ref.png"
     assert result.result.usage["workflow"] == "minimax-h3-image.edit@1.0.0"
@@ -138,6 +158,7 @@ async def test_cancel_only_targets_owned_prompt_ids():
     assert result.error_code == "COMFYUI_JOB_NOT_OWNED" and fake.cancelled == []
     mine = prompt_id_for("op-5")
     fake.jobs[mine] = {"id": mine, "status": "pending"}
+    fake.extras[mine] = {"client_id": CLIENT_ID, "filmprint": _contract(mine, "op-5").to_extra()}
     result = await adapter.cancel(_conn(), mine)
     assert result.status == "cancelled" and fake.cancelled == [mine]
     missing = await adapter.cancel(_conn(), prompt_id_for("never"))

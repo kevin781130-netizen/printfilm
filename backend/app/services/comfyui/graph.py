@@ -178,7 +178,7 @@ def inject_loras(prompt: dict[str, Any], anchor: dict[str, Any], loras: list[Lor
     return records
 
 
-def apply_template(template: dict[str, Any], params: dict[str, Any], *, reference_names: list[str] | None = None,
+def apply_template(template: dict[str, Any], params: dict[str, Any], *, reference_names: list[str | None] | None = None,
                    loras: list[LoraSelection] | None = None, lora_anchor: str | None = None) -> AppliedWorkflow:
     """依 Template 宣告寫入參數、參考媒體與 LoRA；不修改傳入的 Template。"""
     prompt = copy.deepcopy(template["prompt"])
@@ -212,15 +212,16 @@ def apply_template(template: dict[str, Any], params: dict[str, Any], *, referenc
         for node_id, input_name in spec.get("targets") or []:
             _set_target(prompt, str(node_id), str(input_name), value)
         applied[name] = value
-    refs = list(reference_names or [])
+    refs = list(reference_names or [])  # 與 reference_media 槽位等長時，None 代表該（非必要）槽位不使用
     slots = template.get("reference_media") or []
-    required_refs = [slot for slot in slots if slot.get("required")]
-    if len(refs) < len(required_refs):
-        raise WorkflowError("REFERENCE_REQUIRED", f"此 Workflow 需要 {len(required_refs)} 張參考圖")
     if len(refs) > len(slots):
         raise WorkflowError("REFERENCE_TOO_MANY", f"此 Workflow 最多接受 {len(slots)} 張參考圖")
+    missing = [slot for index, slot in enumerate(slots) if slot.get("required") and (index >= len(refs) or refs[index] is None)]
+    if missing:
+        raise WorkflowError("REFERENCE_REQUIRED", f"此 Workflow 需要 {len([s for s in slots if s.get('required')])} 張參考圖")
     for slot, name in zip(slots, refs):
-        _set_target(prompt, str(slot["node"]), str(slot.get("input") or "image"), name)
+        if name is not None:
+            _set_target(prompt, str(slot["node"]), str(slot.get("input") or "image"), name)
     records: list[dict[str, Any]] = []
     if loras:
         active = [item for item in loras if item.enabled]
