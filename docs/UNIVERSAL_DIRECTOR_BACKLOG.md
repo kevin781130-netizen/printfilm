@@ -198,3 +198,17 @@ Adapter 只負責供應商協定、能力描述、提交/查詢/取消及結果�
 | TaskRun 層級 ComfyUI／S7 | BLOCKED | 需管理員建立 `localai-image`（protocol=comfyui）渠道 |
 | H3 sd.cpp 常駐 | BLOCKED | 本日可用 RAM 不足（需約 40.9 GB） |
 | ComfyUI 影片 | BLOCKED | 無相容權重 |
+
+## Round 02 更新（2026-12-09）
+
+| 項目 | 狀態 |
+|---|---|
+| ComfyUI 參考圖 SSRF、輸出隔離、冪等與租約安全 | 完成（SEC-01～03） |
+| Workflow 節點信任（雲端 API 節點拒絕、自訂節點白名單） | 完成（SEC-04） |
+| 管理端 Workflow 匯入／審核／版本／啟用、任務建立時鎖定版本 | 完成（工程；瀏覽器未走過） |
+| 模型庫狀態機（證據帳本）與可配置／可派發分離 | 完成（ComfyUI 路徑） |
+| 多 LoRA 前端（順序、強度、停用、相容性、還原） | 完成 |
+| H3 常駐根因（Windows 保留連接埠）與 Controller 預檢 | 完成；H3 改用 18090 |
+| **仍待辦** | sd.cpp 引擎的 Model State 收集器、影片 INFERENCE_VERIFIED、TaskRun／S7 實機（需管理員）、ComfyUI 影片（需權重）、WebSocket 進度、LM Studio 納入 GPU Lease、ComfyUI 輸出下載大小上限 |
+
+詳見 [FILMPRINT_FINAL_CONVERGENCE_ROUND_02.md](./FILMPRINT_FINAL_CONVERGENCE_ROUND_02.md)。

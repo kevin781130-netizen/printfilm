@@ -115,3 +115,13 @@
 | `test_model_library_catalog_api::test_unverified_models_and_loras_are_not_advertised_as_selectable` | 乾淨 HEAD 就已失敗（既有問題，非本輪回歸） |
 | Frontend `npm test` | 394/395；唯一失敗是 Vite 測試的 5173 port 被 UAT 前端佔用（環境因素） |
 | Frontend `tsc -b`、Admin `tsc -b`、Admin `npm test`（71） | PASS |
+
+## 更正與後續（2026-12-09，Round 02）
+
+本文件為當時的紀錄，原文保留。Round 02 之後下列內容已更正或完成，詳見 [FILMPRINT_FINAL_CONVERGENCE_ROUND_02.md](./FILMPRINT_FINAL_CONVERGENCE_ROUND_02.md)：
+
+- **§6-1 H3 無法常駐的原因判斷錯誤**：不是 RAM。根因是 Windows 保留 TCP 8001–8100，sd-server 無法綁定 8090。Controller 現在會預檢連接埠（`ENGINE_PORT_UNBINDABLE`）；H3 改用 18090 後實機 t2v 成功。
+- **§6-4 環境**：venv 的 `python.exe` 已還原，不再需要 pythonw 副本。
+- **§7 尚未實作**：模型狀態機（持久化證據帳本，ComfyUI 路徑）、管理端 Workflow 匯入頁與後端持久化 API、動態參數表單皆已完成；ComfyUI WebSocket 進度與 LM Studio 納入 GPU Lease 仍未做。
+- **§8** 中 `test_model_library_catalog_api` 的既有失敗已修正；Frontend 5173 衝突未再發生。
+- 仍 BLOCKED：TaskRun／S7（需管理員建立 `localai-image` 渠道）、ComfyUI 影片（無權重）。

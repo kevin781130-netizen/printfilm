@@ -259,3 +259,13 @@ must be loopback.
 
 Real-machine evidence (RTX 5090): see [FILMPRINT_AI_ENGINE_FINAL_ACCEPTANCE.md](./FILMPRINT_AI_ENGINE_FINAL_ACCEPTANCE.md) §3.
 Tests: `backend/tests/test_comfyui_runtime.py`, `backend/tests/test_comfyui_provider.py`.
+
+## 8. Listen-port precheck (2026-12-09, Round 02)
+
+Before `Popen`, `_do_load` calls `check_listen_port_bindable(command, health_url)`: it takes the `--listen-port`/`--port`
+from the command (falling back to the health URL) and tries to bind `127.0.0.1:<port>`. If the OS refuses, no process is
+started and the controller answers `500 ENGINE_PORT_UNBINDABLE: …` with the reason (access denied → typically a Windows
+**excluded TCP port range**, e.g. 8001–8100 on the UAT host: `netsh int ipv4 show excludedportrange protocol=tcp`; address in
+use → another process owns it). Remedy: change the profile port (and the matching channel URL), e.g. H3 on `18090`.
+Why: sd-server on a reserved port prints "listening" and exits 0, which previously surfaced only as `ENGINE_EXITED_EARLY`
+and was misdiagnosed as a RAM shortage. Tests: `tests/test_engine_controller_port_check.py`.
