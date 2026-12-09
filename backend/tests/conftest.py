@@ -29,6 +29,54 @@ def isolate_direct_llm_launch(monkeypatch):
     from unittest.mock import Mock
     monkeypatch.setattr("app.services.tasks.direct.launch_direct_task", Mock())
 
+@pytest.fixture(autouse=True)
+def resolve_ffmpeg_from_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """配置的 ffmpeg_path 在本机不存在时回落到 PATH 里的 ffmpeg，避免真实 FFmpeg 用例因安装位置不同而失败。"""
+    import os
+    import shutil
+
+    settings = get_settings()
+    configured = (getattr(settings, "ffmpeg_path", "") or "").strip()
+    if configured and not (os.path.isfile(configured) or shutil.which(configured)):
+        found = shutil.which("ffmpeg")
+        if found:
+            monkeypatch.setattr(settings, "ffmpeg_path", found)
+
+
+@pytest.fixture(autouse=True)
+def restore_media_strategy_registry():
+    """默认媒体策略注册表是进程级单例；LocalAI/本机视频用例会向其追加策略。
+
+    每个用例结束后还原快照，避免“内置策略数量”等断言依赖用例执行顺序。
+    """
+    from app.services.media_models import registry as media_registry
+
+    reg = media_registry._DEFAULT_REGISTRY
+    saved = (dict(reg._strategies), dict(reg._aliases), dict(reg._dated_prefixes),
+             dict(reg._adapters_by_id), dict(reg._adapters_by_architecture))
+    yield
+    reg._strategies, reg._aliases, reg._dated_prefixes = saved[0], saved[1], saved[2]
+    reg._adapters_by_id, reg._adapters_by_architecture = saved[3], saved[4]
+
+
+@pytest.fixture(autouse=True)
+async def dispose_global_engine_after_test():
+    """每个测试结束后释放全局 asyncpg 连接池。
+
+    app.database.engine 是模块级单例，连接绑定在创建它的事件循环上；pytest-asyncio 每个测试一个新循环，
+    Windows Proactor 循环关闭后池里残留的连接会在下一个测试 ping 时报
+    ``'NoneType' object has no attribute 'send'``（与执行顺序相关的随机失败）。
+    在连接所属的循环仍存活的 teardown 阶段释放即可，无连接时是空操作。
+    """
+    yield
+    from app.database import engine
+    from app.wallet_cutover_middleware import _engine as barrier_engine
+
+    # 写请求中间件另有一个独立的屏障连接池（wallet_cutover_middleware._engine），同样模块级
+    await engine.dispose()
+    await barrier_engine.dispose()
+
+
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
@@ -114,6 +162,16 @@ async def db_session(billing_enabled: None) -> AsyncIterator[AsyncSession]:
     engine = create_async_engine(test_url, pool_pre_ping=True)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # 数字资产市场 App 增量结构与线上 app_bootstrap.verify_schema 同一路径（幂等）：
+        # 充值回调、漫剧发布等入口会查询这些表，全新测试库不建就会 503/缺表。
+        from app.marketplace.app_schema import acquire_schema_lock, apply_schema, legacy_marketplace_tables
+        from app.marketplace.models import MarketBase
+        from app.services.billing.wallet_schema import apply_schema as apply_wallet_schema
+
+        await conn.run_sync(acquire_schema_lock)
+        await conn.run_sync(lambda sync: MarketBase.metadata.create_all(sync, tables=legacy_marketplace_tables()))
+        await conn.run_sync(apply_schema)
+        await conn.run_sync(apply_wallet_schema)
 
     # 增量列直接复用 main._apply_schema_patches（权威清单，避免测试补丁与线上漂移）；
     # 该函数闭包 app.main.engine，临时指向测试 engine 后再还原。

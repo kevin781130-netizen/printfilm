@@ -34,7 +34,7 @@ def _isolated_startup(monkeypatch, bootstrap_enabled):
         for name in (
             "init_db", "_apply_schema_patches", "_load_startup_model_settings",
             "seed_templates", "bootstrap_admins", "seed_agent_skills", "start_task_runtime",
-            "start_app_services", "apply_marketplace_switch",
+            "start_app_services", "apply_marketplace_switch", "run_startup_gpu_lease_recovery", "_restore_engine_selection",
         )
     }
     oss = ModuleType("app.services.oss")
@@ -45,7 +45,7 @@ def _isolated_startup(monkeypatch, bootstrap_enabled):
     monkeypatch.setattr(bootstrap, "apply_marketplace_switch", callbacks["apply_marketplace_switch"])
     globals_ = {
         **callbacks,
-        "settings": SimpleNamespace(database_bootstrap_enabled=bootstrap_enabled),
+        "settings": SimpleNamespace(database_bootstrap_enabled=bootstrap_enabled, secret_key="test-secret"),
         "engine": SimpleNamespace(dispose=AsyncMock()),
         "logger": Mock(),
         "run_database_startup_steps": run_database_startup_steps,

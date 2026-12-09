@@ -186,7 +186,8 @@ async def test_settlement_rejects_cross_environment_and_incomplete_event_history
     transaction, _ = await topup(ctx)
     with pytest.raises(HTTPException) as mismatch:
         await reconcile(ctx.db, statement(transaction, 600, "wrong-env-statement", environment="Sandbox"), ctx.owner.id)
-    assert mismatch.value.detail["code"] == "MARKETPLACE_SETTLEMENT_INVALID"
+    # 生产部署下沙箱环境在对账入口即被拒绝（先于报表内容校验），不会进入正式财务。
+    assert mismatch.value.detail["code"] == "SANDBOX_FINANCE_FORBIDDEN"
     await ctx.db.rollback()
     await ctx.db.refresh(transaction)
     await ctx.db.refresh(ctx.owner)
@@ -222,7 +223,8 @@ async def test_concurrent_global_payout_idempotency_is_conflict_not_database_err
         # 即使外部重用了另一个环境标签，也只能报告冲突，不能复用已打款幂等键。
         with pytest.raises(HTTPException) as conflict:
             await create_payout(ctx.db, body.model_copy(update={"environment": "Sandbox"}), ctx.owner.id)
-        assert conflict.value.detail["code"] == "MARKETPLACE_IDEMPOTENCY_CONFLICT"
+        # 现行顺序：沙箱标签在打款入口即被隔离规则拒绝，早于幂等键比较；已打款记录仍只有一条。
+        assert conflict.value.detail["code"] == "SANDBOX_FINANCE_FORBIDDEN"
         assert await ctx.db.scalar(select(func.count()).select_from(AppPayout)) == 1
         return
     else:

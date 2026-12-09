@@ -94,6 +94,7 @@ from app.services.local_video_provider import (
     LOCAL_VIDEO_TASK_PREFIX,
     NON_TERMINAL_TASK_RESULT_STATUSES,
     TERMINAL_TASK_RESULT_STATUSES,
+    UpstreamRequestRejected,
     VideoTaskState,
     register_openai_video_adapter,
     register_sdcpp_video_adapter,
@@ -2069,6 +2070,12 @@ class ArkGateway:
         connection = ProviderConnection.from_route(route)
         operation = current_operation.get() or {}
         operation_id = str(operation.get("operation_id") or f"local-video:{uuid.uuid4().hex}")
+        # 與圖片相同：計價快照的 operation_id 只是「video:0」這類任務內序號，不同 TaskRun 會互相撞租約。
+        # 以 TaskRun 範圍化；同一任務的重試／恢復仍冪等。
+        from app.services.billing.context import get_current_task_run_id
+        task_run_id = get_current_task_run_id()
+        if task_run_id is not None:
+            operation_id = f"{operation_id}:task-{task_run_id}"
         params: dict[str, Any] = {
             "prompt": prompt,
             "duration": int(duration),
@@ -2132,6 +2139,14 @@ class ArkGateway:
                 lease.lease_id,
                 status="failed",
                 reason=f"submit_validation_error:{type(exc).__name__}",
+            )
+            raise
+        except UpstreamRequestRejected as exc:
+            # 上游已回應 4xx 明確拒絕：沒有任何工作啟動，釋放租約，不能因為一次壞請求把整張 GPU 鎖到人工恢復。
+            await gpu_manager.release_lease(
+                lease.lease_id,
+                status="failed",
+                reason=f"submit_rejected:HTTP{exc.status_code}",
             )
             raise
         except BaseException as exc:
@@ -2592,6 +2607,57 @@ class ArkGateway:
             lease_revision=lease.state_revision,
         )
 
+    async def _reconcile_local_video_lease_by_controller(self, gpu_manager: Any, lease: GpuLease) -> dict[str, Any] | None:
+        """重啟後對孤兒本機影片（H3）租約的獨立證據：Engine Controller 回報 GPU 上已不是 H3 常駐。
+
+        引擎程序已不在 → 該工作不可能還在執行，可安全釋放租約（避免重啟後整張 GPU 鎖到人工恢復）。
+        Controller 不可用、狀態未驗證、或 H3 仍常駐時回傳 None，交還原本的上游輪詢流程（fail closed）。
+        """
+        import os
+        from app.services.engine_hooks import query_controller_residency
+
+        hook_url = os.environ.get("FILMPRINT_ENGINE_HOOK_URL", "").strip()
+        if not hook_url:
+            return None
+        try:
+            residency = await query_controller_residency(
+                hook_url, device_id=lease.device_id, token=os.environ.get("FILMPRINT_ENGINE_HOOK_TOKEN", "").strip(),
+            )
+        except Exception:  # noqa: BLE001 - 查不到就維持租約
+            return None
+        if not residency.get("verified"):
+            return None
+        if residency.get("status") == "LOADED" and str(residency.get("engine") or "") == LOCAL_VIDEO_CHANNEL_ID:
+            return None
+        outcome: dict[str, Any] = {"lease_id": lease.lease_id, "task_id": lease.task_id, "lease_retained": True}
+        try:
+            evidence = VerifiedTerminationEvidence.issue(
+                lease_id=lease.lease_id,
+                device_id=lease.device_id,
+                operation_id=lease.operation_id,
+                provider_task_id=lease.task_id,
+                upstream_status="cancelled",
+                source="engine_verifier:controller_status",
+                endpoint=(lease.upstream_endpoint or "engine-controller"),
+                detail=f"verified local video engine is no longer resident (controller residency={residency.get('status')})",
+                max_age_sec=DEFAULT_EVIDENCE_MAX_AGE_SEC,
+                lease_revision=lease.state_revision,
+            )
+            await gpu_manager.manual_release_lease(
+                lease_id=lease.lease_id,
+                operator_id="system:startup-recovery",
+                reason="重啟後 Engine Controller 已確認本機影片引擎不再常駐，自動釋放孤兒租約",
+                termination_evidence=evidence,
+                device_id=lease.device_id,
+                operation_id=lease.operation_id,
+                expected_task_id=lease.task_id,
+            )
+            outcome.update(status="cancelled", lifecycle_state="cancelled", lease_retained=False, recovery_status="RELEASED_VERIFIED")
+            return outcome
+        except GpuLeaseError as exc:
+            logger.warning("local video lease %s kept after controller reconcile: %s", lease.lease_id, exc)
+            return None
+
     async def _reconcile_local_image_lease(self, gpu_manager: Any, lease: GpuLease) -> dict[str, Any]:
         """重啟後對孤兒 ComfyUI 圖片租約做一次對帳：有獨立終止證據才釋放，否則維持租約（fail closed）。"""
         outcome: dict[str, Any] = {"lease_id": lease.lease_id, "task_id": lease.task_id, "lease_retained": True}
@@ -2701,6 +2767,11 @@ class ArkGateway:
                 or lease.task_id.startswith(LOCAL_VIDEO_TASK_PREFIX)
             ):
                 continue
+            if lease.engine == LOCAL_VIDEO_CHANNEL_ID:
+                released = await self._reconcile_local_video_lease_by_controller(gpu_manager, lease)
+                if released is not None:
+                    outcomes.append(released)
+                    continue
             if (
                 min_reconcile_interval_sec > 0
                 and lease.last_reconciliation_at is not None

@@ -50,6 +50,7 @@ def test_plan_fragments_omits_character_intro_when_disabled():
 def test_prompt_forbids_intro_when_disabled():
     content = f"{CHARACTER_INTRO_CUE}小宇｜好奇心队长\n【对白·慢速清晰】小宇：嗨。"
     prompt = build_seedance_prompt_text(content, [], burn_subtitles=True, character_intro=False)
-    assert "禁止任何人物介绍叠字" in prompt
+    # 现行合同：不再追加强制约束段落，关闭人物介绍时直接剥离介绍 cue 与介绍文案。
+    assert "小宇：嗨。" in prompt
     assert CHARACTER_INTRO_CUE not in prompt
     assert "小宇｜好奇心队长" not in prompt

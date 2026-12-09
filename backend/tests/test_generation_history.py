@@ -169,27 +169,27 @@ async def test_provider_id_links_require_matching_tool_domain_and_media_kind(his
 
 
 @pytest.mark.asyncio
-async def test_workspace_and_detail_are_isolated_and_money_is_private(history):
+async def test_workspace_is_retired_and_detail_stays_owner_only_with_private_money(history):
+    """独立团队停用：团队空间头/参数一律 410；记录与费用只对发起人可见。"""
     sessions, (owner, member, stranger), team = history
     async with sessions() as db:
         personal = task(owner)
         shared = task(owner, team_id=team.id, billing_charged_fen=420, billing_status="settled")
         db.add_all([personal, shared])
         await db.commit()
+    headers = {"X-Team-Id": str(team.id)}
     async with await client_for(sessions, member) as client:
         assert (await client.get("/api/tasks/generations")).json()["total"] == 0
-        listing = (await client.get("/api/tasks/generations", headers={"X-Team-Id": str(team.id)})).json()
-        assert listing["total"] == 1 and listing["items"][0]["billing_charged_fen"] is None
+        assert (await client.get("/api/tasks/generations", headers=headers)).status_code == 410
         assert (await client.get(f"/api/tasks/generations/{shared.id}")).status_code == 404
-        detail = await client.get(f"/api/tasks/generations/{shared.id}", headers={"X-Team-Id": str(team.id)})
-        assert detail.status_code == 200 and detail.json()["billing_charged_fen"] is None
-        assert (await client.get(f"/api/tasks/generations/{personal.id}", headers={"X-Team-Id": str(team.id)})).status_code == 404
-        assert (await client.get(f"/api/tasks/generations?team_id={team.id + 1}", headers={"X-Team-Id": str(team.id)})).status_code == 422
+        assert (await client.get(f"/api/tasks/generations/{shared.id}", headers=headers)).status_code == 410
+        assert (await client.get(f"/api/tasks/generations?team_id={team.id + 1}", headers=headers)).status_code == 410
     async with await client_for(sessions, stranger) as client:
-        assert (await client.get("/api/tasks/generations", headers={"X-Team-Id": str(team.id)})).status_code in {403, 404}
+        assert (await client.get("/api/tasks/generations", headers=headers)).status_code == 410
     async with await client_for(sessions, owner) as client:
-        detail = await client.get(f"/api/tasks/generations/{shared.id}", headers={"X-Team-Id": str(team.id)})
-        assert detail.json()["billing_charged_fen"] == 420
+        assert (await client.get(f"/api/tasks/generations/{personal.id}")).status_code == 200
+        # 历史上带团队标记的记录不再出现在个人空间（保留数据、不再对外展示）。
+        assert (await client.get(f"/api/tasks/generations/{shared.id}")).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -339,7 +339,9 @@ async def test_history_restores_actual_submission_without_other_attempts_or_help
         assert record["params"]["generate_audio"] is False
         assert record["params"]["media_duration_sec"] == 8.04
         assert record["params"]["media_width"] == 854 and record["params"]["media_height"] == 480
-        assert "private" not in response.text and "Helper still" not in response.text
+        # 参考图 URL 属于用户提交内容、可回显；凭据（api_key、Authorization 头）与辅助出图不得出现。
+        assert "private-header" not in response.text and '"private"' not in response.text
+        assert "Helper still" not in response.text
     async with sessions() as db:
         persisted = await db.get(TaskRun, row.id)
         assert persisted.payload == {"model_id": "requested", "duration_sec": 12, "ratio": "9:16"}

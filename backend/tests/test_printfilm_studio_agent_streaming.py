@@ -36,6 +36,7 @@ def transport(monkeypatch):
     monkeypatch.setattr(llm_client, 'resolve_upstream_model', lambda *_: 'kimi-test')
     monkeypatch.setattr(llm_client, 'resolve_logical_model_id', lambda *_: 'logical-test')
     monkeypatch.setattr(llm_client, 'resolve_logical_model', lambda *_: SimpleNamespace(
+        channel_id='tokenfree', protocol='openai', api_format='openai',
         api_key='test-key', base_url='https://channel.test/v1/', upstream_model='kimi-test'))
     client_type = httpx.AsyncClient
 

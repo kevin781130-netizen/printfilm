@@ -101,6 +101,7 @@ async def test_standalone_market_worker_cannot_create_app_financial_tables(monke
     monkeypatch.setattr(worker, "engine", SimpleNamespace(begin=lambda: Connection(), dispose=dispose))
     monkeypatch.setattr(worker.MarketBase.metadata, "create_all", lambda bind, *, tables: created.extend(tables))
     monkeypatch.setattr(app_settings, "get_app_settings", lambda: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(app_settings, "is_app_enabled", lambda: True)  # Worker 读取该函数（取决于 MARKETPLACE_APP_ENABLED），测试不得依赖环境
     monkeypatch.setattr(app_bootstrap, "verify_schema", verify)
     monkeypatch.setattr(worker, "run_loop", run_loop)
     if missing:

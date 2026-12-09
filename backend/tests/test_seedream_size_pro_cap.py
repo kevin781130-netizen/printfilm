@@ -23,9 +23,15 @@ def test_pro_character_default_ratio() -> None:
     size = resolve_seedream_size(
         aspect_ratio="3:4",
         resolution="3K",
-        model_id="seedream-5.0",
+        model_id="seedream-5.0-pro",
     )
     assert size == "1776x2368"
+
+
+def test_bare_seedream_5_is_standard_tier_and_keeps_3k() -> None:
+    """裸 seedream-5.0 是标准档（非 Pro），不被钳制到 2K。"""
+    assert not is_seedream_pro_model("seedream-5.0")
+    assert resolve_seedream_size(aspect_ratio="3:4", resolution="3K", model_id="seedream-5.0") == "2592x3456"
 
 
 def test_clamp_oversized_pixels() -> None:

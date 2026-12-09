@@ -33,17 +33,17 @@ async def client(db_session):
 async def test_admin_publish_catalog_and_quote_have_same_price(client, db_session):
     http, user = client
     response = await http.post("/api/admin/settings/billing/media-prices", json={
-        "prices": {"seedream-5.0-pro": {"2K": "0.1234"}}, "expected_version": None,
+        "prices": {"seedream-5.0": {"2K": "0.1234"}}, "expected_version": None,
     })
     assert response.status_code == 200, response.text
     version = response.json()["version"]
     catalog = (await http.get("/api/media-models")).json()
-    model = next(item for item in catalog["image_models"] if item["id"] == "seedream-5.0-pro")
+    model = next(item for item in catalog["image_models"] if item["id"] == "seedream-5.0")
     assert model["prices"]["2K"] == "0.1234"
     assert model["available_resolutions"] == ["2K"]
     assert catalog["price_version"] == version
     quote = await http.post("/api/billing/media/quote", json={"price_version": version, "items": [
-        {"model_id": "seedream-5.0-pro", "params": {"resolution": "2K", "count": 3}},
+        {"model_id": "seedream-5.0", "params": {"resolution": "2K", "count": 3}},
     ]})
     assert quote.status_code == 200, quote.text
     assert quote.json()["total_fen"] == 39

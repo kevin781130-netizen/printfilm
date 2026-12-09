@@ -154,8 +154,8 @@ async def test_expired_inline_owner_fails_and_settles_once_without_replaying(inl
         user = await observer.get(User, user_id)
         assert task.status == "failed" and task.error_code == "inline_execution_interrupted"
         assert task.next_action_at is None and task.lease_token is None and task.lease_until is None
-        assert task.billing_status == "settled" and task.billing_charged_fen == 25
-        assert user.balance_fen == 9975 and user.frozen_fen == 0
+        assert task.billing_status == "settled" and task.billing_charged_fen == 0  # 文本任务未成功不收费
+        assert user.balance_fen == 10000 and user.frozen_fen == 0
         events = list((await observer.execute(select(TaskEvent.event_type).where(TaskEvent.task_id == task_id))).scalars())
         assert events.count("task.failed") == 1 and "task.recovered" not in events
         charges = list((await observer.execute(select(WalletLedger).where(WalletLedger.user_id == user_id, WalletLedger.kind == "settle"))).scalars())

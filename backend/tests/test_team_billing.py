@@ -1,6 +1,8 @@
 """Team wallet money isolation and reservation lifecycle (isolated test database)."""
 from unittest.mock import AsyncMock
 import pytest
+from app.config import get_settings
+from app.services import epay
 from sqlalchemy import select
 from app.models import UsageEvent, WalletLedger
 from app.models_tasks import TaskRun
@@ -168,13 +170,18 @@ async def test_legacy_team_callback_credits_original_payer_once(db_session, monk
     await db_session.flush()
     from app.services.teams.management import transfer_ownership
     await transfer_ownership(db_session, team.id, owner.id, member.id)
-    monkeypatch.setattr("app.api.billing.epay.verify", lambda params: True)
+    monkeypatch.setattr(get_settings(), "epay_key", "team-test-key")
+    from unittest.mock import AsyncMock
+    from app.marketplace import app_bootstrap
+    # 回调入口先校验 App 增量结构；本用例只验证充值归属与金额校验，与该结构无关。
+    monkeypatch.setattr(app_bootstrap, "require_schema", AsyncMock())
     app = FastAPI()
     app.include_router(router)
     async def current_db():
         yield db_session
     app.dependency_overrides[get_db] = current_db
     params = {"out_trade_no": order.out_trade_no, "money": "1.00", "trade_status": "TRADE_SUCCESS"}
+    params["sign"] = epay._sign_pairs(params, "team-test-key")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
         assert (await client.get("/billing/epay/notify", params=params)).status_code == 200
         assert (await client.get("/billing/epay/notify", params=params)).status_code == 200
@@ -193,7 +200,11 @@ async def test_team_callback_rejects_malformed_amount(db_session, monkeypatch):
     order = Order(out_trade_no=f"bad-team-{team.id}", team_id=team.id, user_id=owner.id, sku_id="test", amount_fen=100, credit_fen=150, pay_type="alipay", status="pending")
     db_session.add(order)
     await db_session.flush()
-    monkeypatch.setattr("app.api.billing.epay.verify", lambda params: True)
+    monkeypatch.setattr(get_settings(), "epay_key", "team-test-key")
+    from unittest.mock import AsyncMock
+    from app.marketplace import app_bootstrap
+    # 回调入口先校验 App 增量结构；本用例只验证充值归属与金额校验，与该结构无关。
+    monkeypatch.setattr(app_bootstrap, "require_schema", AsyncMock())
     app = FastAPI()
     app.include_router(router)
     async def current_db():
@@ -201,7 +212,9 @@ async def test_team_callback_rejects_malformed_amount(db_session, monkeypatch):
     app.dependency_overrides[get_db] = current_db
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
         for amount in ("NaN", "", "1.001", "-1"):
-            response = await client.get("/billing/epay/notify", params={"out_trade_no": order.out_trade_no, "money": amount, "trade_status": "TRADE_SUCCESS"})
+            signed = {"out_trade_no": order.out_trade_no, "money": amount, "trade_status": "TRADE_SUCCESS"}
+            signed["sign"] = epay._sign_pairs(signed, "team-test-key")
+            response = await client.get("/billing/epay/notify", params=signed)
             assert response.status_code == 400
     assert order.status == "pending"
 

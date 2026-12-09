@@ -189,6 +189,6 @@ async def test_concurrent_migrations_are_serialized_and_preserve_legacy_data(pay
     await asyncio.gather(*(migrate() for _ in range(3)))
     assert await legacy_rows(conn) == before
     columns = [column["name"] for column in await column_metadata(conn)]
-    assert len(columns) == 10
+    assert len(columns) == 7 + len(PAYMENT_COLUMNS)  # 旧表 7 列 + 5 个新增外币报价字段
     assert len(set(columns)) == len(columns)
     assert set(PAYMENT_COLUMNS).issubset(columns)

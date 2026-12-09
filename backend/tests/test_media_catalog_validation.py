@@ -85,7 +85,8 @@ def test_catalog_payload_uses_tokenfree_routing() -> None:
     assert payload["defaults"]["image_model"] == "seedream-5.0"
     assert any(m["id"] == "seedance-2.5" for m in payload["video_models"])
     assert any(m["id"] == "seedream-5.0" for m in payload["image_models"])
-    assert any(m["id"] == "seedream-5.0-pro" for m in payload["image_models"])
+    # Pro 不是站点预设（见 test_media_model_presets），内置目录不应出现
+    assert not any(m["id"] == "seedream-5.0-pro" for m in payload["image_models"])
     assert any(m["id"] == "seedance-2.0-fast" for m in payload["video_models"])
     # 连字符旧 id 不得残留为独立目录行
     assert not any(m["id"] == "seedream-5-0-pro" for m in payload["image_models"])

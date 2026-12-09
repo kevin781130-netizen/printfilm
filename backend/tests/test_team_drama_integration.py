@@ -11,6 +11,8 @@ from app.models_tasks import TaskRun
 from app.models_teams import TeamMember
 from tests.test_teams_api import teams_api  # noqa: F401
 
+RETIRED_TEAM = "独立团队协作已于 efbafa9 停用（/api/teams 返回 410、成员不可代发任务、无团队钱包与编辑锁）；现行边界见 tests/test_team_retirement_contract.py"
+
 
 @pytest.mark.asyncio
 async def test_edit_lock_conflict_returns_serializable_423_instead_of_network_error(drama_api):
@@ -29,6 +31,7 @@ async def test_edit_lock_conflict_returns_serializable_423_instead_of_network_er
     assert "token" not in detail
 
 
+@pytest.mark.skip(reason=RETIRED_TEAM)
 @pytest.mark.asyncio
 async def test_other_editor_lock_does_not_block_reading_storyboard(drama_api):
     from app.models_drama import DramaEpisode, DramaEpisodeFragment
@@ -50,6 +53,7 @@ async def test_other_editor_lock_does_not_block_reading_storyboard(drama_api):
     assert result.json()["fragments"][0]["video"] == "/static/mock/local/default.mp4"
 
 
+@pytest.mark.skip(reason=RETIRED_TEAM)
 @pytest.mark.asyncio
 async def test_team_status_repairs_cancelled_queue_without_touching_other_members_active_task(drama_api):
     """团队取消任务后不再假排队，查看者不是提交者时也保留真正的活动任务。"""
@@ -105,6 +109,7 @@ async def headers(a, kind, resource_id=0, session="editor", force=False):
     return {"X-Edit-Session": session, "X-Edit-Token": value["token"], "X-Edit-Version": str(value["version"])}
 
 
+@pytest.mark.skip(reason=RETIRED_TEAM)
 @pytest.mark.asyncio
 async def test_old_drama_routes_require_current_membership_and_separate_spaces(drama_api):
     """队友能读创建者的作品，个人列表不混入团队，离队创建者也被即时拒绝。"""
@@ -123,6 +128,7 @@ async def test_old_drama_routes_require_current_membership_and_separate_spaces(d
     assert (await a.client.get(f"/api/drama/projects/{a.project.id}")).status_code == 404
 
 
+@pytest.mark.skip(reason=RETIRED_TEAM)
 @pytest.mark.asyncio
 async def test_old_write_routes_reject_missing_wrong_and_fenced_tokens(drama_api):
     """旧页面不能绕过租约；接管后旧标签页的保存失效。"""
@@ -140,6 +146,7 @@ async def test_old_write_routes_reject_missing_wrong_and_fenced_tokens(drama_api
     assert (await a.client.patch(path, json={"name": "过期保存"}, headers=old)).status_code == 409
 
 
+@pytest.mark.skip(reason=RETIRED_TEAM)
 @pytest.mark.asyncio
 async def test_team_scripts_save_per_episode_and_preserve_other_writer(drama_api):
     """旧整包保存拒绝；分集提交只更新本集，版本不匹配明确冲突。"""
@@ -174,6 +181,7 @@ async def test_running_task_cannot_be_forced_and_chat_does_not_occupy_content(dr
     assert (await a.client.post(path, json=body)).status_code == 200
 
 
+@pytest.mark.skip(reason=RETIRED_TEAM)
 @pytest.mark.asyncio
 async def test_team_canvas_cannot_overwrite_assets_and_usage_is_private(drama_api):
     """布局快照不覆盖独立资产；普通成员不可由项目统计读取他人花费或上游成本。"""
@@ -198,6 +206,7 @@ async def test_team_canvas_cannot_overwrite_assets_and_usage_is_private(drama_ap
     assert "cost_fen" not in usage and "cost_yuan" not in usage
 
 
+@pytest.mark.skip(reason=RETIRED_TEAM)
 def test_main_registers_team_api_routes():
     """主应用确实公开了前端使用的接口，防止只在测试子应用里通过。"""
     from app.main import app

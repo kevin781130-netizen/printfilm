@@ -13,6 +13,13 @@ from app.printfilm_studio.integration.media_edit import command, process_media, 
 from app.printfilm_studio.integration.agent_media import concatenate
 
 
+@pytest.fixture(autouse=True)
+def studio_enabled(monkeypatch):
+    """Studio 默认关闭（fail-closed）；本文件的用例验证已启用后的行为，不得依赖本机 .env。"""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "printfilm_studio_enabled", True)
+
+
 @pytest.mark.asyncio
 async def test_project_media_reader_rejects_cross_project_assets_before_download(monkeypatch):
     from app.printfilm_studio.integration import media_edit, agent_media

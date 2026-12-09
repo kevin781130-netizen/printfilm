@@ -597,6 +597,34 @@ def _normalize_sdcpp_job(data: Mapping[str, Any], job_id: str) -> dict[str, Any]
     return normalized
 
 
+class UpstreamRequestRejected(RuntimeError):
+    """上游已回應並明確拒絕請求（HTTP 4xx，408 除外）：沒有任何工作被啟動，呼叫端可安全釋放 GPU 租約。"""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+_MAX_INLINE_FRAME_BYTES = 20 * 1024 * 1024
+
+
+def _inline_local_frame(value: str) -> str:
+    """首幀／尾幀若是本機 /static 檔案，改送原始 base64。
+
+    sd-server 把 init_image／end_image 當成「記憶體中的 base64 影像」解碼，不會自己抓取 URL；
+    直接傳 URL 會回 400 invalid init_image。路徑限制沿用 storage.local_path_from_url（只允許 STATIC_ROOT 內）。
+    其他值（data 以外的遠端 URL、已是 base64）原樣傳遞。
+    """
+    from app.services import storage
+
+    path = storage.local_path_from_url(value)
+    if path is None or not path.is_file():
+        return value
+    if path.stat().st_size > _MAX_INLINE_FRAME_BYTES:
+        raise ValueError("首幀／尾幀圖片超過 20 MB")
+    return base64.b64encode(path.read_bytes()).decode("ascii")
+
+
 class SdCppVideoAdapter(ProviderAdapter):
     """Compatibility adapter translating FILMPRINT video lifecycle to sd-server (/sdcpp/v1/vid_gen & /sdcpp/v1/jobs).
 
@@ -670,9 +698,9 @@ class SdCppVideoAdapter(ProviderAdapter):
         if isinstance(negative, str) and negative.strip():
             payload["negative_prompt"] = negative.strip()[:4000]
         if isinstance(params.get("first_frame"), str) and params["first_frame"].strip():
-            payload["init_image"] = params["first_frame"].strip()
+            payload["init_image"] = _inline_local_frame(params["first_frame"].strip())
         if isinstance(params.get("last_frame"), str) and params["last_frame"].strip():
-            payload["end_image"] = params["last_frame"].strip()
+            payload["end_image"] = _inline_local_frame(params["last_frame"].strip())
         if request.idempotency_key:
             payload["idempotency_key"] = request.idempotency_key
 
@@ -694,7 +722,10 @@ class SdCppVideoAdapter(ProviderAdapter):
             )
         if response.status_code >= 400:
             detail = (response.text or "")[:500]
-            raise RuntimeError(f"sd-server video provider HTTP {response.status_code}: {detail}")
+            message = f"sd-server video provider HTTP {response.status_code}: {detail}"
+            if 400 <= response.status_code < 500 and response.status_code != 408:
+                raise UpstreamRequestRejected(response.status_code, message)
+            raise RuntimeError(message)
         try:
             data = response.json()
         except ValueError:

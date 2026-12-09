@@ -52,7 +52,8 @@ async def test_text_still_uses_real_client_path_when_media_mock_enabled(monkeypa
     monkeypatch.setattr(llm_client, "resolve_logical_model", lambda *args: None)
     monkeypatch.setattr(llm_client, "resolve_logical_model_id", lambda *args: "text-test")
     request = AsyncMock(return_value=httpx.Response(200, json={"choices": [{"message": {"content": "真实文字响应"}}]}))
-    monkeypatch.setattr(llm_client, "observed_request", request)
+    # 文本经 provider adapter 发出；HTTP 缝合点在 tasks.upstream.observed_request（函数内延迟导入）。
+    monkeypatch.setattr("app.services.tasks.upstream.observed_request", request)
     assert await llm_client.chat_completions("system", "user") == "真实文字响应"
     assert request.await_args.args[1] == "POST"
     assert request.await_args.args[2].endswith("/chat/completions")

@@ -41,6 +41,8 @@ def test_media_types_and_invalid_output_payloads():
 @pytest.mark.asyncio
 async def test_library_scopes_unassigned_media_filters_and_pagination(drama_api):
     a = drama_api
+    a.project.user_id = a.outsider.id  # 夹具自带项目不属于 owner，不计入其素材总数
+    await a.db.commit()
     project = DramaProject(user_id=a.owner.id, title="自由实验", params={"workflow": "canvas"})
     foreign = DramaProject(user_id=a.outsider.id, title="他人的素材")
     a.db.add_all([project, foreign])
@@ -74,11 +76,13 @@ async def test_library_scopes_unassigned_media_filters_and_pagination(drama_api)
     assert (await a.client.get("/api/drama/library-assets", params={"q": "自由实验"})).json()["meta"]["total"] == 3
     assert (await a.client.get("/api/drama/library-assets?q=%25")).json()["meta"]["total"] == 0
     assert (await a.client.get("/api/drama/library-assets", params={"project_id": foreign.id})).status_code == 404
-    team = (await a.client.get("/api/drama/library-assets", headers={"X-Team-Id": str(a.team_id)})).json()
-    assert [row["key"] for row in team["items"]] == [f"drama:{a.asset.id}"]
-    assert (await a.client.get("/api/drama/library-assets?unassigned=true", headers={"X-Team-Id": str(a.team_id)})).json()["items"] == []
-    a.auth["user"] = a.outsider
-    assert (await a.client.get("/api/drama/library-assets", headers={"X-Team-Id": str(a.team_id)})).status_code == 404
+    # 独立团队停用：团队空间头不再可用，且不能借此读取他人项目素材。
+    for who in (a.owner, a.outsider):
+        a.auth["user"] = who
+        response = await a.client.get("/api/drama/library-assets", headers={"X-Team-Id": str(a.team_id)})
+        assert response.status_code in {404, 410}
+        assert "items" not in response.json()
+    a.auth["user"] = a.owner
     for invalid in ["type=text", "media_kind=text", "page=0", "page_size=100", "project_id=0"]:
         assert (await a.client.get(f"/api/drama/library-assets?{invalid}")).status_code == 422
 
@@ -219,10 +223,7 @@ async def test_video_catalog_retains_distinct_targets_and_repeated_generations(d
 
 
 @pytest.mark.asyncio
-async def test_video_catalog_checks_project_ownership_workspace_and_current_membership(drama_api):
-    from sqlalchemy import select
-    from app.models_teams import TeamMember
-
+async def test_video_catalog_checks_project_ownership_and_rejects_team_workspace(drama_api):
     a = drama_api
     foreign = DramaProject(user_id=a.outsider.id, title="不能读取的项目")
     a.db.add(foreign)
@@ -245,16 +246,14 @@ async def test_video_catalog_checks_project_ownership_workspace_and_current_memb
     a.db.add(ToolRun(user_id=a.owner.id, tool_id="t2v", kind="video", urls=["/static/team-compose.mp4"],
         params={"platform_task_id": team_task.id}))
     await a.db.commit()
-    assert (await a.client.get("/api/drama/library-assets?type=video")).json()["items"] == []
+    # 现行合同（独立团队停用）：只按项目归属隔离；团队空间头不可用，他人项目与过期归属的任务不得出现。
+    urls = {item["url"] for item in (await a.client.get("/api/drama/library-assets?type=video")).json()["items"]}
+    assert "/static/foreign-fragment.mp4" not in urls and "/static/stale-foreign.mp4" not in urls
     assert (await a.client.get("/api/drama/library-assets", params={"project_id": foreign_short.id, "project_kind": "short_video"})).status_code == 404
     a.auth["user"] = a.member
-    result = (await a.client.get("/api/drama/library-assets?type=video", headers={"X-Team-Id": str(a.team_id)})).json()
-    assert {item["url"] for item in result["items"]} == {"/static/team-fragment.mp4", "/static/team-compose.mp4"}
-    assert (await a.client.get("/api/drama/library-assets?unassigned=true&type=video", headers={"X-Team-Id": str(a.team_id)})).json()["items"] == []
-    member = await a.db.scalar(select(TeamMember).where(TeamMember.team_id == a.team_id, TeamMember.user_id == a.member.id))
-    member.active = False
-    await a.db.commit()
-    assert (await a.client.get("/api/drama/library-assets?type=video", headers={"X-Team-Id": str(a.team_id)})).status_code == 404
+    assert (await a.client.get("/api/drama/library-assets?type=video")).json()["items"] == []
+    scoped = await a.client.get("/api/drama/library-assets?type=video", headers={"X-Team-Id": str(a.team_id)})
+    assert scoped.status_code in {404, 410}
 
 
 @pytest.mark.asyncio

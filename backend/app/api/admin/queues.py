@@ -130,6 +130,19 @@ async def admin_reconcile_gpu_lease(
             "lease_retained": still_held is not None,
             "lease": still_held.diagnostic_dict() if still_held is not None else None,
         }
+    if target.engine == "local-video":
+        # 重啟後引擎已不在：Controller 的獨立證據可直接釋放；仍常駐則走下方原本的上游輪詢／取消
+        released = await ark._reconcile_local_video_lease_by_controller(manager, target)
+        if released is not None:
+            return {
+                "lease_id": lease_id,
+                "provider_task_id": target.task_id,
+                "status": released["status"],
+                "lifecycle_state": released["lifecycle_state"],
+                "error": None,
+                "lease_retained": False,
+                "lease": None,
+            }
     if request_cancel:
         result = await ark.cancel_video_task(target.task_id)
     else:

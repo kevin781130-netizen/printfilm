@@ -148,6 +148,7 @@ async def test_context_shows_complete_counts_and_all_owned_target_series(drama_p
     assert failed["name"] == body["episodes"][0]["name"]
 
 
+@pytest.mark.skip(reason="独立团队协作已于 efbafa9 停用（成员关系不再影响发布权限）；现行边界见 tests/test_team_retirement_contract.py")
 async def test_team_creator_loses_publish_access_and_import_source_after_leaving(drama_publish_ctx):
     """创建者身份不会绕过离队限制，来源列表也保留个人与账号隔离。"""
     ctx = drama_publish_ctx

@@ -63,6 +63,7 @@ async def app_ctx(monkeypatch):
         monkeypatch.setattr(app_playback, "time", SimpleNamespace(time=lambda: ctx.clock.current))
         monkeypatch.setattr(app_playback, "session_store", lambda: redis)
         monkeypatch.setattr(app_access, "app_open", lambda: True)
+        monkeypatch.setattr(app_content, "app_open", lambda: True)  # app_content 按名字导入，需单独替换，否则依赖本机 MARKETPLACE_* 配置
         monkeypatch.setattr(app_access, "environment", lambda user_id=None: "Production")
         monkeypatch.setattr(app_playback, "environment", lambda user_id=None: "Production")
         monkeypatch.setattr(storage, "configured", lambda: True)

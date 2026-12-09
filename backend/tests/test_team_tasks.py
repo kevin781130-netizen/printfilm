@@ -10,7 +10,10 @@ from app.schemas_tasks import TaskCreateRequest
 from app.services.tasks.service import _validate_task_scope, cancel_task_for_user, get_task_for_user, list_tasks_for_user
 from test_team_billing import seed_team, enqueue
 
+RETIRED_TEAM = "独立团队协作已于 efbafa9 停用（/api/teams 返回 410、成员不可代发任务、无团队钱包与编辑锁）；现行边界见 tests/test_team_retirement_contract.py"
 
+
+@pytest.mark.skip(reason=RETIRED_TEAM)
 @pytest.mark.asyncio
 async def test_task_derives_team_from_asset_and_rejects_mixed_scope(db_session):
     team, owner, member = await seed_team(db_session)
@@ -150,6 +153,7 @@ async def test_team_public_task_projection_hides_upstream_details(db_session, mo
     assert loaded.steps[0].output_payload == {"cost": 123}
 
 
+@pytest.mark.skip(reason=RETIRED_TEAM)
 @pytest.mark.asyncio
 async def test_background_child_inherits_team_actor_and_cannot_forge_scope(db_session, monkeypatch):
     from app.services.billing.context import billing_scope
@@ -260,6 +264,7 @@ async def test_postgres_project_transfer_and_task_admission_are_serialized(db_se
         await engine.dispose()
 
 
+@pytest.mark.skip(reason=RETIRED_TEAM)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("succeed", [True, False])
 async def test_team_ephemeral_releases_admission_locks_and_finishes_durably(db_session, monkeypatch, succeed):

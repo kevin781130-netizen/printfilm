@@ -53,11 +53,14 @@ async def test_freeze_settle_refunds_unused_estimate(db_session: AsyncSession) -
         )
     await db_session.commit()
 
+    # 现行合同：文本任务成功后固定收取 TEXT_PRICE_FEN（不再按 token 累加），其余冻结全部退回。
+    task.status = "succeeded"
+    await db_session.commit()
     result = await settle_task(db_session, task.id)
     await db_session.commit()
 
-    assert result["charged"] > 0
-    assert result["charged"] < need
+    from app.services.billing.text_price import TEXT_PRICE_FEN
+    assert result["charged"] == TEXT_PRICE_FEN
     assert result["refunded"] == need - result["charged"]
     assert user.frozen_fen == 0
     assert user.balance_fen == balance_before - result["charged"]
@@ -197,7 +200,7 @@ async def test_billing_disabled_skips_wallet_but_settles_usage(
     result = await settle_task(db_session, task.id)
     await db_session.commit()
 
-    assert result["charged"] > 0
+    assert result["charged"] == 0  # 计费关闭：文本任务零零售价，不动钱包
     assert user.balance_fen == 0
     assert task.billing_status == "settled"
     ev = (await db_session.execute(select(UsageEvent).where(UsageEvent.task_run_id == task.id))).scalar_one()

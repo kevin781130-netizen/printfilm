@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app import database, main, media_schema, team_schema
+from app import database, main, media_schema, payment_schema, team_schema
+from app.printfilm_studio import schema as studio_schema
 from scripts import prepare_team_schema as cli
 
 
@@ -66,6 +67,9 @@ async def test_schema_patches_use_requested_engine_without_replacing_global(monk
     monkeypatch.setattr(main, "_pg_columns", AsyncMock(return_value=set()))
     monkeypatch.setattr(team_schema, "apply_team_schema_patches", team_patches)
     monkeypatch.setattr(media_schema, "apply_media_schema_patches", media_patches)
+    # 充值订单与 Studio 增量同样走显式连接；离线用例只验证连接选择，不真实检查表结构。
+    monkeypatch.setattr(payment_schema, "apply_payment_schema_patches", AsyncMock())
+    monkeypatch.setattr(studio_schema, "apply_printfilm_studio_schema_patches", AsyncMock())
     await main._apply_schema_patches(engine_override=override if explicit else None)
     selected = override_connection if explicit else default_connection
     team_patches.assert_awaited_once_with(selected)

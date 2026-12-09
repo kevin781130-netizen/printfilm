@@ -18,6 +18,13 @@ from app.printfilm_studio import workflow
 from app.services.billing.text_tasks import admit_text_task, finish_text_task
 
 
+@pytest.fixture(autouse=True)
+def studio_enabled(monkeypatch):
+    """Studio 默认关闭（fail-closed）；本文件的用例验证已启用后的行为，不得依赖本机 .env。"""
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "printfilm_studio_enabled", True)
+
+
 def graph():
     nodes = [
         {'id': 'script', 'type': 'script', 'data': {'text': '已有剧本'}},
@@ -105,7 +112,7 @@ async def test_worker_reads_upstream_results_and_finishes_without_http_subscribe
             assert '/image.png' in prompt
         return '最终提示词'
     async def media(canvas, kind, prompt, **params):
-        assert prompt == ('最终提示词\n参考图片：@[image](node:image)' if kind == 'video' else '最终提示词')
+        assert prompt == ('最终提示词\n参考素材：@[image](node:image)' if kind == 'video' else '最终提示词')
         calls.append(kind)
         node_id = params['node_id']
         await workflow.patch_node(canvas.db, project, canvas.user, node_id, {'taskId': f'task-{node_id}', 'status': 'queued'})
@@ -195,7 +202,7 @@ async def test_direct_text_worker_never_generates_its_image_dependencies(store, 
         assert (await db.get(Run,identity)).status == 'completed'
         doc = await db.scalar(select(Document))
         assert not next(n for n in doc.document['nodes'] if n['id']=='image')['data'].get('taskId')
-        assert next(n for n in doc.document['nodes'] if n['id']=='shot')['data']['text'] == '仅当前文本的结果\n参考图片：@[image](node:image)'
+        assert next(n for n in doc.document['nodes'] if n['id']=='shot')['data']['text'] == '仅当前文本的结果\n参考素材：@[image](node:image)'
     media.assert_not_awaited()
 
 

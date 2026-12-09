@@ -120,8 +120,8 @@ async def test_immediate_llm_runs_with_runtime_disabled_and_media_full_and_settl
     async with direct_db() as db:
         task = await db.get(TaskRun, ident)
         user = await db.get(User, user_id)
-        assert (task.status, task.billing_status, task.billing_charged_fen) == ("succeeded", "settled", 100)
-        assert (user.balance_fen, user.frozen_fen) == (4900, 0)
+        assert (task.status, task.billing_status, task.billing_charged_fen) == ("succeeded", "settled", 5)  # 文本任务成功固定 5 分
+        assert (user.balance_fen, user.frozen_fen) == (4995, 0)
         assert task.result_payload["summary"] == "真实执行结果"
 
 

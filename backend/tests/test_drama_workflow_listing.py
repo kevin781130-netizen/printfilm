@@ -42,6 +42,8 @@ async def test_new_drama_preserves_selected_episode_count_without_changing_legac
 @pytest.mark.asyncio
 async def test_workflow_list_keeps_legacy_projects_and_unfiltered_contract(drama_api):
     a = drama_api
+    a.project.user_id = a.outsider.id  # 夹具自带项目不属于 owner，列表契约只统计 owner 自己的项目
+    await a.db.commit()
     rows = [
         DramaProject(user_id=a.owner.id, title="普通漫剧", params={"workflow": "script"}),
         DramaProject(user_id=a.owner.id, title="实验画布", params={"workflow": "canvas"}),
@@ -72,6 +74,8 @@ async def test_workflow_list_keeps_legacy_projects_and_unfiltered_contract(drama
 @pytest.mark.asyncio
 async def test_project_list_paging_status_and_search(drama_api):
     a = drama_api
+    a.project.user_id = a.outsider.id  # 同上：夹具项目不计入 owner 的分页总数
+    await a.db.commit()
     rows = [
         DramaProject(user_id=a.owner.id, title=f"漫剧{i}", params={"workflow": "script"})
         for i in range(7)
@@ -100,21 +104,19 @@ async def test_project_list_paging_status_and_search(drama_api):
 
 
 @pytest.mark.asyncio
-async def test_workflow_filter_cannot_cross_personal_or_team_space(drama_api):
+async def test_workflow_filter_cannot_cross_users_and_team_space_is_retired(drama_api):
+    """列表只含本人项目；独立团队停用后 X-Team-Id 空间不再可用（不能借此看到他人项目）。"""
     a = drama_api
+    a.project.user_id = a.outsider.id
     personal = DramaProject(user_id=a.owner.id, title="个人画布", params={"workflow": "canvas"})
-    team_canvas = DramaProject(user_id=a.owner.id, team_id=a.team_id, title="团队画布", params={"workflow": "canvas"})
     outsider_canvas = DramaProject(user_id=a.outsider.id, title="他人画布", params={"workflow": "canvas"})
-    a.db.add_all([personal, team_canvas, outsider_canvas])
+    a.db.add_all([personal, outsider_canvas])
     await a.db.commit()
 
     mine = await a.client.get("/api/drama/projects?workflow=canvas")
     assert [row["id"] for row in mine.json()["items"]] == [personal.id]
     a.auth["user"] = a.member
     assert (await a.client.get("/api/drama/projects?workflow=canvas")).json()["items"] == []
-    headers = {"X-Team-Id": str(a.team_id)}
-    team = await a.client.get("/api/drama/projects?workflow=canvas", headers=headers)
-    assert team.status_code == 200, team.text
-    assert [row["id"] for row in team.json()["items"]] == [team_canvas.id]
-    a.auth["user"] = a.outsider
-    assert (await a.client.get("/api/drama/projects?workflow=canvas", headers=headers)).status_code == 404
+    scoped = await a.client.get("/api/drama/projects?workflow=canvas", headers={"X-Team-Id": str(a.team_id)})
+    assert scoped.status_code in {404, 410}
+    assert not scoped.json().get("items")

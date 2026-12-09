@@ -95,8 +95,8 @@ def view(row, fields):
     return {name: getattr(row, name) for name in fields.split()}
 
 
-async def listing(db, model, fields, environment, page, page_size, status="", user_id=None):
-    """后台列表均服务端筛选分页。"""
+async def listing(db, model, fields, environment, page, page_size, status="", user_id=None, payment_client=""):
+    """后台列表均服务端筛选分页；payment_client 仅对带该列的表生效（其余表忽略，不报错）。"""
     conditions = []
     if hasattr(model, "environment"):
         conditions.append(model.environment == environment)
@@ -104,6 +104,8 @@ async def listing(db, model, fields, environment, page, page_size, status="", us
         conditions.append(model.status == status)
     if user_id and hasattr(model, "user_id"):
         conditions.append(model.user_id == user_id)
+    if payment_client and hasattr(model, "payment_client"):
+        conditions.append(model.payment_client == payment_client)
     query = select(model).where(*conditions)
     rows = list((await db.execute(query.order_by(model.id.desc()).offset((page-1)*page_size).limit(page_size))).scalars())
     total = (await db.execute(select(func.count()).select_from(model).where(*conditions))).scalar_one()
