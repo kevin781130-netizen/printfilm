@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -115,6 +116,49 @@ class ManifestRuntime(BaseModel):
     startup_timeout_sec: float = Field(default=600.0, ge=5, le=3600)
     shutdown_timeout_sec: float = Field(default=30.0, ge=1, le=600)
     executable_hint: str = Field(default="", max_length=120)
+    allowed_executables: list[str] = Field(default_factory=list, max_length=16)
+    # Profile 的 extra_args 只能使用這裡宣告的旗標（例如 "--threads"）；未宣告時一律拒絕額外旗標
+    allowed_extra_args: list[str] = Field(default_factory=list, max_length=32)
+    command_template: list[str] = Field(default_factory=list, max_length=64)
+
+    @field_validator("allowed_executables")
+    @classmethod
+    def _validate_allowed_executables(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            name = str(item or "").strip()
+            if (
+                not name
+                or len(name) > 120
+                or any(ch in name for ch in "/\\:")
+                or name in {".", ".."}
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+            ):
+                raise ValueError(f"runtime.allowed_executables 包含無效檔名：{item!r}")
+            cleaned.append(name)
+        return cleaned
+
+    @field_validator("allowed_extra_args")
+    @classmethod
+    def _validate_allowed_extra_args(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            flag = str(item or "").strip()
+            if not re.fullmatch(r"-{1,2}[A-Za-z0-9][A-Za-z0-9_-]{0,63}", flag):
+                raise ValueError(f"runtime.allowed_extra_args 只能是旗標名稱（例如 --threads）：{item!r}")
+            cleaned.append(flag)
+        return cleaned
+
+    @field_validator("command_template")
+    @classmethod
+    def _validate_command_template(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for token in value:
+            text = str(token)
+            if len(text) > 256 or any(ord(ch) < 32 for ch in text):
+                raise ValueError("runtime.command_template 含無效字元")
+            cleaned.append(text)
+        return cleaned
 
 
 class ManifestHardware(BaseModel):

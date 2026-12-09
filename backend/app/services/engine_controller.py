@@ -152,9 +152,11 @@ class LocalEngineController:
         auth_token: str = "",
         config_path: Path | None = None,
         browse_roots: list[str] | None = None,
+        log_roots: list[str] | None = None,
+        registry: Any | None = None,
     ) -> None:
         from app.services.engine_controller_management import derive_browse_roots
-        from app.services.engines.paths import AllowedRoots
+        from app.services.engines.paths import AllowedRoots, validate_log_roots
 
         self._specs: dict[str, EngineProcessSpec] = {
             k.strip().casefold(): v for k, v in specs.items()
@@ -162,9 +164,78 @@ class LocalEngineController:
         self._auth_token = (auth_token or "").strip()
         self.config_path = config_path
         self.browse_roots = AllowedRoots.from_strings(browse_roots or derive_browse_roots(self._specs))
+        # D-01 / D-04：log_roots 與 browse_roots 完全分離，未設定或明確 [] 均為空允許集（fail closed）
+        self.log_roots_mode, self.log_roots = validate_log_roots(log_roots)
+        self._registry = registry
         self._lock = asyncio.Lock()
         self._active: dict[str, _ManagedProcess] = {}
         self._idempotency: dict[str, tuple[int, dict[str, Any]]] = {}
+        self._trusted_legacy_log_files: dict[str, Path] = {}
+        self._trusted_legacy_executables: dict[str, str] = {}
+        self._capture_trusted_legacy_entries()
+
+    def _capture_trusted_legacy_entries(self) -> None:
+        """從本機啟動載入的受信任 specs 記錄既有 H3 執行檔與單一日誌檔（絕不來自 HTTP 請求）。"""
+        from app.services.engines.paths import AllowedRoots, PathAccessError, resolve_log_file
+
+        protected = self.protected_log_targets()
+        for slot, spec in self._specs.items():
+            if spec.command:
+                self._trusted_legacy_executables[slot] = spec.command[0]
+            if self.log_roots_mode == "disabled" or not spec.log_file:
+                continue
+            raw_log = Path(spec.log_file)
+            if not raw_log.is_absolute() or len(raw_log.parts) < 3:
+                continue
+            parent = raw_log.parent
+            if not parent.exists() or not parent.is_dir():
+                continue
+            try:
+                resolved = resolve_log_file(
+                    AllowedRoots((parent.resolve(strict=True),)),
+                    spec.log_file,
+                    forbidden_paths=protected,
+                )
+            except (PathAccessError, OSError):
+                continue
+            self._trusted_legacy_log_files[slot] = resolved
+
+    def trusted_legacy_log_for(self, engine: str) -> Path | None:
+        if self.log_roots_mode == "disabled":
+            return None
+        return self._trusted_legacy_log_files.get(engine.strip().casefold())
+
+    def trusted_legacy_executable_for(self, engine: str) -> str:
+        return self._trusted_legacy_executables.get(engine.strip().casefold(), "")
+
+    def protected_log_targets(self, extra_paths: tuple[str, ...] = ()) -> tuple[Path, ...]:
+        """彙整禁止被日誌覆寫的受保護檔案（設定檔、執行檔、模型元件路徑）。"""
+        from app.services.engine_controller_management import _PATH_FLAGS
+
+        targets: list[Path] = []
+        if self.config_path is not None:
+            targets.append(self.config_path)
+            targets.append(self.config_path.with_suffix(self.config_path.suffix + ".bak"))
+            targets.append(self.config_path.with_suffix(self.config_path.suffix + ".tmp"))
+        for spec in self._specs.values():
+            if spec.command:
+                targets.append(Path(spec.command[0]))
+                for idx, token in enumerate(spec.command[:-1]):
+                    if token in _PATH_FLAGS:
+                        targets.append(Path(spec.command[idx + 1]))
+        for raw in extra_paths:
+            if str(raw or "").strip():
+                targets.append(Path(raw))
+        return tuple(targets)
+
+    @property
+    def engine_registry(self) -> Any:
+        """回傳全站唯一的受信任 EngineRegistry（不建立第二個 Registry）。"""
+        if self._registry is not None:
+            return self._registry
+        from app.services.engines.registry import get_engine_registry
+
+        return get_engine_registry()
 
     @property
     def configured_engines(self) -> list[str]:
@@ -438,9 +509,26 @@ class LocalEngineController:
         stdout_target: Any = subprocess.DEVNULL
         stderr_target: Any = subprocess.STDOUT
         if spec.log_file:
-            log_path = Path(spec.log_file)
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            log_handle = log_path.open("ab")
+            from app.services.engines.paths import PathAccessError, open_safe_log_file
+
+            try:
+                log_handle = open_safe_log_file(
+                    self.log_roots,
+                    spec.log_file,
+                    trusted_legacy_path=self.trusted_legacy_log_for(engine),
+                    forbidden_paths=self.protected_log_targets(),
+                )
+            except (PathAccessError, OSError) as exc:
+                code = getattr(exc, "code", type(exc).__name__)
+                return 500, {
+                    "ok": False,
+                    "state": "FAILED",
+                    "engine": engine,
+                    "device_id": device_id,
+                    "operation_id": operation_id,
+                    "request_id": request_id,
+                    "error": f"INVALID_LOG_FILE_PATH: {code}",
+                }
             stdout_target = log_handle
             stderr_target = log_handle
 
@@ -594,7 +682,7 @@ def load_specs_from_file(path: Path) -> dict[str, EngineProcessSpec]:
     return {
         name: EngineProcessSpec.from_dict(name, spec_dict)
         for name, spec_dict in engines_map.items()
-        if not name.startswith("_") and name != "browse_roots"
+        if not name.startswith("_") and name not in {"browse_roots", "log_roots"}
     }
 
 
@@ -603,6 +691,21 @@ def load_browse_roots_from_file(path: Path) -> list[str]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     roots = raw.get("browse_roots") if isinstance(raw, dict) else None
     return [str(item) for item in roots] if isinstance(roots, list) else []
+
+
+def load_log_roots_from_file(path: Path) -> list[str] | None:
+    """設定檔可選的 log_roots：
+    - 鍵不存在：回傳 None（未設定，絕不退回 browse_roots）。
+    - 明確 []：回傳 []（明確停用自訂日誌，fail closed）。
+    - 非 list：拋出 ValueError（非法設定，fail closed）。
+    """
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or "log_roots" not in raw or raw["log_roots"] is None:
+        return None
+    roots = raw["log_roots"]
+    if not isinstance(roots, list):
+        raise ValueError("Engine controller config 'log_roots' must be a JSON array of directory paths")
+    return [item for item in roots]
 
 
 def create_engine_controller_app(controller: LocalEngineController) -> FastAPI:

@@ -26,6 +26,16 @@ class RuntimeDriver(ABC):
     kind: str = ""
     label: str = ""
     provider_protocol: str = ""  # 對應 provider_adapters 的 protocol/api_format
+    allowed_executable_names: tuple[str, ...] = ()
+
+    def trusted_executable_names(self, manifest: EngineManifest) -> tuple[str, ...]:
+        """回傳受信任的執行檔檔名白名單：優先採用受信任 Manifest 宣告，否則採用 Driver 預設白名單。"""
+        declared = tuple(getattr(manifest.runtime, "allowed_executables", None) or ())
+        return declared if declared else self.allowed_executable_names
+
+    def trusted_extra_flags(self, manifest: EngineManifest) -> frozenset[str]:
+        """受信任 Manifest 宣告可由 Profile 附加的額外旗標；未宣告即不允許任何額外旗標（fail closed）。"""
+        return frozenset(str(flag) for flag in (getattr(manifest.runtime, "allowed_extra_args", None) or ()))
 
     def port(self, manifest: EngineManifest, profile: EngineProfile) -> int:
         return int(profile.runtime.port or manifest.runtime.default_port)
@@ -93,6 +103,7 @@ class SdCppServerRuntime(RuntimeDriver):
     kind = "sdcpp-server"
     label = "stable-diffusion.cpp（sd-server）"
     provider_protocol = "sdcpp"
+    allowed_executable_names = ("sd-server.exe", "sd-server")
 
     def build_command(self, manifest: EngineManifest, profile: EngineProfile) -> list[str]:
         host = profile.runtime.host or "127.0.0.1"
