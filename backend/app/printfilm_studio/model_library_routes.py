@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.database import get_db
 from app.deps import get_current_user
 from app.models import User
 from app.printfilm_studio import ensure_enabled
@@ -18,7 +20,7 @@ router = APIRouter(prefix="/printfilm-studio", tags=["printfilm-studio-model-lib
     summary="读取本机模型资产目录",
     description="仅扫描 MODEL_PACK_ROOTS 明确配置的目录；只读模型包清单与元件，不加载或执行模型。",
 )
-async def read_model_library(user: User = Depends(get_current_user)) -> dict:
+async def read_model_library(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict:
     ensure_enabled()
     settings = get_settings()
     roots = list(settings.model_pack_roots or [])
@@ -26,7 +28,7 @@ async def read_model_library(user: User = Depends(get_current_user)) -> dict:
     catalog = public_model_library_catalog(scan, discovery_enabled=bool(roots))
     # 本機 ComfyUI 路由的 LoRA 與 Workflow（依引擎能力，不靠模型包宣告）
     from app.services.comfyui.dispatch import comfyui_lora_catalog
-    local = await comfyui_lora_catalog()
+    local = await comfyui_lora_catalog(db)
     catalog["loras"] = [*catalog["loras"], *local["loras"]]
     catalog["workflows"] = local["workflows"]
     return catalog

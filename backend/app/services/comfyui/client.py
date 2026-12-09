@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
@@ -145,6 +145,19 @@ class ComfyUIClient:
         if not name:
             raise ComfyUIError("COMFYUI_UPLOAD_FAILED", "參考圖上傳沒有回傳檔名")
         return f"{sub}/{name}" if sub else name
+
+    async def view_metadata(self, folder: str, filename: str) -> dict[str, Any] | None:
+        """safetensors 檔頭（張量名稱、形狀、offset、__metadata__）；不存在或非 safetensors 回傳 None。
+
+        用來建立「模型檔案版本」指紋：檔案被換成不同內容時檔頭必然改變（offset 與形狀不同）。
+        """
+        try:
+            data = await self._json("GET", "/view_metadata/" + quote(folder, safe=""), params={"filename": filename}, timeout=15.0)
+        except ComfyUIError as exc:
+            if exc.status_code in {400, 404}:
+                return None
+            raise
+        return data if isinstance(data, dict) else None
 
     def view_url(self, filename: str, subfolder: str = "", kind: str = "output") -> str:
         return self.origin + "/view?" + urlencode({"filename": filename, "subfolder": subfolder, "type": kind})

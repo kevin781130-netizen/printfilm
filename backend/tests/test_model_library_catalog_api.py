@@ -50,7 +50,10 @@ def test_unverified_models_and_loras_are_not_advertised_as_selectable():
     assert result["models"][0]["selectable"] is False
     assert result["models"][0]["selection_blocker"] == "ADAPTER_REQUIRED"
     assert result["loras"][0]["selectable"] is False
-    assert result["loras"][0]["selection_blocker"] == "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED"
+    # 基礎模型尚無 Adapter 是更根本的阻擋原因；LoRA 本身另外維持「Runtime 尚無 LoRA 注入實作」的派發阻擋
+    assert result["loras"][0]["selection_blocker"] == "ADAPTER_REQUIRED"
+    assert result["loras"][0]["dispatchable"] is False
+    assert result["loras"][0]["dispatch_blocker"] == "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED"
 
 
 def test_public_catalog_never_leaks_model_or_root_paths():

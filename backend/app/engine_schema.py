@@ -9,10 +9,16 @@ from app.media_schema import MediaSchemaNotReady
 
 
 def engine_tables():
-    """三張引擎設定表（延遲匯入，避免載入腳本時就需要完整 ORM）。"""
-    from app.models_engines import EngineComputeSelectionRow, EngineModelProfileHistoryRow, EngineModelProfileRow
+    """引擎設定表與模型狀態證據表（延遲匯入，避免載入腳本時就需要完整 ORM）。"""
+    from app.models_engines import (
+        EngineComputeSelectionRow,
+        EngineModelProfileHistoryRow,
+        EngineModelProfileRow,
+        ModelStateEvidenceRow,
+    )
 
-    return [EngineModelProfileRow.__table__, EngineModelProfileHistoryRow.__table__, EngineComputeSelectionRow.__table__]
+    return [EngineModelProfileRow.__table__, EngineModelProfileHistoryRow.__table__, EngineComputeSelectionRow.__table__,
+            ModelStateEvidenceRow.__table__]
 
 
 async def apply_engine_schema(conn) -> None:

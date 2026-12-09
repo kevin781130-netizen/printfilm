@@ -60,16 +60,20 @@ def lora_dispatch_blocker(kind: str, model_id: str | None, raw_selections: Any, 
     return None
 
 
-async def comfyui_lora_catalog() -> dict[str, Any]:
-    """本機 ComfyUI 路由可用的 LoRA（不含任何路徑）。
+async def comfyui_lora_catalog(db: Any = None) -> dict[str, Any]:
+    """本機 ComfyUI 路由可用的 LoRA（不含任何路徑），並明確區分三件事：
 
-    以實際設定的 `localai-image`／`local-video` 渠道（protocol=comfyui）為準；model_id 用邏輯模型 ID，
-    讓前端依目前選擇的模型過濾。ComfyUI 正在執行時以 /object_info 確認 LoRA 檔案存在；
-    受管模式尚未啟動時只列出 Template 宣告的相容 LoRA（status=DECLARED），派發時仍會再以 object_info 驗證。
+    - configurable：LoRA 在 Template 的相容清單中，且沒有確認缺檔 → 可以存進設定／選取。
+    - dispatchable：現在可以派發。Runtime 在線且 /object_info 確認檔案存在、Template 相容（basis=LIVE_OBJECT_INFO），
+      或 Runtime 離線但證據帳本顯示上次已驗證且沒有作廢證據（basis=LAST_VERIFIED_OFFLINE）。
+      **Runtime 未啟動又從未驗證的 DECLARED 項目不可派發**（過去會被誤標為可派發）。
+    - verification：證據帳本在目前環境脈絡下的狀態（INFERENCE_VERIFIED 代表這組模型檔案 × Runtime × Workflow 已有真實推論通過）。
     """
+    from app.services import model_state as ms
     from app.services.model_settings import get_routing_snapshot
 
     from .client import ComfyUIClient
+    from .model_evidence import current_context, lora_fingerprint, lora_subject_id, runtime_identity
     from .provider import cached_object_info
     from .workflow_registry import compatibility
 
@@ -83,11 +87,14 @@ async def comfyui_lora_catalog() -> dict[str, Any]:
     for channel in snapshot.channels:
         if channel.id not in {"localai-image", "local-video"} or channel.protocol != "comfyui" or not channel.enabled:
             continue
+        client = ComfyUIClient(channel.base_url)
         info: dict[str, Any] | None = None
         try:
-            info = await cached_object_info(ComfyUIClient(channel.base_url))
+            info = await cached_object_info(client)
         except Exception:  # noqa: BLE001 - Runtime 未啟動
             info = None
+        online = info is not None
+        runtime = await runtime_identity(client) if online else None
         for served in channel.models or []:
             logical_id = f"{channel.id}:{served}"
             for template in registry.templates():
@@ -98,16 +105,41 @@ async def comfyui_lora_catalog() -> dict[str, Any]:
                                   "problems": compat["problems"][:5]})
                 if not template.data.get("lora_anchors"):
                     continue
-                present = set(compat["available_loras"]) if info is not None else None
+                present = set(compat["available_loras"]) if online else None
+                base_ctx = await current_context(client, template, online=online) if db is not None else None
                 for name in (template.data.get("lora_policy") or {}).get("compatible_loras") or []:
                     entry_id = f"comfyui-lora:{name}"
-                    if any(item["id"] == entry_id and item["model_id"] == logical_id for item in loras):
-                        continue
                     status = "DECLARED" if present is None else ("PRESENT" if name in present else "MISSING")
-                    ok = status != "MISSING"
-                    loras.append({"id": entry_id, "model_id": logical_id, "component_id": name, "name": name,
+                    configurable = status != "MISSING"
+                    verification: dict[str, Any] = {"state": "UNKNOWN", "reached": [], "stale_levels": [], "last_known": None}
+                    dispatchable, blocker, basis = False, ("MISSING_DEPENDENCY" if status == "MISSING" else "RUNTIME_NOT_VERIFIED"), "NONE"
+                    if db is not None and base_ctx is not None and status != "MISSING":
+                        lctx = ms.StateContext(await lora_fingerprint(client, name) if online else None, runtime,
+                                               template.key, base_ctx.workflow_sha)
+                        verification = await ms.subject_state(db, "lora", lora_subject_id(logical_id, name), lctx)
+                        dispatchable, blocker, basis = ms.dispatch_gate(verification, runtime_online=online)
+                    if status == "PRESENT" and compat["status"] == "COMPATIBLE" and verification["state"] not in ms.NEGATIVE_LEVELS:
+                        dispatchable, blocker, basis = True, None, "LIVE_OBJECT_INFO"  # 目前 Runtime 親自確認檔案與節點都在
+                    entry = ({"id": entry_id, "model_id": logical_id, "component_id": name, "name": name,
                                   "status": status, "compatible_capabilities": [template.output_type],
-                                  "selectable": ok, "configurable": ok, "selection_blocker": None if ok else "MISSING_DEPENDENCY",
-                                  "dispatchable": ok, "dispatch_blocker": None if ok else "MISSING_DEPENDENCY",
-                                  "engine": "comfyui", "anchor": "model_only"})
+                                  "selectable": configurable, "configurable": configurable,
+                                  "selection_blocker": None if configurable else "MISSING_DEPENDENCY",
+                                  "dispatchable": dispatchable, "dispatch_blocker": blocker, "dispatch_basis": basis,
+                                  "verification": {"state": verification["state"], "reached": verification.get("reached", []),
+                                                   "last_known": verification.get("last_known"),
+                                                   "stale_levels": verification.get("stale_levels", [])},
+                                  "engine": "comfyui", "anchor": "model_only", "workflow": template.key})
+                    # 同一個 LoRA 可能出現在多個 Template（例如文生圖與編輯）：保留「可派發且驗證等級最高」的那一筆
+                    same = next((i for i, item in enumerate(loras) if item["id"] == entry_id and item["model_id"] == logical_id), None)
+                    if same is None:
+                        loras.append(entry)
+                    elif _rank(entry) > _rank(loras[same]):
+                        loras[same] = entry
     return {"loras": loras, "workflows": workflows}
+
+
+def _rank(entry: dict[str, Any]) -> tuple[int, int]:
+    from app.services import model_state as ms
+
+    state = entry["verification"]["state"]
+    return (1 if entry["dispatchable"] else 0, ms.LEVELS.index(state) if state in ms.LEVELS else -1)

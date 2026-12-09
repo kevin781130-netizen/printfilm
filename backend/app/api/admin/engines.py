@@ -193,3 +193,22 @@ async def browse(path: str = Query(default="", max_length=1024, description="要
         return await ops.browse(path, [item for item in extensions.split(",") if item.strip()])
     except EngineServiceError as exc:
         _raise(exc)
+
+
+@router.get("/model-states", summary="模型庫狀態（證據推導）",
+            description="每個模型／LoRA 在「目前模型檔案版本 × Runtime 身分 × Workflow 版本」下的有效狀態（DISCOVERED→REGISTERED→COMPATIBLE→AVAILABLE→LOADED→INFERENCE_VERIFIED，"
+                        "以及 INCOMPATIBLE／MISSING_DEPENDENCY）、被作廢的舊證據與派發閘門。唯讀，不載入模型、不啟動 Runtime。")
+async def model_states(_admin: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)) -> dict:
+    from app.services import model_state
+    from app.services.comfyui import model_evidence
+
+    return {"levels": list(model_state.LEVELS), "negative_levels": list(model_state.NEGATIVE_LEVELS),
+            "states": await model_evidence.report(db)}
+
+
+@router.post("/model-states/refresh", summary="重新評估模型庫狀態",
+             description="讀取目前 ComfyUI（若在線）的 /object_info 與模型檔頭並記錄證據；不產生 GPU 工作。Runtime 離線時只記錄 Workflow 登錄。")
+async def refresh_model_states(admin: User = Depends(get_current_admin), db: AsyncSession = Depends(get_db)) -> dict:
+    from app.services.comfyui import model_evidence
+
+    return await model_evidence.collect(db, actor_id=admin.id)

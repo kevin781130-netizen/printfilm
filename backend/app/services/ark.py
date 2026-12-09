@@ -1324,6 +1324,16 @@ class ArkGateway:
             artifact_mime=probe.mime_type,
             artifact_bytes=probe.size_bytes,
         )
+        if usage.get("engine") == "comfyui" and usage.get("workflow"):
+            # 真實推論通過 Media QC：記錄模型狀態證據（基礎模型與實際使用的每個 LoRA）；失敗只寫日誌
+            from app.services.comfyui.model_evidence import record_inference_verified
+
+            await record_inference_verified(
+                channel_id=route.channel_id, served_model=connection.upstream_model, workflow_key=str(usage["workflow"]),
+                loras=[str(item.get("lora")) for item in usage.get("loras") or [] if item.get("lora")],
+                base_url=connection.base_url,
+                artifact={"sha256": probe.sha256, "width": probe.width, "height": probe.height, "bytes": probe.size_bytes},
+            )
         return ImageResult(
             local_url=storage.publish_local(destination, sync=True),
             remote_url=None if is_data_uri else asset.uri,

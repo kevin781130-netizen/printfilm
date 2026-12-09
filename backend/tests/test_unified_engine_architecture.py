@@ -484,7 +484,7 @@ async def test_engine_schema_check_is_read_only_and_reports_missing_tables():
     from app import engine_schema
     from app.media_schema import MediaSchemaNotReady
 
-    conn = SimpleNamespace(scalar=AsyncMock(side_effect=["engine_model_profiles", None, "engine_compute_selection"]),
+    conn = SimpleNamespace(scalar=AsyncMock(side_effect=["engine_model_profiles", None, "engine_compute_selection", "model_state_evidence"]),
                            run_sync=AsyncMock(), execute=AsyncMock())
     with pytest.raises(MediaSchemaNotReady) as exc:
         await engine_schema.assert_engine_schema_ready(conn)
@@ -493,4 +493,4 @@ async def test_engine_schema_check_is_read_only_and_reports_missing_tables():
     conn.run_sync.assert_not_awaited()
     conn.execute.assert_not_awaited()
     await engine_schema.apply_engine_schema(conn)
-    assert conn.run_sync.await_count == 3
+    assert conn.run_sync.await_count == 4
