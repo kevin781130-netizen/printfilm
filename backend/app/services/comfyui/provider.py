@@ -149,6 +149,11 @@ def _platform_static_path(url: str) -> Path | None:
     from app.services import storage
 
     text = str(url).strip()
+    from app.services import private_media as _pm
+
+    signed = _pm.resolve_ref_url(text)
+    if signed is not None:
+        return signed
     if text.startswith("/static/"):
         path = text.split("?", 1)[0].removeprefix("/static/")
     else:

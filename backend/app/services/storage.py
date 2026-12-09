@@ -80,7 +80,7 @@ def local_path_from_url(url: str) -> Path | None:
     # Studio 私有上传不在 static 目录下：先按私有映射解析（仅服务端内部读取使用）。
     from app.services import private_media
 
-    private = private_media.resolve_private(urlsplit(url).path if url.startswith(("http://", "https://")) else url)
+    private = private_media.resolve_ref_url(url) or private_media.resolve_private(urlsplit(url).path if url.startswith(("http://", "https://")) else url)
     if private is not None:
         return private
 

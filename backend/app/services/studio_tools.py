@@ -138,6 +138,11 @@ def _record_video_owner(dest: Path, task_id: str) -> None:
 
 # Seedream 需要公网 https 参考图，同步上传 OSS
 def publish_public(path: Path) -> str:
+    from app.services import private_media
+
+    if private_media.is_private_input(path):
+        # 私有参考图：绝不发布到公开 static / OSS；只给外部 Provider 一个短效、用途限定的签名网址。
+        return private_media.ref_url(path)
     local = storage.publish_local(path, sync=True)
     return storage.republish_url(local, sync=True) or local
 
@@ -199,7 +204,10 @@ def save_upload(user_id: int, data: bytes, filename: str) -> Path:
     ext = Path(filename or "bin").suffix.lower() or ".bin"
     if ext not in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".webm", ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}:
         raise ValueError("不支持的参考文件格式")
-    dest = tools_dir(user_id) / f"{uuid.uuid4().hex[:12]}{ext}"
+    from app.services import private_media
+
+    private_media.sweep_tools_inputs()  # 顺带回收过期暂存
+    dest = private_media.tools_input_dir(user_id) / f"{uuid.uuid4().hex[:12]}{ext}"
     dest.write_bytes(data)
     return dest
 

@@ -110,6 +110,13 @@
 - 誠實註記：未做瀏覽器 UI 實測（令牌注入被拒）；Studio 生成參考圖副本仍為公開能力 URL（供上游模型取用，既有設計）。
 - H3：可用 RAM 37.1 GB < 約 49 GB，維持 BLOCKED。狀態：`ENGINEERING_COMPLETE_PENDING_H3_REAL_MACHINE_ACCEPTANCE`。
 
+## Final Knife 03 補記
+
+- 參考圖缺口關閉：生成參考圖改存私有目錄，外部 Provider 只取得 15 分鐘、最多 5 次、用途限定的簽名網址；24 小時 TTL 回收。
+- Studio 真實瀏覽器驗收（正式登入、無注入 Token）全 PASS；MCP-01～06 驗收完成（官方 SDK），並修復 JSON-RPC 錯誤信封缺陷。
+- 回歸：Backend 3620／0／0／13 skipped；Frontend 401/401；Admin 76/76。
+- H3：可用 RAM 43.0 GB < 約 49 GB，維持 BLOCKED。狀態：`ENGINEERING_COMPLETE_PENDING_H3_REAL_MACHINE_ACCEPTANCE`。詳見 `FILMPRINT_RELEASE_CANDIDATE_FINAL_REPORT.md`。
+
 ## 最終狀態
 
 `RELEASE_BLOCKED` — 唯一阻塞項為需要使用者環境配合的：(1) H3 真實影片驗收（RAM／GPU 資源）及依賴它的匯出、取消／重試、GPU 交接；(2) Studio 匯入素材所需的 OSS 設定。其餘閘門（Backend、Frontend、Admin、Security、Database Migration、Production Build、Engine Controller、GPU Lease 失敗／重啟路徑、S7 已執行部分、媒體生成與匯出（非 H3）、素材持久化、TaskRun 恢復）皆 PASS。

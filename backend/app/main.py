@@ -139,12 +139,15 @@ static_dir.mkdir(parents=True, exist_ok=True)
 from app.services import private_media as _private_media
 
 try:
-    _private_media.migrate_legacy(static_dir / "generated")  # 历史上落在公开目录的私有上传 → 私有目录（幂等）
+    _private_media.migrate_legacy(static_dir / "generated")
+    _private_media.sweep_tools_inputs()  # 历史上落在公开目录的私有上传 → 私有目录（幂等）
 except Exception:  # noqa: BLE001 迁移失败不阻止服务；文件留在原处但仍被拦截层拒绝公开访问
     logger.exception("私有素材历史迁移失败")
 app.mount("/static", _private_media.GuardedStaticFiles(directory=str(static_dir)), name="static")
 
 app.include_router(auth.router, prefix="/api")
+from app.api import media_ref as _media_ref
+app.include_router(_media_ref.router, prefix="/api")
 app.include_router(capabilities.router, prefix="/api")
 app.include_router(templates.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")

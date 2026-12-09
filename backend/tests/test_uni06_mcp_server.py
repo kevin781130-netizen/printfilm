@@ -284,6 +284,8 @@ async def test_admin_mcp_http_route_auth_scope_errors_and_db_backed_write(tmp_pa
             )
             assert r_bad_method.status_code == 400
             assert r_bad_method.json()["detail"]["code"] == -32601
+            envelope = r_bad_method.json()  # 正式 MCP Client 讀取的標準 JSON-RPC error 信封
+            assert envelope["jsonrpc"] == "2.0" and envelope["error"]["code"] == -32601 and "id" in envelope
 
             # 5) Unknown tool -> 400 (-32602)
             r_bad_tool = await client.post(
@@ -340,6 +342,7 @@ async def test_admin_mcp_http_route_auth_scope_errors_and_db_backed_write(tmp_pa
             )
             assert r_ro_write.status_code == 403
             assert r_ro_write.json()["detail"]["data"]["code"] == "MCP_WRITE_FORBIDDEN"
+            assert r_ro_write.json()["error"]["data"]["code"] == "MCP_WRITE_FORBIDDEN"
 
             # 8) Project scope mismatch -> 403
             r_wrong_proj = await client.post(

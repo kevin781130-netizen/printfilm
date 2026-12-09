@@ -16,6 +16,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -152,10 +153,8 @@ async def admin_mcp_jsonrpc(
         raise
     except Exception as exc:  # noqa: BLE001
         logger.exception("MCP JSON-RPC handler error: %s", type(exc).__name__)
-        raise HTTPException(
-            status_code=500,
-            detail={"code": -32603, "message": f"Internal MCP server error ({type(exc).__name__})"},
-        ) from None
+        error = {"code": -32603, "message": f"Internal MCP server error ({type(exc).__name__})"}
+        return JSONResponse(status_code=500, content={"jsonrpc": "2.0", "id": body.id, "error": error, "detail": error})
 
     if result is None:
         # JSON-RPC 通知：依 MCP Streamable HTTP 規範回 202 且無 body。
@@ -164,6 +163,7 @@ async def admin_mcp_jsonrpc(
     if "error" in result and isinstance(result["error"], dict):
         code = result["error"].get("code", -32603)
         http_status = 403 if code == -32003 else 400 if code in (-32601, -32602) else 500
-        raise HTTPException(status_code=http_status, detail=result["error"])
+        # 正式 MCP Client 需要標準 JSON-RPC error 信封才讀得到錯誤內容；保留 detail 以相容既有呼叫端。
+        return JSONResponse(status_code=http_status, content={"jsonrpc": "2.0", "id": body.id, "error": result["error"], "detail": result["error"]})
 
     return result
