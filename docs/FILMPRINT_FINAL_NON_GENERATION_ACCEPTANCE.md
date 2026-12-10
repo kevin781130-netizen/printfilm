@@ -98,8 +98,10 @@ Backend 目前仍在非生成護欄模式，原 GPU 啟動恢復與真實生成�
 
 ## Git 交付收據
 
-- 統一修復 Commit SHA：收尾生成後記錄於本節。
-- Push SHA／Local HEAD／Remote HEAD：含本報告的最終分支 HEAD，完成後用 `git ls-remote` 與本機比較。
+- 統一修復 Commit SHA：`2baf2a13657689a794af36990e59cf29bd2c148d`（四刀、測試與報告共 43 檔）。
+- Push SHA／Local HEAD／Remote HEAD：本報告 Git 收據提交所指的最終分支 HEAD；
+  使用 `git log -1 --format=%H -- docs/FILMPRINT_FINAL_NON_GENERATION_ACCEPTANCE.md` 可解析其數值。
+  收尾必須正常 Push 並以 `git ls-remote` 核對三者相同，結果寫入下列數值收據與交付訊息。
 - 最終數值收據：`.work/real-machine/final-two-knives/git-receipt.json` 及交付訊息。
 - 本文件無法內嵌「包含自身文字的提交」之 SHA；以修復提交數值、最終分支引用與外部驗證收據避免循環。
 - 僅提交批准的產品程式、測試、四份 Knife 報告、整合政策及本報告；排除 .work、憑證、資料庫備份、日誌、素材。
