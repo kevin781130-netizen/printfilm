@@ -3,7 +3,7 @@ import { X, Film, Image as ImageIcon, FileText, Plus, ArrowUpRight, Search, Refr
 import { api, type BillingOrder, type UsageChargeRecord, type UsageSummary } from '../../api'
 import { dramaApi, type DramaProjectListItem } from '../../api/drama'
 import { points } from '../../lib/points'
-import { catalogImageModels, catalogVideoModels, useMediaModelsCatalog } from '../../hooks/useMediaModelsCatalog'
+import { catalogImageModels, catalogVideoModels, useMediaModelsCatalog, loadCatalog } from '../../hooks/useMediaModelsCatalog'
 import { printfilmStudioApi, type ModelLibraryCatalog, type ModelLibraryModel } from './api'
 import { getModelLibraryCatalog } from './modelLibraryStore'
 import { filterModelLibraryModels, modelMatchesCategory, type ModelLibraryCategory } from './modelLibraryView'
@@ -21,8 +21,15 @@ export function WorkspaceDialog({title,children,onClose,kind='standard'}:{title:
 }
 
 export function DefaultModelPanel({onClose}:{onClose:()=>void}) {
+  const refreshModels = async () => {
+    try {
+      await loadCatalog(true)
+      const config = await printfilmStudioApi.agentConfig(true)
+      setModels(config.models);setTextDefault(config.default_model || '');setError(config.routing_error || '')
+    } catch {setError('模型清单刷新失败，请检查 Provider')}
+  }
   const catalog=useMediaModelsCatalog(), [models,setModels]=useState<{id:string;label:string}[]>([]), [textDefault,setTextDefault]=useState(''), [value,setValue]=useState(readNodeDefaults),[error,setError]=useState('')
-  useEffect(()=>{let active=true;void printfilmStudioApi.agentConfig().then(data=>{if(active){setModels(data.models);setTextDefault(data.default_model || data.models[0]?.id || '')}}).catch(()=>{if(active)setError('文字模型加载失败')});return()=>{active=false}},[])
+  useEffect(()=>{let active=true;void printfilmStudioApi.agentConfig().then(data=>{if(active){setModels(data.models);setTextDefault(data.default_model || '');setError(data.routing_error || '')}}).catch(()=>{if(active)setError('文字模型加载失败')});return()=>{active=false}},[])
   const groups = [
     {kind:'video' as const,label:'视频',Icon:Film,options:catalogVideoModels(catalog),fallback:catalog?.defaults.video_model || ''},
     {kind:'image' as const,label:'图片',Icon:ImageIcon,options:catalogImageModels(catalog),fallback:catalog?.defaults.image_model || ''},
@@ -30,7 +37,7 @@ export function DefaultModelPanel({onClose}:{onClose:()=>void}) {
   ].map(group => ({...group,options:group.options.filter(model=>!('available' in model)||model.available!==false)}))
   const resolved = {...value}
   for (const group of groups) {
-    if (group.options.length && !group.options.some(model=>model.id===resolved[group.kind])) resolved[group.kind] = group.options.find(model=>model.id===group.fallback)?.id || group.options[0].id
+    if (!group.options.some(model=>model.id===resolved[group.kind])) resolved[group.kind] = group.options.find(model=>model.id===group.fallback)?.id || ''
   }
   const defaultsKey = JSON.stringify(resolved)
   useEffect(()=>{
@@ -39,7 +46,7 @@ export function DefaultModelPanel({onClose}:{onClose:()=>void}) {
     try { saveNodeDefaults(next);setValue(next) } catch { setError('浏览器无法保存默认模型') }
   },[defaultsKey,value])
   const change=(kind:keyof NodeDefaults,id:string)=>{const next={...value,[kind]:id};try{saveNodeDefaults(next);setValue(next);setError('')}catch{setError('浏览器无法保存偏好，请检查存储设置')}}
-  return <WorkspaceDialog title="新建节点的默认模型" onClose={onClose} kind="defaults"><p className="pf-muted">按节点类型分别记住。</p>{groups.map(({kind,label,Icon,options,fallback})=><section className="pf-default-field" key={kind}><div className="pf-default-field-heading"><b><Icon size={19}/>{label}</b><button type="button" className="pf-default-reset" disabled={!options.length} onClick={()=>change(kind,options.find(model=>model.id===fallback)?.id || options[0]?.id || '')}>恢复平台默认</button></div><StudioModelSelect label={`${label}默认模型`} value={resolved[kind]} options={options} onChange={id=>change(kind,id)} large/><small>新建时使用</small></section>)}<footer className="pf-panel-note">已自动保存到此浏览器。</footer>{error&&<p role="alert">{error}</p>}</WorkspaceDialog>
+  return <WorkspaceDialog title="新建节点的默认模型" onClose={onClose} kind="defaults"><button type="button" onClick={()=>void refreshModels()}>Refresh models</button><p className="pf-muted">按节点类型分别记住。</p>{groups.map(({kind,label,Icon,options,fallback})=><section className="pf-default-field" key={kind}><div className="pf-default-field-heading"><b><Icon size={19}/>{label}</b><button type="button" className="pf-default-reset" disabled={!options.length} onClick={()=>change(kind,options.find(model=>model.id===fallback)?.id || options[0]?.id || '')}>恢复平台默认</button></div><StudioModelSelect label={`${label}默认模型`} value={resolved[kind]} options={options} onChange={id=>change(kind,id)} large/><small>新建时使用</small></section>)}<footer className="pf-panel-note">已自动保存到此浏览器。</footer>{error&&<p role="alert">{error}</p>}</WorkspaceDialog>
 }
 
 export function ModelLibraryPanel({onClose,onCatalog}:{onClose:()=>void;onCatalog?:(catalog:ModelLibraryCatalog)=>void}) {

@@ -27,13 +27,13 @@ export default function CanvasProjectTeams() {
     return () => { active = false }
   }, [page, relation, retry])
   return <section className="pf-project-teams">
-    <header><div><h2>项目团队</h2><p>每个画布项目独立管理成员，通过项目分享邀请伙伴。</p></div><Link className="pf-btn" to="/canvas">我的项目 <ArrowUpRight size={16} /></Link></header>
-    <nav aria-label="项目团队分类">{(['all', 'owned', 'joined'] as const).map(value => <button key={value} aria-pressed={value === relation} onClick={() => { setRelation(value); setPage(1) }}>{({ all: '全部项目', owned: '我创建的', joined: '我参与的' })[value]}</button>)}</nav>
+    <header><div><h2>项目分享</h2><p>仅展示已获授权的画布分享，访问权限仍由项目所有者管理。</p></div><Link className="pf-btn" to="/canvas">我的项目 <ArrowUpRight size={16} /></Link></header>
+    <nav aria-label="项目分享分类">{(['all', 'owned', 'joined'] as const).map(value => <button key={value} aria-pressed={value === relation} onClick={() => { setRelation(value); setPage(1) }}>{({ all: '全部项目', owned: '我创建的', joined: '分享给我的' })[value]}</button>)}</nav>
     <p className="pf-muted">成员权限仅限所属画布项目。生成费用从发起人的个人余额扣除。</p>
     {loading ? <p role="status">正在加载项目…</p> : error ? <p role="alert">{error} <button onClick={() => setRetry(value => value + 1)}>重试</button></p> : <>
       <div className="pf-project-teams-grid">{items.map(item => <article key={item.id}>
-        <Users size={22} /><span>{item.is_owner ? '我创建的' : '我参与的'}</span><h3>{item.title}</h3>
-        <footer><Link to={`/drama/projects/${item.id}/canvas`}>打开画布</Link><button onClick={() => setSelected(item.id)}>{item.is_owner ? '管理成员与邀请' : '查看项目成员'}</button></footer>
+        <Users size={22} /><span>{item.is_owner ? '我创建的' : '已授权分享'}</span><h3>{item.title}</h3>
+        <footer><Link to={`/drama/projects/${item.id}/canvas`}>打开画布</Link><button onClick={() => setSelected(item.id)}>{item.is_owner ? '管理分享权限' : '查看分享权限'}</button></footer>
       </article>)}</div>
       {!items.length && <p>暂无此类项目。创建画布项目或接受项目邀请后，将显示在这里。</p>}
       <Pagination page={page} pageCount={Math.max(1, Math.ceil(total / 8))} total={total} pageSize={8} onChange={setPage} />

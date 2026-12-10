@@ -254,13 +254,14 @@ def catalog_payload() -> dict[str, Any]:
 
     snap = get_routing_snapshot()
     settings = get_settings()
-    return build_media_catalog(
+    from app.services.effective_compute import filter_media_catalog
+    return filter_media_catalog(build_media_catalog(
         logical_models=list(snap.logical_models),
         channels=list(snap.channels),
         defaults=snap.default_models,
         fallback_image=settings.model_image,
         fallback_video=settings.model_video,
-    )
+    ))
 
 
 def is_valid_project_media_model(model_id: str | None, capability: LogicalModelCapability) -> bool:

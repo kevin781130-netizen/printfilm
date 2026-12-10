@@ -1,4 +1,4 @@
-/** 剧情大纲步骤：自动摘要 + 分集剧本流水线 */
+/** 剧情大纲：读取已存设定；仅显式操作允许生成。 */
 import { isRequestAborted } from '../../api/http'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -21,7 +21,10 @@ import Modal from '../../components/ui/Modal'
 import { DramaImageStyleModal } from './DramaImageStyleModal'
 import { DramaProjectSettingsModal } from './DramaProjectSettingsModal'
 import { OutlineEpisodePanel } from './OutlineEpisodePanel'
+import { createDramaSettingsService, SUMMARY_GENERATION_ERROR } from '../../features/drama-settings/service'
 import { useTeamEditLock } from '../../features/teams/useTeamEditLock'
+
+const settingsService = createDramaSettingsService(dramaApi)
 
 type MetaModalKey = 'source' | 'summary' | 'project'
 
@@ -74,8 +77,7 @@ export function OutlineStep({
   const [sourceSaving, setSourceSaving] = useState(false)
   const scriptLock = useTeamEditLock({ projectId, type: 'script', resourceId: 0 }, summaryEditing || sourceEditing, async (isCurrent) => { const fresh = await dramaApi.getScript(projectId); if (isCurrent()) { setScript(fresh); if (summaryEditing) setSummaryDraft(fresh.summary || {}); if (sourceEditing) setSourceDraft(fresh.source || '') } })
   const pipelineRef = useRef(0)
-  const projectRef = useRef(project)
-  projectRef.current = project
+  const [observationRevision, setObservationRevision] = useState(0)
 
   const summary = (script?.summary || null) as Record<string, unknown> | null
   const summaryStatus = getSummaryStatus(script)
@@ -132,11 +134,12 @@ export function OutlineStep({
   }
 
   // 入队并等待剧本摘要完成
-  async function runSummary(runToken?: number) {
+  async function runSummary() {
+    const runToken = pipelineRef.current
     setSummaryGenerating(true)
     setSummaryError('')
     try {
-      const res = await dramaApi.scriptSummary({ project_id: projectId })
+      const res = await settingsService.generateSummary(projectId)
       setScript(res.script)
       const finished = await pollScriptUntil((s) => {
         const st = getSummaryStatus(s)
@@ -144,63 +147,20 @@ export function OutlineStep({
       }, runToken)
       if (!finished) return null
       if (getSummaryStatus(finished) === 'failed') {
-        const msg =
-          String((finished.params || {}).summary_error || '') || '剧本摘要生成失败'
-        setSummaryError(msg)
-        onError(msg)
-        throw new Error(msg)
+        throw new Error(SUMMARY_GENERATION_ERROR)
       }
       const p = await dramaApi.getProject(projectId)
       onProjectChange(p)
+      setObservationRevision((value) => value + 1)
       return finished
     } catch (err) {
-      if (isRequestAborted(err)) throw err
-      const msg = err instanceof Error ? err.message : '剧本摘要生成失败'
+      if (isRequestAborted(err)) return null
+      const msg = SUMMARY_GENERATION_ERROR
       setSummaryError(msg)
       onError(msg)
-      throw err
+      return null
     } finally {
       setSummaryGenerating(false)
-    }
-  }
-
-  // 摘要完成后等待/触发资产抽取（后端摘要任务也会自动抽；此处兜底）
-  async function ensureAssetsSeeded(runToken?: number): Promise<boolean> {
-    try {
-      let p = await dramaApi.getProject(projectId)
-      onProjectChange(p)
-      let st = getAssetsSeedStatus(p)
-      /* 已完成/已失败直接返回，不置抽取态，避免进页闪一下“抽取资产中”。 */
-      if (st === 'done' || st === 'failed') {
-        setAssetsSeeding(false)
-        return true
-      }
-      if (st !== 'generating') {
-        try {
-          await dramaApi.seedAssets(projectId)
-        } catch {
-          /* 可能已在后台抽取，继续轮询 */
-        }
-      }
-      setAssetsSeeding(true)
-      const started = Date.now()
-      while (Date.now() - started < 10 * 60 * 1000) {
-        if (runToken !== undefined && runToken !== pipelineRef.current) return false
-        p = await dramaApi.getProject(projectId)
-        onProjectChange(p)
-        st = getAssetsSeedStatus(p)
-        if (st === 'done' || st === 'failed') {
-          setAssetsSeeding(false)
-          return st === 'done' || st === 'failed'
-        }
-        setAssetsSeeding(st === 'generating' || !st)
-        await new Promise((r) => setTimeout(r, 2000))
-      }
-      setAssetsSeeding(false)
-      return true
-    } catch {
-      setAssetsSeeding(false)
-      return true
     }
   }
 
@@ -264,121 +224,53 @@ export function OutlineStep({
     await runEpisodeScripts(undefined, true)
   }
 
-  // 挂载流水线：整剧摘要 → 抽资产 → 分集剧本（分镜由后端在分集完成后入队）
+  // Mount only reads existing state. Never resume/retry/dispatch generation here.
   useEffect(() => {
     const token = ++pipelineRef.current
-    async function pipeline() {
-      let current = script
-      let status = getSummaryStatus(current)
-
-      // 1) 必须先完成整剧摘要；失败且尚未进入分集则停
-      if (status !== 'completed') {
-        const epStatusEarly = getEpisodeContentStatus(current)
-        const bodiesEarly = parseEpisodeBodies(current)
-        if (status === 'failed') {
-          const msg =
-            String((current?.params || {}).summary_error || '') || '剧本摘要生成失败'
-          setSummaryError(msg)
-          onError(msg)
-          // 分集已在生成/已有正文时继续跟进度，不因摘要失败吞掉整剧进度
-          if (
-            epStatusEarly !== 'generating' &&
-            epStatusEarly !== 'completed' &&
-            !hasSubstantialEpisode(bodiesEarly)
-          ) {
-            setEpisodeGenerating(false)
-            return
-          }
-        } else {
-          try {
-            if (status === 'generating') {
-              setSummaryGenerating(true)
-              current = await pollScriptUntil((s) => {
-                const st = getSummaryStatus(s)
-                return st === 'completed' || st === 'failed'
-              }, token)
-              setSummaryGenerating(false)
-            } else {
-              current = await runSummary(token)
-            }
-          } catch {
-            setSummaryGenerating(false)
-            return
-          }
-          if (!current || token !== pipelineRef.current) return
-          status = getSummaryStatus(current)
-          if (status === 'failed') {
-            const msg =
-              String((current.params || {}).summary_error || '') || '剧本摘要生成失败'
-            setSummaryError(msg)
-            onError(msg)
-            setEpisodeGenerating(false)
-            return
-          }
-          if (status !== 'completed') return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const started = Date.now()
+    const active = () => token === pipelineRef.current
+    async function refresh() {
+      try {
+        const { script: current, project: fresh } = await settingsService.read(projectId)
+        if (!active()) return
+        setScript(current)
+        onProjectChange(fresh)
+        const summaryState = getSummaryStatus(current)
+        const episodeState = getEpisodeContentStatus(current)
+        const assetState = getAssetsSeedStatus(fresh)
+        setSummaryGenerating(summaryState === 'generating')
+        setEpisodeGenerating(episodeState === 'generating')
+        setAssetsSeeding(assetState === 'generating')
+        // Stored provider errors are not settings-load errors or safe UI messages.
+        setSummaryError(summaryState === 'failed' ? SUMMARY_GENERATION_ERROR : '')
+        setEpisodeError(episodeState === 'failed' ? '分集剧本生成失败，请检查模型配置。' : '')
+        const prog = current.params?.episode_content_progress as { done?: number; total?: number } | undefined
+        setProgress({ done: Number(prog?.done) || 0, total: Number(prog?.total) || 0 })
+        const target = Number(current.summary?.episodeCount || current.params?.episode_count || fresh.params?.episode_count) || 0
+        const bodies = parseEpisodeBodies(current)
+        notifyOutlineReady(episodeState !== 'failed' && autoMissingEpisodeCount(bodies, target) === 0 && hasSubstantialEpisode(bodies))
+        // Observe an already-running job; a terminal state never starts a new one.
+        if ([summaryState, episodeState, assetState].includes('generating') && Date.now() - started < 45 * 60 * 1000) {
+          timer = setTimeout(() => void refresh(), 2000)
         }
+      } catch (err) {
+        if (active() && !isRequestAborted(err)) onError('设定读取失败，请重试。')
       }
-
-      // 2) 摘要完成后抽取资产（后端摘要任务也会自动抽，这里等待/兜底）
-      if (token !== pipelineRef.current) return
-      await ensureAssetsSeeded(token)
-      if (token !== pipelineRef.current) return
-
-      const target =
-        Number(
-          (current?.summary as Record<string, unknown> | null)?.episodeCount ||
-            (current?.params || {}).episode_count ||
-            projectRef.current.params?.episode_count,
-        ) || 0
-      current = await dramaApi.getScript(projectId)
-      setScript(current)
-      const bodies = parseEpisodeBodies(current)
-      const epStatus = getEpisodeContentStatus(current)
-      const autoMissing = autoMissingEpisodeCount(bodies, target)
-      const complete =
-        epStatus !== 'failed' && autoMissing === 0 && hasSubstantialEpisode(bodies)
-      if (complete) {
-        notifyOutlineReady(true)
-        return
-      }
-
-      // 3) 分集剧本：已在生成则只轮询；否则兜底入队
-      if (epStatus === 'generating') {
-        setEpisodeGenerating(true)
-        const finished = await pollScriptUntil((s) => {
-          const st = getEpisodeContentStatus(s)
-          return st === 'completed' || st === 'failed'
-        }, token)
-        setEpisodeGenerating(false)
-        if (!finished) return
-        if (getEpisodeContentStatus(finished) === 'failed') {
-          const msg =
-            String((finished.params || {}).episode_content_error || '') ||
-            '分集剧本生成失败'
-          setEpisodeError(msg)
-          onError(msg)
-          notifyOutlineReady(false)
-          return
-        }
-        notifyOutlineReady(true)
-        const p = await dramaApi.getProject(projectId)
-        onProjectChange(p)
-        return
-      }
-      await runEpisodeScripts(token)
     }
-    void pipeline()
+    void refresh()
     return () => {
       pipelineRef.current += 1
+      clearTimeout(timer)
       notifyOutlineReady(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId])
+  }, [projectId, observationRevision])
 
   // 更新画面风格
   async function handleStyleChange(styleId: string) {
     try {
-      const updated = await dramaApi.updateScript(projectId, {
+      const updated = await settingsService.save(projectId, {
         image_style_id: styleId || undefined,
       })
       setScript(updated)
@@ -392,8 +284,7 @@ export function OutlineStep({
 
   // 进入剧本摘要编辑
   function startSummaryEdit() {
-    if (!summary) return
-    setSummaryDraft(structuredClone(summary) as Record<string, unknown>)
+    setSummaryDraft(structuredClone(summary || {}) as Record<string, unknown>)
     setSummaryEditing(true)
   }
 
@@ -402,7 +293,7 @@ export function OutlineStep({
     if (!summaryDraft) return
     setSummarySaving(true)
     try {
-      const updated = await dramaApi.updateScript(projectId, { summary: summaryDraft })
+      const updated = await settingsService.save(projectId, { summary: summaryDraft })
       setScript(updated)
       setSummaryEditing(false)
       setSummaryDraft(null)
@@ -423,7 +314,7 @@ export function OutlineStep({
   async function saveSourceEdit() {
     setSourceSaving(true)
     try {
-      const updated = await dramaApi.updateScript(projectId, { source: sourceDraft })
+      const updated = await settingsService.save(projectId, { source: sourceDraft })
       setScript(updated)
       setSourceEditing(false)
     } catch (err) {
@@ -560,15 +451,18 @@ export function OutlineStep({
                 {summarySaving ? '保存中…' : '保存'}
               </button>
             </>
-          ) : summary && summaryStatus === 'completed' ? (
-            <button type="button" className="drama-btn-ghost" onClick={() => startSummaryEdit()}>
-              编辑
-            </button>
-          ) : summaryError || summaryStatus === 'failed' ? (
-            <button type="button" className="drama-btn-primary" onClick={() => void runSummary()}>
-              重新生成
-            </button>
-          ) : null
+          ) : (
+            <>
+              <button type="button" className="drama-btn-ghost" onClick={startSummaryEdit}>
+                编辑
+              </button>
+              <button type="button" className="drama-btn-primary"
+                disabled={summaryGenerating || summaryStatus === 'generating'}
+                onClick={() => void runSummary()}>
+                {summary ? '重新生成' : '生成摘要'}
+              </button>
+            </>
+          )
         }
       >
         <div className="drama-outline-meta-modal-body">
@@ -618,7 +512,7 @@ export function OutlineStep({
               />
             </div>
           ) : null}
-          {!summaryEditing && summary && summaryStatus === 'completed' ? (
+          {!summaryEditing && summary ? (
             <div className="drama-summary-structured">
               <SummaryField label="剧名" value={String(summary.seriesTitle || '')} />
               <SummaryField label="故事类型" value={String(summary.storyType || '')} />
@@ -635,7 +529,7 @@ export function OutlineStep({
             </div>
           ) : null}
           {!summaryEditing && !summary && summaryStatus !== 'generating' && !summaryError ? (
-            <p className="drama-muted">暂无全局设定，等待摘要生成或点击重新生成。</p>
+            <p className="drama-muted">暂无全局设定，可手动编辑保存或点击生成摘要。</p>
           ) : null}
         </div>
       </Modal>
@@ -703,7 +597,7 @@ export function OutlineStep({
         projectId={projectId}
         script={script}
         episodeCount={episodeCount}
-        summaryReady={summaryStatus === 'completed'}
+        summaryReady={Boolean(summary)}
         summaryGenerating={summaryGenerating || summaryStatus === 'generating'}
         assetsSeeding={assetsSeeding || assetsSeedStatus === 'generating'}
         episodeGenerating={episodeGenerating || episodeStatus === 'generating'}

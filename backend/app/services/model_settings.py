@@ -53,6 +53,7 @@ class RoutingSnapshot:
     logical_models: list[LogicalModel]
     default_models: DefaultModels
     media_reference_limits: dict[str, dict[str, int]] = field(default_factory=dict)
+    compute_sources: dict[str, str] = field(default_factory=dict)
 
 
 _routing_snapshot = RoutingSnapshot(channels=[], logical_models=[], default_models=DefaultModels())
@@ -86,7 +87,7 @@ def _decrypt_secret(value: str) -> str:
 
 
 # 返回当前路由快照
-def get_routing_snapshot() -> RoutingSnapshot:
+def _configured_routing_snapshot() -> RoutingSnapshot:
     # Operator-owned text channels overlay the original snapshot. Keep the
     # cloud/media DB configuration and existing generation history untouched.
     from app.services.local_text import configured_text_channels, channel_text_models
@@ -121,7 +122,13 @@ def get_routing_snapshot() -> RoutingSnapshot:
         logical_models=available_models,
         default_models=_routing_snapshot.default_models.model_copy(update={"text_model": text_default}),
         media_reference_limits=_routing_snapshot.media_reference_limits,
+        compute_sources=_routing_snapshot.compute_sources,
     )
+
+
+def get_routing_snapshot() -> RoutingSnapshot:
+    from app.services.effective_compute import discovered_snapshot
+    return discovered_snapshot(_configured_routing_snapshot())
 
 # 返回 flat overlay
 def get_overlay_dict() -> dict[str, Any]:
@@ -633,6 +640,8 @@ async def load_model_settings_cache(db: AsyncSession) -> None:
     from app.services.media_models.reference_limits import reference_limit_settings
     _refresh_routing_snapshot(channels, logical_models, default_models,
                               reference_limit_settings(config.get("media_reference_limits")))
+    from app.services.engines.store import get_selection
+    _routing_snapshot.compute_sources = {cap: item['source'] for cap, item in (await get_selection(db)).items()}
     _refresh_overlay({"flat": flat})
     reload_settings()
     from app.marketplace.app_settings import get_app_settings

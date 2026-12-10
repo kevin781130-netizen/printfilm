@@ -58,18 +58,19 @@ class SessionUpdate(BaseModel):
 
 
 @router.get('/agent/config')
-async def agent_config(user: User = Depends(get_current_user)):
+async def agent_config(user: User = Depends(get_current_user), refresh: bool = False):
     ensure_enabled()
-    from app.services.model_settings import get_routing_snapshot
+    from app.services.model_settings import get_routing_snapshot, _configured_routing_snapshot
+    from app.services.effective_compute import model_options, refresh_local_text_models, source_for
     from app.config import get_settings
     from app.printfilm_studio.agent.tools import TOOL_NAMES
-    from app.services.media_model_presets import preset_display_meta
+    await refresh_local_text_models(_configured_routing_snapshot(), force=refresh)
     snapshot = get_routing_snapshot()
-    models = [{'id': model.id, 'label': preset_display_meta(model.id)['label'] or model.id} for model in snapshot.logical_models if model.enabled and model.capability == 'text']
+    models = model_options('text')
     default = snapshot.default_models.text_model or get_settings().model_llm
-    if not models and default:
-        models = [{'id': default, 'label': default}]
-    return {'models': models, 'tools': list(TOOL_NAMES), 'default_model': default if any(model['id'] == default for model in models) else models[0]['id'] if models else ''}
+    return {'models': models, 'tools': list(TOOL_NAMES), 'default_model': default if any(model['id'] == default for model in models) else '',
+            'compute_source': source_for(snapshot, 'text'),
+            'routing_error': '' if models else '文字模型不存在或 Provider 离线，请刷新模型清单并检查有效凭证。'}
 
 
 @router.patch('/agent/sessions/{session_id}')

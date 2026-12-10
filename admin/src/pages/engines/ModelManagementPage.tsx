@@ -140,7 +140,7 @@ export function ModelManagementPage() {
       <PageHeader title="模型管理" description="本機模型與雲端 API 並存：影片與圖片可各自選擇運算來源；新模型以 Manifest 與 Adapter 接入，不需改寫核心。"
         actions={<Button variant="secondary" onClick={() => void load()}><RefreshCw className="h-4 w-4" />重新整理</Button>} />
 
-      <PageSection title="運算來源" description="A．影片模型管理／B．圖片模型管理：選擇各自使用本機模型或雲端 API，套用後新任務即依此路由。">
+      <PageSection title="運算來源" description="影片與圖片分別限制可用模型與派發來源；本機離線不會切換雲端。文字模型依系統設定的有效文字 Provider，清單由唯讀查詢同步。">
         <div className="grid gap-4 lg:grid-cols-2">
           {(["video", "image"] as const).map((capability) => (
             <ComputeSourceCard key={capability} capability={capability} selection={overview.selection[capability]}

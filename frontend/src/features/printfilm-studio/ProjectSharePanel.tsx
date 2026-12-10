@@ -25,10 +25,10 @@ export function SharePanel({ projectId, onClose }: { projectId: number; onClose:
   async function copy(url: string) {
     try { await navigator.clipboard.writeText(url); setCopied(url) } catch { setError('复制失败，请选中链接手动复制') }
   }
-  return <WorkspaceDialog title="项目团队与分享" onClose={onClose}>
+  return <WorkspaceDialog title="项目分享与权限" onClose={onClose}>
     <div className="pf-share-heading"><div><h3>项目链接</h3><p className="pf-muted">已加入本项目的成员登录后可打开画布</p></div><button onClick={() => void copy(projectUrl)}>{copied === projectUrl ? <Check size={16} /> : <Copy size={16} />}复制链接</button></div>
     <input aria-label="项目链接" readOnly value={projectUrl} />
-    <p className="pf-panel-note">每个项目独立组队，成员权限仅限本项目画布。图片、视频、音频和 AI 写作费用均从点击生成者的个人余额扣除。</p>
+    <p className="pf-panel-note">分享授权仅限本项目画布，不启用团队实时协作。图片、视频、音频和 AI 写作费用均从点击生成者的个人余额扣除。</p>
     {!data && !error && <p role="status">正在加载项目成员…</p>}
     {data?.is_owner && <section className="pf-invite-card">
       <h3><UserPlus size={17} /> 邀请加入项目</h3>

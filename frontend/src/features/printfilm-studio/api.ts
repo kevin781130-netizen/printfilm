@@ -72,7 +72,7 @@ export const printfilmStudioApi = {
     return request<{ report: FrameAnalysisReport; assets: ProjectAsset[] }>(`/api/printfilm-studio/projects/${projectId}/media/analyze`, { method: 'POST', headers, signal, body })
   },
   messageAction: (sessionId: string, messageId: string, action: 'branch' | 'edit_branch' | 'truncate', expected_sequence: number, expected_last_message_id: string) => request<AgentSession>(`/api/printfilm-studio/agent/sessions/${sessionId}/messages/${messageId}/actions`, { method: 'POST', body: JSON.stringify({ action, expected_sequence, expected_last_message_id }) }),
-  agentConfig: () => request<{ models: { id: string; label: string }[]; tools: string[]; default_model?: string }>('/api/printfilm-studio/agent/config'),
+  agentConfig: (refresh = false) => request<{ models: { id: string; label: string }[]; tools: string[]; default_model?: string; compute_source?: string; routing_error?: string }>(`/api/printfilm-studio/agent/config${refresh ? '?refresh=true' : ''}`),
   /** 明確設定的本機模型包目錄（不回傳任何檔案系統路徑）。 */
   modelLibrary: (signal?: AbortSignal) => request<ModelLibraryCatalog>('/api/printfilm-studio/model-library', { signal }),
   updateSession: (id: string, changes: { title?: string; model_id?: string | null }) => request<AgentSession>(`/api/printfilm-studio/agent/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),

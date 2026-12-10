@@ -261,13 +261,13 @@ function DramaListInner({ workflow }: { workflow: DramaWorkflow }) {
           <div className="pf-project-list-heading">
             <div>
               <h2>{'我的项目'}{!loading && <span>{total}</span>}</h2>
-              <p>{canvasMode ? '自己创建和参与的项目都在这里，按项目与伙伴协作。' : '让每一个好故事，稳步成为作品。'}</p>
+              <p>{canvasMode ? '查看自己的画布和已获授权的分享项目。' : '让每一个好故事，稳步成为作品。'}</p>
             </div>
             <Button variant="lime" onClick={() => setShowCreate(true)}>
               <Plus size={19} strokeWidth={1.8} aria-hidden />{createLabel}
             </Button>
           </div>
-          {canvasMode && <PillFilter options={[{ value: 'all', label: '全部项目' }, { value: 'owned', label: '我创建的' }, { value: 'joined', label: '我参与的' }]} value={relation} onChange={(next) => { setRelation(next); setPage(1); setSelected(new Set()) }} ariaLabel="项目分类" />}
+          {canvasMode && <PillFilter options={[{ value: 'all', label: '全部项目' }, { value: 'owned', label: '我创建的' }, { value: 'joined', label: '分享给我的' }]} value={relation} onChange={(next) => { setRelation(next); setPage(1); setSelected(new Set()) }} ariaLabel="项目分类" />}
           <div className="pf-project-list-toolbar">
             <PillFilter<DramaProjectFilter>
               options={filterOptions}
@@ -324,7 +324,7 @@ function DramaListInner({ workflow }: { workflow: DramaWorkflow }) {
                     <span title={canvasMode ? t('canvasList.usageTitle') : '本剧累计费用与生成次数'}>{formatDramaUsageBrief(item.usage)}</span>
                   </>}
                   footer={<>
-                    <span><UserRound size={13} aria-hidden />{item.is_owner === false ? '我参与的' : '我创建的'}</span>
+                    <span><UserRound size={13} aria-hidden />{item.is_owner === false ? '已授权分享' : '我创建的'}</span>
                     <time dateTime={item.updated_at || item.created_at}>{formatUpdatedAt(item.updated_at || item.created_at)}</time>
                   </>}
                   menu={item.is_owner === false ? undefined : <DramaProjectCardMenu

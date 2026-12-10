@@ -9,7 +9,7 @@ export function TextGenerationEditor({ projectId, title, initialPrompt, text, re
   const [models, setModels] = useState<{ id: string; label: string }[]>([]), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const active = useRef<{ controller: AbortController; sessionId?: string } | null>(null)
   const expected = useRef(text)
-  useEffect(() => { let alive = true; void printfilmStudioApi.agentConfig().then((config) => { if (alive) { setModels(config.models); setModel(config.models[0]?.id || '') } }).catch((reason) => { if (alive) setError(reason instanceof Error ? reason.message : '模型加载失败') }); return () => { alive = false } }, [])
+  useEffect(() => { let alive = true; void printfilmStudioApi.agentConfig().then((config) => { if (alive) { setModels(config.models); setModel(config.default_model || '');setError(config.routing_error || '') } }).catch((reason) => { if (alive) setError(reason instanceof Error ? reason.message : '模型加载失败') }); return () => { alive = false } }, [])
   const stop = async () => {
     const current = active.current
     if (!current) return

@@ -8,10 +8,10 @@ let inflight: Promise<MediaModelsCatalog> | null = null
 let fetchedAt = 0
 const listeners = new Set<(value: MediaModelsCatalog) => void>()
 
-function loadCatalog(force = false): Promise<MediaModelsCatalog> {
+export function loadCatalog(force = false): Promise<MediaModelsCatalog> {
   if (!force && cached && Date.now() - fetchedAt < 60_000) return Promise.resolve(cached)
   if (!inflight) {
-    inflight = api.mediaModels().then((cat) => {
+    inflight = api.mediaModels(force).then((cat) => {
       cached = cat
       fetchedAt = Date.now()
       listeners.forEach(listener => listener(cat))

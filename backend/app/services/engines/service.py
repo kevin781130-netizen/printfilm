@@ -305,6 +305,8 @@ async def set_compute_source(db: AsyncSession, capability: str, *, source: str, 
                               cloud_model_id=remembered_cloud if source == "local" else effective,
                               applied_profile_revision=revision)
     await db.commit()
+    from app.services.model_settings import _routing_snapshot
+    _routing_snapshot.compute_sources[capability] = source
     return {"capability": capability, "source": source, "default_model": effective,
             "profile_id": profile.id if profile else None, "cloud_model_id": remembered_cloud}
 

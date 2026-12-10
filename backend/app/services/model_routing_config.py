@@ -74,6 +74,8 @@ def infer_model_capability(model: str) -> LogicalModelCapability:
 def channel_connection_ready(channel: SystemModelChannel) -> bool:
     if not channel.enabled or not channel.base_url:
         return False
+    if (channel.api_key or '').strip().lower() in {'dummy', 'placeholder', 'your-api-key'}:
+        return False
     if channel.has_api_key or bool(channel.api_key):
         return True
     from urllib.parse import urlsplit

@@ -29,7 +29,7 @@ export function StudioModelIcon({ model }: { model: string }) {
 
 export function StudioModelSelect({label,value,options,onChange,large=false,disabled=false}:{label:string;value:string;options:ModelOption[];onChange:(value:string)=>void;large?:boolean;disabled?:boolean}) {
   const selected = options.find(item=>item.id===value)
-  return <ComposerMenu label={label} disabled={disabled || !options.length} wide matchWidth={large} className={`pf-model-select${large?' is-large':''}`} menuClassName="pf-model-options" value={<><StudioModelIcon model={value}/><span>{selected?.label || value || '加载模型…'}</span></>}>
+  return <ComposerMenu label={label} disabled={disabled || !options.length} wide matchWidth={large} className={`pf-model-select${large?' is-large':''}`} menuClassName="pf-model-options" value={<><StudioModelIcon model={value}/><span>{selected?.label || (value ? `${value}（模型不存在或不符合运算来源）` : '无可用模型，请刷新清单并检查 Provider')}</span></>}>
     {close=><div role="group" aria-label={label}>{options.map(item=><button type="button" key={item.id} role="menuitemradio" aria-checked={item.id===value} disabled={item.disabled} onClick={()=>{onChange(item.id);close()}}><StudioModelIcon model={item.id}/><span className="pf-model-option-copy"><b>{item.label}</b>{(item.hint || descriptions[item.id.toLowerCase()])&&<small>{item.hint || descriptions[item.id.toLowerCase()]}</small>}</span>{item.id===value&&<Check size={18}/>}</button>)}</div>}
   </ComposerMenu>
 }

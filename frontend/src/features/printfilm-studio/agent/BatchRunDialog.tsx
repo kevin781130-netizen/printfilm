@@ -19,7 +19,7 @@ function modelDefaults(model: MediaModelOption | undefined, kind: 'image' | 'vid
 
 export async function batchDefaults(imageModels: MediaModelOption[], videoModels: MediaModelOption[]): Promise<BatchSettings> {
   const saved = readNodeDefaults(), config = await printfilmStudioApi.agentConfig()
-  return { ...modelDefaults(imageModels.find(model => model.id === saved.image) || imageModels[0], 'image'), ...modelDefaults(videoModels.find(model => model.id === saved.video) || videoModels[0], 'video'), textModel: saved.text || config.models[0]?.id } as BatchSettings
+  return { ...modelDefaults(imageModels.find(model => model.id === saved.image) || imageModels[0], 'image'), ...modelDefaults(videoModels.find(model => model.id === saved.video) || videoModels[0], 'video'), textModel: config.models.find(model=>model.id === (saved.text || config.default_model))?.id } as BatchSettings
 }
 
 export function BatchRunDialog({ nodes, imageModels, videoModels, balance, onQuote, onRun, onClose }: {

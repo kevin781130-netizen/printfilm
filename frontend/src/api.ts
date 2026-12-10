@@ -190,6 +190,8 @@ export type MediaModelOption = {
 }
 
 export type MediaModelsCatalog = {
+  compute_sources?: Record<string, string | null>
+  routing_errors?: Record<string, string>
   generation_defaults?: { image_resolution: string; video_resolution: string }
   price_version?: number | null
   billing_mode?: 'fixed_media' | 'legacy'
@@ -421,8 +423,8 @@ export const api = {
       body: JSON.stringify(body),
     })
   },
-  mediaModels() {
-    return request<MediaModelsCatalog>('/api/media-models')
+  mediaModels(refresh = false) {
+    return request<MediaModelsCatalog>(`/api/media-models${refresh ? '?refresh=true' : ''}`)
   },
   /** 上传科普项目封面并返回项目。 */
   uploadCover(id: number, file: File) {

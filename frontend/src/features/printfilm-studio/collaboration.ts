@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { API_BASE } from '../../api/client'
+import { STUDIO_PRESENCE_ENABLED, MAX_PRESENCE_RECONNECTS } from './collaborationPolicy'
 
 export type CanvasPoint = { x: number; y: number }
 export type CanvasActivity = 'idle' | 'selecting' | 'dragging' | 'editing' | 'connecting' | 'generating' | 'saved'
 export type Awareness = { cursor: CanvasPoint | null; action: CanvasActivity; node_ids: string[]; positions: (CanvasPoint & {id: string})[] }
 export type CanvasPeer = Awareness & { session_id: string; user_id: number; name: string; color: string; seen_at: number }
-export type PresenceStatus = 'connecting' | 'online' | 'offline' | 'denied'
+export type PresenceStatus = 'connecting' | 'online' | 'offline' | 'denied' | 'disabled' | 'stopped'
 export const emptyAwareness = (): Awareness => ({cursor:null,action:'idle',node_ids:[],positions:[]})
 
 export function createPresenceStore() {
@@ -25,6 +26,7 @@ export type PresenceStore = ReturnType<typeof createPresenceStore>
 /** Token travels only in the first authenticated frame, never in a URL or log. */
 export function connectPresence(url: string, token: string, onPeers: (peers: CanvasPeer[]) => void, onStatus: (status: PresenceStatus) => void, Socket: typeof WebSocket = WebSocket) {
   let socket: WebSocket | null = null, closed = false, denied = false, retry = 500, lastSent = 0
+  let reconnects = 0
   let selfUserId: number | undefined
   let state = emptyAwareness(), flushTimer: ReturnType<typeof setTimeout> | undefined, reconnectTimer: ReturnType<typeof setTimeout> | undefined
   const send = () => {
@@ -60,12 +62,14 @@ export function connectPresence(url: string, token: string, onPeers: (peers: Can
       if (closed) return
       denied = event.code===4401 || event.code===4403
       onStatus(denied?'denied':'offline')
-      if (!denied) {reconnectTimer=setTimeout(open,retry);retry=Math.min(10_000,retry*2)}
+      if (!denied && event.code !== 1013 && reconnects < MAX_PRESENCE_RECONNECTS) {
+        reconnects++;reconnectTimer=setTimeout(open,retry);retry=Math.min(10_000,retry*2)
+      } else {clearInterval(heartbeat);onStatus(denied?'denied':'stopped')}
     }
   }
   const heartbeat=setInterval(()=>{if(socket?.readyState===1)send()},5000)
   open()
-  return {update, close:()=>{closed=true;clearInterval(heartbeat);clearTimeout(flushTimer);clearTimeout(reconnectTimer);if(socket){socket.onclose=null;socket.onmessage=null;socket.onopen=null;socket.close()}}}
+  return {update, close:()=>{closed=true;clearInterval(heartbeat);clearTimeout(flushTimer);clearTimeout(reconnectTimer);if(socket){socket.onerror=null;socket.onclose=null;socket.onmessage=null;socket.onopen=null;socket.close()}}}
 }
 
 export function useCanvasPresence(projectId: number, enabled: boolean, epoch: number) {
@@ -75,7 +79,7 @@ export function useCanvasPresence(projectId: number, enabled: boolean, epoch: nu
   const store=storeRef.current
   const channel=useRef<ReturnType<typeof connectPresence> | null>(null)
   useEffect(()=>{
-    if (!enabled) return
+    if (!enabled || !STUDIO_PRESENCE_ENABLED) {store.update({peers:[],status:'disabled'});return}
     const token=localStorage.getItem('token') || ''
     if (token.split('.').length!==3 || typeof WebSocket==='undefined') {store.update({status:'offline'});return}
     const endpoint=new URL(`/api/printfilm-studio/projects/${projectId}/presence`,API_BASE || window.location.origin)

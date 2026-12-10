@@ -36,7 +36,7 @@ class LlmUnavailableError(RuntimeError):
 
 def resolve_llm_api_key() -> str:
     key = (get_settings().openai_api_key or "").strip()
-    if not key:
+    if not key or key.lower() in {'dummy', 'placeholder', 'your-api-key'}:
         raise LlmUnavailableError(
             "未配置 OPENAI_API_KEY，无法调用文字模型。"
             "请在管理后台「系统设置 → 模型」填写 TokenFree API Key 并选择文本模型。"

@@ -48,7 +48,7 @@ def _routes_for_logical_model(
 
 
 # 解析逻辑模型到运行时路由（含 failover 候选列表）
-def resolve_logical_model_candidates(
+def _resolve_logical_model_candidates(
     capability: LogicalModelCapability,
     requested_model_id: str,
     *,
@@ -212,6 +212,14 @@ def _direct_channel_routes(
 
 
 # 解析首选逻辑模型路由
+def resolve_logical_model_candidates(capability: LogicalModelCapability, requested_model_id: str,
+                                     *, preferred_channel_id: str = "") -> list[ResolvedModelRoute]:
+    from app.services.effective_compute import route_allowed
+    snapshot = get_routing_snapshot()
+    return [route for route in _resolve_logical_model_candidates(capability, requested_model_id,
+            preferred_channel_id=preferred_channel_id) if route_allowed(snapshot, capability, route)]
+
+
 def resolve_logical_model(
     capability: LogicalModelCapability,
     requested_model_id: str,
@@ -262,6 +270,9 @@ def resolve_upstream_model(
     route = resolve_logical_model(capability, logical_id)
     if route:
         return route.upstream_model
+    from app.services.effective_compute import source_for
+    if source_for(snapshot, capability):
+        raise ValueError(f"model: {logical_id or '(default)'} 不存在、离线或不符合有效运算来源；不会自动切换 Provider")
     if capability == "text":
         from app.services.local_text import universal_text_active
         if universal_text_active():

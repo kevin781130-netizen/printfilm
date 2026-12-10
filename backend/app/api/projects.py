@@ -92,9 +92,12 @@ async def get_voices() -> list[dict]:
     description="无需登录，返回前台可用的图像、视频模型及对应价格目录，供项目选择生成模型。",
     response_description="媒体模型与价格目录",
 )
-async def get_media_models(db: AsyncSession = Depends(get_db)) -> dict:
+async def get_media_models(db: AsyncSession = Depends(get_db), refresh: bool = False) -> dict:
     """无需登录，返回前台可用的图像、视频模型及对应价格目录，供项目选择生成模型。"""
     from app.services.media_catalog import catalog_payload
+    from app.services.model_settings import _configured_routing_snapshot
+    from app.services.effective_compute import refresh_local_text_models
+    await refresh_local_text_models(_configured_routing_snapshot(), force=refresh)
 
     from app.services.media_models.catalog import priced_catalog
     return await priced_catalog(db, catalog_payload())

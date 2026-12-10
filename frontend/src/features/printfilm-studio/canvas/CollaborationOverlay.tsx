@@ -7,11 +7,13 @@ const activities={idle:'浏览画布',selecting:'正在框选',dragging:'正在�
 export function CollaborationOverlay({store,nodes}:{store:PresenceStore;nodes:Node[]}) {
   const {peers,status}=useSyncExternalStore(store.subscribe,store.getSnapshot)
   const {zoom}=useViewport()
+  if(status==='disabled')return null
   return <>
     <div className="pf-collaborators" aria-label="在线协作者" role="status">
       {peers.map(peer=><span key={peer.session_id} className="pf-collaborator" title={`${peer.name} · ${activities[peer.action]}`}><i style={{background:peer.color}}>{peer.name.slice(0,1)}</i><span>{peer.name}<small>{activities[peer.action]}</small></span></span>)}
       {status==='offline'&&<small className="pf-collaboration-status">协作连接中断，正在重连</small>}
       {status==='denied'&&<small className="pf-collaboration-status">协作连接无权限，请重新登录或刷新</small>}
+      {status==='stopped'&&<small className="pf-collaboration-status">协作连接不可用，已停止重试</small>}
     </div>
     <ViewportPortal><div className="pf-awareness-layer" aria-hidden="true">
       {peers.map(peer=><div key={peer.session_id}>

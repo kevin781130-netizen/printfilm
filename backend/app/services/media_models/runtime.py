@@ -39,6 +39,9 @@ def pin_route(capability: str, model_id: str) -> dict:
         if get_strategy(route.upstream_model).model_id != strategy.model_id:
             raise ValueError("route: 上游绑定与所选模型策略不匹配")
         return _public_route(route.model_dump(exclude={"api_key"}))
+    from app.services.effective_compute import source_for
+    if source_for(snapshot, capability):
+        raise ValueError(f"route: {model_id} 不存在或不符合有效运算来源，不会自动切换 Provider")
     if is_managed_model(capability, model_id, models):
         raise ValueError(f"route: {model_id} 没有启用的可用渠道绑定")
     from app.services.model_routing_config import channel_connection_ready, resolve_channel_model_capability
@@ -57,6 +60,9 @@ def pin_route(capability: str, model_id: str) -> dict:
 
 def restore_route(saved: dict) -> ResolvedModelRoute:
     settings = get_settings()
+    from app.services.effective_compute import route_allowed
+    if not route_allowed(get_routing_snapshot(), saved['capability'], ResolvedModelRoute(**saved, api_key='')):
+        raise RuntimeError('固定渠道不符合当前运算来源，不会自动切换 Provider')
     if saved["channel_id"] == "__runtime__":
         key = settings.ark_api_key
     else:

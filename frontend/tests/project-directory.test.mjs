@@ -48,7 +48,8 @@ test('project categories, asset pagination and project teams use project APIs',a
     const joined=[...document.querySelectorAll('.pf-shared-project-card')].find(el=>el.textContent.includes('参与的画布'))
     assert.equal(!!joined.querySelector('.pf-shared-project-menu'),false)
     assert.equal(!!joined.querySelector('input[type=checkbox]'),false)
-    await click([...document.querySelectorAll('button')].find(el=>el.textContent==='我参与的'))
+    assert.equal(document.body.textContent.includes('我参与的'),false)
+    await click([...document.querySelectorAll('button')].find(el=>el.textContent==='分享给我的'))
     assert.equal(document.querySelectorAll('.pf-shared-project-card').length,1)
     assert.equal(calls.filter(url=>url.pathname==='/api/drama/projects').at(-1).searchParams.get('relation'),'joined')
     await mount(Assets)
@@ -58,8 +59,8 @@ test('project categories, asset pagination and project teams use project APIs',a
     assert.equal(document.querySelectorAll('.pf-digital-library .pf-library-card').length,1)
     await mount(Teams)
     assert.equal(document.querySelectorAll('.pf-project-teams-grid article').length,2)
-    assert.ok(document.body.textContent.includes('管理成员与邀请'))
-    assert.ok(document.body.textContent.includes('查看项目成员'))
+    assert.ok(document.body.textContent.includes('管理分享权限'))
+    assert.ok(document.body.textContent.includes('查看分享权限'))
     assert.equal(calls.some(url=>url.pathname.startsWith('/api/teams')),false)
   } finally {
     if(root){const {act}=await import('react');await act(async()=>root.unmount())}

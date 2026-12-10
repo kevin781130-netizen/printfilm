@@ -15,7 +15,7 @@ test('explains Seedance reference height limits using actual image dimensions', 
 })
 
 test('retired model preferences fall forward and legacy preamble is hidden without losing user requirements',()=>{
-  assert.equal(currentTextModel('kimi-k2.6'),'gpt-6.1-sol')
+  assert.equal(currentTextModel('kimi-k2.6'),'')
   assert.equal(currentTextModel('gpt-5.5','deepseek-v4-pro'),'deepseek-v4-pro')
   assert.equal(currentTextModel('deepseek-v4-pro'),'deepseek-v4-pro')
   assert.equal(currentImageModel('seedream-5.0-pro'),'seedream-5.0')

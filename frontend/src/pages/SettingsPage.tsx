@@ -103,7 +103,7 @@ function AccountSettings() {
           <nav className="pf-settings-nav" aria-label={t('settings.nav')}>
             {SIDE_ITEMS.map((item) => (
               <button key={item.id} type="button" className={tab === item.id ? 'active' : ''} onClick={() => selectTab(item.id)}>
-                {t(`settings.tabs.${item.id}`)}
+                {item.id === 'team' ? '项目分享' : t(`settings.tabs.${item.id}`)}
                 {item.soon ? <ComingSoon /> : null}
               </button>
             ))}
