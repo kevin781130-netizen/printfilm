@@ -1,3 +1,5 @@
+> 2026-12-11 恢復補記：本文件保留歷史驗收；04:14 之後的真實 H3 影片與部分 Gate 已找回。最新逐項狀態、未完成任務與啟動方式以 [當機恢復與推送報告](FILMPRINT_CRASH_RECOVERY_AND_PUSH_REPORT.md) 及 [恢復 checkpoint](FILMPRINT_RECOVERED_CHECKPOINT.json) 為準。本輪未重跑測試或生成。
+
 # FILMPRINT 封版恢復報告（當機中斷後續跑）
 
 日期：2026-12-10 ｜ 分支：`feat/model-library-bootstrap-20261207` ｜ 起點 HEAD：`9df75df`（本地與遠端一致）

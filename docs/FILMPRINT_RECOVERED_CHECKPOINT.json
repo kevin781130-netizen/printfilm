@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "recovered_at": "2026-12-11T00:24:25+08:00",
+  "baseline_commit": "35097a0ed8138d8f640d40588fe6018e7ea9b090",
+  "branch": "feat/model-library-bootstrap-20261207",
+  "recovery_status": "RECOVERY_COMPLETE_PENDING_PUSH",
+  "product_status": "PENDING_USER_UAT_NOT_RELEASE_READY",
+  "gates": {
+    "H3-01": {
+      "status": "PASS",
+      "note": "T2V TaskRun 465; existing artifact SHA256 and FFprobe match"
+    },
+    "H3-02": {
+      "status": "PASS",
+      "note": "I2V first_frame TaskRun 466; existing artifact SHA256 and FFprobe match"
+    },
+    "H3-03": {
+      "status": "UNVERIFIED",
+      "note": "first_last_frame mode used with only first_frame input; dual endpoint frames unproven"
+    },
+    "H3-04": {
+      "status": "PASS",
+      "note": "Production dispatch 467; idempotent replay"
+    },
+    "H3-05": {
+      "status": "PASS",
+      "note": "TaskRun 467 succeeded/completed; database result URL matches artifact"
+    },
+    "H3-06": {
+      "status": "PASS",
+      "note": "Historical QC passed=true issues=[]; artifact hash verified; QC not rerun"
+    },
+    "H3-07": {
+      "status": "PASS",
+      "note": "Historical automatic writeback; database canvas 590 v30 contains video and SHA256"
+    },
+    "H3-08": {
+      "status": "PASS",
+      "note": "TaskRun 474 cancelled; finished_at set; historical active lease empty"
+    },
+    "H3-09": {
+      "status": "INTERRUPTED",
+      "note": "Original result FAIL/ABORTED_LOW_RAM retained; TaskRun 475 awaiting_poll unknown"
+    },
+    "H3-10": {
+      "status": "INTERRUPTED",
+      "note": "ComfyUI prerequisite 476 succeeded; H3 477 pending; driver ValueError"
+    },
+    "H3-11": {
+      "status": "NOT_RUN",
+      "note": "Driver interrupted before reverse handoff"
+    },
+    "H3-12": {
+      "status": "UNVERIFIED",
+      "note": "Current active_leases empty; successful completion-specific release audit incomplete"
+    },
+    "H3-13": {
+      "status": "UNVERIFIED",
+      "note": "Valid file is not proof of H3 browser playback"
+    },
+    "H3-14": {
+      "status": "NOT_RUN",
+      "note": "No H3 compose evidence; non-H3 compose retained separately"
+    },
+    "H3-15": {
+      "status": "NOT_RUN",
+      "note": "No H3 project ZIP evidence; non-H3 ZIP retained separately"
+    },
+    "H3-16": {
+      "status": "UNVERIFIED",
+      "note": "Files and database persist; no full post-restart H3 service/UI acceptance"
+    }
+  },
+  "unfinished_task_runs": {
+    "324": "awaiting_poll",
+    "325": "awaiting_poll",
+    "471": "cancel_requested",
+    "473": "awaiting_poll",
+    "475": "awaiting_poll",
+    "477": "pending"
+  },
+  "active_gpu_leases": 0,
+  "source_sha256": {
+    ".work/real-machine/s7/final/results.json": "7b695a296d77d9446276e58afacac9cf2871fb6e45d58e48df2df32228000139",
+    ".work/real-machine/mcp/h3_prod_state.json": "43190bd8ee659c5a8c0e1c9ec0d758f7f9387f89523c44f65f2634ea502db43b",
+    "backend/static/.gpu_leases.json": "93692a98e80a29459fddf0af4b619e7d19a284479a681caf43d4fcfc48d2e698",
+    ".work/real-machine/engines/start_engine_uat_comfy.sh": "1114f52ca3edc418f7cf16131922cee17ea732ddb4dbd1c0f53a08c7bf19edf8"
+  },
+  "next_gate": "PENDING_USER_UAT_NO_AUTOMATIC_TESTS_OR_GENERATION",
+  "launcher": {
+    "path": "START_PRINTFILM_UAT.bat",
+    "executed": false,
+    "task_runtime_enabled": false
+  }
+}

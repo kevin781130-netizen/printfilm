@@ -1,3 +1,5 @@
+> 2026-12-11 恢復補記：本文件保留歷史驗收；04:14 之後的真實 H3 影片與部分 Gate 已找回。最新逐項狀態、未完成任務與啟動方式以 [當機恢復與推送報告](FILMPRINT_CRASH_RECOVERY_AND_PUSH_REPORT.md) 及 [恢復 checkpoint](FILMPRINT_RECOVERED_CHECKPOINT.json) 為準。本輪未重跑測試或生成。
+
 # FILMPRINT Release Candidate 最終驗收報告（Final Knife 03）
 
 日期：2026-12-10 ｜ 分支 `feat/model-library-bootstrap-20261207` ｜ 起點 `58270f9` ｜ 最終狀態：**`ENGINEERING_COMPLETE_PENDING_H3_REAL_MACHINE_ACCEPTANCE`**（H3 實機因 RAM 不足 BLOCKED；其餘必要閘門有真實證據）
