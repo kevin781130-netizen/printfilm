@@ -3,7 +3,7 @@
   "recovered_at": "2026-12-11T00:24:25+08:00",
   "baseline_commit": "35097a0ed8138d8f640d40588fe6018e7ea9b090",
   "branch": "feat/model-library-bootstrap-20261207",
-  "recovery_status": "RECOVERY_COMPLETE_PENDING_PUSH",
+  "recovery_status": "RECOVERY_COMPLETE_PUSHED_PENDING_USER_UAT",
   "product_status": "PENDING_USER_UAT_NOT_RELEASE_READY",
   "gates": {
     "H3-01": {
@@ -91,5 +91,11 @@
     "path": "START_PRINTFILM_UAT.bat",
     "executed": false,
     "task_runtime_enabled": false
+  },
+  "push_receipt": {
+    "content_commit": "2246ef52b7313fa1279564307a25280d14f7d0cf",
+    "remote_head_verified": "2246ef52b7313fa1279564307a25280d14f7d0cf",
+    "push_success": true,
+    "final_receipt": ".work/real-machine/release-recovery/push-receipt-20261211.json"
   }
 }

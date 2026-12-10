@@ -138,7 +138,14 @@ START_PRINTFILM_UAT.bat
 
 ## 8. Commit／Push 收據
 
-提交與推送尚待本輪最後操作確認。完成後會在此段補上已推送的內容 commit 與 local／remote 核對結果；不得將此暫存描述當作推送成功證明。
+- 恢復成果／BAT 內容 commit：`2246ef52b7313fa1279564307a25280d14f7d0cf`。
+- 正常 push 已成功：`35097a0..2246ef5 HEAD -> feat/model-library-bootstrap-20261207`。
+- 推送後實際 `git ls-remote` 回覆：`2246ef52b7313fa1279564307a25280d14f7d0cf`；與當時 Local HEAD 完全一致。
+- 提交範圍：7 個文字檔（BAT、恢復報告、脫敏 checkpoint、四份舊文件指引）。暫存內容經人工檢視、機密字串掃描及 `git diff --cached --check`，沒有媒體／模型／DB／Windows 原始資料；沒有執行測試。
+- 本段及 checkpoint 的推送收據狀態會再以一筆正常文件 commit 保存並推送。該收據 commit 的 SHA 由 `git log -1 --format=%H -- docs/FILMPRINT_CRASH_RECOVERY_AND_PUSH_REPORT.md` 取得（避免文件自含其 commit hash 的循環）；最後 local／remote 全 SHA 核對另存本機 `.work/real-machine/release-recovery/push-receipt-20261211.json`，並在交付訊息回報。
+- tracked 工作樹在成果提交後乾淨；原有三筆 untracked（mock 音訊與兩份 Round 03 文件）保留原狀，不刪除、不覆蓋、不提交。
+
+恢復交接狀態：**`RECOVERY_COMPLETE_PUSHED_PENDING_USER_UAT`**。這是恢復與交接狀態，不代表全部 H3 Gate 或產品封版已 PASS。
 
 ## 9. 尚未完成與交接邊界
 
