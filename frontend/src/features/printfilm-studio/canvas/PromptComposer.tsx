@@ -113,7 +113,7 @@ export function MentionMenu({ query, mentions, onPick, onLibrary, anchor, fromBu
             range.setStart(range.startContainer, at)
           }
         }
-        const glyph = range.getBoundingClientRect?.()
+        const glyph = range.collapsed ? undefined : range.getBoundingClientRect?.()
         if (glyph?.height) rect = glyph
       }
       const width = Math.min(300, window.innerWidth - 16)

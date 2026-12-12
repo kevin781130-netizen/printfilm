@@ -47,7 +47,7 @@ async def generation_config(user: User = Depends(get_current_user)) -> dict:
     ]
     from app.services.logical_model_router import resolve_logical_model_candidates
     routable_audio = []
-    for item in audio_models:
+    for item in (audio_models if getattr(snapshot, "channels", ()) else []):
         try:
             if resolve_logical_model_candidates("audio", item["id"]):
                 routable_audio.append(item["id"])

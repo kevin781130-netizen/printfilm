@@ -33,10 +33,12 @@ export function InlineTextComposer({ projectId, nodeId, title, text, settings, r
   const [elapsed,setElapsed] = useState(0)
   const [localRunStore] = useState(() => new WritingRunStore(id => printfilmStudioApi.stopSession(id)))
   const runStore = providedRunStore || localRunStore, runKey = `${projectId}:${nodeId}`
-  const { busy, error, result, startedAt } = useSyncExternalStore(
+  const [routingError, setRoutingError] = useState('')
+  const { busy, error: runError, result, startedAt } = useSyncExternalStore(
     useCallback(listener => runStore.subscribe(runKey, listener), [runStore, runKey]),
     useCallback(() => runStore.snapshot(runKey), [runStore, runKey]),
   )
+  const error = runError || routingError
   const setError = (error: string) => runStore.update(runKey, { error })
   const setResult = (result: string) => runStore.update(runKey, { result })
   const [manage, setManage] = useState(false)
@@ -71,7 +73,7 @@ export function InlineTextComposer({ projectId, nodeId, title, text, settings, r
   const model = models.find(item=>item.id===requestedModel)?.id || ''
   const requestVersion = useRef('')
   requestVersion.current = JSON.stringify({prompt,type,skill,model,directorId,custom:settings.customWritingSkill,references})
-  useEffect(() => { alive.current = true; void printfilmStudioApi.agentConfig().then((value) => { if (alive.current) { setModels(value.models); setDefaultModel(value.default_model || '');setError(value.routing_error || '') } }).catch(() => { if (alive.current) setError('文字模型加载失败') }); return () => { alive.current = false } }, [])
+  useEffect(() => { alive.current = true; void printfilmStudioApi.agentConfig().then((value) => { if (alive.current) { setModels(value.models); setDefaultModel(value.default_model || '');setRoutingError(value.routing_error || '') } }).catch(() => { if (alive.current) setRoutingError('文字模型加载失败') }); return () => { alive.current = false } }, [])
   useEffect(()=>{ let active=true; void listAgentSkills().then(result=>{if(active)setDirectorSkills(result.items || [])}).catch(()=>undefined).finally(()=>{if(active)setDirectorReady(true)}); return()=>{active=false} },[])
   useEffect(()=>{ if(!busy) return; const tick=()=>setElapsed(Math.floor((Date.now()-startedAt)/1000)); tick(); const timer=window.setInterval(tick,1000); return()=>window.clearInterval(timer) },[busy,startedAt])
   const stop = () => runStore.stop(runKey)

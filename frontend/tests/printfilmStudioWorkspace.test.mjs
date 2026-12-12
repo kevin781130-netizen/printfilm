@@ -66,7 +66,7 @@ test('workspace creates, drags and autosaves nodes while a workflow is running',
     else if (path.endsWith('/workflow/quote')) { const body = JSON.parse(init.body); workflowQuotes.push(body); data = {runId:'mock-quote',total:0,settings:body.settings,items:body.target_ids.map(id=>({input:{id,label:id,kind:'text'},yuan:0}))} }
     else if (path.endsWith('/workflow')) { if (!membershipAllowed) return Response.json({ detail: '项目成员已移除' }, { status: 404 }); data = { ...stored, run: activeWorkflow ? { id: 'active-workflow', status: 'running', completed: 0, count: 1 } : null } }
     else if (path.endsWith('/agent/sessions')) data = init?.method === 'POST' ? { id: 'writing-test-session' } : { sessions: [] }
-    else if (path.endsWith('/agent/config')) data = { models: [{ id: 'writer-test', label: '测试文字模型' }], tools: ['read_canvas', 'add_canvas_node'] }
+    else if (path.endsWith('/agent/config')) data = { default_model: 'writer-test', models: [{ id: 'writer-test', label: '测试文字模型' }], tools: ['read_canvas', 'add_canvas_node'] }
     else if (path.endsWith('/agent/sessions/writing-test-session')) data = { id: 'writing-test-session' }
     else if (path.endsWith('/agent/sessions/writing-test-session/stop')) { writingStops++; data = {} }
     else if (path.endsWith('/agent/sessions/writing-test-session/stream')) {

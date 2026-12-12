@@ -40,6 +40,9 @@ def _isolated_startup(monkeypatch, bootstrap_enabled):
     oss = ModuleType("app.services.oss")
     oss.ensure_browser_cors = Mock()
     monkeypatch.setattr(app.services, "oss", oss, raising=False)
+    # Startup must not register real controller hooks or write shared lease state in this offline test.
+    monkeypatch.setattr("app.services.gpu_lease.get_gpu_lease_manager", Mock())
+    monkeypatch.setattr("app.services.engine_hooks.register_production_engine_hooks", Mock())
     from app.marketplace import app_bootstrap, bootstrap
     monkeypatch.setattr(app_bootstrap, "start_app_services", callbacks["start_app_services"])
     monkeypatch.setattr(bootstrap, "apply_marketplace_switch", callbacks["apply_marketplace_switch"])

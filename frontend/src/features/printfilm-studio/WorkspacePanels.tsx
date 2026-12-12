@@ -37,6 +37,7 @@ export function DefaultModelPanel({onClose}:{onClose:()=>void}) {
   ].map(group => ({...group,options:group.options.filter(model=>!('available' in model)||model.available!==false)}))
   const resolved = {...value}
   for (const group of groups) {
+    if (!group.options.length) continue
     if (!group.options.some(model=>model.id===resolved[group.kind])) resolved[group.kind] = group.options.find(model=>model.id===group.fallback)?.id || ''
   }
   const defaultsKey = JSON.stringify(resolved)

@@ -117,13 +117,13 @@ class AllowedRoots:
             raise PathAccessError("PATH_EMPTY", "路徑不可為空")
         if len(text) > 1024 or any(ord(ch) < 32 for ch in text):
             raise PathAccessError("PATH_INVALID", "路徑格式無效")
+        _reject_untrusted_network_path(text, self)
         candidate = Path(text)
         windows_abs = PureWindowsPath(text).is_absolute() if os.name == "nt" else False
         if not (candidate.is_absolute() or windows_abs):
             raise PathAccessError("PATH_NOT_ABSOLUTE", "請輸入絕對路徑（例如 E:\\models\\model.gguf）")
         if not self.roots:
             raise PathAccessError("NO_ALLOWED_ROOTS", "Engine Controller 未設定允許瀏覽的目錄")
-        _reject_untrusted_network_path(text, self)  # 必須在 resolve() 之前，避免連線到任意 SMB 主機
         try:
             resolved = candidate.resolve()
         except OSError:
@@ -405,17 +405,16 @@ def resolve_log_file(
     ads_err = _contains_ads_or_illegal_ntfs(text)
     if ads_err is not None:
         raise PathAccessError(ads_err[0], ads_err[1])
-    raw_parts = PureWindowsPath(text).parts if os.name == "nt" else Path(text).parts
+    raw_parts = PureWindowsPath(text).parts
     if ".." in raw_parts:
         raise PathAccessError("PATH_TRAVERSAL", "日誌路徑不可包含 .. 路徑穿越")
+    _reject_untrusted_network_path(text, roots, trusted_legacy_path)
     candidate = Path(text)
     windows_abs = PureWindowsPath(text).is_absolute() if os.name == "nt" else False
     if not (candidate.is_absolute() or windows_abs):
         raise PathAccessError("PATH_NOT_ABSOLUTE", "請輸入絕對路徑（例如 E:\\logs\\engine.log）")
     if not candidate.name or candidate.name in {".", ".."}:
         raise PathAccessError("PATH_INVALID", "日誌檔名無效")
-    # 必須在任何 lstat／resolve 之前，避免連線到請求指定的 SMB 主機
-    _reject_untrusted_network_path(text, roots, trusted_legacy_path)
     if candidate.suffix.casefold() not in ALLOWED_LOG_EXTENSIONS:
         raise PathAccessError(
             "LOG_EXTENSION_NOT_ALLOWED",

@@ -17,7 +17,7 @@ test('composer menus apply parameters; writing sends configured instructions and
   let holdStreamOpen=false,cancelledStreams=0
   install('fetch', async (url, init) => {
     requests.push({ url: String(url), body: init?.body && JSON.parse(init.body) })
-    if (String(url).endsWith('/agent/config')) return Response.json({ models: [{ id: 'writer-test', label: '测试模型' }] })
+    if (String(url).endsWith('/agent/config')) return Response.json({ default_model: 'writer-test', models: [{ id: 'writer-test', label: '测试模型' }] })
     if (String(url).endsWith('/stream') && holdStreamOpen) {
       let timer
       return new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{"type":"message_delta","content":"不等断开直接写回"}\n{"type":"done"}\n')); timer=setTimeout(()=>controller.close(),1500)},cancel(){clearTimeout(timer);cancelledStreams++}}))

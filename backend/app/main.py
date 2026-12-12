@@ -243,7 +243,7 @@ async def on_startup() -> None:
     from app.marketplace.bootstrap import apply_marketplace_switch
     # 补列完成后再按系统设置建市场表并启动 Worker。关闭时不建表。
     await run_step("数字资产市场启动", apply_marketplace_switch(), 20)
-    if settings.model_sync_on_startup and settings.model_sync_catalog:
+    if getattr(settings, "model_sync_on_startup", False) and settings.model_sync_catalog:
         from app.services.pack_sync import startup_sync
         app.state.model_sync_task = asyncio.create_task(startup_sync(settings))
 

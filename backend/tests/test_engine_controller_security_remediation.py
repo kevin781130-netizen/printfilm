@@ -602,9 +602,13 @@ def test_r01_runtime_without_driver_has_no_trusted_executable(uat):
                "runtime": {"executable": str(uat.interpreter)}}
     checks = client.post("/fs/validate", json={"profile": profile}, headers=AUTH).json()["components"]
     assert checks["executable"]["status"] == "TRUSTED_RUNTIME_NOT_CONFIGURED"
-    resp = client.put(f"/engines/{'localai-image'}", json={"profile": profile}, headers=AUTH)
+    from app.services.engines.profile import engine_slot_for
+    slot = engine_slot_for(comfy)
+    wrong = client.put("/engines/localai-image", json={"profile": profile}, headers=AUTH)
+    assert wrong.status_code == 400 and wrong.json()["detail"]["code"] == "SLOT_MISMATCH"
+    resp = client.put(f"/engines/{slot}", json={"profile": profile}, headers=AUTH)
     assert resp.status_code == 400 and resp.json()["detail"]["code"] == "TRUSTED_RUNTIME_NOT_CONFIGURED"
-    assert controller.spec_for("localai-image") is None or str(uat.interpreter) not in controller.spec_for("localai-image").command
+    assert controller.spec_for(slot) is None or str(uat.interpreter) not in controller.spec_for(slot).command
 
 
 def test_r01_trusted_legacy_h3_launch_is_unchanged(uat):
