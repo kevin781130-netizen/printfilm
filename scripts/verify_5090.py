@@ -1,12 +1,13 @@
-"""Interactive, loopback-only Windows video smoke test. Never starts workers."""
+"""Interactive, loopback-only Windows media smoke test. Never starts workers."""
 import getpass
-import shutil
-import uat_evidence
 import json
 import re
+import shutil
 import time
 from urllib.request import ProxyHandler, Request, build_opener
 
+import uat_evidence
+from uat_observer import ImageObserver
 from knife06_preflight import ROOT, NoRedirect, assess, health
 
 BASE = "/api/admin/engines"
@@ -104,12 +105,18 @@ def exercise(api, report, kind, packs):
     require(status["state"] == "LOADED" and status["engine"] == slot
             and status["model_id"] and status["pid"] and not status.get("external"), "ownership")
     uncertain = False
+    observer = None
     try:
         require(load["ok"] and load["state"] == "LOADED", "load_failed")
         model = slot + ":" + status["model_id"]
         require(selected(info, kind) == profile, "profile_changed")
+        if kind == "image":
+            report["stage"] = "observer"
+            report["runtime_files"] = {}
+            observer = ImageObserver(profile, status["pid"], report["runtime_files"])
         report.update(stage="weights", loaded_mib=memory(status), model=model)
         report["weights"] = uat_evidence.weights(profile, packs, status["pid"])
+        report["sampled_peak_mib"] = report["loaded_mib"]
         report["stage"] = "generate"
         uncertain = True
         task = api(route + "/test-inference", {"duration": 2, "expected_pack_id": report["weights"]["pack"]})
@@ -117,6 +124,8 @@ def exercise(api, report, kind, packs):
         require(type(key) is int and key > 0, "task_id")
         report["task_id"] = key
         require(task["model_id"] == model, "wrong_model")
+        if observer:
+            observer.start()
         deadline = time.monotonic() + 1800
         while time.monotonic() < deadline:
             result = api(BASE + "/test-tasks/" + str(key))
@@ -127,14 +136,30 @@ def exercise(api, report, kind, packs):
                 urls = result["urls"]
                 require(result["status"] == "succeeded" and isinstance(urls, list)
                         and any(isinstance(u, str) and u.strip() for u in urls), "no_output")
+                if observer:
+                    report["stage"] = "runtime_files"
+                    finished, observer = observer, None
+                    finished.close()
+                    finished.verify()
+                    require(uat_evidence.weights(profile, packs, status["pid"]) == report["weights"],
+                            "image_digest_changed")
                 report["stage"] = "decode"
                 report["media"] = uat_evidence.media(urls[0], kind)
                 break
+            # Some engines only allocate weights during the first inference.
+            ctrl = health(9100, "health")
+            gpu = ctrl.get("gpu") or {}
+            used = gpu.get("memory_used_mib")
+            if (ctrl.get("service") == "filmprint-engine-controller" and ctrl.get("ok") is True
+                    and gpu.get("available") is True and type(used) is int):
+                report["sampled_peak_mib"] = max(report["sampled_peak_mib"], used)
             time.sleep(5)
         else:
             raise RuntimeError("task_timeout")
         report["stage"] = "unload"
     finally:
+        if observer:
+            observer.close()
         if uncertain:
             report["cleanup"] = "check_task_before_unload"
         else:
@@ -153,7 +178,7 @@ def exercise(api, report, kind, packs):
                     time.sleep(2)
             require(report["after_mib"] <= baseline + 512, "vram_not_recovered")
             report["cleanup"] = "verified"
-    require(report["loaded_mib"] > baseline, "no_vram_rise")
+    require(report["sampled_peak_mib"] > baseline, "no_vram_rise")
     report["stage"] = "complete"
 
 
@@ -165,6 +190,8 @@ def main():
     try:
         report["checks"] = assess(health(8000, "api/health"), health(9100, "health"))
         require(all(report["checks"].values()), "preflight")
+        from importlib.util import find_spec
+        require(find_spec("psutil") is not None, "missing_psutil")
         require(shutil.which("ffmpeg") and shutil.which("ffprobe"), "missing_ffmpeg")
         print("Isolated UAT only. May download large packs and submit real image and video jobs.")
         report["stage"] = "login"

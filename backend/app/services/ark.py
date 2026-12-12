@@ -2403,9 +2403,17 @@ class ArkGateway:
                     provider_result = await sync_results.stage_terminal(
                         task_id, provider_result, delivery, self.download_result_media, lease.lease_id if lease else None
                     )
-            except BaseException:
+            except BaseException as exc:
                 if lease:
                     await gpu_manager.release_lease(lease.lease_id, status="failed", reason="video_delivery_failed")
+                    # A terminal delivery error is not an unknown upstream state.
+                    # Do not renew a released lease during startup reconciliation.
+                    if reconciled and isinstance(exc, Exception):
+                        logger.error("Startup video delivery failed task=%s error=%s", task_id, type(exc).__name__)
+                        return TaskResult(
+                            status="failed", lifecycle_state=VideoTaskState.FAILED.value,
+                            error="video_delivery_failed", provider_task_id=task_id, upstream_cost_fen=0,
+                        )
                 raise
             primary = next((item for item in delivery.assets if item.role == "primary"), None)
             last_frame = next((item for item in delivery.assets if item.role == "last_frame"), None)

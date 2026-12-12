@@ -125,3 +125,9 @@ export function componentPathsFor(components: { id: string }[], current: Record<
   for (const component of components) result[component.id] = current[component.id] ?? "";
   return result;
 }
+
+export function inferenceMatches(task: { task_id: number; model_id: string | null; status: string; urls: string[] },
+                                 id: number, model: string): boolean {
+  return task.task_id === id && task.model_id === model &&
+    (task.status !== "succeeded" || !!task.urls[0]?.trim());
+}

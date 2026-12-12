@@ -47,6 +47,8 @@ class _ControlledUpstream:
     def handler(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         self.requests.append((request.method, url))
+        if request.method == "GET" and url.endswith("/outputs/done.mp4"):
+            return httpx.Response(200, content=b"mock-video", headers={"Content-Type": "video/mp4"})
         if request.method == "GET" and url.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": _MODEL}]})
         if request.method == "POST" and url.endswith("/videos/generations"):
@@ -90,6 +92,8 @@ def _setup_env(
     from app.services.media_models import registry as reg
 
     monkeypatch.setattr(reg._DEFAULT_REGISTRY, "_strategies", dict(reg._DEFAULT_REGISTRY._strategies))
+    monkeypatch.setattr("app.services.local_video_sync_results.default_root", lambda: tmp_path / "results")
+    monkeypatch.setattr("app.services.local_video_sync_results._media_root", lambda: tmp_path / "delivery")
     manager = GpuLeaseManager(state_file=tmp_path / "gpu_leases.json", default_ttl_sec=default_ttl_sec)
     monkeypatch.setattr("app.services.ark.get_gpu_lease_manager", lambda: manager)
     monkeypatch.setattr("app.services.gpu_lease.get_gpu_lease_manager", lambda: manager)
@@ -240,6 +244,8 @@ async def test_startup_recovery_running_completed_unknown_and_non_blocking(tmp_p
         timeout=5.0,
     )
     assert out_done[0]["status"] == "succeeded"
+    cached, = (tmp_path / "delivery").glob("*.media")
+    assert cached.read_bytes() == b"mock-video"
     assert out_done[0]["lease_retained"] is False
     assert restarted.lease_for_task(task_id) is None
 
@@ -585,3 +591,21 @@ async def test_scheduler_non_video_task_cancel_unaffected(monkeypatch):
     await asyncio.wait_for(task_scheduler._run_cancel_request(702), timeout=5.0)
     assert fake_task.status == "cancelled"
     assert marked_cancelled == [702]
+
+
+async def test_startup_delivery_404_does_not_renew_released_lease(tmp_path, monkeypatch, caplog):
+    server = _ControlledUpstream()
+    gateway, manager, route = _setup_env(tmp_path, monkeypatch, server)
+    task_id = await _submit(gateway)
+    server.tasks["job-1"] = {"id": "job-1", "status": "completed", "video_url": "/outputs/missing.mp4"}
+    restarted = GpuLeaseManager(state_file=tmp_path / "gpu_leases.json", default_ttl_sec=30.0,
+                                pid_alive_checker=lambda _pid: False)
+    monkeypatch.setattr("app.services.ark.get_gpu_lease_manager", lambda: restarted)
+    outcome, = await task_runtime.run_startup_gpu_lease_recovery(
+        min_reconcile_interval_sec=0.0, generation_id="delivery-404")
+    assert outcome["status"] == "failed"
+    assert outcome["recovery_status"] == "RELEASED"
+    assert outcome["lease_retained"] is False
+    assert restarted.lease_for_task(task_id) is None
+    assert "Lost GPU lease ownership" not in caplog.text
+    assert not list((tmp_path / "delivery").glob("*.media"))

@@ -243,7 +243,7 @@ export function ModelManagementPage() {
                     <ProfileEditor profile={selected} manifest={selectedManifest} onSaved={() => void load()} />
                   </TabsContent>
                   <TabsContent value="runtime" className="pt-4">
-                    <EngineRuntimePanel profile={selected} manifest={selectedManifest} onChanged={() => void load()} />
+                    <EngineRuntimePanel key={selected.id} profile={selected} manifest={selectedManifest} onChanged={() => void load()} />
                   </TabsContent>
                 </Tabs>
               </div>

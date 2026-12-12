@@ -5,7 +5,7 @@ import { enginesApi, type EngineManifest, type EngineProfile, type EngineReport,
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { checkInfo, engineStateInfo, isTerminalTask, testTaskInfo } from "@/lib/engineStatus";
+import { checkInfo, engineStateInfo, inferenceMatches, isTerminalTask, testTaskInfo } from "@/lib/engineStatus";
 
 type Props = { profile: EngineProfile; manifest: EngineManifest; onChanged: () => void };
 type Busy = null | "health" | "apply" | "load" | "unload" | "test";
@@ -41,8 +41,12 @@ export function EngineRuntimePanel({ profile, manifest, onChanged }: Props) {
   const timer = useRef<number | null>(null);
   const runnable = profile.compatibility?.compatible !== false;
 
-  useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
-  useEffect(() => { setState(null); setReport(null); setTask(null); }, [profile.id]);
+  const generation = useRef(0);
+  const image = manifest.capability === "image";
+  useEffect(() => () => {
+    generation.current++;
+    if (timer.current !== null) window.clearTimeout(timer.current);
+  }, []);
 
   const run = async (kind: Exclude<Busy, null>, action: () => Promise<EngineReport>, pending: string) => {
     setBusy(kind);
@@ -75,10 +79,18 @@ export function EngineRuntimePanel({ profile, manifest, onChanged }: Props) {
     }
   };
 
-  const poll = (taskId: number) => {
+  const poll = (taskId: number, model: string, epoch: number) => {
     timer.current = window.setTimeout(async () => {
       try {
         const next = await enginesApi.testTask(taskId);
+        if (epoch !== generation.current) return;
+        if (!inferenceMatches(next, taskId, model)) {
+          setBusy(null);
+          setTask(null);
+          setState("INFERENCE_FAILED");
+          toast.error("任務或模型不符，或未收到生成檔案");
+          return;
+        }
         setTask(next);
         if (isTerminalTask(next.status)) {
           setBusy(null);
@@ -88,21 +100,25 @@ export function EngineRuntimePanel({ profile, manifest, onChanged }: Props) {
           return;
         }
       } catch (err) {
+        if (epoch !== generation.current) return;
         toast.error(err instanceof Error ? err.message : "查詢測試任務失敗");
       }
-      poll(taskId);
+      poll(taskId, model, epoch);
     }, POLL_MS);
   };
 
   const testInference = async () => {
+    const epoch = generation.current;
     setBusy("test");
     setTask(null);
     setState("INFERRING");
     try {
       const created = await enginesApi.testInference(profile.id, { prompt: prompt.trim() || undefined, duration: 2 });
+      if (epoch !== generation.current) return;
       toast.info(`已建立測試任務 #${created.task_id}（模型 ${created.model_id}）`);
-      poll(created.task_id);
+      poll(created.task_id, created.model_id, epoch);
     } catch (err) {
+      if (epoch !== generation.current) return;
       setBusy(null);
       setState("INFERENCE_FAILED");
       toast.error(err instanceof Error ? err.message : "無法建立測試任務");
@@ -137,11 +153,12 @@ export function EngineRuntimePanel({ profile, manifest, onChanged }: Props) {
       </p>
       {report ? <div className="rounded-xl border border-[var(--admin-border)] p-4"><ReportView report={report} /></div> : null}
 
-      {manifest.capability === "video" ? (
+      {!image || manifest.adapter_id === "comfyui.image.v1" ? (
         <div className="grid gap-3 rounded-xl border border-[var(--admin-border)] p-4">
-          <div className="text-sm font-semibold">推論測試（真實任務：任務系統 → GPU Lease → Controller → Runtime）</div>
+          <div className="text-sm font-semibold">{image ? "圖片推論測試（真實任務）" : "影片推論測試（真實任務）"}</div>
+          {image && <p className="text-sm">請先載入 ComfyUI。自動選模須與目前設定檔一致，才會送出任務。</p>}
           <div className="flex flex-wrap gap-2">
-            <Input className="min-w-64 flex-1" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="測試提示詞（留空使用內建英文提示詞，2 秒 480p）" />
+            <Input className="min-w-64 flex-1" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder={image ? "文生圖提示詞（2K，1:1，單張）" : "測試提示詞（2 秒 480p）"} />
             <Button disabled={!!busy || !runnable} onClick={() => void testInference()}>
               {busy === "test" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}測試推論
             </Button>
@@ -155,7 +172,9 @@ export function EngineRuntimePanel({ profile, manifest, onChanged }: Props) {
                 {task.provider_status ? <span className="text-[var(--admin-muted)]">上游狀態 {task.provider_status}</span> : null}
               </div>
               {task.error ? <p className="text-[#aa3d37]">{task.error}</p> : null}
-              {task.urls[0] ? (
+              {task.status === "succeeded" && task.urls[0] ? image ? (
+                <img className="max-h-72 rounded-lg object-contain" src={task.urls[0]} alt="推論測試圖片" />
+              ) : (
                 <video className="max-h-72 w-full rounded-lg bg-black" src={task.urls[0]} controls preload="metadata">
                   <track kind="captions" />
                 </video>
@@ -164,7 +183,7 @@ export function EngineRuntimePanel({ profile, manifest, onChanged }: Props) {
           ) : null}
         </div>
       ) : (
-        <p className="text-sm text-[var(--admin-muted)]"><Play className="mr-1 inline h-4 w-4" />圖片模型的推論測試需等對應的 Runtime Adapter 完成後提供。</p>
+        <p className="text-sm text-[var(--admin-muted)]"><Play className="mr-1 inline h-4 w-4" />此圖片引擎尚未支援自動選模測試。</p>
       )}
     </div>
   );
