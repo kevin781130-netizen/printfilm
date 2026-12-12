@@ -102,6 +102,7 @@ import './sourceParity.css'
 import './agent/agentPanel.css'
 import './canvas/canvasRefinements.css'
 import './workspaceChrome.css'
+import { autoImageQuery } from './autoImageRequest'
 import { firstIncompatible, restoreLoraSelections, toRequestSelections, type LoraSelection } from './loraSelections'
 
 type Data = { label?: string; name?: string; mediaUrl?: string; url?: string; cover?: string; prompt?: string; status?: string; assetId?: number; taskId?: string; [key: string]: unknown }
@@ -208,7 +209,7 @@ function PrintfilmStudioWorkspace() {
   }, [composerOpen])
   const [autoPending, setAutoPending] = useState(false)
   const autoRequest = useRef(0)
-  const [autoChoice, setAutoChoice] = useState<{model_id:string; binding:string} | null>(null)
+  const [autoChoice, setAutoChoice] = useState<{model_id:string; binding:string; workload:string} | null>(null)
   useEffect(() => {
     autoRequest.current++
     setAutoPending(false)
@@ -1151,7 +1152,7 @@ function PrintfilmStudioWorkspace() {
     const submittingId = selectedNodeId || 'new'
     const reportError = (message: string) => { setStatus(message); setSubmissionError({nodeId:submittingId,message}) }
     if (autoPending) { reportError('請等待自動選模完成'); return }
-    const invalidInput = referenceValidation || videoValidation
+    const invalidInput = autoValidation || referenceValidation || videoValidation
     if (invalidInput) { reportError(invalidInput); return }
     const selectedPack = selectedLocalModel
     if (selectedPack && !selectedPack.dispatchable) {
@@ -1897,7 +1898,7 @@ function PrintfilmStudioWorkspace() {
         .some(item => item.id === genModel && item.available !== false)
   const selectedLocalModel = routedModel ? undefined : modelLibraryCatalog?.models.find(item => item.id === genModel)
   const loraOptions = (modelLibraryCatalog?.loras || []).filter(item => item.model_id === genModel && (!routedModel || item.engine === 'comfyui'))
-  const modelValidation = selectedLocalModel && !selectedLocalModel.dispatchable
+  const localModelValidation = selectedLocalModel && !selectedLocalModel.dispatchable
     ? '本機模型尚未通過實機推論驗證；可保存配置，但不能派發。'
     : undefined
   /* LoRA 派發閘門：依目前模型的實際引擎能力（catalog 的 dispatchable），後端仍會再驗證一次 */
@@ -1940,8 +1941,12 @@ function PrintfilmStudioWorkspace() {
   useEffect(() => {
     autoRequest.current++
     setAutoPending(false)
-  }, [quoteKinds, effectiveVideoMode, outputRatio, outputDuration, outputAudio, outputResolution, imageResolution, outputCount])
+  }, [quoteKinds, effectiveVideoMode, outputRatio, outputDuration, outputAudio, outputResolution, imageResolution, outputCount, loraSelections.length])
   const referenceKinds = JSON.parse(quoteKinds) as MediaKind[]
+  const imageQuery = autoImageQuery(imageResolution, outputRatio, outputCount, referenceKinds, loraSelections.length)
+  const autoValidation = autoChoice && (autoChoice.workload !== imageQuery?.toString() || autoChoice.model_id !== genModel)
+    ? '圖片規格或模型已變更，請重新選模' : undefined
+  const modelValidation = autoValidation || localModelValidation
   const pendingReference=linkedRefs.find(node=>!hiddenRefIds.includes(node.id) && referenceState(node))
   const referenceValidation=pendingReference ? `关联节点「${pendingReference.data.label || '参考节点'}」${referenceState(pendingReference)}，完成后再生成` : undefined
   const frameValidation = effectiveVideoMode === 'first_last_frame' && !fixedFrames ? '请在「设置首尾帧」中分别确认两张图片' : undefined
@@ -2115,15 +2120,15 @@ function PrintfilmStudioWorkspace() {
       }
       if (value === '@auto-local-image' && !composerModels.some(m => m.id === value)) {
         if (loraSelections.length) { setStatus('自動選模前請先移除 LoRA'); return }
-        const query = new URLSearchParams({ resolution: imageResolution, ratio: outputRatio === 'auto' ? '2:3' : outputRatio,
-          count: outputCount, reference: String(referenceKinds.includes('image')) })
+        const query = imageQuery
+        if (!query) { setStatus('自動選模只支援文生圖或單張參考圖'); return }
         setAutoPending(true)
         setStatus('正在核對本機模型與顯存…')
         void printfilmStudioApi.recommendImage(query).then(choice => {
           if (request !== autoRequest.current) return
           if (!catalogImageModels(mediaCatalog).some(m => m.id === choice.model_id && m.available !== false))
             throw new Error('模型目錄已變更，請重新整理')
-          setAutoChoice(choice)
+          setAutoChoice({ ...choice, workload: query.toString() })
           setGenModel(choice.model_id)
           rememberParameter('modelId', choice.model_id)
           setStatus('已自動選擇 ' + choice.model_id + '，請確認估價後生成')
