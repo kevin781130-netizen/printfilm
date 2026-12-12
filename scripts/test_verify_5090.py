@@ -1,0 +1,73 @@
+import unittest
+from unittest.mock import patch
+
+import verify_5090 as runner
+
+
+class Fake:
+    def __init__(self, mode):
+        self.mode = mode
+        self.loaded = False
+        self.calls = []
+
+    def __call__(self, route, body=None):
+        action = route.split("/")[-1]
+        self.calls.append(action)
+        if action == "overview":
+            status = dict(ok=True, device_id="gpu:0", pid=None, state="UNLOADED",
+                          vram_used_mib=1900 if self.mode == "leak" and "unload" in self.calls else 1000)
+            if self.loaded:
+                changed = self.mode == "changed" and "42" in self.calls
+                status.update(state="LOADED", pid=9 if changed else 8, model_id="v",
+                              engine="local", vram_used_mib=15000)
+            return dict(controller=dict(endpoint=runner.LOCAL + ":9100", authorized=True,
+                                        reachable=True, status=status),
+                        gpu_lease=dict(active={"gpu:0": {}} if self.mode == "busy" else {}, residency={}),
+                        profiles=[dict(id="uat", active_for=["video"], capability="video",
+                                       compatibility=dict(compatible=True), engine_slot="local",
+                                       config_state="CONFIGURED")])
+        if action == "sync":
+            return dict(state="DONE", packs=[dict(id="p", state="DISCOVERED", installed=False)])
+        if action == "validate":
+            return dict(ok=True)
+        if action == "load":
+            self.loaded = True
+            return dict(state="LOADED", ok=True, items=[dict(id="lease", status="PASS")])
+        if action == "test-inference":
+            return dict(task_id=42, model_id="local:v")
+        if action == "42":
+            return dict(task_id=42, model_id="local:v", status="succeeded",
+                        urls=[] if self.mode == "empty" else ["video.mp4"])
+        if action == "unload":
+            self.loaded = False
+            return dict(ok=True, state="UNLOADED")
+        raise AssertionError(route)
+
+
+class TestSmoke(unittest.TestCase):
+    def test_cache(self):
+        report = {}
+        runner.run(Fake("cache"), report)
+        self.assertEqual(report["result"], "VIDEO_SMOKE_PASS")
+        self.assertFalse(report["packs"][0]["installed"])
+
+    @patch("verify_5090.time.sleep")
+    def test_blockers(self, sleep):
+        for mode, error, cleanup in [
+            ("empty", "no_output", True), ("changed", "ownership_changed", False),
+            ("busy", "busy", False), ("leak", "vram_not_recovered", True),
+        ]:
+            with self.subTest(mode=mode):
+                api = Fake(mode)
+                with self.assertRaisesRegex(RuntimeError, error):
+                    runner.run(api, {})
+                self.assertEqual("unload" in api.calls, cleanup)
+                if mode == "busy":
+                    self.assertNotIn("sync", api.calls)
+
+    @patch("verify_5090.time.monotonic", side_effect=[0, 1801])
+    def test_timeout(self, clock):
+        api = Fake("timeout")
+        with self.assertRaisesRegex(RuntimeError, "task_timeout"):
+            runner.run(api, {})
+        self.assertNotIn("unload", api.calls)

@@ -1,0 +1,161 @@
+"""Interactive, loopback-only Windows video smoke test. Never starts workers."""
+import getpass
+import json
+import re
+import time
+from urllib.request import ProxyHandler, Request, build_opener
+
+from knife06_preflight import ROOT, NoRedirect, assess, health
+
+BASE = "/api/admin/engines"
+LOCAL = "http://127.0.0.1"
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+class Client:
+    def __init__(self):
+        self.http = build_opener(ProxyHandler({}), NoRedirect())
+        self.token = self("/api/auth/login", {
+            "email": input("Local UAT admin email: ").strip(),
+            "password": getpass.getpass(),
+        })["access_token"]
+
+    def __call__(self, route, body=None):
+        headers = {"Content-Type": "application/json"}
+        if route != "/api/auth/login":
+            headers["Authorization"] = "Bearer " + self.token
+        req = Request(LOCAL + ":8000" + route,
+                      None if body is None else json.dumps(body).encode(), headers)
+        timeout = 14400 if route.endswith("/sync") else 900 if body is not None else 30
+        with self.http.open(req, timeout=timeout) as response:
+            return json.load(response)
+
+
+def snapshot(api):
+    info = api(BASE + "/overview")
+    ctrl = info["controller"]
+    require(ctrl["endpoint"].rstrip("/") == LOCAL + ":9100" and ctrl["authorized"]
+            and ctrl["reachable"], "controller")
+    require(info["gpu_lease"]["active"] == {}, "busy")
+    status = ctrl["status"]
+    require(status["ok"] and status["device_id"] == "gpu:0", "device")
+    return info, status
+
+
+def memory(status):
+    used = status["vram_used_mib"]
+    require(type(used) is int and used >= 0, "no_vram_measurement")
+    return used
+
+
+def idle(api):
+    info, status = snapshot(api)
+    resident = info["gpu_lease"]["residency"].get("gpu:0")
+    require(status["state"] == "UNLOADED" and status["pid"] is None
+            and (resident is None or resident["status"] == "UNLOADED"), "not_idle")
+    return info, memory(status)
+
+
+def video(info):
+    profile, = [p for p in info["profiles"] if "video" in p.get("active_for", [])]
+    require(profile["capability"] == "video" and profile["compatibility"]["compatible"]
+            and profile["config_state"] == "CONFIGURED"
+            and re.fullmatch("[a-z0-9][a-z0-9_-]{0,63}", profile["id"]), "profile")
+    return profile
+
+
+def run(api, report):
+    report["stage"] = "profile"
+    profile = video(idle(api)[0])
+    route = BASE + "/profiles/" + profile["id"]
+    report.update(profile=profile["id"], stage="sync")
+    sync = api(BASE + "/model-packs/sync", {})
+    require(sync["state"] == "DONE" and sync["packs"], "sync_incomplete")
+    report["packs"] = [{k: p[k] for k in ("id", "state", "installed")} for p in sync["packs"]]
+    require(all(p["state"] == "DISCOVERED" for p in report["packs"]), "adapter_required")
+    report["stage"] = "validate"
+    require(api(route + "/validate", {})["ok"] is True, "invalid_files")
+    info, baseline = idle(api)
+    require(video(info) == profile, "profile_changed")
+    report.update(stage="load", baseline_mib=baseline, cleanup="unconfirmed")
+    load = api(route + "/load", {})
+    require(any(i["id"] == "lease" and i["status"] == "PASS" for i in load["items"]), "no_lease")
+    info, status = snapshot(api)
+    slot = profile["engine_slot"]
+    require(status["state"] == "LOADED" and status["engine"] == slot
+            and status["model_id"] and status["pid"] and not status.get("external"), "ownership")
+    uncertain = False
+    try:
+        require(load["ok"] and load["state"] == "LOADED", "load_failed")
+        model = slot + ":" + status["model_id"]
+        require(video(info) == profile, "profile_changed")
+        report.update(stage="generate", loaded_mib=memory(status), model=model)
+        uncertain = True
+        task = api(route + "/test-inference", {"duration": 2})
+        key = task["task_id"]
+        require(type(key) is int and key > 0, "task_id")
+        report["task_id"] = key
+        require(task["model_id"] == model, "wrong_model")
+        deadline = time.monotonic() + 1800
+        while time.monotonic() < deadline:
+            result = api(BASE + "/test-tasks/" + str(key))
+            require(result["task_id"] == key and result["model_id"] == model, "task_identity")
+            report["task_status"] = result["status"]
+            if result["status"] in ("succeeded", "failed", "cancelled"):
+                uncertain = False
+                urls = result["urls"]
+                require(result["status"] == "succeeded" and isinstance(urls, list)
+                        and any(isinstance(u, str) and u.strip() for u in urls), "no_output")
+                break
+            time.sleep(5)
+        else:
+            raise RuntimeError("task_timeout")
+        report["stage"] = "unload"
+    finally:
+        if uncertain:
+            report["cleanup"] = "check_task_before_unload"
+        else:
+            info, current = snapshot(api)
+            if current["state"] != "UNLOADED":
+                require(video(info) == profile and current["state"] == "LOADED"
+                        and all(current[k] == status[k] for k in ("engine", "model_id", "pid")),
+                        "ownership_changed")
+                out = api(route + "/unload", {})
+                require(out["ok"] and out["state"] == "UNLOADED", "unload_failed")
+            for attempt in range(16):
+                report["after_mib"] = idle(api)[1]
+                if report["after_mib"] <= baseline + 512:
+                    break
+                if attempt < 15:
+                    time.sleep(2)
+            require(report["after_mib"] <= baseline + 512, "vram_not_recovered")
+            report["cleanup"] = "verified"
+    require(report["loaded_mib"] > baseline, "no_vram_rise")
+    report.update(stage="complete", result="VIDEO_SMOKE_PASS")
+
+
+def main():
+    folder = ROOT / ".work" / "5090"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{time.time_ns()}.json"
+    report = dict(stage="preflight", result="BLOCKED")
+    try:
+        report["checks"] = assess(health(8000, "api/health"), health(9100, "health"))
+        require(all(report["checks"].values()), "preflight")
+        print("Isolated UAT only. May download large packs and submit a real video job.")
+        report["stage"] = "login"
+        run(Client(), report)
+    except (Exception, KeyboardInterrupt) as exc:
+        report["error"] = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+    data = json.dumps(report, indent=2)
+    path.write_text(data, encoding="utf-8")
+    print(data, path, sep="\n")
+    return int(report["result"] == "BLOCKED")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
