@@ -15,11 +15,16 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models_settings import SystemModelChannelRow
+from app.services.engine_channels import (
+    DEDICATED_COMFYUI_CHANNEL_IDS,
+    LOCAL_ENGINE_CHANNEL_IDS,
+    is_local_engine_model_id,
+)
 
 from . import store
 from .controller_client import ControllerClient, ControllerError
 from .manifest import EngineManifest
-from .profile import EngineProfile, engine_slot_for
+from .profile import ENGINE_SLOTS, EngineProfile, engine_slot_for
 from .registry import EngineRegistryError, get_engine_registry
 from .runtimes import RuntimeConfigError
 
@@ -127,7 +132,10 @@ def _match_manifest(manifests: list[EngineManifest], slot: str, command: list[st
     flags = {token for token in command if token.startswith("-")}
     best, best_score = None, 0
     for manifest in manifests:
-        if engine_slot_for(manifest) != slot:
+        # Read old ComfyUI Controller entries from the legacy capability slot;
+        # all newly applied ComfyUI Profiles use their dedicated slot.
+        legacy_slot = ENGINE_SLOTS.get(manifest.capability)
+        if slot != engine_slot_for(manifest) and slot != legacy_slot:
             continue
         bindings = {c.binding for c in manifest.components if c.binding}
         required = {c.binding for c in manifest.components if c.binding and c.required}
@@ -210,9 +218,10 @@ async def apply_profile(db: AsyncSession, profile_id: str) -> dict[str, Any]:
 
 async def upsert_local_channel(db: AsyncSession, slot: str, manifest: EngineManifest, profile: EngineProfile,
                                base_url: str, protocol: str, served_model_id: str) -> None:
-    """建立或更新本機渠道（只動 local-video／localai-image，不碰任何雲端渠道）。"""
+    """建立或更新本機渠道；新的 ComfyUI 槽位初始 OFF，既有手動開關狀態不被覆蓋。"""
     row = await db.get(SystemModelChannelRow, slot)
-    if row is None:
+    created = row is None
+    if created:
         row = SystemModelChannelRow(id=slot, sort_order=LOCAL_CHANNEL_SORT)
     row.name = f"本機{'影片' if manifest.capability == 'video' else '圖片'}：{profile.name}"[:128]
     row.base_url = base_url
@@ -220,7 +229,11 @@ async def upsert_local_channel(db: AsyncSession, slot: str, manifest: EngineMani
     row.protocol = protocol
     row.api_format = protocol
     row.models = [served_model_id]
-    row.enabled = True
+    if slot in DEDICATED_COMFYUI_CHANNEL_IDS:
+        if created:
+            row.enabled = False
+    else:
+        row.enabled = True
     row.advanced_config = {"protocol": protocol if protocol in {"openai", "sdcpp", "comfyui"} else "auto",
                            "supported_capabilities": [manifest.capability],
                            "model_capabilities": {served_model_id: manifest.capability}}
@@ -231,9 +244,6 @@ async def upsert_local_channel(db: AsyncSession, slot: str, manifest: EngineMani
 def local_logical_model_id(slot: str, served_model_id: str) -> str:
     """與 model_routing_config.synchronize_logical_models_with_channels 的命名規則一致。"""
     return f"{slot}:{served_model_id}"
-
-
-LOCAL_ENGINE_CHANNEL_IDS = frozenset({"local-video", "localai-image"})
 
 
 def cloud_model_ids(routing: Any, capability: str) -> list[str]:
@@ -258,11 +268,10 @@ async def set_compute_source(db: AsyncSession, capability: str, *, source: str, 
     attr = "video_model" if capability == "video" else "image_model"
     current_default = getattr(defaults, attr) or ""
     selection = (await store.get_selection(db))[capability]
-    slot = "local-video" if capability == "video" else "localai-image"
     remembered_cloud = selection["cloud_model_id"] or ""
-    if remembered_cloud.startswith(f"{slot}:"):
-        remembered_cloud = ""  # 本機模型不可被記成「雲端預設」
-    if current_default and not current_default.startswith(f"{slot}:"):
+    if is_local_engine_model_id(remembered_cloud):
+        remembered_cloud = ""  # 任一本機槽位都不可被記成「雲端預設」
+    if current_default and not is_local_engine_model_id(current_default):
         remembered_cloud = current_default  # 記住切到本機前的雲端預設，切回時還原
 
     if source == "local":
@@ -272,6 +281,15 @@ async def set_compute_source(db: AsyncSession, capability: str, *, source: str, 
         manifest = get_engine_registry().manifest(profile.manifest_id, profile.manifest_version)
         if manifest.capability != capability:
             raise EngineServiceError("CAPABILITY_MISMATCH", "此設定的能力與所選類型不符")
+        slot = engine_slot_for(manifest)
+        if slot in DEDICATED_COMFYUI_CHANNEL_IDS:
+            channel_row = await db.get(SystemModelChannelRow, slot)
+            if channel_row is None or not bool(channel_row.enabled):
+                raise EngineServiceError(
+                    "COMFYUI_CHANNEL_DISABLED",
+                    "ComfyUI 渠道預設關閉。請先套用設定檔建立渠道，再到「系統設定 → 模型渠道」手動啟用後重試。",
+                    status_code=409,
+                )
         applied = await apply_profile(db, profile.id)
         target = local_logical_model_id(slot, applied["served_model_id"])
         revision = profile.revision

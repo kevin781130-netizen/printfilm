@@ -85,6 +85,9 @@ jobs:
           tests/test_task_runtime_watchdog.py
           tests/test_ark_poll_resilience.py
           tests/test_local_video_provider.py
+          tests/test_unified_engine_architecture.py
+          tests/test_comfyui_runtime.py
+          tests/test_comfyui_provider.py
           tests/test_uni04_production_pipeline.py
           tests/test_uni05_continuity_qc.py
           tests/test_uni04_previs_hardening.py

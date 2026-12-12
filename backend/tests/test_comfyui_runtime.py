@@ -309,25 +309,25 @@ def test_trusted_runtime_identity_is_validated_and_pinned(tmp_path):
 def test_comfyui_managed_apply_requires_controller_identity_and_rejects_request_python(tmp_path):
     env = _comfy_install(tmp_path)
     _, client = _controller(tmp_path, env, None)
-    resp = client.put("/engines/localai-image", json={"profile": _profile(env)}, headers=AUTH)
+    resp = client.put("/engines/local-comfyui-image", json={"profile": _profile(env)}, headers=AUTH)
     assert resp.status_code == 400 and resp.json()["detail"]["code"] == "TRUSTED_RUNTIME_NOT_CONFIGURED"
     trusted = {"comfyui": {"python": str(env["python"]), "entry": str(env["entry"]), "args": ["--offline"], "output_dir": str(env["out"])}}
     controller, client = _controller(tmp_path, env, trusted)
     other_python = tmp_path / "other" / "python.exe"
     other_python.parent.mkdir()
     other_python.write_bytes(b"MZ")
-    bad = client.put("/engines/localai-image", json={"profile": _profile(env, executable=str(other_python))}, headers=AUTH)
+    bad = client.put("/engines/local-comfyui-image", json={"profile": _profile(env, executable=str(other_python))}, headers=AUTH)
     assert bad.status_code == 400 and bad.json()["detail"]["code"] == "EXECUTABLE_NOT_TRUSTED_RUNTIME"
-    ok = client.put("/engines/localai-image", json={"profile": _profile(env)}, headers=AUTH)
+    ok = client.put("/engines/local-comfyui-image", json={"profile": _profile(env)}, headers=AUTH)
     assert ok.status_code == 200, ok.text
-    spec = controller.spec_for("localai-image")
+    spec = controller.spec_for("local-comfyui-image")
     assert spec.command[:3] == (str(env["python"]), "-s", str(env["entry"]))
     assert "--offline" in spec.command and "--output-directory" in spec.command and spec.mode == "managed"
     assert spec.cwd == str(env["entry"].parent)
     assert spec.verify_sha256[str(env["python"])] == hashlib.sha256(env["python"].read_bytes()).hexdigest()
     assert spec.free_url.endswith("/free") and spec.health_url.endswith("/system_stats")
     # extra_args 仍受 Manifest 白名單限制
-    resp = client.put("/engines/localai-image", json={"profile": _profile(env, extra_args=["--enable-cors-header"])}, headers=AUTH)
+    resp = client.put("/engines/local-comfyui-image", json={"profile": _profile(env, extra_args=["--enable-cors-header"])}, headers=AUTH)
     assert resp.status_code == 400 and resp.json()["detail"]["code"] == "EXTRA_ARG_NOT_ALLOWED"
     # 不影響 sd.cpp：直譯器仍被拒絕
     h3 = {"id": "h3", "name": "H3", "manifest_id": "minimax-h3-fl2va", "manifest_version": "1.0.0",
@@ -340,29 +340,29 @@ async def test_managed_spawn_refuses_when_runtime_hash_changes(tmp_path):
     env = _comfy_install(tmp_path)
     trusted = {"comfyui": {"python": str(env["python"]), "entry": str(env["entry"])}}
     controller = LocalEngineController({}, auth_token=TOKEN, browse_roots=[str(tmp_path)], log_roots=[], trusted_runtimes=trusted)
-    spec = EngineProcessSpec.from_dict("localai-image", {
+    spec = EngineProcessSpec.from_dict("local-comfyui-image", {
         "command": [str(env["python"]), "-s", str(env["entry"])], "health_url": "http://127.0.0.1:8188/system_stats",
         "verify_sha256": {str(env["entry"]): controller.trusted_runtimes["comfyui"]["entry_sha256"]}})
-    controller._specs["localai-image"] = spec
+    controller._specs["local-comfyui-image"] = spec
     env["entry"].write_text("import os  # tampered\n", encoding="utf-8")
     from app.services.engine_controller import HookRequest
 
     with patch("subprocess.Popen") as popen:
-        code, body = await controller.handle_hook(HookRequest(action="load", engine="localai-image", model_id="", request_id="r1"))
+        code, body = await controller.handle_hook(HookRequest(action="load", engine="local-comfyui-image", model_id="", request_id="r1"))
     assert code == 500 and body["error"].startswith("RUNTIME_INTEGRITY_FAILED") and not popen.called
 
 
 async def test_external_mode_never_spawns_or_kills_and_reports_release_honestly(tmp_path):
     from app.services.engine_controller import HookRequest
 
-    spec = EngineProcessSpec.from_dict("localai-image", {
+    spec = EngineProcessSpec.from_dict("local-comfyui-image", {
         "mode": "external", "health_url": "http://127.0.0.1:8188/system_stats",
         "free_url": "http://127.0.0.1:8188/free", "busy_url": "http://127.0.0.1:8188/queue"})
     with pytest.raises(ValueError):
         EngineProcessSpec.from_dict("x", {"mode": "external", "command": ["a"], "health_url": "http://127.0.0.1:1/"})
     with pytest.raises(ValueError):
         EngineProcessSpec.from_dict("x", {"mode": "external", "health_url": "http://127.0.0.1:1/", "free_url": "http://10.0.0.5/free"})
-    controller = LocalEngineController({"localai-image": spec}, auth_token=TOKEN, log_roots=[])
+    controller = LocalEngineController({"local-comfyui-image": spec}, auth_token=TOKEN, log_roots=[])
     calls: list[str] = []
     queue_state = {"queue_running": [[1, "x", {}, {}, []]], "queue_pending": []}
 
@@ -375,13 +375,13 @@ async def test_external_mode_never_spawns_or_kills_and_reports_release_honestly(
     real_client = httpx.AsyncClient
     with patch("app.services.engine_controller.httpx.AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler))), \
             patch("subprocess.Popen") as popen, patch("subprocess.run") as run:
-        code, body = await controller.handle_hook(HookRequest(action="load", engine="localai-image", model_id="m", request_id="l1"))
+        code, body = await controller.handle_hook(HookRequest(action="load", engine="local-comfyui-image", model_id="m", request_id="l1"))
         assert code == 200 and body["state"] == "LOADED" and body["pid"] is None and body["external"] is True
-        busy_code, busy = await controller.handle_hook(HookRequest(action="unload", engine="localai-image", model_id="m", request_id="u1"))
+        busy_code, busy = await controller.handle_hook(HookRequest(action="unload", engine="local-comfyui-image", model_id="m", request_id="u1"))
         assert busy_code == 409 and busy["error"] == "EXTERNAL_RUNTIME_BUSY"
         queue_state["queue_running"] = []
         with patch("app.services.engine_controller.asyncio.sleep"):
-            code, body = await controller.handle_hook(HookRequest(action="unload", engine="localai-image", model_id="m", request_id="u2"))
+            code, body = await controller.handle_hook(HookRequest(action="unload", engine="local-comfyui-image", model_id="m", request_id="u2"))
         assert code == 200 and body["state"] == "RELEASED" and body["process_terminated"] is False
         assert not popen.called  # 從不啟動外部程序
         assert not any("taskkill" in str(call.args[0]) for call in run.call_args_list)  # 也不 taskkill（只允許 nvidia-smi 查詢）
@@ -392,7 +392,7 @@ def test_canvas_node_lora_follows_engine_gate_not_global_refusal():
     """畫布節點：LoRA 依實際路由判斷；非 ComfyUI 路由仍明確拒絕，ComfyUI 路由則帶入 lora_selections（依序）。"""
     from app.printfilm_studio import workflow
 
-    node = {"type": "image", "data": {"modelId": "localai-image:minimax-h3-image",
+    node = {"type": "image", "data": {"modelId": "local-comfyui-image:minimax-h3-image",
                                       "loraSelections": [{"id": f"comfyui-lora:{PDMD}", "weight": 0.7}, {"id": f"comfyui-lora:{SWAP}", "weight": 0.4}]}}
     settings = {"imageRatio": "1:1"}
     with patch("app.services.media_model_presets.current_model_selection", lambda kind, model, *a: model), \

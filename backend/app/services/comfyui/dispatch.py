@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.engine_channels import LOCAL_ENGINE_CHANNEL_IDS
+
 from .graph import WorkflowError, parse_lora_selections
 from .workflow_registry import WorkflowRegistryError, get_workflow_registry
 
@@ -106,7 +108,7 @@ async def comfyui_lora_catalog(db: Any = None) -> dict[str, Any]:
         return {"loras": loras, "workflows": workflows}
     registry = get_workflow_registry()
     for channel in snapshot.channels:
-        if channel.id not in {"localai-image", "local-video"} or channel.protocol != "comfyui" or not channel.enabled:
+        if channel.id not in LOCAL_ENGINE_CHANNEL_IDS or channel.protocol != "comfyui" or not channel.enabled:
             continue
         client = ComfyUIClient(channel.base_url)
         info: dict[str, Any] | None = None

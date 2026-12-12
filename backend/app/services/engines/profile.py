@@ -10,9 +10,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.services.engine_channels import LOCAL_COMFYUI_IMAGE_CHANNEL_ID, LOCAL_COMFYUI_VIDEO_CHANNEL_ID
+
 from .manifest import EngineManifest
 
-# 每種能力對應一個固定的引擎槽位（沿用既有渠道 ID、GPU Lease 引擎名與 Controller 設定鍵）
+# 非 ComfyUI Runtime 沿用既有槽位；ComfyUI 依能力使用獨立槽位。
 ENGINE_SLOTS: dict[str, str] = {"video": "local-video", "image": "localai-image"}
 _EXTRA_ARG = re.compile(r"^[A-Za-z0-9_.,=:+\-]{1,120}$")
 _PROFILE_ID = r"^[a-z0-9][a-z0-9_-]{0,63}$"
@@ -80,7 +82,9 @@ class EngineProfile(BaseModel):
 
 
 def engine_slot_for(manifest: EngineManifest) -> str:
-    """Manifest 能力 → 引擎槽位（local-video／localai-image）。"""
+    """Manifest Runtime／能力 → GPU Lease 與 Controller 共用的引擎槽位。"""
+    if manifest.runtime.kind == "comfyui":
+        return LOCAL_COMFYUI_VIDEO_CHANNEL_ID if manifest.capability == "video" else LOCAL_COMFYUI_IMAGE_CHANNEL_ID
     return ENGINE_SLOTS[manifest.capability]
 
 

@@ -46,6 +46,7 @@ from app.services.gpu_lease import (
 )
 from app.services.local_video_provider import LOCAL_VIDEO_CHANNEL_ID
 from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID
+from app.services.engine_channels import LOCAL_COMFYUI_IMAGE_CHANNEL_ID, LOCAL_COMFYUI_VIDEO_CHANNEL_ID
 from app.services.model_routing_config import synchronize_logical_models_with_channels
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -68,6 +69,9 @@ def test_unconfigured_hooks_fail_closed_and_never_fabricate_residency(tmp_path, 
     assert status[LOCAL_VIDEO_CHANNEL_ID]["error"] == ENGINE_NOT_CONFIGURED
     assert status[LOCALAI_IMAGE_CHANNEL_ID]["configured"] is False
     assert status[LOCALAI_IMAGE_CHANNEL_ID]["error"] == ENGINE_NOT_CONFIGURED
+    for engine in (LOCAL_COMFYUI_IMAGE_CHANNEL_ID, LOCAL_COMFYUI_VIDEO_CHANNEL_ID):
+        assert status[engine]["configured"] is False
+        assert status[engine]["error"] == ENGINE_NOT_CONFIGURED
 
     async def _run():
         with pytest.raises(EngineHookNotConfiguredError, match=ENGINE_NOT_CONFIGURED):
@@ -165,6 +169,8 @@ async def test_http_engine_hooks_wire_image_and_video_providers_and_persist_resi
     )
     assert status[LOCALAI_IMAGE_CHANNEL_ID]["configured"] is True
     assert status[LOCAL_VIDEO_CHANNEL_ID]["configured"] is True
+    assert status[LOCAL_COMFYUI_IMAGE_CHANNEL_ID]["configured"] is True
+    assert status[LOCAL_COMFYUI_VIDEO_CHANNEL_ID]["configured"] is True
     assert engine_hooks_status()[LOCAL_VIDEO_CHANNEL_ID]["mode"] == "http"
 
     img_route = ResolvedModelRoute(

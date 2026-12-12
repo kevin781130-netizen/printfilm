@@ -88,9 +88,14 @@ from app.services.gpu_lease import (
     VerifiedTerminationEvidence,
     get_gpu_lease_manager,
 )
-from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID, register_openai_image_adapter
+from app.services.engine_channels import (
+    LOCAL_IMAGE_CHANNEL_IDS,
+    LOCAL_VIDEO_CHANNEL_IDS,
+    is_local_image_channel,
+    is_local_video_channel,
+)
+from app.services.localai_image_provider import register_openai_image_adapter
 from app.services.local_video_provider import (
-    LOCAL_VIDEO_CHANNEL_ID,
     LOCAL_VIDEO_TASK_PREFIX,
     NON_TERMINAL_TASK_RESULT_STATUSES,
     TERMINAL_TASK_RESULT_STATUSES,
@@ -1056,7 +1061,7 @@ class ArkGateway:
         image_route = self._resolve_ark_route("image", ark_model) if self.mock else None
         # 本機圖片（ComfyUI）路由不需要雲端 Key：沒有 TokenFree Key 時也必須走真實引擎，
         # 不能被 mock 攔截（影片路徑早已先判斷本機路由；此處補齊圖片）。
-        if self.mock and not (image_route and image_route.channel_id == LOCALAI_IMAGE_CHANNEL_ID):
+        if self.mock and not (image_route and is_local_image_channel(image_route.channel_id)):
             local = await asyncio.to_thread(self._write_mock_image, prompt, size)
             # _write_mock_image returns /static/...; publish to OSS when enabled
             path = storage.local_path_from_url(local)
@@ -1179,7 +1184,7 @@ class ArkGateway:
 
         connection = ProviderConnection.from_route(route)
         operation = current_operation.get() or {}
-        operation_id = str(operation.get("operation_id") or f"localai-image:{uuid.uuid4().hex}")
+        operation_id = str(operation.get("operation_id") or f"{connection.provider_id}:{uuid.uuid4().hex}")
         # 計價快照的 operation_id 只是「image:0」這類任務內序號，會讓所有 TaskRun 共用同一個 ComfyUI
         # prompt_id（第二個任務 IDEMPOTENCY_CONFLICT，參數相同時甚至沿用他人輸出）。
         # 以 TaskRun 範圍化：同一任務的重試／恢復仍冪等，不同任務互不干擾。
@@ -1206,7 +1211,7 @@ class ArkGateway:
         lease = await gpu_manager.acquire_lease(
             task_id=operation_id,
             operation_id=operation_id,
-            engine=LOCALAI_IMAGE_CHANNEL_ID,
+            engine=connection.provider_id,
             model_id=connection.upstream_model,
             capability="image",
             wait_timeout_sec=float(self.settings.local_gpu_lease_wait_sec),
@@ -1394,7 +1399,7 @@ class ArkGateway:
         route = pinned_route or self._resolve_ark_route("image", model)
         upstream_model = route.upstream_model if route else strategy.model_id
         request = strategy.build_provider_request(normalized, {"upstream_model": upstream_model})
-        if route and route.channel_id == LOCALAI_IMAGE_CHANNEL_ID:
+        if route and is_local_image_channel(route.channel_id):
             return await self._localai_image_once(
                 route,
                 request,
@@ -1684,7 +1689,7 @@ class ArkGateway:
         if existing:
             return existing
         route = pinned_route or self._resolve_ark_route("video", model or strategy.model_id)
-        if route and route.channel_id == LOCAL_VIDEO_CHANNEL_ID:
+        if route and is_local_video_channel(route.channel_id):
             return await self._local_video_submit(
                 route,
                 prompt=(prompt or "").strip() or "画面轻微动态，保持主体外形稳定",
@@ -1896,7 +1901,7 @@ class ArkGateway:
         existing = await existing_provider_task()
         if existing:
             return existing
-        if route and route.channel_id == LOCAL_VIDEO_CHANNEL_ID:
+        if route and is_local_video_channel(route.channel_id):
             content_items = body.get("content") or []
             prompt_text = " ".join(
                 str(item.get("text") or "").strip()
@@ -2069,7 +2074,7 @@ class ArkGateway:
 
         connection = ProviderConnection.from_route(route)
         operation = current_operation.get() or {}
-        operation_id = str(operation.get("operation_id") or f"local-video:{uuid.uuid4().hex}")
+        operation_id = str(operation.get("operation_id") or f"{connection.provider_id}:{uuid.uuid4().hex}")
         # 與圖片相同：計價快照的 operation_id 只是「video:0」這類任務內序號，不同 TaskRun 會互相撞租約。
         # 以 TaskRun 範圍化；同一任務的重試／恢復仍冪等。
         from app.services.billing.context import get_current_task_run_id
@@ -2091,7 +2096,7 @@ class ArkGateway:
             params["reference_images"] = list(reference_images)
         # 由目前套用的 Engine Adapter 補上模型專屬參數（例如 H3 固定 24 fps）；主流程不寫死任何模型規則
         from app.services.engines.active import engine_generation_parameters
-        params = engine_generation_parameters(LOCAL_VIDEO_CHANNEL_ID, params)
+        params = engine_generation_parameters(connection.provider_id, params)
 
         request = ProviderRequest(
             operation_id=operation_id,
@@ -2105,7 +2110,7 @@ class ArkGateway:
         lease = await gpu_manager.acquire_lease(
             task_id=operation_id,
             operation_id=operation_id,
-            engine=LOCAL_VIDEO_CHANNEL_ID,
+            engine=connection.provider_id,
             model_id=connection.upstream_model,
             capability="video",
             wait_timeout_sec=float(self.settings.local_gpu_lease_wait_sec),
@@ -2261,12 +2266,14 @@ class ArkGateway:
         """Poll a local video provider task once and release its GPU lease only on verified terminal state."""
         from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
 
-        resolved_route = route
+        gpu_manager = get_gpu_lease_manager()
+        lease = gpu_manager.lease_for_task(task_id)
+        resolved_route = self._resolve_local_video_route_for_lease(lease, route=route) if lease else route
         if resolved_route is None:
             resolved_route = self._poll_route()
-            if resolved_route is None or resolved_route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
-                resolved_route = self._resolve_ark_route("video", None)
-        if resolved_route is None or resolved_route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+        if resolved_route is None or not is_local_video_channel(resolved_route.channel_id):
+            resolved_route = self._resolve_ark_route("video", None)
+        if resolved_route is None or not is_local_video_channel(resolved_route.channel_id):
             raise RuntimeError("Local video route is unavailable for polling")
         connection = ProviderConnection.from_route(resolved_route)
         adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "video")
@@ -2277,8 +2284,6 @@ class ArkGateway:
         if stored_terminal is not None:
             # 提交時即同步完成的任務：以持久化的終態結果代替向上游查詢（上游並無此任務資源）。
             adapter = _StoredResultAdapter(adapter, stored_terminal)
-        gpu_manager = get_gpu_lease_manager()
-        lease = gpu_manager.lease_for_task(task_id)
         if lease and lease.upstream_endpoint and lease.upstream_endpoint != connection.base_url.rstrip("/"):
             await self._safe_renew_upstream_lease(
                 gpu_manager,
@@ -2513,34 +2518,32 @@ class ArkGateway:
         *,
         route: ResolvedModelRoute | None = None,
     ) -> ResolvedModelRoute | None:
-        if route is not None:
+        if not is_local_video_channel(lease.engine):
+            return None
+        if route is not None and route.channel_id == lease.engine:
             return route
-        candidate = None
         try:
-            candidate = self._poll_route()
-        except Exception:  # noqa: BLE001
+            from app.services.logical_model_router import resolve_logical_model
+
+            candidate = resolve_logical_model("video", f"{lease.engine}:{lease.model_id}")
+        except Exception:  # noqa: BLE001 - fallback to the endpoint pinned in the lease
             candidate = None
-        if candidate is None or candidate.channel_id != LOCAL_VIDEO_CHANNEL_ID:
-            try:
-                candidate = self._resolve_ark_route("video", None)
-            except Exception:  # noqa: BLE001
-                candidate = None
-        if candidate is not None and candidate.channel_id == LOCAL_VIDEO_CHANNEL_ID:
+        if candidate is not None and candidate.channel_id == lease.engine:
             return candidate
         if lease.upstream_endpoint:
             proto = lease.upstream_protocol or "openai"
             fmt = lease.upstream_api_format or proto
             return ResolvedModelRoute(
                 capability="video",
-                logical_model_id=f"{LOCAL_VIDEO_CHANNEL_ID}:{lease.model_id}",
-                channel_id=LOCAL_VIDEO_CHANNEL_ID,
-                channel_name="Local Video",
+                logical_model_id=f"{lease.engine}:{lease.model_id}",
+                channel_id=lease.engine,
+                channel_name=lease.engine,
                 base_url=lease.upstream_endpoint,
                 api_key="",
                 protocol=proto,
                 api_format=fmt,
-                upstream_model=lease.model_id or "local-video",
-                binding_id=f"{LOCAL_VIDEO_CHANNEL_ID}:{lease.model_id}",
+                upstream_model=lease.model_id or lease.engine,
+                binding_id=f"{lease.engine}:{lease.model_id}",
             )
         return None
 
@@ -2570,15 +2573,15 @@ class ArkGateway:
                 f"MANUAL_RECOVERY_REQUIRED: Engine Controller residency is unavailable ({residency.get('error') or residency.get('status')})"
             )
         endpoint = (lease.upstream_endpoint or "").rstrip("/")
-        if residency.get("status") == "LOADED" and str(residency.get("engine") or "") == LOCALAI_IMAGE_CHANNEL_ID:
+        if residency.get("status") == "LOADED" and str(residency.get("engine") or "") == lease.engine:
             if not endpoint:
                 raise GpuLeaseError("MANUAL_RECOVERY_REQUIRED: ComfyUI is still resident and the lease has no upstream endpoint to verify")
             proto = lease.upstream_protocol or "comfyui"
             connection = ProviderConnection.from_route(ResolvedModelRoute(
-                capability="image", logical_model_id=f"{LOCALAI_IMAGE_CHANNEL_ID}:{lease.model_id}",
-                channel_id=LOCALAI_IMAGE_CHANNEL_ID, channel_name="Local Image", base_url=endpoint, api_key="",
-                protocol=proto, api_format=lease.upstream_api_format or proto, upstream_model=lease.model_id or "local-image",
-                binding_id=f"{LOCALAI_IMAGE_CHANNEL_ID}:{lease.model_id}",
+                capability="image", logical_model_id=f"{lease.engine}:{lease.model_id}",
+                channel_id=lease.engine, channel_name=lease.engine, base_url=endpoint, api_key="",
+                protocol=proto, api_format=lease.upstream_api_format or proto, upstream_model=lease.model_id or lease.engine,
+                binding_id=f"{lease.engine}:{lease.model_id}",
             ))
             adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "image")
             try:
@@ -2627,7 +2630,7 @@ class ArkGateway:
             return None
         if not residency.get("verified"):
             return None
-        if residency.get("status") == "LOADED" and str(residency.get("engine") or "") == LOCAL_VIDEO_CHANNEL_ID:
+        if residency.get("status") == "LOADED" and str(residency.get("engine") or "") == lease.engine:
             return None
         outcome: dict[str, Any] = {"lease_id": lease.lease_id, "task_id": lease.task_id, "lease_retained": True}
         try:
@@ -2693,10 +2696,12 @@ class ArkGateway:
         """
         from app.services.provider_adapters import ProviderConnection, resolve_provider_adapter
 
-        if lease.engine == LOCALAI_IMAGE_CHANNEL_ID:
+        if lease.engine in LOCAL_IMAGE_CHANNEL_IDS:
             return await self._verify_local_image_termination(lease, max_age_sec=max_age_sec)
+        if lease.engine not in LOCAL_VIDEO_CHANNEL_IDS:
+            raise GpuLeaseError("MANUAL_RECOVERY_REQUIRED: unsupported local engine slot; cannot confirm termination")
         target_route = self._resolve_local_video_route_for_lease(lease, route=route)
-        if target_route is None or target_route.channel_id != LOCAL_VIDEO_CHANNEL_ID:
+        if target_route is None or target_route.channel_id != lease.engine:
             raise GpuLeaseError(
                 "MANUAL_RECOVERY_REQUIRED: engine verification route is unavailable; cannot confirm termination"
             )
@@ -2759,15 +2764,15 @@ class ArkGateway:
         outcomes: list[dict[str, Any]] = []
         now = time.time()
         for lease in gpu_manager.active_leases():
-            if lease.engine == LOCALAI_IMAGE_CHANNEL_ID:
+            if lease.engine in LOCAL_IMAGE_CHANNEL_IDS:
                 outcomes.append(await self._reconcile_local_image_lease(gpu_manager, lease))
                 continue
             if not (
-                lease.engine == LOCAL_VIDEO_CHANNEL_ID
+                lease.engine in LOCAL_VIDEO_CHANNEL_IDS
                 or lease.task_id.startswith(LOCAL_VIDEO_TASK_PREFIX)
             ):
                 continue
-            if lease.engine == LOCAL_VIDEO_CHANNEL_ID:
+            if lease.engine in LOCAL_VIDEO_CHANNEL_IDS:
                 released = await self._reconcile_local_video_lease_by_controller(gpu_manager, lease)
                 if released is not None:
                     outcomes.append(released)

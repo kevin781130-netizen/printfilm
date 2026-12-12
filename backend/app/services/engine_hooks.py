@@ -1,7 +1,7 @@
 """P2-05A Engine lifecycle hook wiring for production startup.
 
 Registers explicit load/unload hooks on the single authoritative GpuLeaseManager
-for local inference engines (local-video, localai-image) at application startup
+for legacy and dedicated ComfyUI local inference slots at application startup
 before GPU lease recovery runs.
 
 Strict Fail-Closed Contract (P2-05A):
@@ -328,8 +328,7 @@ def register_production_engine_hooks(
     Called once at application startup (before GPU lease recovery).
     Idempotent — safe to call multiple times.
     """
-    from app.services.local_video_provider import LOCAL_VIDEO_CHANNEL_ID
-    from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID
+    from app.services.engine_channels import LOCAL_ENGINE_CHANNEL_IDS_ORDERED
 
     raw_url = (
         controller_url
@@ -343,7 +342,7 @@ def register_production_engine_hooks(
     ).strip()
 
     target_manager = manager if manager is not None else get_gpu_lease_manager()
-    engines = (LOCAL_VIDEO_CHANNEL_ID, LOCALAI_IMAGE_CHANNEL_ID)
+    engines = LOCAL_ENGINE_CHANNEL_IDS_ORDERED
     # 大型模型的 Runtime 啟動可能超過 30 秒：允許以環境變數延長（不改變逾時不重試的語意）
     env_timeout = os.environ.get("FILMPRINT_ENGINE_HOOK_TIMEOUT_SEC", "").strip()
     if env_timeout:

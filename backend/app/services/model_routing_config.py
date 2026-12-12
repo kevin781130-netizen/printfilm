@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from app.services.engine_channels import LOCAL_IMAGE_CHANNEL_IDS, LOCAL_VIDEO_CHANNEL_IDS
 from app.schemas_routing import (
     DefaultModels,
     LogicalModel,
@@ -137,11 +138,11 @@ def synchronize_logical_models_with_channels(
     # creates the dedicated loopback channel and marks its capability.
     from app.services.media_models import register_local_video_strategy, register_localai_image_strategy
     for channel in channels:
-        if channel.id == "localai-image":
+        if channel.id in LOCAL_IMAGE_CHANNEL_IDS:
             for upstream_model in channel.models:
                 if resolve_channel_model_capability(channel, upstream_model) == "image":
                     register_localai_image_strategy(upstream_model)
-        elif channel.id == "local-video":
+        elif channel.id in LOCAL_VIDEO_CHANNEL_IDS:
             for upstream_model in channel.models:
                 if resolve_channel_model_capability(channel, upstream_model) == "video":
                     register_local_video_strategy(upstream_model)
@@ -224,8 +225,8 @@ def synchronize_logical_models_with_channels(
                 strategy_id=(
                     catalog_model["upstream_model"]
                     if (
-                        (scope_channel_id == "localai-image" and catalog_cap == "image")
-                        or (scope_channel_id == "local-video" and catalog_cap == "video")
+                        (scope_channel_id in LOCAL_IMAGE_CHANNEL_IDS and catalog_cap == "image")
+                        or (scope_channel_id in LOCAL_VIDEO_CHANNEL_IDS and catalog_cap == "video")
                     )
                     else existing.strategy_id if existing else None
                 ),

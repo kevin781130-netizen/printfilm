@@ -40,12 +40,19 @@ def engine_generation_parameters(slot: str, params: dict[str, Any]) -> dict[str,
 async def restore_active_manifests(db) -> None:
     """啟動時：依運算來源為 local 的 Profile 還原快取。"""
     from . import store
+    from .profile import engine_slot_for
+    from .registry import EngineRegistryError, get_engine_registry
 
+    registry = get_engine_registry()
     selection = await store.get_selection(db)
     for capability, item in selection.items():
         if item["source"] != "local" or not item["profile_id"]:
             continue
         profile = await store.get_profile(db, item["profile_id"])
         if profile is not None:
-            slot = "local-video" if capability == "video" else "localai-image"
-            set_active_manifest(slot, profile.manifest_id, profile.manifest_version)
+            try:
+                manifest = registry.manifest(profile.manifest_id, profile.manifest_version)
+            except EngineRegistryError:
+                logger.warning("active engine manifest unavailable for profile=%s", profile.id)
+                continue
+            set_active_manifest(engine_slot_for(manifest), profile.manifest_id, profile.manifest_version)

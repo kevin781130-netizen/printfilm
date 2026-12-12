@@ -30,7 +30,8 @@ from app.services.provider_adapters import (
     ProviderSubmission,
 )
 
-LOCAL_VIDEO_CHANNEL_ID = "local-video"
+from app.services.engine_channels import LOCAL_VIDEO_CHANNEL_ID
+
 LOCAL_VIDEO_TASK_PREFIX = "local-video:"
 MAX_VIDEO_BYTES = 256 * 1024 * 1024
 

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.services.engines.adapters import MiniMaxH3Adapter, SdCppVideoEngineAdapter
 from app.services.engines.manifest import EngineManifest, load_manifests, parse_manifest
 from app.services.engines.paths import AllowedRoots, PathAccessError, check_component, list_directory, sniff_format
-from app.services.engines.profile import EngineProfile, required_component_issues
+from app.services.engines.profile import EngineProfile, engine_slot_for, required_component_issues
 from app.services.engines.registry import EngineRegistry, get_engine_registry
 from app.services.engines.runtimes import RuntimeConfigError, SdCppServerRuntime
 from app.services.engines.service import _match_manifest, _profile_from_command
@@ -81,7 +81,7 @@ def test_image_manifest_is_runnable_only_after_comfyui_driver_and_adapter_exist(
     未實作的 Runtime（例如 sglang）仍必須明確回報 RUNTIME_DRIVER_REQUIRED／ADAPTER_REQUIRED，不能假裝可執行。"""
     registry = get_engine_registry()
     compat = registry.compatibility(registry.manifest("minimax-h3-image-comfyui"))
-    assert compat["compatible"] is True and compat["engine_slot"] == "localai-image"
+    assert compat["compatible"] is True and compat["engine_slot"] == "local-comfyui-image"
     data = registry.manifest("minimax-h3-image-comfyui").public_dict()
     data.update(manifest_id="virtual-sglang-image", adapter_id="sglang.image.v1", test_only=True)
     data["runtime"] = {**data["runtime"], "kind": "sglang"}
@@ -89,6 +89,118 @@ def test_image_manifest_is_runnable_only_after_comfyui_driver_and_adapter_exist(
     codes = {p["code"] for p in compat["problems"]}
     assert compat["compatible"] is False
     assert {"ADAPTER_REQUIRED", "RUNTIME_DRIVER_REQUIRED"} <= codes
+
+
+
+
+def test_comfyui_manifests_use_dedicated_image_and_video_slots():
+    from app.services.engine_channels import LOCAL_COMFYUI_IMAGE_CHANNEL_ID, LOCAL_COMFYUI_VIDEO_CHANNEL_ID
+
+    image_manifest = get_engine_registry().manifest("minimax-h3-image-comfyui")
+    assert engine_slot_for(image_manifest) == LOCAL_COMFYUI_IMAGE_CHANNEL_ID
+    video_manifest = image_manifest.model_copy(update={"capability": "video"})
+    assert engine_slot_for(video_manifest) == LOCAL_COMFYUI_VIDEO_CHANNEL_ID
+
+
+@pytest.mark.asyncio
+async def test_comfyui_channel_is_created_off_and_preserves_manual_enable():
+    from app.services.engine_channels import LOCAL_COMFYUI_IMAGE_CHANNEL_ID
+    from app.services.engines.service import upsert_local_channel
+
+    class FakeDb:
+        def __init__(self):
+            self.rows = {}
+
+        async def get(self, model, key):
+            return self.rows.get(key)
+
+        def add(self, row):
+            self.rows[row.id] = row
+
+        async def flush(self):
+            return None
+
+    db = FakeDb()
+    manifest = get_engine_registry().manifest("minimax-h3-image-comfyui", "1.1.0")
+    profile = EngineProfile(
+        id="comfy-h3-off", name="ComfyUI H3", manifest_id=manifest.manifest_id,
+        manifest_version=manifest.manifest_version,
+    )
+    await upsert_local_channel(
+        db, LOCAL_COMFYUI_IMAGE_CHANNEL_ID, manifest, profile,
+        "http://127.0.0.1:8188", "comfyui", manifest.model_id,
+    )
+    row = db.rows[LOCAL_COMFYUI_IMAGE_CHANNEL_ID]
+    assert row.enabled is False
+
+    row.enabled = True  # operator explicitly enabled it in System Settings
+    await upsert_local_channel(
+        db, LOCAL_COMFYUI_IMAGE_CHANNEL_ID, manifest, profile,
+        "http://127.0.0.1:8188", "comfyui", manifest.model_id,
+    )
+    assert row.enabled is True
+
+
+def test_channel_sync_registers_strategy_for_dedicated_comfyui_image_slot(monkeypatch):
+    from app.schemas_routing import SystemChannelAdvancedConfig, SystemModelChannel
+    from app.services.engine_channels import LOCAL_COMFYUI_IMAGE_CHANNEL_ID
+    from app.services.media_models import registry as media_registry
+    from app.services.model_routing_config import synchronize_logical_models_with_channels
+
+    monkeypatch.setattr(
+        media_registry._DEFAULT_REGISTRY, "_strategies",
+        dict(media_registry._DEFAULT_REGISTRY._strategies),
+    )
+    served = "isolated-comfyui-image-test"
+    channel = SystemModelChannel(
+        id=LOCAL_COMFYUI_IMAGE_CHANNEL_ID, name="ComfyUI Image",
+        base_url="http://127.0.0.1:8188", protocol="comfyui", api_format="comfyui",
+        models=[served], enabled=True,
+        advanced_config=SystemChannelAdvancedConfig(supported_capabilities=["image"]),
+    )
+    logical = synchronize_logical_models_with_channels([], [channel])
+    assert len(logical) == 1
+    assert logical[0].id == f"{LOCAL_COMFYUI_IMAGE_CHANNEL_ID}:{served}"
+    assert logical[0].capability == "image" and logical[0].strategy_id == served
+
+
+@pytest.mark.asyncio
+async def test_set_compute_source_refuses_disabled_comfyui_slot(monkeypatch):
+    from types import SimpleNamespace
+    from app.schemas_routing import DefaultModels
+    from app.services import model_settings
+    from app.services.engines import service, store
+    from app.services.engines.service import EngineServiceError, set_compute_source
+
+    manifest = get_engine_registry().manifest("minimax-h3-image-comfyui", "1.1.0")
+    profile = EngineProfile(
+        id="comfy-h3-gated", name="ComfyUI H3", manifest_id=manifest.manifest_id,
+        manifest_version=manifest.manifest_version,
+    )
+
+    class FakeDb:
+        async def get(self, model, key):
+            return SimpleNamespace(enabled=False)
+
+    async def fake_routing(db):
+        return SimpleNamespace(default_models=DefaultModels(image_model="cloud-image"))
+
+    async def fake_selection(db):
+        return {"image": {"cloud_model_id": "cloud-image", "source": "cloud", "profile_id": None}}
+
+    async def fake_profile(db, profile_id):
+        return profile
+
+    async def should_not_apply(db, profile_id):
+        raise AssertionError("disabled ComfyUI profile must be rejected before apply")
+
+    monkeypatch.setattr(model_settings, "get_admin_routing_settings", fake_routing)
+    monkeypatch.setattr(store, "get_selection", fake_selection)
+    monkeypatch.setattr(store, "get_profile", fake_profile)
+    monkeypatch.setattr(service, "apply_profile", should_not_apply)
+    with pytest.raises(EngineServiceError) as exc:
+        await set_compute_source(FakeDb(), "image", source="local", profile_id=profile.id)
+    assert exc.value.code == "COMFYUI_CHANNEL_DISABLED" and exc.value.status_code == 409
 
 
 def test_manifest_preserves_unknown_fields_and_rejects_duplicates():
@@ -374,6 +486,8 @@ def test_sdcpp_protocol_only_allowed_on_local_engine_channels():
 
     assert _coerce_channel_protocol("sdcpp", "local-video") == "sdcpp"
     assert _coerce_api_format("sdcpp", "local-video") == "sdcpp"
+    assert _coerce_channel_protocol("comfyui", "local-comfyui-image") == "comfyui"
+    assert _coerce_api_format("comfyui", "local-comfyui-video") == "comfyui"
     assert _coerce_channel_protocol("sdcpp", "tokenfree") == "auto"
     assert _coerce_channel_protocol("sdcpp", "my-cloud") == "auto"
     assert _coerce_api_format("sdcpp", "my-cloud") == "openai"
@@ -437,8 +551,14 @@ def _logical(model_id, channel, *, enabled=True, capability="video"):
 def test_cloud_model_ids_exclude_local_and_disabled_models():
     from app.services.engines.service import cloud_model_ids
 
-    routing = _routing([_logical("local-video:sd-cpp-local", "local-video"), _logical("seedance-2.0", "tokenfree"),
-                        _logical("off", "tokenfree", enabled=False), _logical("img", "tokenfree", capability="image")])
+    routing = _routing([
+        _logical("local-video:sd-cpp-local", "local-video"),
+        _logical("local-comfyui-video:comfy-video", "local-comfyui-video"),
+        _logical("seedance-2.0", "tokenfree"),
+        _logical("off", "tokenfree", enabled=False),
+        _logical("local-comfyui-image:comfy-image", "local-comfyui-image", capability="image"),
+        _logical("img", "tokenfree", capability="image"),
+    ])
     assert cloud_model_ids(routing, "video") == ["seedance-2.0"]
     assert cloud_model_ids(routing, "image") == ["img"]
 

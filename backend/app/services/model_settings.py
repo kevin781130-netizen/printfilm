@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings, reload_settings
 from app.models_settings import AppSettings, SystemModelChannelRow
+from app.services.engine_channels import LOCAL_ENGINE_CHANNEL_IDS
 from app.schemas_routing import (
     AdminRoutingSettingsOut,
     AdminRoutingSettingsPatch,
@@ -341,7 +342,6 @@ def _bootstrap_logical_from_channels(channels: list[SystemModelChannel]) -> tupl
 _LIVE_CHANNEL_PROTOCOLS = {"openai", "auto"}
 _LIVE_API_FORMATS = {"openai"}
 # 本機引擎保留渠道（與 GPU Lease 引擎名稱一致）可使用本機 Runtime 協定；雲端渠道不受影響。
-LOCAL_ENGINE_CHANNEL_IDS = frozenset({"local-video", "localai-image"})
 _LOCAL_ENGINE_PROTOCOLS = {"sdcpp", "comfyui"}
 
 

@@ -27,7 +27,8 @@ from app.services.provider_adapters import (
     ProviderSubmission,
 )
 
-LOCALAI_IMAGE_CHANNEL_ID = "localai-image"
+from app.services.engine_channels import LOCALAI_IMAGE_CHANNEL_ID
+
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 _SIZE_RE = re.compile(r"^([0-9]{2,5})x([0-9]{2,5})$")
 

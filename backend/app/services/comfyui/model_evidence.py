@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import model_state as ms
+from app.services.engine_channels import LOCAL_ENGINE_CHANNEL_IDS
 
 from .client import ComfyUIClient, ComfyUIError
 from .contract import template_digest
@@ -105,7 +106,7 @@ async def collect(db: AsyncSession, *, actor_id: int | None = None) -> dict[str,
         return summary
     registry = get_workflow_registry()
     for channel in snapshot.channels:
-        if channel.id not in {"localai-image", "local-video"} or channel.protocol != "comfyui" or not channel.enabled:
+        if channel.id not in LOCAL_ENGINE_CHANNEL_IDS or channel.protocol != "comfyui" or not channel.enabled:
             continue
         client = ComfyUIClient(channel.base_url)
         runtime = await runtime_identity(client)
@@ -206,7 +207,7 @@ async def report(db: AsyncSession) -> list[dict[str, Any]]:
         return rows
     registry = get_workflow_registry()
     for channel in snapshot.channels:
-        if channel.id not in {"localai-image", "local-video"} or channel.protocol != "comfyui" or not channel.enabled:
+        if channel.id not in LOCAL_ENGINE_CHANNEL_IDS or channel.protocol != "comfyui" or not channel.enabled:
             continue
         client = ComfyUIClient(channel.base_url)
         runtime = await runtime_identity(client)
