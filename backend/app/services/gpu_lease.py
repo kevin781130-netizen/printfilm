@@ -1914,6 +1914,12 @@ class GpuLeaseManager:
                     current = self._active_leases.get(target_device)
                     if current is not None and current.lease_id == lease_id:
                         current.pid, current.expires_at = original_owner
+                        # The controller may have unloaded before its acknowledgement was lost.
+                        state = self._residency.get(target_device)
+                        if state is not None and state.engine == current.engine:
+                            state.verified = False
+                            state.status = "UNKNOWN"
+                            state.updated_at = time.time()
                         self._persist_state_unlocked()
             raise
 
@@ -2059,3 +2065,14 @@ def get_gpu_lease_manager() -> GpuLeaseManager:
         state_path = Path(__file__).resolve().parents[2] / "static" / ".gpu_leases.json"
         _DEFAULT_GPU_MANAGER = GpuLeaseManager(state_file=state_path)
     return _DEFAULT_GPU_MANAGER
+
+
+
+async def finish_inference(manager, lease_id: str, *, unload: bool, reason: str = "completed"):
+    """Only after confirmed success. A cleanup error must not replay paid inference."""
+    if unload:
+        try:
+            return await manager.release_lease(lease_id, status="released", reason=reason, unload_engine=True)
+        except Exception:
+            logging.getLogger(__name__).exception("GPU unload failed, residency requires reconciliation")
+    return await manager.release_lease(lease_id, status="released", reason=reason)

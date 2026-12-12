@@ -21,6 +21,7 @@ import httpx
 from app.services.tasks.upstream import observed_request
 
 from app.config import Settings, get_settings
+from app.services.gpu_lease import finish_inference
 from app.services.billing.pricing import parse_upstream_cost_fen, parse_usage_dict
 from app.schemas_routing import ResolvedModelRoute
 from app.services.logical_model_router import (
@@ -1298,11 +1299,7 @@ class ArkGateway:
             )
             raise
         else:
-            await gpu_manager.release_lease(
-                lease.lease_id,
-                status="released",
-                reason="completed",
-            )
+            await finish_inference(gpu_manager, lease.lease_id, unload=getattr(self.settings, "gpu_unload_on_success", False))
         if submission.status != "succeeded" or submission.result is None:
             raise RuntimeError("LocalAI image provider did not complete synchronously")
         delivery = await adapter.deliver(connection, submission.result)
@@ -2188,11 +2185,11 @@ class ArkGateway:
                     reason=f"sync_result_persist_failed:{type(exc).__name__}",
                 )
                 raise RuntimeError("无法持久化本地视频同步结果") from exc
-            await gpu_manager.release_lease(
-                lease.lease_id,
-                status="released" if submission.status == "succeeded" else submission.status,
-                reason=f"sync_{submission.status}",
-            )
+            if submission.status == "succeeded":
+                await finish_inference(gpu_manager, lease.lease_id, unload=getattr(self.settings, "gpu_unload_on_success", False),
+                                       reason="sync_succeeded")
+            else:
+                await gpu_manager.release_lease(lease.lease_id, status=submission.status, reason=f"sync_{submission.status}")
         else:
             initial_state = (
                 VideoTaskState.SUBMITTED.value
@@ -2388,7 +2385,7 @@ class ArkGateway:
             primary = next((item for item in delivery.assets if item.role == "primary"), None)
             last_frame = next((item for item in delivery.assets if item.role == "last_frame"), None)
             if lease:
-                await gpu_manager.release_lease(lease.lease_id, status="released", reason="completed")
+                await finish_inference(gpu_manager, lease.lease_id, unload=getattr(self.settings, "gpu_unload_on_success", False))
             return TaskResult(
                 status="succeeded",
                 lifecycle_state=VideoTaskState.COMPLETED.value,

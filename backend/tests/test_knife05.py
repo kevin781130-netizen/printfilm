@@ -1,0 +1,86 @@
+import hashlib
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app.services.pack_sync import sync
+from app.services.gpu_lease import GpuLeaseManager, finish_inference
+
+
+@pytest.fixture
+def source(tmp_path):
+    root = tmp_path / "models"
+    root.mkdir()
+    catalog = tmp_path / "packs.json"
+    spec = dict(manifest=dict(schema_version=1, id="demo", name="demo", version="1", family="demo",
+                              architecture="localai.diffusers", capabilities=["image"],
+                              components=[dict(id="weights", kind="weights", path="data/model.bin")]),
+                files=dict(weights=dict(url="https://models.example/a", bytes=3,
+                                        sha256=hashlib.sha256(b"abc").hexdigest())))
+    catalog.write_text(json.dumps([spec]))
+    return SimpleNamespace(model_pack_roots=[root], model_sync_hosts=["models.example"], model_sync_catalog=catalog)
+
+
+def test_retry_register_and_keep_existing(source, monkeypatch):
+    calls = []
+    def fetch(req):
+        calls.append(req)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("interrupted")
+        return httpx.Response(200, content=b"abc")
+    monkeypatch.setattr("app.services.pack_sync.time.sleep", lambda _: None)
+    run = lambda: sync(source, transport=httpx.MockTransport(fetch))["packs"][0]
+    assert run() == {"state": "DISCOVERED", "id": "demo", "installed": True}
+    assert run()["installed"] is False
+    target = source.model_pack_roots[0] / "demo/data/model.bin"
+    target.write_bytes(b"xyz")
+    assert run()["state"] == "FAILED"
+    assert target.read_bytes() == b"xyz" and len(calls) == 2
+
+
+@pytest.mark.parametrize("body", [b"bad", b"abcd", b"", None])
+def test_failed_install_hidden(source, body):
+    def fetch(req):
+        assert req.url.host == "models.example"
+        if body is None:
+            return httpx.Response(302, headers={"Location": "https://another.example/file"})
+        return httpx.Response(200, content=body)
+    assert sync(source, transport=httpx.MockTransport(fetch))["state"] == "INCOMPLETE"
+    assert not any(p.is_dir() for p in source.model_pack_roots[0].iterdir())
+
+
+@pytest.mark.parametrize("path", ["../bad", "/tmp/bad", "C:/bad", "data/con.bin", "data\\bad"])
+def test_bad_destinations(source, path):
+    specs = json.loads(source.model_sync_catalog.read_text())
+    specs[0]["manifest"]["components"][0]["path"] = path
+    source.model_sync_catalog.write_text(json.dumps(specs))
+    assert sync(source, transport=httpx.MockTransport(lambda req: pytest.fail("unexpected download")))["state"] == "INCOMPLETE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unload,fail", [(False, False), (True, False), (True, True)])
+async def test_finish(tmp_path, unload, fail):
+    manager = GpuLeaseManager(state_file=tmp_path / "lease.json")
+    calls = []
+    async def start(engine, model):
+        calls.append("load")
+    async def stop(engine, model):
+        calls.append("unload")
+        if fail:
+            raise RuntimeError("controller offline")
+    manager.register_engine_hooks("localai-image", on_load=start, on_release=stop)
+    lease = await manager.acquire_lease(task_id="task", operation_id="op", engine="localai-image",
+                                        capability="image", model_id="image")
+    done = await finish_inference(manager, lease.lease_id, unload=unload)
+    assert done.status == "released"
+    assert calls == (["load", "unload"] if unload else ["load"])
+    assert (manager.residency("gpu:0").status == "UNLOADED") == (unload and not fail)
+    if fail:
+        assert manager.residency("gpu:0").status == "UNKNOWN"
+        assert not manager.residency("gpu:0").verified
+    lease2 = await manager.acquire_lease(task_id="next", operation_id="op2", engine="localai-image",
+                                         capability="image", model_id="image")
+    assert calls.count("load") == (2 if unload else 1)
+    await manager.release_lease(lease2.lease_id)

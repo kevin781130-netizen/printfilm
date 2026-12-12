@@ -150,6 +150,7 @@ export type StudioToolEstimatePayload = {
   references: ToolReferenceInput[]
 }
 export type GenerationConfig = {
+  routable_audio?: string[]
   models: { image: string; video: string; audio: string }
   audio_models?: { id: string; label: string }[]
 }

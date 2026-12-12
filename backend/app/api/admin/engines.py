@@ -212,3 +212,11 @@ async def refresh_model_states(admin: User = Depends(get_current_admin), db: Asy
     from app.services.comfyui import model_evidence
 
     return await model_evidence.collect(db, actor_id=admin.id)
+
+
+@router.post("/model-packs/sync", summary="同步管理員核准的模型包")
+async def sync_packs(_admin: User = Depends(get_current_admin)) -> dict:
+    import asyncio
+    from app.config import get_settings
+    from app.services.pack_sync import sync
+    return await asyncio.to_thread(sync, get_settings())

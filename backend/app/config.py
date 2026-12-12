@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     universal_text_include_tokenfree: bool = False
     # Explicit model-pack roots (JSON array in MODEL_PACK_ROOTS); empty means discovery is disabled.
     auto_image_bindings: list[dict] = Field(default_factory=list, max_length=64, validation_alias="AUTO_IMAGE_BINDINGS")
+    model_sync_catalog: Path | None = None
+    model_sync_hosts: list[str] = Field(default_factory=list)
+    model_sync_on_startup: bool = False
+    gpu_unload_on_success: bool = False
     model_pack_roots: list[Path] = Field(default_factory=list, validation_alias="MODEL_PACK_ROOTS")
     # 默认示例为 kimi；实际以后台渠道 models + 默认定稿为准，可改为 deepseek-chat 等
     model_llm: str = "kimi-k2.6"

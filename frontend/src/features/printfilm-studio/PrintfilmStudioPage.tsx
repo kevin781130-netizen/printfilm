@@ -1,3 +1,4 @@
+import { pickAudio, pickVideo } from './mediaAutoSelect'
 import { pollTaskBatches, canvasTaskStatus } from './taskPolling'
 import { linkedNodeReferences, referenceState } from './canvas/linkedNodeReferences'
 import { referenceAssetNode } from './canvas/referenceAssetNode'
@@ -1936,6 +1937,10 @@ function PrintfilmStudioWorkspace() {
     ...quoteVoices.filter(({ assetId }) => !manuallyQuotedAudio.has(assetId)).map(() => 'audio'),
   ])
   const selectedGenerationModel = (isVideoComposer ? catalogVideoModels(mediaCatalog) : catalogImageModels(mediaCatalog)).find((model) => model.id === genModel)
+  useEffect(() => {
+    autoRequest.current++
+    setAutoPending(false)
+  }, [quoteKinds, effectiveVideoMode, outputRatio, outputDuration, outputAudio, outputResolution, imageResolution, outputCount])
   const referenceKinds = JSON.parse(quoteKinds) as MediaKind[]
   const pendingReference=linkedRefs.find(node=>!hiddenRefIds.includes(node.id) && referenceState(node))
   const referenceValidation=pendingReference ? `关联节点「${pendingReference.data.label || '参考节点'}」${referenceState(pendingReference)}，完成后再生成` : undefined
@@ -2069,12 +2074,45 @@ function PrintfilmStudioWorkspace() {
     validationMessage: referenceValidation || videoValidation || (incompatibleRefs.length ? '参考类型不兼容，请移除不支持的连线' : undefined) || modelValidation || loraValidation || (submissionError?.nodeId === selectedNodeId ? submissionError.message : undefined),
     voice: outputVoice,
     onVoiceChange: (value) => { setOutputVoice(value); rememberParameter('voice', value) },
-    modelOptions: selectionAction === 'edit' && composerModels.length && !composerModels.some(m => m.id === '@auto-local-image')
+    modelOptions: (selectionAction === 'audio' || selectionAction === 'video' || selectionAction === 'reference') && !composerModels.some(m => m.id === '@auto-media')
+      ? [{ id: '@auto-media', label: selectionAction === 'audio' ? '自動選擇可路由語音' : '自動選擇最低有效估價', hint: '依已啟用的模型目錄選擇，送出前請確認模型' }, ...composerModels]
+      : selectionAction === 'edit' && composerModels.length && !composerModels.some(m => m.id === '@auto-local-image')
       ? [{ id: '@auto-local-image', label: '自動選擇已驗證本機模型', hint: '依目前圖片規格選模，送出前可查看估價' }, ...composerModels]
       : composerModels.length ? composerModels : [{ id: genModel || '', label: selectionAction === 'audio' ? '默认语音模型' : catalogModelLabel(genModel, composerModels, isVideoComposer ? '默认视频模型' : '默认生图模型') }],
     onModelChange: (value) => {
       setAutoPending(false)
       const request = ++autoRequest.current
+      if (value === '@auto-media' && !composerModels.some(m => m.id === value)) {
+        if (loraSelections.length) { setStatus('請先移除 LoRA'); return }
+        const current = () => request === autoRequest.current
+        setAutoPending(true)
+        setStatus('正在檢查可用模型…')
+        const choose = async () => {
+          if (selectionAction === 'audio') {
+            const config = await getGenerationConfig()
+            const options = (config.audio_models || []).filter(item => config.routable_audio?.includes(item.id))
+            const id = pickAudio(options.map(item => item.id), config.models.audio)
+            if (current()) setAudioModelOptions(config.audio_models || [])
+            return id
+          }
+          const refs = videoFileReferences(referenceKinds, selectionAction === 'reference', effectiveVideoMode)
+          const ids = catalogVideoModels(mediaCatalog).filter(m => m.available !== false &&
+            !videoReferenceError(referenceKinds, effectiveVideoMode, m.reference_limits, m.reference_total_limit)).map(m => m.id)
+          return pickVideo(ids, async model_id => (await estimateStudioTool({
+            tool_id: 't2v', model_id, resolution: outputResolution, duration: outputDuration, generate_audio: outputAudio,
+            ratio: outputRatio === 'auto' ? '16:9' : outputRatio, video_mode: refs.mode, references: refs.references,
+          })).estimate_fen, current)
+        }
+        void choose().then(id => {
+          if (!current()) return
+          setAutoChoice(null)
+          setGenModel(id)
+          rememberParameter('modelId', id)
+          setStatus('已選擇 ' + id + '，請確認後再生成')
+        }).catch(error => { if (current()) setStatus(String(error)) })
+          .finally(() => { if (current()) setAutoPending(false) })
+        return
+      }
       if (value === '@auto-local-image' && !composerModels.some(m => m.id === value)) {
         if (loraSelections.length) { setStatus('自動選模前請先移除 LoRA'); return }
         const query = new URLSearchParams({ resolution: imageResolution, ratio: outputRatio === 'auto' ? '2:3' : outputRatio,
@@ -2121,7 +2159,7 @@ function PrintfilmStudioWorkspace() {
         void applyCrop(ratio)
       } else void runNodeGeneration(selectionAction)
     },
-    canSubmit: canEdit && !generationRunning && !referenceValidation && !videoValidation && !incompatibleRefs.length && !modelValidation && !loraValidation && !['queued', 'running', 'awaiting_composite'].includes(String(selectedNode?.data.status)) && (selectionAction === 'crop' || selectionAction === 'compose' || !!liveComposerPrompt.trim()),
+    canSubmit: canEdit && !autoPending && !generationRunning && !referenceValidation && !videoValidation && !incompatibleRefs.length && !modelValidation && !loraValidation && !['queued', 'running', 'awaiting_composite'].includes(String(selectedNode?.data.status)) && (selectionAction === 'crop' || selectionAction === 'compose' || !!liveComposerPrompt.trim()),
   } : null
 
 

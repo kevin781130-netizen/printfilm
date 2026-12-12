@@ -45,6 +45,14 @@ async def generation_config(user: User = Depends(get_current_user)) -> dict:
         for item in snapshot.logical_models
         if item.capability == "audio" and item.enabled
     ]
+    from app.services.logical_model_router import resolve_logical_model_candidates
+    routable_audio = []
+    for item in audio_models:
+        try:
+            if resolve_logical_model_candidates("audio", item["id"]):
+                routable_audio.append(item["id"])
+        except (LookupError, ValueError):
+            continue
     configured_default_audio = snapshot.default_models.audio_model or settings.model_audio
     if audio_models:
         default_audio = configured_default_audio if any(item["id"] == configured_default_audio for item in audio_models) else audio_models[0]["id"]
@@ -55,6 +63,7 @@ async def generation_config(user: User = Depends(get_current_user)) -> dict:
     return {
         "models": {"video": settings.model_video, "image": settings.model_image, "audio": default_audio},
         "audio_models": audio_models,
+        "routable_audio": routable_audio,
     }
 
 
