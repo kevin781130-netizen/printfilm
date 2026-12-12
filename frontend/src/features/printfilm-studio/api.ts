@@ -48,6 +48,7 @@ export type ModelLibraryLoRA = {
   dispatchable?: boolean; dispatch_blocker?: string | null
 }
 export type ModelLibraryCatalog = {
+  workflows?: { key: string; name: string; model_id: string; compatibility: string; model_state?: string }[]
   schema_version: number; discovery_enabled: boolean; models: ModelLibraryModel[]
   loras: ModelLibraryLoRA[]; root_errors: { code: string; message: string }[]; runtime_note: string
 }

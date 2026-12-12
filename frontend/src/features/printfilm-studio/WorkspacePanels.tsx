@@ -133,7 +133,15 @@ export function ModelLibraryPanel({onClose,onCatalog}:{onClose:()=>void;onCatalo
           <span className={`pf-model-library-status ${lora.dispatchable?'is-ready':lora.configurable?'is-configurable':'is-blocked'}`}>{lora.dispatchable?'可派發':lora.configurable?'可配置 · 引擎未接入':statusLabel(lora.selection_blocker || lora.status)}</span>
         </article>)}
       </section>
-      {catalog?.runtime_note&&<footer className="pf-model-library-footnote"><AlertTriangle size={15}/>{catalog.runtime_note}</footer>}
+      {!!catalog?.workflows?.length && <section className="pf-model-library-loras">
+      <h3>本機推論驗證 · 依模型與工作流區分</h3>
+      {catalog.workflows.map(w => <div key={JSON.stringify([w.model_id,w.key])}>
+        <b>{w.name}</b> · {w.model_id} · {w.compatibility === 'COMPATIBLE'
+          ? (w.model_state === 'INFERENCE_VERIFIED' ? '實機推論已驗證' : '尚未驗證推論 · ' + (w.model_state || 'UNKNOWN'))
+          : w.compatibility === 'NOT_CHECKED' ? '尚未連線確認' : w.compatibility}
+      </div>)}
+    </section>}
+    {catalog?.runtime_note&&<footer className="pf-model-library-footnote"><AlertTriangle size={15}/>{catalog.runtime_note}</footer>}
     </div>
   </WorkspaceDialog>
 }

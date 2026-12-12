@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.services.workflow_readiness import visible_state
+
 from app.services.engine_channels import LOCAL_ENGINE_CHANNEL_IDS
 
 from .graph import WorkflowError, parse_lora_selections
@@ -124,12 +126,16 @@ async def comfyui_lora_catalog(db: Any = None) -> dict[str, Any]:
                 if served not in template.served_model_ids:
                     continue
                 compat = compatibility(template, info)
+                base_ctx = await current_context(client, template, online=online) if db is not None else None
+                state = "UNKNOWN"
+                if base_ctx is not None and online and base_ctx.runtime_identity and compat["status"] == "COMPATIBLE":
+                    result = await ms.subject_state(db, "model", logical_id, base_ctx)
+                    state = visible_state(online, compat["status"], base_ctx, result)
                 workflows.append({**template.public(), "model_id": logical_id, "compatibility": compat["status"],
-                                  "problems": compat["problems"][:5]})
+                                  "model_state": state, "problems": compat["problems"][:5]})
                 if not template.data.get("lora_anchors"):
                     continue
                 present = set(compat["available_loras"]) if online else None
-                base_ctx = await current_context(client, template, online=online) if db is not None else None
                 for name in (template.data.get("lora_policy") or {}).get("compatible_loras") or []:
                     entry_id = f"comfyui-lora:{name}"
                     status = "DECLARED" if present is None else ("PRESENT" if name in present else "MISSING")

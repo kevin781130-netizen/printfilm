@@ -1,6 +1,8 @@
 """Authenticated read-only API for explicitly configured local model packs."""
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,7 +26,7 @@ async def read_model_library(user: User = Depends(get_current_user), db: AsyncSe
     ensure_enabled()
     settings = get_settings()
     roots = list(settings.model_pack_roots or [])
-    scan = scan_model_pack_roots(roots)
+    scan = await asyncio.to_thread(scan_model_pack_roots, roots)
     catalog = public_model_library_catalog(scan, discovery_enabled=bool(roots))
     # 本機 ComfyUI 路由的 LoRA 與 Workflow（依引擎能力，不靠模型包宣告）
     from app.services.comfyui.dispatch import comfyui_lora_catalog
