@@ -18,25 +18,6 @@ from app.printfilm_studio.production_pipeline import resume_production
 
 router = APIRouter(prefix="/printfilm-studio", tags=["printfilm-studio-production"])
 
-@router.get("/model-library")
-async def local_model_library(
-    user: User = Depends(get_current_user),
-) -> dict:
-    """登入使用者可讀取本機模型包目錄；絕不回傳伺服器檔案路徑。"""
-    ensure_enabled()
-    from app.config import get_settings
-    from app.printfilm_studio.model_library_catalog import public_model_library_catalog
-    from app.services.model_pack_discovery import scan_configured_model_packs
-
-    settings = get_settings()
-    scan = scan_configured_model_packs()
-    return public_model_library_catalog(
-        scan,
-        discovery_enabled=bool(settings.model_pack_roots),
-    )
-
-
-
 class DispatchVideoRequest(BaseModel):
     """派發請求：只帶綁定與生成參數；計費歸屬一律由伺服端從專案所有權推導，不接受前端傳入。"""
 

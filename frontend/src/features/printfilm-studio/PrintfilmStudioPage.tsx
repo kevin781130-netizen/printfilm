@@ -1,3 +1,4 @@
+import { pollTaskBatches, canvasTaskStatus } from './taskPolling'
 import { linkedNodeReferences, referenceState } from './canvas/linkedNodeReferences'
 import { referenceAssetNode } from './canvas/referenceAssetNode'
 import { useCanvasPresence, absoluteNodePosition } from './collaboration'
@@ -455,19 +456,15 @@ function PrintfilmStudioWorkspace() {
       // G9：Production 管理的节点（video:/director3d:/shot:/asset:、带 shotId/qcStatus）以后端持久化的 QC/回写结果为准，不参与通用任务轮询
       const pending = nodesRef.current.filter((node) => legacyPollEligible(node, terminal))
       if (!pending.length) return
-      let queried: Awaited<ReturnType<typeof queryStudioTasks>>
-      try {
-        queried = await queryStudioTasks(pending.slice(0, 50).map((node) => String(node.data.taskId)), projectId)
-      } catch {
-        return
-      }
+      const hits = await pollTaskBatches(pending.map(node => String(node.data.taskId)),
+        ids => queryStudioTasks(ids, projectId), () => active)
       if (!active) return
       const composited = new globalThis.Map<string, ProjectAsset>()
       const compositeErrors = new globalThis.Map<string, string>()
       const invalidCompositeTasks = new Set<string>()
       for (const node of nodesRef.current) {
         const taskId = String(node.data.taskId || '')
-        const hit = queried.data.find((item) => item.id === taskId)
+        const hit = hits.get(taskId)
         const raw = hit?.result?.urls?.[0]
         if (!node.data.inpaint || !raw || !canEdit) continue
         try {
@@ -486,7 +483,7 @@ function PrintfilmStudioWorkspace() {
       const next = current.map((node) => {
         if (isProductionManagedNode(node)) return node
         const taskId = String(node.data.taskId || '')
-        const hit = queried.data.find((item) => item.node_id === node.id || item.id === taskId)
+        const hit = hits.get(taskId)
         if (!hit) return node
         const completedMask = composited.get(taskId)
         if (node.data.inpaint && !completedMask && hit.result?.urls?.length) {
@@ -495,11 +492,12 @@ function PrintfilmStudioWorkspace() {
           changed = true; return { ...node, data: { ...node.data, status: invalidCompositeTasks.has(taskId) ? 'failed' : 'awaiting_composite', error } }
         }
         const urls = (completedMask?.url ? [completedMask.url] : hit.result?.urls || []).map((item) => resolveToolMediaUrl(item) || item).filter(Boolean)
-        const status = hit.status === 'succeeded' ? 'completed' : hit.generation_stage === 'queued' ? 'queued' : hit.status
+        const status = canvasTaskStatus(hit)
         const nextData = {
           ...node.data,
           status,
           canCancel: hit.can_cancel === true,
+          cancelRequested: hit.status === 'cancel_requested' || (status === 'queued' && !!node.data.cancelRequested),
           generationStage: hit.generation_stage,
           ...(hit.error ? { error: hit.error } : { error: undefined }),
           ...(completedMask ? { assetId: completedMask.id, inpaintCompleted: true } : hit.asset_id ? { assetId: hit.asset_id } : {}),
@@ -514,8 +512,14 @@ function PrintfilmStudioWorkspace() {
       setNodes(next)
       if (canEdit) { dirtyRef.current = true; setStatus('任务状态已更新') }
     }
-    void refresh()
-    const timer = window.setInterval(() => { void refresh() }, 4000)
+    let refreshing = false
+    const poll = async () => {
+      if (refreshing) return
+      refreshing = true
+      try { await refresh() } finally { refreshing = false }
+    }
+    void poll()
+    const timer = window.setInterval(() => { void poll() }, 4000)
     return () => { active = false; window.clearInterval(timer) }
   }, [canEdit, canvasTarget, projectId, setNodes, validProjectId])
   useEffect(() => {
@@ -1672,7 +1676,8 @@ function PrintfilmStudioWorkspace() {
       const node = nodesRef.current.find((item) => item.id === id)
       if (!canEdit || !node?.data.taskId || node.data.cancelRequested) return
       void printfilmStudioApi.cancelGeneration(projectId, String(node.data.taskId), editLockRequestHeaders(canvasTarget)).then(() => {
-        if (mountedRef.current && canEditRef.current) commitGraph(updateStudioNode(nodesRef.current, id, { cancelRequested: true }) as Node<Data>[], edgesRef.current, '已请求取消，等待服务确认')
+        const current = nodesRef.current.find(item => item.id === id)
+        if (mountedRef.current && canEditRef.current && current?.data.taskId === node.data.taskId && current?.data.canCancel) commitGraph(updateStudioNode(nodesRef.current, id, { cancelRequested: true }) as Node<Data>[], edgesRef.current, '已请求取消，等待服务确认')
       }).catch((reason) => setStatus(reason instanceof Error ? reason.message : '取消失败'))
     },
     imageTools: (id, mode) => setImageTool({ id, mode }),
