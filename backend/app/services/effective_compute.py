@@ -33,13 +33,15 @@ def source_for(snapshot, capability: str) -> str | None:
             channel = next((c for c in snapshot.channels if binding and c.id == binding.channel_id), None)
             if channel:
                 return source_of(channel)
-        return 'unconfigured'
+        return None
     return None
 
 
 def route_allowed(snapshot, capability: str, route) -> bool:
-    channel = next((c for c in snapshot.channels if c.id == route.channel_id), None)
     expected = source_for(snapshot, capability)
+    if route.channel_id == "__runtime__":
+        return expected in {None, "cloud"}
+    channel = next((c for c in snapshot.channels if c.id == route.channel_id), None)
     if expected and (channel is None or source_of(channel) != expected):
         return False
     if expected and capability == "text" and channel and source_of(channel) == "local":

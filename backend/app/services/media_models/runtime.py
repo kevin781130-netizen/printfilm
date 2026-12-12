@@ -40,7 +40,8 @@ def pin_route(capability: str, model_id: str) -> dict:
             raise ValueError("route: 上游绑定与所选模型策略不匹配")
         return _public_route(route.model_dump(exclude={"api_key"}))
     from app.services.effective_compute import source_for
-    if source_for(snapshot, capability):
+    # Direct Ark Runtime is a cloud route; only a local-only selection must block it.
+    if source_for(snapshot, capability) == "local":
         raise ValueError(f"route: {model_id} 不存在或不符合有效运算来源，不会自动切换 Provider")
     if is_managed_model(capability, model_id, models):
         raise ValueError(f"route: {model_id} 没有启用的可用渠道绑定")
