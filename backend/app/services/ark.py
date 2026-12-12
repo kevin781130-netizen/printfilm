@@ -2268,13 +2268,16 @@ class ArkGateway:
 
         gpu_manager = get_gpu_lease_manager()
         lease = gpu_manager.lease_for_task(task_id)
-        resolved_route = self._resolve_local_video_route_for_lease(lease, route=route) if lease else route
-        if resolved_route is None:
-            resolved_route = self._poll_route()
-        if resolved_route is None or not is_local_video_channel(resolved_route.channel_id):
-            resolved_route = self._resolve_ark_route("video", None)
-        if resolved_route is None or not is_local_video_channel(resolved_route.channel_id):
-            raise RuntimeError("Local video route is unavailable for polling")
+        if lease is not None:
+            resolved_route = self._resolve_local_video_route_for_lease(lease, route=route)
+            if resolved_route is None or resolved_route.channel_id != lease.engine:
+                raise RuntimeError("Pinned local video route is unavailable for polling")
+        else:
+            resolved_route = route or self._poll_route()
+            if resolved_route is None or not is_local_video_channel(resolved_route.channel_id):
+                resolved_route = self._resolve_ark_route("video", None)
+            if resolved_route is None or not is_local_video_channel(resolved_route.channel_id):
+                raise RuntimeError("Local video route is unavailable for polling")
         connection = ProviderConnection.from_route(resolved_route)
         adapter = resolve_provider_adapter(connection.protocol, connection.api_format, "video")
         raw_id = task_id[len(LOCAL_VIDEO_TASK_PREFIX) :] if task_id.startswith(LOCAL_VIDEO_TASK_PREFIX) else task_id
