@@ -42,6 +42,8 @@ def route_allowed(snapshot, capability: str, route) -> bool:
     # global compute-source switch. Dynamic universal-local-text still requires
     # a fresh discovery record before dispatch.
     if capability == "text":
+        if source_for(snapshot, capability) == "unconfigured":
+            return False
         record = _discovery.get(route.channel_id)
         if record is None:
             return True  # explicitly configured provider-scoped text route

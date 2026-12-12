@@ -272,6 +272,8 @@ def resolve_upstream_model(
         return route.upstream_model
     from app.services.effective_compute import source_for
     expected_source = source_for(snapshot, capability)
+    if expected_source == "unconfigured" and capability == "text" and model_id:
+        raise ValueError(f"model: {logical_id} 不符合有效运算来源；不会自动切换 Provider")
     if expected_source and expected_source != "unconfigured":
         raise ValueError(f"model: {logical_id or '(default)'} 不存在、离线或不符合有效运算来源；不会自动切换 Provider")
     if capability == "text":
