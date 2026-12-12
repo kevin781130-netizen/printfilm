@@ -53,9 +53,13 @@ export async function request<T>(path: string, method = 'GET', body?: unknown, s
     if (signal?.aborted) throw cause
     throw new Error(mt("网络连接失败，请检查网络后重试。"), { cause })
   }
-  const result = await response.json().catch(() => ({}))
+  if (response.status === 204 || response.status === 205) return undefined as T
+  const result = await response.json().catch(() => {
+    if (response.ok) throw new Error(mt("服务返回异常，请刷新后重试。"))
+    return {}
+  })
   if (!response.ok) {
-    if (response.status === 401) window.location.assign(`/auth?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)
+    if (response.status === 401 && token === localStorage.getItem('token')) window.location.assign(`/auth?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)
     const detail = result?.detail
     throw Object.assign(new Error(explainMarketplaceError(detail, response.status)), { code: marketplaceErrorCode(detail) || result?.error?.code, status: response.status })
   }
@@ -74,7 +78,7 @@ export async function letterFile(id: number): Promise<Blob> {
     throw new Error(mt("授权函暂时无法打开"))
   }
   if (!response.ok) {
-    if (response.status === 401) window.location.assign(`/auth?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)
+    if (response.status === 401 && token === localStorage.getItem('token')) window.location.assign(`/auth?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)
     const result = await response.json().catch(() => ({}))
     const detail = result?.detail
     throw Object.assign(new Error(explainMarketplaceError(detail, response.status)), { code: marketplaceErrorCode(detail) || result?.error?.code, status: response.status })

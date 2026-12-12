@@ -101,3 +101,12 @@ test("fetchRuntimeStatus surfaces HTTP errors and malformed payloads without fab
   assert.equal(valid.error, null);
   assert.equal(valid.data?.gpu.recovery_state, "READY");
 });
+
+test('empty engines and malformed provider rows never show healthy status', async () => {
+  const payload = {gpu: {active_lease_count: 0, manual_recovery_required_count: 0}, engine_hooks: {}, local_providers: []}
+  assert.equal(summarizeRuntimeHealth(payload, null).tone, 'warn')
+  for (const row of [null, {enabled:true}, {enabled:true, models:[null]}]) {
+    const result = await fetchRuntimeStatus(async () => Response.json({...payload, local_providers:[row]}))
+    assert.equal(result.error, 'INVALID_RUNTIME_STATUS_PAYLOAD')
+  }
+})

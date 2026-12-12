@@ -41,6 +41,7 @@ async def runtime_status(
     ),
 ) -> dict[str, Any]:
     from app.printfilm_studio.mcp_server import MCP_TOOLS
+    from app.services.engine_channels import LOCAL_ENGINE_CHANNEL_IDS, is_local_video_channel
     from app.services.engine_hooks import engine_hooks_status
     from app.services.gpu_lease import get_gpu_lease_manager
     from app.services.model_settings import get_routing_snapshot
@@ -55,13 +56,13 @@ async def runtime_status(
     local_channels = [
         ch
         for ch in routing.channels
-        if ch.id in {"localai-image", "local-video"} or ch.protocol == "sdcpp"
+        if ch.id in LOCAL_ENGINE_CHANNEL_IDS or ch.protocol == "sdcpp"
     ]
 
     providers_out: list[dict[str, Any]] = []
     for ch in local_channels:
         caps = list((ch.advanced_config.supported_capabilities if ch.advanced_config else []) or [])
-        cap = caps[0] if caps else ("video" if ch.id == "local-video" else "image")
+        cap = caps[0] if caps else ("video" if is_local_video_channel(ch.id) or ch.protocol == "sdcpp" else "image")
         models_out: list[dict[str, Any]] = []
         for model_id in ch.models:
             item: dict[str, Any] = {

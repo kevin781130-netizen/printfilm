@@ -149,3 +149,21 @@ test('画布和工作流冲突保留错误，但不触发价格刷新或重复�
   assert.equal(refreshes, 0)
   assert.equal(requests, 1)
 })
+
+test('forced catalog refresh wins over an older response and applies to the next submission', async t => {
+  const previous = getMediaPriceVersion()
+  t.after(() => setMediaPriceVersion(previous))
+  const transport = testTransport()
+  let release
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    if (url.endsWith('?refresh=true')) return Response.json({price_version: 9})
+    if (url.endsWith('/api/media-models')) return new Promise(resolve => { release = resolve })
+    assert.equal(init.headers.get('X-Media-Price-Version'), '9')
+    return new Response(null, {status: 204})
+  })
+  const old = transport.json('/api/media-models')
+  await transport.json('/api/media-models?refresh=true')
+  release(Response.json({price_version: 7}))
+  await old
+  assert.equal(await transport.json('/submit', {method: 'POST'}), undefined)
+})

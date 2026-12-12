@@ -13,7 +13,11 @@ export async function request<T>(path: string, method = 'GET', body?: unknown): 
   } catch (cause) {
     throw new MarketplaceRequestError(undefined, 0, '暂时无法连接服务，请检查网络后重试。', cause)
   }
-  const value = await response.json().catch(() => ({}))
+  if (response.status === 204 || response.status === 205) return undefined as T
+  const value = await response.json().catch(() => {
+    if (response.ok) throw new MarketplaceRequestError(undefined, response.status, '服务返回异常，请刷新后重试。')
+    return {}
+  })
   if (!response.ok) throw new MarketplaceRequestError(value?.detail, response.status)
   return value as T
 }

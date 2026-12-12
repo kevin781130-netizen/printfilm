@@ -77,14 +77,23 @@ export function createHttpTransport(options: {
     return result
   }
 
+  let catalogRequest = 0
+  let appliedCatalog = 0
+
   /** 解析成功的 JSON 响应；下载等非 JSON 请求直接使用 response。 */
   async function json<T>(
     path: string,
     init?: RequestInit,
     onError?: ApiErrorHandler,
   ): Promise<T> {
-    const data = await (await response(path, init, onError)).json()
-    if (path === '/api/media-models') setMediaPriceVersion(data.price_version ?? 0)
+    const sequence = path.split('?')[0] === '/api/media-models' ? ++catalogRequest : 0
+    const res = await response(path, init, onError)
+    if (res.status === 204 || res.status === 205) return undefined as T
+    const data = await res.json()
+    if (sequence > appliedCatalog) {
+      setMediaPriceVersion(data.price_version ?? 0)
+      appliedCatalog = sequence
+    }
     return data as T
   }
 

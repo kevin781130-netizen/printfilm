@@ -1,4 +1,4 @@
-import { clearAuth, getToken, setCachedUser, setToken, type AdminUser } from "@/lib/auth";
+import { clearAuth, getToken, setCachedUser, setToken, type AdminUser } from "../lib/auth.ts";
 
 type ApiError = {
   detail?: string | { msg?: string }[] | { message?: string; code?: string | number };
@@ -28,19 +28,22 @@ export async function api<T>(
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const res = await fetch(path, { ...options, headers });
-  const text = await res.text();
-  const data = text ? (JSON.parse(text) as ApiError & T) : ({} as T);
-  // 登录 401 = 账号密码错误；其它 401 = 会话失效
-  const isLoginRequest = path.includes("/api/auth/login");
+  const isLoginRequest = path.split("?")[0] === "/api/auth/login";
   if (res.status === 401 && !isLoginRequest) {
-    clearAuth();
-    if (!window.location.pathname.startsWith("/login")) {
-      window.location.href = "/login";
+    // A previous session's response must never clear a newer login.
+    if (token === getToken()) {
+      clearAuth();
+      if (!window.location.pathname.startsWith("/login")) window.location.href = "/login";
     }
-    throw new Error("未登录或登录已失效");
+    throw Object.assign(new Error("未登录或登录已失效"), { status: 401 });
   }
+  if (res.status === 204 || res.status === 205) return undefined as T;
+  const data = await res.json().catch(() => {
+    if (res.ok) throw new Error("服务返回的内容不是有效的 JSON，请检查 API 地址");
+    return {};
+  });
   if (!res.ok) {
-    throw new Error(errorMessage(data as ApiError, res.status));
+    throw Object.assign(new Error(errorMessage(data, res.status)), { status: res.status });
   }
   return data as T;
 }

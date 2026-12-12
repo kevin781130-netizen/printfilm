@@ -8,6 +8,7 @@ import { printfilmStudioApi, type ModelLibraryCatalog, type ModelLibraryModel } 
 import { getModelLibraryCatalog } from './modelLibraryStore'
 import { filterModelLibraryModels, modelMatchesCategory, type ModelLibraryCategory } from './modelLibraryView'
 import './modelLibrary.css'
+import { RuntimeStatusPanel } from './RuntimeStatusPanel'
 import { projectSharingApi } from './projectSharing'
 import { readNodeDefaults, saveNodeDefaults, readSnapshots, type NodeDefaults } from './workspacePreferences'
 import type { CanvasDocument } from './canvas/canvasCodec'
@@ -103,6 +104,7 @@ export function ModelLibraryPanel({onClose,onCatalog}:{onClose:()=>void;onCatalo
         <div><b>本機模型資產</b><p>掃描明確設定的模型資料夾；模型檔案不會被載入或執行。</p></div>
         <button type="button" disabled={busy} onClick={()=>setReload(value=>value+1)}><RefreshCw size={16}/>重新掃描</button>
       </div>
+      <RuntimeStatusPanel key={reload} />
       <div className="pf-model-library-tools">
         <label className="pf-model-library-search"><Search size={17}/><input aria-label="搜尋模型或 LoRA" placeholder="搜尋名稱、架構、模型 ID、LoRA…" value={query} onChange={event=>setQuery(event.target.value)}/></label>
         <span>{busy?'掃描中…':`${models.length} 個模型 · ${catalog?.loras.length || 0} 個 LoRA`}</span>

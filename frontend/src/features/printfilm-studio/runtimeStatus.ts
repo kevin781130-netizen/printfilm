@@ -135,6 +135,9 @@ export function summarizeRuntimeHealth(payload: RuntimeStatusPayload | null, err
       issues.push(`引擎 ${hook.engine} 未配置 Hook (${hook.error || "ENGINE_NOT_CONFIGURED"})`);
     }
   }
+  if (!payload.local_providers.some(provider => provider.enabled && provider.models.length)) {
+    issues.push("沒有已啟用且列出模型的本機引擎");
+  }
   for (const provider of payload.local_providers) {
     if (!provider.enabled) continue;
     for (const model of provider.models) {
@@ -167,7 +170,13 @@ export async function fetchRuntimeStatus(
       return { data: null, error: `HTTP ${resp.status}` };
     }
     const data = (await resp.json()) as RuntimeStatusPayload;
-    if (!data || typeof data !== "object" || !data.gpu || !Array.isArray(data.local_providers)) {
+    if (!data || typeof data !== "object" || !data.gpu || !Number.isInteger(data.gpu.active_lease_count)
+        || !Number.isInteger(data.gpu.manual_recovery_required_count)
+        || !data.engine_hooks || typeof data.engine_hooks !== "object"
+        || Object.values(data.engine_hooks).some(hook => !hook || typeof hook.configured !== "boolean")
+        || !Array.isArray(data.local_providers)
+        || data.local_providers.some(p => !p || typeof p.enabled !== "boolean" || !Array.isArray(p.models)
+          || p.models.some(m => !m || typeof m.readiness !== "string"))) {
       return { data: null, error: "INVALID_RUNTIME_STATUS_PAYLOAD" };
     }
     return { data, error: null };
