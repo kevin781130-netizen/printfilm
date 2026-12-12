@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -50,7 +52,7 @@ def save_terminal_result(task_id: str, result: ProviderResult, *, root: Path | N
         "metadata": dict(result.metadata),
     }
     target = _path(base, task_id)
-    tmp = target.with_suffix(f".{os.getpid()}.tmp")
+    tmp = target.with_suffix(f".{uuid.uuid4().hex}.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, target)
     _prune(base)
@@ -87,11 +89,85 @@ def load_terminal_result(task_id: str, *, root: Path | None = None) -> ProviderR
         return None
 
 
-def _prune(base: Path) -> None:
+def _prune(base: Path, pattern: str = "*.json") -> None:
     cutoff = time.time() - RETENTION_SEC
-    for item in base.glob("*.json"):
+    for item in base.glob(pattern):
         try:
             if item.stat().st_mtime < cutoff:
                 item.unlink(missing_ok=True)
         except OSError:
             continue
+
+
+def _media_root() -> Path:
+    from app.services.private_media import PRIVATE_ROOT
+    return PRIVATE_ROOT / "video_delivery"
+
+
+def _asset_path(key: str, uri: str) -> Path:
+    return _media_root() / (hashlib.sha256(f"{key}:{uri}".encode()).hexdigest() + ".media")
+
+
+async def stage_terminal(task_id, result, delivery, download, lease_id):
+    """Snapshot engine-dependent URLs before another model can replace the engine."""
+    import asyncio
+    from dataclasses import replace
+
+    key = uuid.uuid4().hex
+    paths = []
+    missing_frame = False
+    try:
+        for role in ("primary", "last_frame"):
+            asset = next((a for a in delivery.assets if a.role == role), None)
+            if role == "primary" and not (asset and asset.uri):
+                raise RuntimeError("Local video has no primary asset")
+            if not asset or not asset.uri.lower().startswith(("http://", "https://")):
+                continue
+            path = _asset_path(key, asset.uri)
+            if path in paths:
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            paths.append(path)
+            try:
+                await download(asset.uri, path)
+                if not path.stat().st_size:
+                    raise RuntimeError("Empty local video asset")
+            except Exception:
+                if role == "primary":
+                    raise
+                path.unlink(missing_ok=True)
+                missing_frame = True
+                logging.getLogger(__name__).warning("Optional local video frame unavailable for %s", task_id)
+        terminal = replace(result, metadata={
+            **result.metadata, "_delivery_key": key if paths else "",
+            "_delivery_lease": lease_id, "_missing_frame": missing_frame,
+        })
+        save_terminal_result(task_id, terminal)
+    except BaseException:
+        for path in paths:
+            path.unlink(missing_ok=True)
+        raise
+    if paths:
+        await asyncio.to_thread(_prune, _media_root(), "*.media")
+    return terminal
+
+
+async def transfer(gateway, result, uri: str, dest: Path):
+    """Preserve the existing QC and ownership checks at the final destination."""
+    import asyncio
+    import shutil
+
+    key = getattr(result, "delivery_key", None)
+    if not key or not uri.lower().startswith(("http://", "https://")):
+        return await gateway.download_result_media(uri, dest)
+
+    def copy():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f"{dest.name}.{uuid.uuid4().hex}.part")
+        try:
+            shutil.copyfile(_asset_path(key, uri), tmp)
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    await asyncio.to_thread(copy)

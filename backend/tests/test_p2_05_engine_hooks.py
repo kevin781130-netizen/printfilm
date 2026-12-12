@@ -129,7 +129,13 @@ async def test_http_engine_hooks_wire_image_and_video_providers_and_persist_resi
 
     hook_calls: list[dict[str, Any]] = []
 
+    monkeypatch.setattr("app.services.local_video_sync_results.default_root", lambda: tmp_path / "results")
+    monkeypatch.setattr("app.services.local_video_sync_results._media_root", lambda: tmp_path / "assets")
+
     def transport_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/outputs/v.mp4":
+            assert manager.lease_for_task(task_id) is not None
+            return httpx.Response(200, content=b"video")
         url = str(request.url)
         if url.startswith("http://127.0.0.1:9100/hook"):
             body = json.loads(request.content.decode("utf-8"))

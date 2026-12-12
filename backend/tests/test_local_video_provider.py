@@ -164,6 +164,8 @@ async def test_ark_gateway_local_video_dispatch_holds_and_releases_gpu_lease(tmp
     synchronize_logical_models_with_channels([], [channel])
 
     original_client = httpx.AsyncClient
+    monkeypatch.setattr("app.services.local_video_sync_results.default_root", lambda: tmp_path / "results")
+    monkeypatch.setattr("app.services.local_video_sync_results._media_root", lambda: tmp_path / "assets")
     poll_count = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -171,6 +173,9 @@ async def test_ark_gateway_local_video_dispatch_holds_and_releases_gpu_lease(tmp
             return httpx.Response(200, json={"data": [{"id": "wan2.1-t2v"}]})
         if request.method == "POST" and str(request.url).endswith("/videos/generations"):
             return httpx.Response(200, json={"id": "local-job-42", "status": "running"})
+        if request.method == "GET" and str(request.url).endswith("/out.mp4"):
+            assert manager.lease_for_task(task_id) is not None
+            return httpx.Response(200, content=b"local-video")
         if request.method == "GET" and str(request.url).endswith("/videos/generations/local-job-42"):
             poll_count["n"] += 1
             if poll_count["n"] == 1:

@@ -22,6 +22,7 @@ from app.services.tasks.upstream import observed_request
 
 from app.config import Settings, get_settings
 from app.services.gpu_lease import finish_inference
+from app.services.local_video_sync_results import transfer as transfer_video_asset
 from app.services.billing.pricing import parse_upstream_cost_fen, parse_usage_dict
 from app.schemas_routing import ResolvedModelRoute
 from app.services.logical_model_router import (
@@ -333,6 +334,7 @@ class TaskResult:
     upstream_cost_fen: int | None = None
     lifecycle_state: str | None = None
     timeout_kind: str | None = None  # local_http_timeout | poll_wait_timeout | upstream_generation_timeout
+    delivery_key: str | None = None
 
 
 # 任务查询的瞬时 HTTP 状态：限流/网关故障，任务本身仍可能在跑，
@@ -2184,7 +2186,11 @@ class ArkGateway:
             terminal = submission.result or ProviderResult(status=submission.status)
             terminal = replace(terminal, provider_task_id=raw_task_id)
             try:
-                sync_results.save_terminal_result(scoped_task_id, terminal)
+                if submission.status == "succeeded":
+                    delivery = await adapter.deliver(connection, terminal)
+                    await sync_results.stage_terminal(scoped_task_id, terminal, delivery, self.download_result_media, lease.lease_id)
+                else:
+                    sync_results.save_terminal_result(scoped_task_id, terminal)
             except BaseException as exc:
                 await gpu_manager.release_lease(
                     lease.lease_id,
@@ -2288,6 +2294,9 @@ class ArkGateway:
         from app.services import local_video_sync_results as sync_results
 
         stored_terminal = sync_results.load_terminal_result(task_id)
+        # Local engines may reuse upstream IDs after restart.
+        if lease and stored_terminal and stored_terminal.metadata.get("_delivery_lease") != lease.lease_id:
+            stored_terminal = None
         if stored_terminal is not None:
             # 提交時即同步完成的任務：以持久化的終態結果代替向上游查詢（上游並無此任務資源）。
             adapter = _StoredResultAdapter(adapter, stored_terminal)
@@ -2388,9 +2397,20 @@ class ArkGateway:
             )
 
         if provider_result.status == "succeeded":
-            delivery = await adapter.deliver(connection, provider_result)
+            try:
+                delivery = await adapter.deliver(connection, provider_result)
+                if stored_terminal is None:
+                    provider_result = await sync_results.stage_terminal(
+                        task_id, provider_result, delivery, self.download_result_media, lease.lease_id if lease else None
+                    )
+            except BaseException:
+                if lease:
+                    await gpu_manager.release_lease(lease.lease_id, status="failed", reason="video_delivery_failed")
+                raise
             primary = next((item for item in delivery.assets if item.role == "primary"), None)
             last_frame = next((item for item in delivery.assets if item.role == "last_frame"), None)
+            if provider_result.metadata.get("_missing_frame"):
+                last_frame = None
             if lease:
                 await finish_inference(gpu_manager, lease.lease_id, unload=getattr(self.settings, "gpu_unload_on_success", False))
             return TaskResult(
@@ -2398,6 +2418,7 @@ class ArkGateway:
                 lifecycle_state=VideoTaskState.COMPLETED.value,
                 url=primary.uri if primary else None,
                 last_frame_url=last_frame.uri if last_frame else None,
+                delivery_key=provider_result.metadata.get("_delivery_key"),
                 provider_task_id=task_id,
                 raw_usage=dict(provider_result.usage or {}),
                 upstream_cost_fen=0,
@@ -3058,7 +3079,7 @@ class ArkGateway:
             # 每次生成独立文件名，避免覆盖旧成片导致历史版本失效
             stamp = int(time.time())
             dest = storage.project_dir(project_id) / f"shot_{shot_no:03d}_{stamp}.mp4"
-            await self.download_result_media(result.url, dest)
+            await transfer_video_asset(self, result, result.url, dest)
             if (result.provider_task_id or "").startswith(LOCAL_VIDEO_TASK_PREFIX):
                 from app.printfilm_studio.continuity_qc import QC_STATUS_FAIL, probe_media_file
 
@@ -3110,7 +3131,7 @@ class ArkGateway:
                         storage.project_dir(project_id)
                         / f"shot_{shot_no:03d}_{stamp}_last.jpg"
                     )
-                    await self.download_result_media(result.last_frame_url, frame_dest)
+                    await transfer_video_asset(self, result, result.last_frame_url, frame_dest)
                     last_local = storage.publish_local(frame_dest)
             except Exception:  # noqa: BLE001
                 logger.warning("failed to save last frame project=%s shot=%s", project_id, shot_no)

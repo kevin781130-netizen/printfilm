@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.models import ToolRun, User
 from app.services.ark import get_ark
+from app.services.local_video_sync_results import transfer as transfer_video_asset
 from app.services.drama.billing_util import record_seedream_image_usage
 from app.services.ffmpeg_compose import extract_video_poster_frame
 from app.services import storage
@@ -477,7 +478,7 @@ async def poll_video_task(user: User, task_id: str, *, on_stage=None) -> dict:
             if verified is None:
                 # 归属或格式无法确认：下载到中性临时名，按实际字节定扩展名后原子落盘并记录归属
                 incoming = out_dir / video_result_filename(task_id, ".incoming")
-                await ark.download_result_media(result.url, incoming)
+                await transfer_video_asset(ark, result, result.url, incoming)
                 verified = await asyncio.to_thread(_finalize_video_download, incoming, task_id, result.url)
             url = publish_public(verified)
         return {

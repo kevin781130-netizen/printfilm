@@ -12,6 +12,7 @@ import pytest
 from app.config import Settings
 from app.schemas_routing import ResolvedModelRoute, SystemChannelAdvancedConfig, SystemModelChannel
 from app.services.ark import ArkGateway
+from app.services.local_video_sync_results import transfer
 from app.services.gpu_lease import GpuLeaseManager, GpuLeaseTimeoutError
 from app.services.local_video_provider import (
     LOCAL_VIDEO_CHANNEL_ID,
@@ -37,6 +38,8 @@ class ControlledUpstreamVideoServer:
     def handler(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         self.requests.append((request.method, url))
+        if request.method == "GET" and url.endswith((".mp4", ".jpg")):
+            return httpx.Response(200, content=url.encode())
         if request.method == "GET" and url.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": _MODEL}]})
         if request.method == "POST" and url.endswith("/videos/generations"):
@@ -85,6 +88,8 @@ def _setup_gateway(
     from app.services.media_models import registry as reg
 
     monkeypatch.setattr(reg._DEFAULT_REGISTRY, "_strategies", dict(reg._DEFAULT_REGISTRY._strategies))
+    monkeypatch.setattr("app.services.local_video_sync_results.default_root", lambda: tmp_path / "sync")
+    monkeypatch.setattr("app.services.local_video_sync_results._media_root", lambda: tmp_path / "assets")
     state_file = tmp_path / "gpu_leases.json"
     manager = GpuLeaseManager(state_file=state_file, default_ttl_sec=default_ttl_sec)
     monkeypatch.setattr("app.services.ark.get_gpu_lease_manager", lambda: manager)
@@ -544,6 +549,9 @@ async def test_sync_completed_video_result_is_preserved_for_poll_and_survives_re
     again = await asyncio.wait_for(gateway2.fetch_task_once(task_id), timeout=5.0)
     assert again.status == "succeeded" and again.url == f"{_ENDPOINT}/files/sync.mp4"
     assert manager2.active_lease("gpu:0") is None
+    monkeypatch.setattr(gateway2, "download_result_media", lambda *_: pytest.fail("engine already stopped"))
+    await transfer(gateway2, again, again.url, tmp_path / "restarted.mp4")
+    assert (tmp_path / "restarted.mp4").read_bytes() == again.url.encode()
 
 
 async def test_sync_failed_video_result_is_preserved_as_terminal_failure(tmp_path, monkeypatch):
@@ -569,3 +577,77 @@ async def test_sync_result_persist_failure_releases_lease_and_raises(tmp_path, m
         await asyncio.wait_for(_submit_video(gateway), timeout=5.0)
     assert manager.active_lease("gpu:0") is None
     assert manager.history()[-1].status == "failed"
+
+
+async def test_video_and_frame_survive_switch_to_image_and_back(tmp_path, monkeypatch):
+    server = ControlledUpstreamVideoServer()
+    gateway, manager, _ = _setup_gateway(tmp_path, monkeypatch, server)
+    gateway.settings.gpu_unload_on_success = True
+    events = []
+
+    async def load(engine, model):
+        events.append(("load", engine))
+
+    async def unload(engine, model):
+        events.append(("unload", engine))
+
+    for engine in (LOCAL_VIDEO_CHANNEL_ID, "localai-image"):
+        manager.register_engine_hooks(engine, on_load=load, on_release=unload)
+    task = await _submit_video(gateway)
+    server.tasks["job-1"].update(status="succeeded", video_url="/outputs/result.mp4",
+                                 last_frame_url="/outputs/last.jpg")
+
+    async def download(url, dest):
+        assert manager.lease_for_task(task) is not None
+        events.append(("download", url.split(".")[-1]))
+        dest.write_bytes(url.encode())
+
+    monkeypatch.setattr(gateway, "download_result_media", download)
+    result = await gateway.fetch_task_once(task)
+    image = await manager.acquire_lease(task_id="img", operation_id="img", engine="localai-image",
+                                        model_id="still", capability="image")
+    for uri in (result.url, result.last_frame_url):
+        dest = tmp_path / uri.split("/")[-1]
+        await transfer(gateway, result, uri, dest)
+        assert dest.read_bytes() == uri.encode()
+    await manager.release_lease(image.lease_id, unload_engine=True)
+    server.next_id = 1
+    reused = await _submit_video(gateway)
+    assert reused == task
+    assert (await gateway.fetch_task_once(reused)).status == "running"
+    assert events == [("load", LOCAL_VIDEO_CHANNEL_ID), ("download", "mp4"), ("download", "jpg"),
+                      ("unload", LOCAL_VIDEO_CHANNEL_ID), ("load", "localai-image"),
+                      ("unload", "localai-image"), ("load", LOCAL_VIDEO_CHANNEL_ID)]
+    await manager.release_lease(manager.lease_for_task(reused).lease_id, unload_engine=True)
+
+
+async def test_failed_video_download_never_publishes_success(tmp_path, monkeypatch):
+    server = ControlledUpstreamVideoServer()
+    gateway, manager, _ = _setup_gateway(tmp_path, monkeypatch, server)
+    task = await _submit_video(gateway)
+    server.tasks["job-1"].update(status="succeeded", video_url="/outputs/broken.mp4")
+
+    async def interrupted(url, dest):
+        dest.write_bytes(b"partial")
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(gateway, "download_result_media", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        await gateway.fetch_task_once(task)
+    assert not list((tmp_path / "assets").glob("*.media"))
+    assert not list((tmp_path / "sync").glob("*.json"))
+    assert manager.active_lease("gpu:0") is None
+
+
+async def test_optional_frame_failure_preserves_video_after_unload(tmp_path, monkeypatch):
+    server = ControlledUpstreamVideoServer()
+    gateway, manager, _ = _setup_gateway(tmp_path, monkeypatch, server)
+    task = await _submit_video(gateway)
+    server.tasks["job-1"].update(status="succeeded", video_url="/outputs/main.mp4",
+                                 last_frame_url="/outputs/missing.png")
+    for _ in range(2):
+        result = await gateway.fetch_task_once(task)
+        assert result.status == "succeeded" and result.last_frame_url is None
+        assert manager.active_lease("gpu:0") is None
+        await transfer(gateway, result, result.url, tmp_path / "main.mp4")
+        assert (tmp_path / "main.mp4").read_bytes() == result.url.encode()
