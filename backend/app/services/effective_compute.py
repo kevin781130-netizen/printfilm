@@ -122,6 +122,9 @@ def model_options(capability: str) -> list[dict]:
     from app.services.model_settings import get_routing_snapshot
     from app.services.logical_model_router import resolve_logical_model
     snapshot = get_routing_snapshot()
+    expected_source = source_for(snapshot, capability)
+    if capability == "text" and expected_source == "unconfigured":
+        return []
     rows = []
     for model in snapshot.logical_models:
         if not model.enabled or model.capability != capability:
@@ -130,6 +133,8 @@ def model_options(capability: str) -> list[dict]:
         if not route:
             continue
         source = source_of(route)
+        if expected_source and expected_source != "unconfigured" and source != expected_source:
+            continue
         rows.append({'id': model.id, 'label': f'{route.upstream_model if capability == "text" else model.name or model.id} [{"本机" if source == "local" else "云端"} · {route.channel_name}]',
                      'provider': route.channel_id, 'compute_source': source})
     return rows
