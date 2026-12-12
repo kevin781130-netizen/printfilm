@@ -18,6 +18,27 @@ import { StudioModelSelect } from './StudioModelSelect'
 export function WorkspaceDialog({title,children,onClose,kind='standard'}:{title:string;children:ReactNode;onClose:()=>void;kind?:string}) {
   const ref=useRef<HTMLDialogElement>(null)
   useEffect(()=>{const dialog=ref.current;dialog?.showModal();return()=>dialog?.close()},[])
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      const dialog = ref.current
+      if (!dialog?.open || event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      // A refresh can disable the focused button and move focus back to the body.
+      if (event.target !== document.body && !(event.target instanceof Node && dialog.contains(event.target))) return
+      if (dialog.querySelector('dialog[open]')) return
+      event.preventDefault()
+      onClose()
+    }
+    // When focus is lost, handle Escape before canvas shortcuts consume it.
+    const onBody = (event: KeyboardEvent) => {
+      if (event.target === document.body) closeOnEscape(event)
+    }
+    window.addEventListener('keydown', onBody, true)
+    window.addEventListener('keydown', closeOnEscape)
+    return () => {
+      window.removeEventListener('keydown', onBody, true)
+      window.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [onClose])
   return <dialog ref={ref} className={`pf-workspace-dialog is-${kind}`} aria-label={title} onCancel={onClose} onClick={event=>{if(event.target===event.currentTarget)onClose()}}><div className="pf-dialog-inner"><header><h2>{title}</h2><button type="button" aria-label="关闭" onClick={onClose}><X size={20}/></button></header>{children}</div></dialog>
 }
 

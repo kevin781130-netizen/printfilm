@@ -7,7 +7,7 @@ import react from '@vitejs/plugin-react'
 test('model center loads passive status and probes only on click', async t => {
   const dom = new JSDOM('<div id="root"></div>', {url: 'http://localhost/'})
   const previous = new Map()
-  for (const key of ['window','document','localStorage','HTMLElement','HTMLDialogElement','IS_REACT_ACT_ENVIRONMENT']) {
+  for (const key of ['window','document','localStorage','HTMLElement','HTMLDialogElement','Node','IS_REACT_ACT_ENVIRONMENT']) {
     previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
     Object.defineProperty(globalThis, key, {configurable:true, value:key === 'IS_REACT_ACT_ENVIRONMENT' ? true : dom.window[key]})
   }
@@ -31,7 +31,12 @@ test('model center loads passive status and probes only on click', async t => {
   const root = createRoot(document.getElementById('root'))
   try {
     const {ModelLibraryPanel} = await server.ssrLoadModule('/src/features/printfilm-studio/WorkspacePanels.tsx')
-    await act(async () => root.render(createElement(ModelLibraryPanel,{onClose:()=>{}})))
+    // The surrounding canvas also listens for Escape before the modal mounts.
+    window.addEventListener('keydown', e => {
+      if (e.target === document.body && e.key === 'Escape') e.preventDefault()
+    })
+    let closes = 0
+    await act(async () => root.render(createElement(ModelLibraryPanel,{onClose:()=>{ closes++ }})))
     assert.ok(calls.includes('/api/printfilm-studio/model-library'))
     assert.ok(calls.includes('/api/capabilities/runtime-status'))
     assert.ok(!calls.some(url => url.includes('probe=true')))
@@ -40,6 +45,13 @@ test('model center loads passive status and probes only on click', async t => {
     await act(async () => panel.querySelector('button').click())
     assert.equal(calls.at(-1),'/api/capabilities/runtime-status?probe=true')
     assert.match(panel.textContent,/demo: .*READY/)
+    const escape = () => new window.KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true})
+    const handled = escape()
+    handled.preventDefault()
+    panel.dispatchEvent(handled)
+    assert.equal(closes, 0)
+    document.body.dispatchEvent(escape())
+    assert.equal(closes, 1)
   } finally {
     await act(async () => root.unmount())
     await server.close()

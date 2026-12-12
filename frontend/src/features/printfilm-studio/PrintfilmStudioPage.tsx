@@ -526,7 +526,7 @@ function PrintfilmStudioWorkspace() {
   }, [canEdit, canvasTarget, projectId, setNodes, validProjectId])
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || window.document.fullscreenElement || keyboardBlockedRef.current || !isCanvasKeyboardTarget(event.target)) return
+      if (event.defaultPrevented || window.document.fullscreenElement || window.document.querySelector("dialog[open]") || keyboardBlockedRef.current || !isCanvasKeyboardTarget(event.target)) return
       const action = canvasShortcut(event)
       if (!action || action === 'copy' && window.getSelection()?.toString()) return
       event.preventDefault()
