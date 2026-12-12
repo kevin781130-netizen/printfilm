@@ -33,7 +33,7 @@ def source_for(snapshot, capability: str) -> str | None:
             channel = next((c for c in snapshot.channels if binding and c.id == binding.channel_id), None)
             if channel:
                 return source_of(channel)
-        return None
+        return 'unconfigured'
     return None
 
 
@@ -42,10 +42,10 @@ def route_allowed(snapshot, capability: str, route) -> bool:
     # global compute-source switch. Dynamic universal-local-text still requires
     # a fresh discovery record before dispatch.
     if capability == "text":
-        if route.channel_id != "universal-local-text":
-            return True
         record = _discovery.get(route.channel_id)
-        return bool(record and time.monotonic() - record["at"] < 60
+        if record is None:
+            return True  # explicitly configured provider-scoped text route
+        return bool(time.monotonic() - record["at"] < 60
                     and record["status"] == "ready" and route.upstream_model in record["ids"])
     expected = source_for(snapshot, capability)
     if route.channel_id == "__runtime__":
