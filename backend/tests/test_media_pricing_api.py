@@ -30,7 +30,18 @@ async def client(db_session):
 
 
 @pytest.mark.asyncio
-async def test_admin_publish_catalog_and_quote_have_same_price(client, db_session):
+async def test_admin_publish_catalog_and_quote_have_same_price(client, db_session, monkeypatch):
+    from app.schemas_routing import DefaultModels, LogicalModel, LogicalModelBinding, SystemModelChannel
+    from app.services.model_settings import RoutingSnapshot
+
+    # Public catalogs include only models backed by a usable route.
+    mid = "seedream-5.0"
+    channel = SystemModelChannel(id="pricing", name="Pricing", base_url="https://pricing.test/v1",
+                                 models=[mid], api_key="test-key", has_api_key=True)
+    model = LogicalModel(id=mid, capability="image",
+                         bindings=[LogicalModelBinding(channel_id=channel.id, upstream_model=mid)])
+    monkeypatch.setattr("app.services.model_settings._routing_snapshot", RoutingSnapshot(
+        channels=[channel], logical_models=[model], default_models=DefaultModels(image_model=mid)))
     http, user = client
     response = await http.post("/api/admin/settings/billing/media-prices", json={
         "prices": {"seedream-5.0": {"2K": "0.1234"}}, "expected_version": None,

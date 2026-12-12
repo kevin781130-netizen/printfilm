@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import config
+from app.models_engines import EngineComputeSelectionRow
 from app.models_settings import AppSettings, SystemModelChannelRow
 from app.schemas_routing import AdminRoutingSettingsPatch, default_models_to_dict
 from app.services import model_settings
@@ -19,6 +20,7 @@ async def routing_db():
     async with engine.begin() as connection:
         await connection.run_sync(AppSettings.__table__.create)
         await connection.run_sync(SystemModelChannelRow.__table__.create)
+        await connection.run_sync(EngineComputeSelectionRow.__table__.create)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     channel = locked_tokenfree_channel(api_key="test-key", models=all_preset_channel_models(), enabled=True)
     models, defaults = model_settings._bootstrap_logical_from_channels([channel])
