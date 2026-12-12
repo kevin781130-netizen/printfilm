@@ -104,3 +104,23 @@ async def test_admin_sync_http_contract(source, monkeypatch):
         assert response.json() == {"state": "DONE", "packs": []}
         source.model_sync_catalog = None
         assert (await client.post(endpoint)).json() == {"state": "DISABLED"}
+
+
+def test_h3_sync_discovery_binding_and_integrity(source):
+    from app.services.auto_image import pack_digest, bound_pack
+    from app.services.media_models.registry import create_strategy_for_pack
+    from app.services.model_pack_discovery import scan_model_pack_roots
+
+    specs = json.loads(source.model_sync_catalog.read_text())
+    manifest = specs[0]["manifest"]
+    manifest.update(id="minimax-h3-image", architecture="minimax-h3.image")
+    source.model_sync_catalog.write_text(json.dumps(specs))
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, content=b"abc"))
+    assert sync(source, transport=transport)["packs"][0]["state"] == "DISCOVERED"
+    packs = scan_model_pack_roots(source.model_pack_roots)["packs"]
+    assert packs[0]["adapter_id"] == "comfyui.image.v1"
+    assert create_strategy_for_pack(manifest, capability="image").describe()["engine"] == "comfyui"
+    binding = dict(pack_id=manifest["id"], pack_sha256=pack_digest(packs[0]))
+    assert bound_pack(packs, binding)
+    (source.model_pack_roots[0] / manifest["id"] / "data/model.bin").write_bytes(b"xyz")
+    assert not bound_pack(scan_model_pack_roots(source.model_pack_roots)["packs"], binding)

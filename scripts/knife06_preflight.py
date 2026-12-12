@@ -27,7 +27,7 @@ def assess(api, controller):
     gpu = controller.get("gpu") or {}
     return {
         "api": api.get("ok") is True,
-        "real_provider_mode": api.get("ark_mock") is False,
+        "real_provider_mode": api.get("ark_mock") is False and api.get("local_media_mock") is False,
         "task_runtime": runtime.get("enabled") is True and runtime.get("healthy") is True
             and all(runtime.get(k) == "running" for k in ("scheduler", "poller", "watchdog")),
         "controller": controller.get("ok") is True and controller.get("service") == "filmprint-engine-controller",
@@ -44,7 +44,7 @@ def main():
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     except (OSError, subprocess.CalledProcessError):
         head = None
-    report = dict(checkout=head, checks=checks, local_launcher_present=(
+    report = dict(checkout=head, checks=checks, local_launcher_present=(ROOT / "scripts/start_local_uat.py").is_file() or (
         ROOT / ".work/real-machine/engines/start_engine_uat_comfy.sh").is_file(),
         memory_used_mib=(controller.get("gpu") or {}).get("memory_used_mib"),
         memory_total_mib=(controller.get("gpu") or {}).get("memory_total_mib"),

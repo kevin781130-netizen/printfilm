@@ -4,6 +4,8 @@ title PRINTFILM UAT
 cd /d "%~dp0"
 if errorlevel 1 goto root_failed
 
+if not exist ".work/real-machine/engines/start_engine_uat_comfy.sh" goto portable
+
 rem Use Git for Windows Bash, never the Windows WSL bash.exe shim.
 set "GIT_BASH="
 if exist "%ProgramFiles%\Git\bin\bash.exe" set "GIT_BASH=%ProgramFiles%\Git\bin\bash.exe"
@@ -12,7 +14,6 @@ if not defined GIT_BASH if exist "%LOCALAPPDATA%\Programs\Git\bin\bash.exe" set 
 if not defined GIT_BASH goto bash_missing
 
 set "UAT_SCRIPT=.work/real-machine/engines/start_engine_uat_comfy.sh"
-if not exist "%UAT_SCRIPT%" goto script_missing
 
 rem Existing product switches: show Studio, pause background task consumption.
 rem Pending crash-era tasks must not trigger inference when the user opens UAT.
@@ -55,11 +56,12 @@ echo Install Git for Windows or correct the GIT_BASH path in this BAT.
 pause
 exit /b 1
 
-:script_missing
-echo [FAIL] Existing local UAT launcher is missing: %CD%\%UAT_SCRIPT%
-echo Restore the existing local .work UAT setup. It is intentionally not in Git.
+:portable
+echo Starting foreground UAT. Generation paused. Press Ctrl+C to stop.
+python scripts\start_local_uat.py
+set "UAT_EXIT=%ERRORLEVEL%"
 pause
-exit /b 1
+exit /b %UAT_EXIT%
 
 :root_failed
 echo [FAIL] Cannot enter the project directory containing this BAT.

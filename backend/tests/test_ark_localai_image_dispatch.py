@@ -22,6 +22,20 @@ def _mock_client(monkeypatch, handler):
 @pytest.mark.asyncio
 async def test_ark_gateway_dispatches_localai_image_route_and_delivers_file(tmp_path, monkeypatch):
     calls = []
+    events = []
+    from app.services.gpu_lease import GpuLeaseManager
+    manager = GpuLeaseManager(state_file=tmp_path / "lease.json")
+    tmp_path = tmp_path / "artifacts"
+    tmp_path.mkdir()
+
+    async def load(engine, model):
+        events.append("load")
+
+    async def unload(engine, model):
+        events.append("unload")
+
+    manager.register_engine_hooks("localai-image", on_load=load, on_release=unload)
+    monkeypatch.setattr(ark, "get_gpu_lease_manager", lambda: manager)
 
     def respond(request):
         calls.append(str(request.url))
@@ -66,12 +80,13 @@ async def test_ark_gateway_dispatches_localai_image_route_and_delivers_file(tmp_
     async def download(url, dest, headers=None):
         assert url == "http://127.0.0.1:8080/generated-images/local.png"
         assert headers is None
+        events.append("download")
         dest.write_bytes(valid_png)
 
     monkeypatch.setattr(storage, "download_to", download)
     monkeypatch.setattr(storage, "publish_local", lambda _path, sync=True: "/media/localai-image.png")
 
-    gateway = ark.ArkGateway(Settings(_env_file=None, local_media_mock=False, ark_api_key="must-not-leak"))
+    gateway = ark.ArkGateway(Settings(_env_file=None, local_media_mock=False, gpu_unload_on_success=True, ark_api_key="must-not-leak"))
     result = await gateway._seedream_once(
         "a cinematic character portrait",
         [],
@@ -82,6 +97,7 @@ async def test_ark_gateway_dispatches_localai_image_route_and_delivers_file(tmp_
         aspect_ratio="1:1",
     )
 
+    assert events == ["load", "download", "unload"]
     assert calls == [
         "http://127.0.0.1:8080/v1/models",
         "http://127.0.0.1:8080/v1/images/generations",
@@ -94,6 +110,16 @@ async def test_ark_gateway_dispatches_localai_image_route_and_delivers_file(tmp_
     assert len(result.raw_usage["artifact_sha256"]) == 64
     assert len(list(tmp_path.iterdir())) == 1
     assert next(tmp_path.iterdir()).read_bytes() == valid_png
+
+    async def broken_download(*args, **kwargs):
+        events.append("failed download")
+        raise OSError("interrupted download")
+
+    monkeypatch.setattr(storage, "download_to", broken_download)
+    with pytest.raises(OSError, match="interrupted download"):
+        await gateway._localai_image_once(route, {"prompt": "test", "size": "512x512"}, project_id=7, shot_no=2)
+    assert events[-3:] == ["load", "failed download", "unload"]
+    assert manager.active_lease("gpu:0") is None
 
 
 @pytest.mark.asyncio

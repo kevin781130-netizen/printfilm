@@ -59,6 +59,26 @@ class LocalAIImageModelAdapter(MediaModelAdapter):
         return LocalAIImageStrategy(model_id)
 
 
+class ComfyImageStrategy(LocalAIImageStrategy):
+    """Reuse the local image request schema used by ComfyUI channels."""
+
+    def describe(self) -> dict[str, Any]:
+        return {**super().describe(), "engine": "comfyui"}
+
+
+class ComfyImageModelAdapter(MediaModelAdapter):
+    """Metadata only. Workflow checks and inference evidence remain mandatory."""
+
+    adapter_id = "comfyui.image.v1"
+    architectures = ("minimax-h3.image",)
+    capabilities = ("image",)
+
+    def create_strategy(self, *, model_id: str, capability: str, manifest: Mapping[str, Any]) -> MediaModelStrategy:
+        if capability != "image" or "image" not in (manifest.get("capabilities") or ()):
+            raise MediaAdapterRequiredError("capability", "ComfyUI image adapter requires image capability")
+        return ComfyImageStrategy(model_id)
+
+
 class LocalVideoModelAdapter(MediaModelAdapter):
     """Trusted local video model-pack adapter; creates metadata strategy only."""
 
@@ -238,6 +258,7 @@ def _register_builtin_strategies() -> None:
 
 _register_builtin_strategies()
 _DEFAULT_REGISTRY.register_adapter(LocalAIImageModelAdapter())
+_DEFAULT_REGISTRY.register_adapter(ComfyImageModelAdapter())
 _DEFAULT_REGISTRY.register_adapter(LocalVideoModelAdapter())
 
 

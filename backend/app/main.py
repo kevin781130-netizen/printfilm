@@ -588,6 +588,7 @@ async def health() -> dict:
     return {
         "ok": runtime_ok,
         "ark_mock": s.ark_mock,
+        "local_media_mock": s.local_media_mock,
         "db_pool": pool_status(),
         "task_runtime": runtime,
         "models": {

@@ -1173,10 +1173,6 @@ class ArkGateway:
         verify_readiness: bool = True,
     ) -> ImageResult:
         """Execute one LocalAI image request through the shared provider contract."""
-        import base64
-        import binascii
-
-        from app.printfilm_studio.continuity_qc import probe_media_file
         from app.services.provider_adapters import (
             ProviderConnection,
             ProviderRequest,
@@ -1298,8 +1294,19 @@ class ArkGateway:
                 reason=f"image_provider_error:{type(exc).__name__}",
             )
             raise
-        else:
+        # ComfyUI /view and LocalAI URLs still depend on the resident engine.
+        try:
+            return await self._deliver_local_image(
+                adapter, connection, submission, route, project_id, shot_no
+            )
+        finally:
             await finish_inference(gpu_manager, lease.lease_id, unload=getattr(self.settings, "gpu_unload_on_success", False))
+
+    async def _deliver_local_image(self, adapter, connection, submission, route, project_id, shot_no) -> ImageResult:
+        import base64
+        import binascii
+
+        from app.printfilm_studio.continuity_qc import probe_media_file
         if submission.status != "succeeded" or submission.result is None:
             raise RuntimeError("LocalAI image provider did not complete synchronously")
         delivery = await adapter.deliver(connection, submission.result)
