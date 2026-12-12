@@ -38,16 +38,21 @@ def source_for(snapshot, capability: str) -> str | None:
 
 
 def route_allowed(snapshot, capability: str, route) -> bool:
+    # Text models are explicitly provider-scoped; image/video alone use the
+    # global compute-source switch. Dynamic universal-local-text still requires
+    # a fresh discovery record before dispatch.
+    if capability == "text":
+        if route.channel_id != "universal-local-text":
+            return True
+        record = _discovery.get(route.channel_id)
+        return bool(record and time.monotonic() - record["at"] < 60
+                    and record["status"] == "ready" and route.upstream_model in record["ids"])
     expected = source_for(snapshot, capability)
     if route.channel_id == "__runtime__":
         return expected in {None, "cloud"}
     channel = next((c for c in snapshot.channels if c.id == route.channel_id), None)
     if expected and (channel is None or source_of(channel) != expected):
         return False
-    if expected and capability == "text" and channel and source_of(channel) == "local":
-        record = _discovery.get(channel.id)
-        return bool(record and time.monotonic() - record["at"] < 60
-                    and record["status"] == "ready" and route.upstream_model in record["ids"])
     return True
 
 
