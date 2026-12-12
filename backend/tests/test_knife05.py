@@ -84,3 +84,23 @@ async def test_finish(tmp_path, unload, fail):
                                          capability="image", model_id="image")
     assert calls.count("load") == (2 if unload else 1)
     await manager.release_lease(lease2.lease_id)
+
+
+@pytest.mark.asyncio
+async def test_admin_sync_http_contract(source, monkeypatch):
+    from fastapi import FastAPI
+    from app.api.admin import router, engines
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    endpoint = "/api/admin/engines/model-packs/sync"
+    source.model_sync_catalog.write_text("[]")
+    monkeypatch.setattr("app.config.get_settings", lambda: source)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.post(endpoint)).status_code == 401
+        app.dependency_overrides[engines.get_current_admin] = lambda: object()
+        response = await client.post(endpoint)
+        assert response.status_code == 200
+        assert response.json() == {"state": "DONE", "packs": []}
+        source.model_sync_catalog = None
+        assert (await client.post(endpoint)).json() == {"state": "DISABLED"}

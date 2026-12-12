@@ -1,3 +1,4 @@
+import { syncSummary } from "@/lib/packSync";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Download, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
@@ -77,6 +78,8 @@ export function ModelManagementPage() {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState("");
   const [importing, setImporting] = useState(false);
 
   const load = useCallback(async () => {
@@ -91,6 +94,21 @@ export function ModelManagementPage() {
       setLoading(false);
     }
   }, []);
+
+  async function syncPacks() {
+    if (syncing) return;
+    setSyncing(true);
+    setSyncMessage("同步中，大型模型可能需要較長時間。");
+    try {
+      const result = await enginesApi.syncPacks();
+      setSyncMessage(syncSummary(result));
+      if (result.packs) await load();
+    } catch (error) {
+      setSyncMessage(`未能確認同步結果，請查看服務紀錄。 ${error instanceof Error ? error.message : ""}`);
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   useEffect(() => { void load(); }, [load]);
 
@@ -139,6 +157,13 @@ export function ModelManagementPage() {
     <div className="grid gap-6">
       <PageHeader title="模型管理" description="本機模型與雲端 API 並存：影片與圖片可各自選擇運算來源；新模型以 Manifest 與 Adapter 接入，不需改寫核心。"
         actions={<Button variant="secondary" onClick={() => void load()}><RefreshCw className="h-4 w-4" />重新整理</Button>} />
+
+      <PageSection title="模型包同步" description="只下載管理員清單核准的檔案，可能佔用大量磁碟空間。安裝後仍需確認引擎相容性。">
+        <Button variant="secondary" disabled={syncing} onClick={() => void syncPacks()}>
+          {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}同步核准模型包
+        </Button>
+        <p role="status" className="break-words text-sm">{syncMessage}</p>
+      </PageSection>
 
       <PageSection title="運算來源" description="影片與圖片分別限制可用模型與派發來源；本機離線不會切換雲端。文字模型依系統設定的有效文字 Provider，清單由唯讀查詢同步。">
         <div className="grid gap-4 lg:grid-cols-2">

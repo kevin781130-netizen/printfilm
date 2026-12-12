@@ -149,6 +149,7 @@ const base = "/api/admin/engines";
 const json = (body: unknown): RequestInit => ({ body: JSON.stringify(body) });
 
 export const enginesApi = {
+  syncPacks: () => api<import("@/lib/packSync").SyncResult>(`${base}/model-packs/sync`, { method: "POST" }),
   overview: () => api<EnginesOverview>(`${base}/overview`),
   createProfile: (body: Partial<EngineProfile> & { manifest_id: string }) =>
     api<EngineProfile>(`${base}/profiles`, { method: "POST", ...json(body) }),
