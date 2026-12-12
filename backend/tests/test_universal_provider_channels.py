@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import config
+from app.models_engines import EngineComputeSelectionRow
 from app.models_settings import AppSettings, SystemModelChannelRow
 from app.schemas_routing import (
     AdminRoutingSettingsPatch, DefaultModels, SystemChannelAdvancedConfig,
@@ -35,6 +36,7 @@ async def provider_db(monkeypatch):
     async with engine.begin() as connection:
         await connection.run_sync(AppSettings.__table__.create)
         await connection.run_sync(SystemModelChannelRow.__table__.create)
+        await connection.run_sync(EngineComputeSelectionRow.__table__.create)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     tokenfree = locked_tokenfree_channel(
         api_key="tokenfree-secret", models=all_preset_channel_models(), enabled=True
