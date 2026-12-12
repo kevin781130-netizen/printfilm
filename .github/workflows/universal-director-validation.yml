@@ -85,9 +85,6 @@ jobs:
           tests/test_task_runtime_watchdog.py
           tests/test_ark_poll_resilience.py
           tests/test_local_video_provider.py
-          tests/test_unified_engine_architecture.py
-          tests/test_comfyui_runtime.py
-          tests/test_comfyui_provider.py
           tests/test_uni04_production_pipeline.py
           tests/test_uni05_continuity_qc.py
           tests/test_uni04_previs_hardening.py
@@ -99,6 +96,12 @@ jobs:
           tests/test_uni09_production_recovery.py
           tests/test_uni10_production_ui_flow.py
           tests/test_live_local_agent_acceptance.py
+      - name: Run isolated engine architecture regressions
+        run: pytest -q -rs tests/test_unified_engine_architecture.py
+      - name: Run isolated ComfyUI runtime regressions
+        run: pytest -q -rs tests/test_comfyui_runtime.py
+      - name: Run isolated ComfyUI provider regressions
+        run: pytest -q -rs tests/test_comfyui_provider.py
 
   admin:
     name: Admin model settings tests and production build
