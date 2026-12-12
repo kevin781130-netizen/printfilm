@@ -3,7 +3,7 @@
 套用（apply）是「模型路徑選擇真正連接後端 Runtime」的關鍵步驟：
 1. 以 Runtime Driver 驗證 Profile 能組成啟動命令；
 2. 送到 Engine Controller（由 Controller 在模型所在機器檢查允許目錄並更新啟動規格）；
-3. 寫入既有的本機渠道（local-video／localai-image，沿用 GPU Lease 引擎名稱）；
+3. 寫入既有的本機渠道（舊槽位沿用；ComfyUI 使用獨立 opt-in 槽位），共用同一 GPU Lease Manager；
 4. 依運算來源設定預設模型，任務系統即會經既有路由呼叫本機引擎。
 雲端 API 渠道（TokenFree 等）完全不被改動。
 """

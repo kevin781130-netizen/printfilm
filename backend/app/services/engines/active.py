@@ -45,7 +45,7 @@ async def restore_active_manifests(db) -> None:
 
     registry = get_engine_registry()
     selection = await store.get_selection(db)
-    for capability, item in selection.items():
+    for _capability, item in selection.items():
         if item["source"] != "local" or not item["profile_id"]:
             continue
         profile = await store.get_profile(db, item["profile_id"])

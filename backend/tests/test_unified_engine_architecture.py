@@ -121,7 +121,7 @@ async def test_comfyui_channel_is_created_off_and_preserves_manual_enable():
             return None
 
     db = FakeDb()
-    manifest = get_engine_registry().manifest("minimax-h3-image-comfyui", "1.1.0")
+    manifest = get_engine_registry().manifest("minimax-h3-image-comfyui", "1.0.0")
     profile = EngineProfile(
         id="comfy-h3-off", name="ComfyUI H3", manifest_id=manifest.manifest_id,
         manifest_version=manifest.manifest_version,
@@ -172,7 +172,7 @@ async def test_set_compute_source_refuses_disabled_comfyui_slot(monkeypatch):
     from app.services.engines import service, store
     from app.services.engines.service import EngineServiceError, set_compute_source
 
-    manifest = get_engine_registry().manifest("minimax-h3-image-comfyui", "1.1.0")
+    manifest = get_engine_registry().manifest("minimax-h3-image-comfyui", "1.0.0")
     profile = EngineProfile(
         id="comfy-h3-gated", name="ComfyUI H3", manifest_id=manifest.manifest_id,
         manifest_version=manifest.manifest_version,
