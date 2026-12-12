@@ -1,5 +1,7 @@
 """Interactive, loopback-only Windows video smoke test. Never starts workers."""
 import getpass
+import shutil
+import uat_evidence
 import json
 import re
 import time
@@ -30,7 +32,7 @@ class Client:
             headers["Authorization"] = "Bearer " + self.token
         req = Request(LOCAL + ":8000" + route,
                       None if body is None else json.dumps(body).encode(), headers)
-        timeout = 14400 if route.endswith("/sync") else 900 if body is not None else 30
+        timeout = 14400 if "/sync" in route else 900 if body is not None else 30
         with self.http.open(req, timeout=timeout) as response:
             return json.load(response)
 
@@ -60,9 +62,9 @@ def idle(api):
     return info, memory(status)
 
 
-def video(info):
-    profile, = [p for p in info["profiles"] if "video" in p.get("active_for", [])]
-    require(profile["capability"] == "video" and profile["compatibility"]["compatible"]
+def selected(info, kind):
+    profile, = [p for p in info["profiles"] if kind in p.get("active_for", [])]
+    require(profile["capability"] == kind and profile["compatibility"]["compatible"]
             and profile["config_state"] == "CONFIGURED"
             and re.fullmatch("[a-z0-9][a-z0-9_-]{0,63}", profile["id"]), "profile")
     return profile
@@ -70,17 +72,30 @@ def video(info):
 
 def run(api, report):
     report["stage"] = "profile"
-    profile = video(idle(api)[0])
-    route = BASE + "/profiles/" + profile["id"]
-    report.update(profile=profile["id"], stage="sync")
-    sync = api(BASE + "/model-packs/sync", {})
+    initial = idle(api)[0]
+    for kind in ("image", "video"):
+        profile = selected(initial, kind)
+        require(profile["runtime"].get("mode", "managed") == "managed", "external_runtime")
+    report["stage"] = "sync"
+    sync = api(BASE + "/model-packs/sync?evidence=true", {})
     require(sync["state"] == "DONE" and sync["packs"], "sync_incomplete")
     report["packs"] = [{k: p[k] for k in ("id", "state", "installed")} for p in sync["packs"]]
     require(all(p["state"] == "DISCOVERED" for p in report["packs"]), "adapter_required")
+    for kind in ("image", "video"):
+        report["stage"] = kind
+        report[kind] = {}
+        exercise(api, report[kind], kind, sync["packs"])
+    report.update(stage="complete", result="MEDIA_SMOKE_PASS")
+
+
+def exercise(api, report, kind, packs):
+    profile = selected(idle(api)[0], kind)
+    route = BASE + "/profiles/" + profile["id"]
+    report["profile"] = profile["id"]
     report["stage"] = "validate"
     require(api(route + "/validate", {})["ok"] is True, "invalid_files")
     info, baseline = idle(api)
-    require(video(info) == profile, "profile_changed")
+    require(selected(info, kind) == profile, "profile_changed")
     report.update(stage="load", baseline_mib=baseline, cleanup="unconfirmed")
     load = api(route + "/load", {})
     require(any(i["id"] == "lease" and i["status"] == "PASS" for i in load["items"]), "no_lease")
@@ -92,10 +107,12 @@ def run(api, report):
     try:
         require(load["ok"] and load["state"] == "LOADED", "load_failed")
         model = slot + ":" + status["model_id"]
-        require(video(info) == profile, "profile_changed")
-        report.update(stage="generate", loaded_mib=memory(status), model=model)
+        require(selected(info, kind) == profile, "profile_changed")
+        report.update(stage="weights", loaded_mib=memory(status), model=model)
+        report["weights"] = uat_evidence.weights(profile, packs, status["pid"])
+        report["stage"] = "generate"
         uncertain = True
-        task = api(route + "/test-inference", {"duration": 2})
+        task = api(route + "/test-inference", {"duration": 2, "expected_pack_id": report["weights"]["pack"]})
         key = task["task_id"]
         require(type(key) is int and key > 0, "task_id")
         report["task_id"] = key
@@ -110,6 +127,8 @@ def run(api, report):
                 urls = result["urls"]
                 require(result["status"] == "succeeded" and isinstance(urls, list)
                         and any(isinstance(u, str) and u.strip() for u in urls), "no_output")
+                report["stage"] = "decode"
+                report["media"] = uat_evidence.media(urls[0], kind)
                 break
             time.sleep(5)
         else:
@@ -121,7 +140,7 @@ def run(api, report):
         else:
             info, current = snapshot(api)
             if current["state"] != "UNLOADED":
-                require(video(info) == profile and current["state"] == "LOADED"
+                require(selected(info, kind) == profile and current["state"] == "LOADED"
                         and all(current[k] == status[k] for k in ("engine", "model_id", "pid")),
                         "ownership_changed")
                 out = api(route + "/unload", {})
@@ -135,7 +154,7 @@ def run(api, report):
             require(report["after_mib"] <= baseline + 512, "vram_not_recovered")
             report["cleanup"] = "verified"
     require(report["loaded_mib"] > baseline, "no_vram_rise")
-    report.update(stage="complete", result="VIDEO_SMOKE_PASS")
+    report["stage"] = "complete"
 
 
 def main():
@@ -146,7 +165,8 @@ def main():
     try:
         report["checks"] = assess(health(8000, "api/health"), health(9100, "health"))
         require(all(report["checks"].values()), "preflight")
-        print("Isolated UAT only. May download large packs and submit a real video job.")
+        require(shutil.which("ffmpeg") and shutil.which("ffprobe"), "missing_ffmpeg")
+        print("Isolated UAT only. May download large packs and submit real image and video jobs.")
         report["stage"] = "login"
         run(Client(), report)
     except (Exception, KeyboardInterrupt) as exc:

@@ -48,3 +48,32 @@ def test_manual_bypass_and_pinned_choice(monkeypatch):
     for diff in [dict(auto_binding="new"), dict(model_id="other"), dict(workflow_id="w@2")]:
         with pytest.raises(ValueError):
             asyncio.run(auto.recheck(None, "t2i", {**args, **diff}, 0))
+
+
+@pytest.mark.asyncio
+async def test_admin_image_smoke_requires_selected_pack(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app import config
+    from app.services import auto_image, studio_generation
+    from app.services.engines import ops
+
+    binding = {"pack_id": "verified"}
+    ctx = SimpleNamespace(manifest=SimpleNamespace(capability="image"), engine_slot="local",
+                          runtime=SimpleNamespace(served_model_id=lambda m: "image"))
+    monkeypatch.setattr(ops, "_profile_or_404", AsyncMock(return_value=object()))
+    monkeypatch.setattr(ops, "_context", lambda p: ctx)
+    monkeypatch.setattr(ops, "_require_applied", AsyncMock())
+    monkeypatch.setattr(config, "get_settings", lambda: SimpleNamespace(auto_image_bindings=[binding]))
+    choice = dict(model_id="local:image", binding=auto_image.fingerprint(binding), workflow_id="pinned")
+    monkeypatch.setattr(auto_image, "choose", AsyncMock(return_value=choice))
+    enqueue = AsyncMock(return_value=dict(platform_task_id=42, status="queued"))
+    monkeypatch.setattr(studio_generation, "enqueue_generation", enqueue)
+    db = AsyncMock()
+    with pytest.raises(ops.EngineServiceError):
+        await ops.start_test_inference(db, "p", None, expected_pack_id="wrong")
+    enqueue.assert_not_awaited()
+    result = await ops.start_test_inference(db, "p", None, expected_pack_id="verified")
+    assert result["task_id"] == 42
+    assert enqueue.await_args.kwargs["tool_id"] == "t2i"
+    assert enqueue.await_args.kwargs["params"]["auto_binding"] == choice["binding"]

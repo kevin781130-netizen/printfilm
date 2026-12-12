@@ -49,6 +49,7 @@ class ComputeSourceBody(BaseModel):
 
 
 class TestInferenceBody(BaseModel):
+    expected_pack_id: str = Field(default="", max_length=256)
     prompt: str = Field(default="", max_length=500, description="測試提示詞；留空使用內建測試提示詞")
     duration: int = Field(default=2, ge=2, le=5, description="影片秒數（2–5 秒）")
 
@@ -156,11 +157,11 @@ async def unload_profile(profile_id: str, _admin: User = Depends(get_current_adm
 
 
 @router.post("/profiles/{profile_id}/test-inference", summary="建立真實推論測試任務",
-             description="以此設定建立一個真實的 studio/tool_video 任務，經任務系統 → GPU Lease → Controller → Runtime 執行；回傳任務 ID 供查詢。")
+             description="以此設定建立影片或自動選模圖片任務，經任務系統 → GPU Lease → Controller → Runtime 執行；回傳任務 ID 供查詢。")
 async def test_inference(profile_id: str, body: TestInferenceBody, admin: User = Depends(get_current_admin),
                          db: AsyncSession = Depends(get_db)) -> dict:
     try:
-        return await ops.start_test_inference(db, profile_id, admin, prompt=body.prompt, duration=body.duration)
+        return await ops.start_test_inference(db, profile_id, admin, prompt=body.prompt, duration=body.duration, expected_pack_id=body.expected_pack_id)
     except EngineServiceError as exc:
         _raise(exc)
 
@@ -215,8 +216,8 @@ async def refresh_model_states(admin: User = Depends(get_current_admin), db: Asy
 
 
 @router.post("/model-packs/sync", summary="同步管理員核准的模型包")
-async def sync_packs(_admin: User = Depends(get_current_admin)) -> dict:
+async def sync_packs(_admin: User = Depends(get_current_admin), evidence: bool = False) -> dict:
     import asyncio
     from app.config import get_settings
     from app.services.pack_sync import sync
-    return await asyncio.to_thread(sync, get_settings())
+    return await asyncio.to_thread(sync, get_settings(), evidence=evidence)

@@ -248,3 +248,11 @@ def test_completed_component_reused_after_other_download_interrupts(source, monk
     assert sync(source, transport=transport)["state"] == "DONE"
     assert calls.count("/a") == 1
     assert (source.model_pack_roots[0] / "demo/data/second.bin").read_bytes() == b"abc"
+
+
+def test_pinned_sync_evidence(source):
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, content=b"abc"))
+    for installed in (True, False):
+        item, = sync(source, transport=transport, evidence=True)["packs"]
+        assert item["installed"] is installed
+        assert item["sha256"] == {"weights": hashlib.sha256(b"abc").hexdigest()}

@@ -161,7 +161,7 @@ def _install(root, spec, hosts, client):
     return {"id": manifest.id, "state": state, "installed": True}
 
 
-def sync(settings, *, transport=None):
+def sync(settings, *, transport=None, evidence=False):
     if not settings.model_sync_catalog:
         return {"state": "DISABLED"}
     if not settings.model_pack_roots:
@@ -186,7 +186,11 @@ def sync(settings, *, transport=None):
         ) as client:
             for index, spec in enumerate(specs):
                 try:
-                    results.append(_install(root, spec, settings.model_sync_hosts, client))
+                    item = _install(root, spec, settings.model_sync_hosts, client)
+                    if evidence:
+                        # _install verified every digest against this in-memory spec.
+                        item["sha256"] = {k: v["sha256"] for k, v in spec["files"].items()}
+                    results.append(item)
                 except (KeyError, TypeError, ValueError, OSError, httpx.HTTPError, httpx.InvalidURL) as exc:
                     code = str(exc) if type(exc) is ValueError and re.fullmatch("[A-Z_]+", str(exc)) else type(exc).__name__
                     results.append({"index": index, "state": "FAILED", "code": code})

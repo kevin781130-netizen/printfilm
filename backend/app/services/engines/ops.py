@@ -44,7 +44,8 @@ def _profile_summary(profile: EngineProfile, selection: dict[str, dict[str, Any]
     issues = required_component_issues(manifest, profile)
     blocking = [item for item in issues if item["code"] != "UNKNOWN_COMPONENT"]
     configured_any = any(v.strip() for v in profile.component_paths.values()) or bool(profile.runtime.executable)
-    state = "NOT_CONFIGURED" if not configured_any else ("CONFIG_INCOMPLETE" if blocking or not profile.runtime.executable else "CONFIGURED")
+    missing_executable = manifest.runtime.kind != "comfyui" and not profile.runtime.executable
+    state = "NOT_CONFIGURED" if not configured_any else ("CONFIG_INCOMPLETE" if blocking or missing_executable else "CONFIGURED")
     active_for = [cap for cap, item in selection.items() if item["source"] == "local" and item["profile_id"] == profile.id]
     return {**profile.model_dump(mode="json"), "capability": manifest.capability, "engine_slot": engine_slot_for(manifest),
             "config_state": state, "issues": issues, "active_for": active_for,
@@ -161,20 +162,35 @@ async def browse(path: str, extensions: list[str] | None) -> dict[str, Any]:
         raise EngineServiceError(exc.code, str(exc), status_code=403 if exc.http_status == 403 else 400) from None
 
 
-async def start_test_inference(db: AsyncSession, profile_id: str, user, *, prompt: str = "", duration: int = 2) -> dict[str, Any]:
-    """建立一個真實的 studio/tool_video TaskRun，經既有路由 → GPU Lease → Controller → Runtime 執行。"""
+async def start_test_inference(db: AsyncSession, profile_id: str, user, *, prompt: str = "", duration: int = 2, expected_pack_id: str = "") -> dict[str, Any]:
+    """建立一個真實的 Studio TaskRun，經既有路由 → GPU Lease → Controller → Runtime 執行。"""
     from app.services.studio_generation import enqueue_generation
 
     profile = await _profile_or_404(db, profile_id)
     ctx = _context(profile)
-    if ctx.manifest.capability != "video":
-        raise EngineServiceError("TEST_NOT_SUPPORTED", "目前只提供影片模型的推論測試")
+    if ctx.manifest.capability not in {"video", "image"}:
+        raise EngineServiceError("TEST_NOT_SUPPORTED", "僅支援圖片與影片")
     await _require_applied(db, profile, ctx)
     model_id = local_logical_model_id(ctx.engine_slot, ctx.runtime.served_model_id(ctx.manifest))
     params = {"model_id": model_id, "duration": str(max(2, min(int(duration), 5))), "resolution": "480p", "ratio": "16:9",
               "video_mode": "text_to_video", "references": [], "generate_audio": False}
     try:
-        result = await enqueue_generation(db, user, tool_id="t2v", prompt=(prompt or TEST_PROMPT)[:500], params=params, files=[])
+        tool = "t2v"
+        if ctx.manifest.capability == "image":
+            from app.services.auto_image import choose
+            tool = "t2i"
+            params = {"resolution": "2K", "ratio": "1:1", "pack": "1"}
+            choice = await choose(db, tool, params, 0)
+            if choice["model_id"] != model_id:
+                raise ValueError("自動選模與載入設定檔不符")
+            if expected_pack_id:
+                from app.config import get_settings
+                from app.services.auto_image import fingerprint
+                if not any(b.get("pack_id") == expected_pack_id and fingerprint(b) == choice["binding"]
+                           for b in get_settings().auto_image_bindings):
+                    raise ValueError("自動選模綁定與驗收模型包不符")
+            params.update(model_id=model_id, auto_binding=choice["binding"], workflow_id=choice["workflow_id"])
+        result = await enqueue_generation(db, user, tool_id=tool, prompt=(prompt or TEST_PROMPT)[:500], params=params, files=[])
     except ValueError as exc:
         raise EngineServiceError("TEST_ENQUEUE_FAILED", f"無法建立測試任務：{exc}") from None
     await db.commit()
@@ -185,7 +201,7 @@ async def test_task_status(db: AsyncSession, task_id: int) -> dict[str, Any]:
     from app.models_tasks import TaskRun
 
     task = await db.get(TaskRun, task_id)
-    if task is None or task.domain != "studio" or task.task_type != "tool_video":
+    if task is None or task.domain != "studio" or task.task_type not in {"tool_video", "tool_image"}:
         raise EngineServiceError("TASK_NOT_FOUND", "找不到此測試任務", status_code=404)
     result = task.result_payload or {}
     return {"task_id": task.id, "status": task.status, "provider_status": task.provider_status,

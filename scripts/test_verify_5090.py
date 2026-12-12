@@ -11,7 +11,7 @@ class Fake:
         self.calls = []
 
     def __call__(self, route, body=None):
-        action = route.split("/")[-1]
+        action = route.split("?")[0].split("/")[-1]
         self.calls.append(action)
         if action == "overview":
             status = dict(ok=True, device_id="gpu:0", pid=None, state="UNLOADED",
@@ -23,9 +23,9 @@ class Fake:
             return dict(controller=dict(endpoint=runner.LOCAL + ":9100", authorized=True,
                                         reachable=True, status=status),
                         gpu_lease=dict(active={"gpu:0": {}} if self.mode == "busy" else {}, residency={}),
-                        profiles=[dict(id="uat", active_for=["video"], capability="video",
+                        profiles=[dict(id=k, active_for=[k], capability=k, runtime={},
                                        compatibility=dict(compatible=True), engine_slot="local",
-                                       config_state="CONFIGURED")])
+                                       config_state="CONFIGURED") for k in ("image", "video")])
         if action == "sync":
             return dict(state="DONE", packs=[dict(id="p", state="DISCOVERED", installed=False)])
         if action == "validate":
@@ -45,10 +45,16 @@ class Fake:
 
 
 class TestSmoke(unittest.TestCase):
+    def setUp(self):
+        for name in ("weights", "media"):
+            mock = patch.object(runner.uat_evidence, name, return_value={"pack": "p"})
+            mock.start()
+            self.addCleanup(mock.stop)
+
     def test_cache(self):
         report = {}
         runner.run(Fake("cache"), report)
-        self.assertEqual(report["result"], "VIDEO_SMOKE_PASS")
+        self.assertEqual(report["result"], "MEDIA_SMOKE_PASS")
         self.assertFalse(report["packs"][0]["installed"])
 
     @patch("verify_5090.time.sleep")
