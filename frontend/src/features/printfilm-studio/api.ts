@@ -42,7 +42,7 @@ export type ModelLibraryModel = {
   selection_blocker: string | null; components: ModelLibraryComponent[]; component_load_order?: string[]; errors: string[]
 }
 export type ModelLibraryLoRA = {
-  id: string; model_id: string; component_id: string; name: string; status: string
+  id: string; model_id: string; engine?: string; component_id: string; name: string; status: string
   size_bytes: number | null; sha256: string | null; compatible_capabilities: string[]
   selectable: boolean; configurable?: boolean; selection_blocker: string | null
   dispatchable?: boolean; dispatch_blocker?: string | null
@@ -75,6 +75,7 @@ export const printfilmStudioApi = {
   messageAction: (sessionId: string, messageId: string, action: 'branch' | 'edit_branch' | 'truncate', expected_sequence: number, expected_last_message_id: string) => request<AgentSession>(`/api/printfilm-studio/agent/sessions/${sessionId}/messages/${messageId}/actions`, { method: 'POST', body: JSON.stringify({ action, expected_sequence, expected_last_message_id }) }),
   agentConfig: (refresh = false) => request<{ models: { id: string; label: string }[]; tools: string[]; default_model?: string; compute_source?: string; routing_error?: string }>(`/api/printfilm-studio/agent/config${refresh ? '?refresh=true' : ''}`),
   /** 明確設定的本機模型包目錄（不回傳任何檔案系統路徑）。 */
+  recommendImage: (query: URLSearchParams) => request<{ model_id: string; binding: string }>(`/api/printfilm-studio/model-library/recommend-image?${query}`),
   modelLibrary: (signal?: AbortSignal) => request<ModelLibraryCatalog>('/api/printfilm-studio/model-library', { signal }),
   updateSession: (id: string, changes: { title?: string; model_id?: string | null }) => request<AgentSession>(`/api/printfilm-studio/agent/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
   editMedia: (projectId: number, file: File, options: { operation: MediaOperation; start?: number; end?: number; speed?: number }, headers?: HeadersInit, signal?: AbortSignal) => {

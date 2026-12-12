@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     cloud_text_api_key: str = Field("", repr=False)
     universal_text_include_tokenfree: bool = False
     # Explicit model-pack roots (JSON array in MODEL_PACK_ROOTS); empty means discovery is disabled.
+    auto_image_bindings: list[dict] = Field(default_factory=list, max_length=64, validation_alias="AUTO_IMAGE_BINDINGS")
     model_pack_roots: list[Path] = Field(default_factory=list, validation_alias="MODEL_PACK_ROOTS")
     # 默认示例为 kimi；实际以后台渠道 models + 默认定稿为准，可改为 deepseek-chat 等
     model_llm: str = "kimi-k2.6"

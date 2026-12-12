@@ -21,6 +21,7 @@ export async function getModelLibraryCatalog(force = false): Promise<ModelLibrar
       cached = result
       cachedAt = Date.now()
     }
+    if (currentGeneration !== generation) throw new Error("模型目錄已更新，請重新讀取")
     return result
   } finally {
     if (pending === request) pending = null

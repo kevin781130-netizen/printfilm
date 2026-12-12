@@ -96,6 +96,9 @@ def validate_generation(tool_id: str, prompt: str, params: dict, file_count: int
 
 
 async def enqueue_generation(db, user, *, tool_id: str, prompt: str, params: dict, files: list[Path], drama_project_id: int | None = None) -> dict:
+    if params.get("auto_binding"):
+        from app.services.auto_image import recheck
+        await recheck(db, tool_id, params, len(files))
     kind = validate_generation(tool_id, prompt, params, len(files))
     if kind in {"image", "video"}:
         # 本機 ComfyUI 路由：建立任務時就鎖定 Workflow 版本，之後重試／恢復不會被新版本偷偷切換
@@ -136,6 +139,9 @@ async def execute_generation(task: TaskRun) -> dict:
             raise ValueError("用户不存在")
         params = dict(row.params or {})
         files = [Path(p) for p in params.get("file_paths") or []]
+        if params.get("auto_binding"):
+            from app.services.auto_image import recheck
+            await recheck(db, row.tool_id, params, len(files))
         row.status = "running"
         await db.commit()
         if row.kind == "video":

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -34,3 +34,16 @@ async def read_model_library(user: User = Depends(get_current_user), db: AsyncSe
     catalog["loras"] = [*catalog["loras"], *local["loras"]]
     catalog["workflows"] = local["workflows"]
     return catalog
+
+
+@router.get("/model-library/recommend-image")
+async def recommend_image(resolution: str = Query(max_length=16), ratio: str = Query(max_length=16),
+                          count: int = Query(ge=1, le=16), reference: bool = False,
+                          user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from app.services.auto_image import choose
+    ensure_enabled()
+    try:
+        return await choose(db, "i2i" if reference else "t2i",
+                            {"resolution": resolution, "ratio": ratio, "pack": str(count)}, int(reference))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc

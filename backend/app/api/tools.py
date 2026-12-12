@@ -141,6 +141,7 @@ async def run_tool(
     lora_selections: str = Form("[]", max_length=8000, description="LoRA 选择 JSON 数组（依序注入）：[{lora, strength_model, strength_clip?, enabled?}]；只有本机 ComfyUI Workflow 宣告 LoRA 锚点时可派发"),
     seed: str = Form("", max_length=20, description="本机 Workflow 的固定 Seed（0～2^53-1）；留空随机"),
     steps: str = Form("", max_length=4, description="本机 Workflow 的取样步数；留空使用模板默认值"),
+    auto_binding: str = Form("", max_length=64),
     workflow_id: str = Form("", max_length=96, description="本机 Workflow Template ID；留空依模型与参考图自动选择"),
     files: list[UploadFile] | None = File(default=None, description="参考图片、视频或音频文件；单个文件最大 40 MB，格式由工具及素材角色决定"),
     db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
@@ -164,6 +165,8 @@ async def run_tool(
             if not 0 <= number <= upper:
                 raise HTTPException(422, f"{name} 超出范围")
             params[name] = number
+    if isinstance(auto_binding, str) and auto_binding:
+        params["auto_binding"] = auto_binding
     if workflow_id.strip():
         params["workflow_id"] = workflow_id.strip()
     saved = []

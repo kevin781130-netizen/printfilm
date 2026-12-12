@@ -193,11 +193,26 @@ function PrintfilmStudioWorkspace() {
   const [submissionError, setSubmissionError] = useState<{ nodeId: string; message: string } | null>(null)
   const mediaCatalog = useMediaModelsCatalog()
   useEffect(() => {
-    if (!composerOpen || modelLibraryCatalog) return
+    if (!composerOpen) return
     let active = true
-    void getModelLibraryCatalog().then(value => { if(active) setModelLibraryCatalog(value) }).catch(() => {})
-    return () => { active = false }
-  }, [composerOpen, modelLibraryCatalog])
+    const refresh = () => {
+      if (document.visibilityState === 'hidden') return
+      void getModelLibraryCatalog().then(value => { if (active) setModelLibraryCatalog(value) }).catch(() => {})
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 60000)
+    window.addEventListener('focus', refresh)
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', refresh) }
+  }, [composerOpen])
+  const [autoPending, setAutoPending] = useState(false)
+  const autoRequest = useRef(0)
+  const [autoChoice, setAutoChoice] = useState<{model_id:string; binding:string} | null>(null)
+  useEffect(() => {
+    autoRequest.current++
+    setAutoPending(false)
+    setAutoChoice(null)
+    return () => { autoRequest.current++ }
+  }, [selectedNodeId, selectionAction, composerOpen])
   useEffect(() => {
     let active = true
     void getGenerationConfig().then(config => {
@@ -1130,9 +1145,10 @@ function PrintfilmStudioWorkspace() {
     if (action === 'crop') return
     const submittingId = selectedNodeId || 'new'
     const reportError = (message: string) => { setStatus(message); setSubmissionError({nodeId:submittingId,message}) }
+    if (autoPending) { reportError('請等待自動選模完成'); return }
     const invalidInput = referenceValidation || videoValidation
     if (invalidInput) { reportError(invalidInput); return }
-    const selectedPack = modelLibraryCatalog?.models.find(item => item.id === genModel)
+    const selectedPack = selectedLocalModel
     if (selectedPack && !selectedPack.dispatchable) {
       reportError(`本機模型尚未通過實機推論驗證（${selectedPack.dispatch_blocker || 'RUNTIME_NOT_VERIFIED'}）；目前禁止派發。`)
       return
@@ -1283,7 +1299,8 @@ function PrintfilmStudioWorkspace() {
       const reuseSource = source && nodeMediaKind(source) === outputKind
       if (reuseSource && ['queued', 'running', 'awaiting_composite'].includes(String(source.data.status))) throw new Error('该节点已有任务，请等待完成或创建新节点')
       const targetNodeId = reuseSource ? source.id : `node-${crypto.randomUUID()}`
-      const result = await runStudioTool({ projectId, editHeaders: editLockRequestHeaders(canvasTarget), toolId, loraSelections: toRequestSelections(loraSelections), prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
+      if (autoChoice && autoChoice.model_id !== genModel) throw new Error('選模條件已變更，請重新選模')
+      const result = await runStudioTool({ projectId, autoBinding: autoChoice?.binding, editHeaders: editLockRequestHeaders(canvasTarget), toolId, loraSelections: toRequestSelections(loraSelections), prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
       if (!mountedRef.current) return
       const type = action === 'audio' ? 'audio' : isVideoAction || toolId === 't2v' ? 'video' : source?.type === 'inpaint' || source?.type === 'outpaint' || action === 'inpaint' || action === 'outpaint' ? (source?.type === 'inpaint' || action === 'inpaint' ? 'inpaint' : 'outpaint') : 'image'
       const resultUrls = (result.urls || []).map((item) => resolveToolMediaUrl(item) || item).filter(Boolean)
@@ -1868,8 +1885,12 @@ function PrintfilmStudioWorkspace() {
     const next = resolveCatalogModelSelection(mediaCatalog, isVideoComposer ? 'video' : 'image', genModel)
     if (next !== genModel) setGenModel(next)
   }, [audioModelOptions, composerOpen, genModel, isVideoComposer, mediaCatalog, modelLibraryCatalog, selectionAction])
-  const selectedLocalModel = modelLibraryCatalog?.models.find(item => item.id === genModel)
-  const loraOptions = (modelLibraryCatalog?.loras || []).filter(item => item.model_id === genModel)
+  const routedModel = selectionAction === 'audio'
+    ? audioModelOptions.some(item => item.id === genModel)
+    : (isVideoComposer ? catalogVideoModels(mediaCatalog) : catalogImageModels(mediaCatalog))
+        .some(item => item.id === genModel && item.available !== false)
+  const selectedLocalModel = routedModel ? undefined : modelLibraryCatalog?.models.find(item => item.id === genModel)
+  const loraOptions = (modelLibraryCatalog?.loras || []).filter(item => item.model_id === genModel && (!routedModel || item.engine === 'comfyui'))
   const modelValidation = selectedLocalModel && !selectedLocalModel.dispatchable
     ? '本機模型尚未通過實機推論驗證；可保存配置，但不能派發。'
     : undefined
@@ -2043,8 +2064,32 @@ function PrintfilmStudioWorkspace() {
     validationMessage: referenceValidation || videoValidation || (incompatibleRefs.length ? '参考类型不兼容，请移除不支持的连线' : undefined) || modelValidation || loraValidation || (submissionError?.nodeId === selectedNodeId ? submissionError.message : undefined),
     voice: outputVoice,
     onVoiceChange: (value) => { setOutputVoice(value); rememberParameter('voice', value) },
-    modelOptions: composerModels.length ? composerModels : [{ id: genModel || '', label: selectionAction === 'audio' ? '默认语音模型' : catalogModelLabel(genModel, composerModels, isVideoComposer ? '默认视频模型' : '默认生图模型') }],
+    modelOptions: selectionAction === 'edit' && composerModels.length && !composerModels.some(m => m.id === '@auto-local-image')
+      ? [{ id: '@auto-local-image', label: '自動選擇已驗證本機模型', hint: '依目前圖片規格選模，送出前可查看估價' }, ...composerModels]
+      : composerModels.length ? composerModels : [{ id: genModel || '', label: selectionAction === 'audio' ? '默认语音模型' : catalogModelLabel(genModel, composerModels, isVideoComposer ? '默认视频模型' : '默认生图模型') }],
     onModelChange: (value) => {
+      setAutoPending(false)
+      const request = ++autoRequest.current
+      if (value === '@auto-local-image' && !composerModels.some(m => m.id === value)) {
+        if (loraSelections.length) { setStatus('自動選模前請先移除 LoRA'); return }
+        const query = new URLSearchParams({ resolution: imageResolution, ratio: outputRatio === 'auto' ? '2:3' : outputRatio,
+          count: outputCount, reference: String(referenceKinds.includes('image')) })
+        setAutoPending(true)
+        setStatus('正在核對本機模型與顯存…')
+        void printfilmStudioApi.recommendImage(query).then(choice => {
+          if (request !== autoRequest.current) return
+          if (!catalogImageModels(mediaCatalog).some(m => m.id === choice.model_id && m.available !== false))
+            throw new Error('模型目錄已變更，請重新整理')
+          setAutoChoice(choice)
+          setGenModel(choice.model_id)
+          rememberParameter('modelId', choice.model_id)
+          setStatus('已自動選擇 ' + choice.model_id + '，請確認估價後生成')
+        }).catch(error => { if (request === autoRequest.current) setStatus(String(error)) })
+          .finally(() => { if (request === autoRequest.current) setAutoPending(false) })
+        return
+      }
+      setAutoPending(false)
+      setAutoChoice(null)
       setGenModel(value); rememberParameter('modelId', value)
       const next = loraSelections.filter(item => modelLibraryCatalog?.loras.some(lora => lora.id === item.id && lora.model_id === value))
       setLoraSelections(next); rememberParameter('loraSelections', next)

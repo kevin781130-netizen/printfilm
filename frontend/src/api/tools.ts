@@ -109,6 +109,7 @@ export function resolveToolMediaUrl(url?: string | null): string {
 export type ToolRunPayload = {
   projectId?: number
   editHeaders?: HeadersInit
+  autoBinding?: string
   modelId?: string
   resolution?: string
   toolId: string
@@ -179,6 +180,7 @@ export function listToolReferenceAssets({ kind, q = '', page = 1, pageSize = 24 
 export async function runStudioTool(payload: ToolRunPayload): Promise<ToolRunResult> {
   const body = new FormData()
   body.append('tool_id', payload.toolId)
+  if (payload.autoBinding) body.append('auto_binding', payload.autoBinding)
   body.append('model_id', payload.modelId || '')
   body.append('resolution', payload.resolution || '')
   body.append('prompt', payload.prompt || '')
