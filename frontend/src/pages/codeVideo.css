@@ -1,0 +1,10 @@
+.pf-code-video { max-width: 1240px; margin: auto; padding: clamp(18px, 4vw, 60px); color: #e7ecff; background: #111627; min-height: 100dvh; }
+.pf-code-video a { color: #70e2d1; }
+.pf-code-video p { line-height: 1.7; color: #bcc7de; }
+.pf-code-video .cv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 28px; margin: 36px 0; }
+.pf-code-video :is(textarea, canvas, video) { width: 100%; background: #090d19; border: 1px solid #37415b; border-radius: 12px; margin: 12px 0; box-sizing: border-box; }
+.pf-code-video textarea { color: #e7ecff; padding: 16px; min-height: 340px; font: 14px/1.6 monospace; resize: vertical; }
+.pf-code-video .cv-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.pf-code-video :is(button, select) { border: 0; border-radius: 8px; background: #28334c; color: white; padding: 10px; cursor: pointer; }
+.pf-code-video button { background: #70e2d1; color: #111627; font-weight: bold; margin-left: auto; }
+.pf-code-video [role=alert] { color: #ffb9a3; }

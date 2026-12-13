@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models_drama import DramaScript
+from app.models_drama import DramaProject, DramaScript
 
 
 async def locked_script(db: AsyncSession, project_id: int) -> DramaScript:
@@ -17,9 +17,32 @@ async def locked_script(db: AsyncSession, project_id: int) -> DramaScript:
 
 
 def episode_rows(content: dict | list | None) -> list[dict]:
-    """兼容旧数组与新 episodes 容器，保留未知扩展字段。"""
-    rows = content.get("episodes", []) if isinstance(content, dict) else content
-    return [dict(item) for item in (rows or []) if isinstance(item, dict)]
+    if content is None or content == {}:
+        return []
+    raw = content.get("episodes") if isinstance(content, dict) else content
+    if not isinstance(raw, list):
+        raise HTTPException(409, "分集格式损坏，无法安全保存")
+    rows = []
+    seen = set()
+    for index, row in enumerate(raw, 1):
+        if not isinstance(row, dict):
+            raise HTTPException(409, f"第 {index} 条分集格式损坏")
+        number = episode_number(row.get("episodeNumber", index))
+        if number in seen:
+            raise HTTPException(409, f"第 {number} 集编号重复，无法安全保存")
+        seen.add(number)
+        for field in ("title", "creative", "summary", "body", "content"):
+            if row.get(field) is not None and not isinstance(row[field], str):
+                raise HTTPException(409, f"第 {number} 集 {field} 格式损坏")
+        rows.append({**row, "episodeNumber": number})
+    return rows
+
+
+def episode_number(value: object) -> int:
+    text = str(value).strip()
+    if not (text.isascii() and text.isdecimal() and len(text) <= 3 and 1 <= int(text) <= 120):
+        raise HTTPException(409, "分集编号无效，无法安全匹配")
+    return int(text)
 
 
 async def patch_episode_body(db: AsyncSession, project_id: int, episode_number: int, patch: dict) -> dict:
@@ -27,14 +50,40 @@ async def patch_episode_body(db: AsyncSession, project_id: int, episode_number: 
     script = await locked_script(db, project_id)
     rows = episode_rows(script.episode_content)
     item = next((row for row in rows if int(row.get("episodeNumber") or 0) == episode_number), None)
-    if item is None:
-        raise HTTPException(status_code=404, detail="分集剧本不存在")
+    changes = {k: v for k, v in patch.items() if k in {"title", "creative", "summary", "body"} and v is not None}
+    if not changes or not 1 <= episode_number <= 120:
+        raise HTTPException(422, "请提供有效集号和分集内容")
     params = dict(script.params or {})
-    versions = dict(params.get("episode_versions") or {})
-    version = int(versions.get(str(episode_number), 0))
+    raw_versions = params.get("episode_versions")
+    if raw_versions is not None and not isinstance(raw_versions, dict):
+        raise HTTPException(409, "分集版本格式损坏")
+    versions = dict(raw_versions or {})
+    version = versions.get(str(episode_number), 0)
+    if type(version) is not int or version < 0:
+        raise HTTPException(409, "分集版本损坏")
+    if item is not None and all(item.get(k) == v for k, v in changes.items()):
+        return {**item, "version": version}
     if patch.get("version") is not None and int(patch["version"]) != version:
         raise HTTPException(status_code=409, detail="本集内容已更新，请刷新后再保存")
-    item.update({key: value for key, value in patch.items() if key in {"title", "creative", "summary", "body"} and value is not None})
+    if item is None:
+        item = {"episodeNumber": episode_number, "title": f"第 {episode_number} 集", "origin": "manual"}
+        rows.append(item)
+        rows.sort(key=lambda row: row["episodeNumber"])
+    item.update(changes)
+    project = (await db.execute(select(DramaProject).where(DramaProject.id == project_id)
+               .with_for_update().execution_options(populate_existing=True))).scalar_one()
+    summary = script.summary or {}
+    project_params = project.params or {}
+    counts = (summary.get("episodeCount"), params.get("episode_count"), project_params.get("episode_count"))
+    total = max(row["episodeNumber"] for row in rows)
+    for value in counts:
+        text = str(value).strip()
+        if text.isascii() and text.isdecimal() and len(text) <= 3 and int(text) <= 120:
+            total = max(total, int(text))
+    if script.summary is not None:
+        script.summary = {**summary, "episodeCount": total}
+    project.params = {**project_params, "episode_count": total}
+    params["episode_count"] = total
     container = dict(script.episode_content) if isinstance(script.episode_content, dict) else {}
     container["episodes"] = rows
     script.episode_content = container

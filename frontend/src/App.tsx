@@ -37,6 +37,9 @@ import RequireAuth from './pages/drama/RequireAuth'
 import './styles/printfilm.css'
 import './App.css'
 
+import { CODE_VIDEO_GUEST_ACCESS } from './lib/siteLinks'
+
+const CodeVideoPage = lazy(() => import('./pages/CodeVideoPage'))
 const Marketplace = lazy(() => import('./features/marketplace/Marketplace'))
 
 /** 生成和余额均属于当前登录用户。 */
@@ -52,6 +55,9 @@ export default function App() {
       <Routes>
         <Route path="/marketplace/*" element={<Suspense fallback={<p>{locale === 'en' ? 'Loading marketplace…' : '正在加载作品与招募…'}</p>}><Marketplace /></Suspense>} />
         <Route path="/" element={<HomePage />} />
+        <Route path="/code-video" element={CODE_VIDEO_GUEST_ACCESS
+          ? <Suspense fallback={null}><CodeVideoPage /></Suspense>
+          : <RequireAuth><Navigate to="/" replace /></RequireAuth>} />
         <Route path="/method" element={<MethodPage />} />
         <Route path="/auth" element={<AuthPage />} />
         <Route path="/templates" element={<TemplatesPage />} />

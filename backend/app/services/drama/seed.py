@@ -976,7 +976,8 @@ def require_confirmable_episode_body(
     if number < 1:
         raise ValueError("集号无效")
     item = None
-    for row in _normalize_episode_list(episode_content):
+    from app.services.teams.script_updates import episode_rows
+    for row in episode_rows(episode_content):
         try:
             row_number = int(row.get("episodeNumber") or 0)
         except (TypeError, ValueError):
@@ -986,7 +987,7 @@ def require_confirmable_episode_body(
             break
     if item is None:
         raise ValueError(f"找不到第 {number} 集剧本")
-    body = str(item.get("body") or item.get("content") or "")
+    body = str(item.get("body", item.get("content")) or "")
     if _body_char_len(body) < MIN_EPISODE_CONTENT_CHARS:
         raise ValueError(
             f"第 {number} 集正文过短，请先写完或让 AI 优化后再确认进入分镜"
@@ -1105,7 +1106,7 @@ async def seed_single_episode_from_script(
         raise ValueError("缺少剧本")
     item = require_confirmable_episode_body(script.episode_content, episode_number)
     title = str(item.get("title") or f"第{episode_number}集")
-    body = str(item.get("body") or item.get("content") or "")
+    body = str(item.get("body", item.get("content")) or "")
 
     assets = list(
         (await db.execute(select(DramaAsset).where(DramaAsset.project_id == project.id)))
@@ -1113,9 +1114,7 @@ async def seed_single_episode_from_script(
         .all()
     )
     summary = script.summary if isinstance(script.summary, dict) else None
-    # 团队项目创建/迁入时规范集号，单集操作不可改写其他集。
-    if project.team_id is None:
-        await merge_duplicate_episodes_by_number(db, int(project.id))
+    # Single-episode confirmation must never merge or delete existing boards.
     existing = list(
         (
             await db.execute(
@@ -1130,6 +1129,10 @@ async def seed_single_episode_from_script(
             )
         ).scalars().all()
     )
+    from app.services.teams.script_updates import episode_number as checked_number
+    numbers = [checked_number((ep.params or {}).get("episodeNumber")) for ep in existing]
+    if len(numbers) != len(set(numbers)):
+        raise ValueError("分镜集号重复，无法安全匹配")
     ordered = sorted(
         existing,
         key=lambda ep: (_episode_number_of(ep), int(ep.id or 0)),
@@ -1164,7 +1167,7 @@ async def seed_single_episode_from_script(
             already_introduced=series_introduced,
             summary=summary,
         )
-    else:
+    elif force or not target.fragments:
         target.name = title
         if force or _episode_should_replace_fragments(target, body):
             await _replace_episode_fragments(
@@ -1282,12 +1285,11 @@ async def _replace_episode_fragments(
 
 def resolve_episode_script_body(episode_content: Any, episode: DramaEpisode) -> str:
     # 按 episodeNumber 从剧本 episode_content 取本集场记正文
-    ep_no = 0
-    if isinstance(episode.params, dict):
-        ep_no = int(episode.params.get("episodeNumber") or 0)
-    for item in _normalize_episode_list(episode_content):
-        if int(item.get("episodeNumber") or 0) == ep_no:
-            return str(item.get("body") or item.get("content") or "")
+    from app.services.teams.script_updates import episode_number, episode_rows
+    ep_no = episode_number((episode.params or {}).get("episodeNumber"))
+    for item in episode_rows(episode_content):
+        if item["episodeNumber"] == ep_no:
+            return str(item.get("body", item.get("content")) or "")
     return ""
 
 
@@ -1321,7 +1323,7 @@ def _script_body_fingerprint(body: str) -> str:
 
 def _fragment_is_protected(frag: DramaEpisodeFragment) -> bool:
     # 已有视频或用户手改过的分镜，非 force 时不覆盖
-    if (frag.video or "").strip():
+    if (frag.video or "").strip() or (getattr(frag, "cover", "") or "").strip():
         return True
     params = frag.params if isinstance(frag.params, dict) else {}
     return bool(params.get("user_edited"))

@@ -3,7 +3,7 @@ import { isRequestAborted } from '../../api/http'
 import { TeamEditingBoundary } from '../../features/teams/TeamEditingBoundary'
 /** 剧情大纲：左栏分集目录 + 右栏本集梗概/剧本与可选创作备注 */
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import {
   BookOpen,
   Check,
@@ -23,6 +23,7 @@ import { FragmentPlanSkillModal } from '../../components/drama/FragmentPlanSkill
 import { dialog } from '../../lib/dialog'
 import {
   buildOutlineDirectory,
+  checkedEpisodeNumber,
   episodeBodyCharLen,
   isSubstantialEpisodeBody,
   isSubstantialEpisodeCreative,
@@ -70,7 +71,6 @@ type OutlineEpisodePanelProps = {
   storyType?: string
   onScriptChange: (script: DramaScript) => void
   onProjectChange: (project: DramaProject) => void
-  onError: (msg: string) => void
   onOpenEpisodes: () => void
   children?: (parts: { directory: ReactNode; bodies: ReactNode }) => ReactNode
 }
@@ -213,7 +213,6 @@ export function OutlineEpisodePanel({
   storyType,
   onScriptChange,
   onProjectChange,
-  onError,
   onOpenEpisodes,
   children,
 }: OutlineEpisodePanelProps) {
@@ -239,8 +238,14 @@ export function OutlineEpisodePanel({
     Record<number, { episodeId: number; fragmentCount: number; totalSec: number; planStatus: string; scriptChanged: boolean }>
   >({})
 
-  const episodeBodies = parseEpisodeBodies(script)
-  const directoryEpisodes = buildOutlineDirectory(episodeBodies, episodeCount)
+  let episodeBodies: ReturnType<typeof parseEpisodeBodies> = []
+  let integrityError = ''
+  try {
+    episodeBodies = parseEpisodeBodies(script)
+  } catch (err) {
+    integrityError = err instanceof Error ? err.message : '分集数据异常'
+  }
+  const directoryEpisodes = buildOutlineDirectory(episodeBodies, integrityError ? 0 : episodeCount)
   const displayEpisodes = mergeDirectoryEpisodeBodies(directoryEpisodes, episodeBodies)
   const selected =
     displayEpisodes.find((ep) => ep.episodeNumber === activeEpisodeNumber) || displayEpisodes[0] || null
@@ -290,8 +295,8 @@ export function OutlineEpisodePanel({
     const shotMap: Record<number, { episodeId: number; fragmentCount: number; totalSec: number; planStatus: string; scriptChanged: boolean }> =
       {}
     for (const ep of rows) {
-      const epNo = Number(ep.params?.episodeNumber) || 0
-      if (!epNo) continue
+      const epNo = checkedEpisodeNumber(ep.params?.episodeNumber)
+      if (shotMap[epNo]) throw new Error('分镜集号重复')
       const frags = [...(ep.fragments || [])].sort(
         (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
       )
@@ -365,13 +370,17 @@ export function OutlineEpisodePanel({
   const canAdd =
     summaryReady &&
     !episodeGenerating &&
-    !adding &&
+    !adding && !saving && !editingSection && !sceneEditing &&
     !anyEpisodeGenerating &&
     !confirming &&
     directoryEpisodes.length < 120
 
   // 整剧批量生成时：已写完正文的集可编辑 / 进分镜 / 重生成；未完成集仍锁生成
   // 单集任务按集号独立；只禁用当前正在生成的一集
+  const persisted = episodeBodies.some(row => row.episodeNumber === selected?.episodeNumber)
+  const dirty = sceneEditing || Boolean(editingSection && (
+    !persisted || titleDraft !== selected?.title || sectionDraft !== (selected?.[editingSection] || '')
+  ))
   const selectedBodyReady = isSubstantialEpisodeBody(selected?.body)
   const summaryGenerateMode = selectedBodyReady
     ? 'brief'
@@ -380,7 +389,7 @@ export function OutlineEpisodePanel({
   const busy = selectedGenerating || confirming || saving || adding
   const generateBusy =
     selectedGenerating || batchLocksThisEpisode || confirming || saving || adding
-  const enterBusy = busy || !selectedBodyReady
+  const enterBusy = busy || !selectedBodyReady || Boolean(editingSection || sceneEditing)
 
   async function pollOptimize(tokenEpisode: number) {
     const started = Date.now()
@@ -400,11 +409,15 @@ export function OutlineEpisodePanel({
     throw lastErr || new Error('生成超时，请稍后刷新')
   }
 
-  async function saveBodies(nextBodies: DramaEpisodeBody[]) {
+  async function saveBodies(nextBodies: DramaEpisodeBody[], field: SectionKey) {
     if (!selected?.episodeNumber) throw new Error('请先选择分集')
     const current = nextBodies.find((item) => item.episodeNumber === selected.episodeNumber)
     if (!current) throw new Error('分集不存在，请刷新')
-    await dramaApi.updateScriptEpisode(projectId, selected.episodeNumber, { title: current.title, creative: current.creative, summary: current.summary, body: current.body, version: Number((script?.params?.episode_versions as Record<string, number> | undefined)?.[String(selected.episodeNumber)] ?? 0) })
+    await dramaApi.updateScriptEpisode(projectId, selected.episodeNumber, {
+      title: current.title,
+      [field]: current[field],
+      version: Number((script?.params?.episode_versions as Record<string, number> | undefined)?.[String(selected.episodeNumber)] ?? 0),
+    })
     const updated = await dramaApi.getScript(projectId)
     onScriptChange(updated)
     return updated
@@ -428,7 +441,6 @@ export function OutlineEpisodePanel({
       if (isRequestAborted(err)) return
       const msg = err instanceof Error ? err.message : '加集失败'
       setLocalError(msg)
-      onError(msg)
     } finally {
       setAdding(false)
     }
@@ -446,13 +458,13 @@ export function OutlineEpisodePanel({
         if (section === 'summary') return { ...ep, summary: sectionDraft, title: titleDraft || ep.title }
         return { ...ep, body: sectionDraft, title: titleDraft || ep.title }
       })
-      await saveBodies(next)
+      await saveBodies(next, section)
       setEditingSection(null)
+      setLocalError('')
     } catch (err) {
       if (isRequestAborted(err)) return
       const msg = err instanceof Error ? err.message : '保存失败'
       setLocalError(msg)
-      onError(msg)
     } finally {
       setSaving(false)
     }
@@ -514,7 +526,6 @@ export function OutlineEpisodePanel({
       if (isRequestAborted(err)) return
       const msg = err instanceof Error ? err.message : '生成失败'
       setLocalError(msg)
-      onError(msg)
     } finally {
       setLocalJobs((jobs) => { const next = { ...jobs }; delete next[targetEpisode]; return next })
     }
@@ -535,16 +546,9 @@ export function OutlineEpisodePanel({
     try {
       // 已自动入队/完成 AI 分镜：直接进入编辑页（页内会轮询「AI 分镜中」）
       const rows = await dramaApi.listEpisodes(projectId)
-      const existing = rows.find(
-        (ep) => Number(ep.params?.episodeNumber) === Number(selected.episodeNumber),
-      )
-      const planSt = existing ? readPlanStatus(existing) : ''
-      if (
-        existing &&
-        (planSt === 'generating' ||
-          planSt === 'completed' ||
-          (existing.fragments || []).length > 0)
-      ) {
+      applyEpisodeRows(rows)
+      const existing = rows.find(ep => Number(ep.params?.episodeNumber) === selected.episodeNumber)
+      if (existing) {
         navigate(`/drama/projects/${projectId}/episodes/${existing.id}`)
         return
       }
@@ -553,7 +557,6 @@ export function OutlineEpisodePanel({
       if (isRequestAborted(err)) return
       const msg = err instanceof Error ? err.message : '进入分镜失败'
       setLocalError(msg)
-      onError(msg)
     } finally {
       setConfirming(false)
     }
@@ -570,23 +573,30 @@ export function OutlineEpisodePanel({
         project_id: projectId,
         episode_number: selected.episodeNumber,
       })
+      if (checkedEpisodeNumber(res.episode.params?.episodeNumber) !== selected.episodeNumber) {
+        throw new Error('分镜集号不一致')
+      }
       const episodeId = res.episode.id
+      if (res.reused) {
+        navigate(`/drama/projects/${projectId}/episodes/${episodeId}`)
+        return
+      }
       try {
         await dramaApi.planEpisodeFragments(episodeId, {
-          force: true,
+          force: false,
           fallback_rules: true,
           skill_ids: skillIds,
         })
       } catch (planErr) {
         if (isRequestAborted(planErr)) return
-        onError(planErr instanceof Error ? planErr.message : 'AI 分镜启动失败')
+        setLocalError(planErr instanceof Error ? planErr.message : 'AI 分镜启动失败')
+        return
       }
       navigate(`/drama/projects/${projectId}/episodes/${episodeId}`)
     } catch (err) {
       if (isRequestAborted(err)) return
       const msg = err instanceof Error ? err.message : '进入分镜失败'
       setLocalError(msg)
-      onError(msg)
     } finally {
       setConfirming(false)
     }
@@ -601,12 +611,11 @@ export function OutlineEpisodePanel({
       const next = displayEpisodes.map((ep) =>
         ep.episodeNumber === num ? { ...ep, body: nextBody, title: titleDraft || ep.title } : ep,
       )
-      await saveBodies(next)
+      await saveBodies(next, 'body')
     } catch (err) {
       if (isRequestAborted(err)) return
       const msg = err instanceof Error ? err.message : '保存失败'
       setLocalError(msg)
-      onError(msg)
       throw err
     } finally {
       setSaving(false)
@@ -631,6 +640,10 @@ export function OutlineEpisodePanel({
     if (!selected) return
     if (sceneEditing) {
       setLocalError('请先保存或取消正在编辑的场次。')
+      return
+    }
+    if (editingSection) {
+      if (editingSection !== section) setLocalError('请先保存或取消当前编辑')
       return
     }
     setEditingSection(section)
@@ -727,6 +740,10 @@ export function OutlineEpisodePanel({
                 type="button"
                 className={`drama-outline-ep-card${active ? ' is-active' : ''}`}
                 onClick={() => {
+                  if (saving || confirming || sceneEditing || editingSection) {
+                    setLocalError('请先保存或取消编辑后再切换分集')
+                    return
+                  }
                   onOpenEpisodes()
                   setActiveEpisodeNumber(ep.episodeNumber)
                 }}
@@ -743,7 +760,7 @@ export function OutlineEpisodePanel({
                 </span>
                 <span className="drama-outline-ep-meta">
                   <strong>第 {ep.episodeNumber} 集</strong>
-                  <small>{ep.title || '未命名'}</small>
+                  <small>{ep.title || '未命名'}{episodeBodies.some(row => row.episodeNumber === ep.episodeNumber) ? '' : ' · 草稿'}</small>
                   <em
                     className={
                       summaryGenerating ||
@@ -813,8 +830,9 @@ export function OutlineEpisodePanel({
         <div className="drama-outline-detail-actions">
           <span className={`drama-outline-saved${bodyReady && !editingSection && !sceneEditing && !selectedShot?.scriptChanged ? ' is-ready' : ''}`}>
             <Check size={14} strokeWidth={2.5} />
-            {editingSection || sceneEditing
+            {dirty
               ? '编辑未保存'
+              : !persisted ? '草稿'
               : selectedShot?.scriptChanged
                 ? '分镜待更新'
                 : bodyReady
@@ -847,11 +865,6 @@ export function OutlineEpisodePanel({
             <RefreshCw size={15} strokeWidth={2.25} />
             {selectedGenerating && generatingMode === 'full' ? '生成中…' : '重新生成整集'}
           </button>
-          {selectedShot?.episodeId && !editingSection && !sceneEditing ? (
-            <Link className="drama-btn-primary" to={`/drama/projects/${projectId}/episodes/${selectedShot.episodeId}`}>
-              进入分镜
-            </Link>
-          ) : (
           <button
             type="button"
             className="drama-btn-primary"
@@ -861,7 +874,6 @@ export function OutlineEpisodePanel({
           >
             {confirming ? '进入中…' : '进入分镜'}
           </button>
-          )}
         </div>
       </header>
 
@@ -1006,6 +1018,7 @@ export function OutlineEpisodePanel({
     </section>
   )
 
+  if (integrityError) return <div role="alert">{integrityError}</div>
   const editableBodies = <TeamEditingBoundary projectId={projectId} type="episode" resourceId={selected?.episodeNumber || 0} enabled={Boolean(selected)} showReadOnlyNotice={false} allowReadOnlyNavigation onAcquired={async (isCurrent) => { const fresh = await dramaApi.getScript(projectId); if (isCurrent()) onScriptChange(fresh) }}>{bodies}</TeamEditingBoundary>
 
   if (children) {
@@ -1015,7 +1028,7 @@ export function OutlineEpisodePanel({
         <FragmentPlanSkillModal
           open={enterSkillOpen}
           title="进入分镜"
-          message="将确认本集剧本并切分分镜。可勾选本次使用的 Skill；确认后会覆盖该集已有分镜与已生成镜头（若有）。"
+          message="将确认本集剧本并切分分镜。可勾选本次使用的 Skill；已有分镜将直接沿用。"
           confirmText={confirming ? '进入中…' : '开始分镜'}
           onCancel={() => {
             if (!confirming) setEnterSkillOpen(false)
@@ -1032,7 +1045,7 @@ export function OutlineEpisodePanel({
       <FragmentPlanSkillModal
         open={enterSkillOpen}
         title="进入分镜"
-        message="将确认本集剧本并切分分镜。可勾选本次使用的 Skill；确认后会覆盖该集已有分镜与已生成镜头（若有）。"
+        message="将确认本集剧本并切分分镜。可勾选本次使用的 Skill；已有分镜将直接沿用。"
         confirmText={confirming ? '进入中…' : '开始分镜'}
         onCancel={() => {
           if (!confirming) setEnterSkillOpen(false)

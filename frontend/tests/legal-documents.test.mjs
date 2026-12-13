@@ -130,7 +130,7 @@ test('Vite 对 Legal 路径返回 React 应用入口而不是独立文档', asyn
     root: fileURLToPath(root),
     configFile: fileURLToPath(new URL('vite.config.ts', root)),
     logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, strictPort: true },
+    server: { host: '127.0.0.1', port: Number(process.env.PRINTFILM_TEST_PORT || 0), strictPort: true },
   })
   t.after(async () => { await server.close() })
   await server.listen()

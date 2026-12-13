@@ -232,6 +232,7 @@ export type DramaEpisode = {
 }
 
 export type DramaConfirmEpisodeResult = {
+  reused?: boolean
   episode: DramaEpisode
   assets_status: string
   created_count: number
@@ -463,7 +464,7 @@ export const dramaApi = {
     request<DramaEpisode>(`/api/drama/episodes/${episodeId}/plan_fragments`, {
       method: 'POST',
       body: JSON.stringify({
-        force: body?.force ?? true,
+        force: body?.force ?? false,
         fallback_rules: body?.fallback_rules ?? true,
         skill_ids: body?.skill_ids,
         subtitle_enabled: body?.subtitle_enabled,

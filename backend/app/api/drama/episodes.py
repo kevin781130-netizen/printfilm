@@ -231,12 +231,11 @@ async def list_episodes(
         .order_by(DramaEpisode.id.asc())
     )
     episodes = list(result.scalars().all())
-    episodes.sort(
-        key=lambda ep: (
-            int((ep.params or {}).get("episodeNumber") or 0) if isinstance(ep.params, dict) else 0,
-            int(ep.id or 0),
-        )
-    )
+    from app.services.teams.script_updates import episode_number, episode_rows
+    episodes.sort(key=lambda ep: (
+        episode_number(ep.params["episodeNumber"]) if isinstance(ep.params, dict) and "episodeNumber" in ep.params else 0,
+        ep.id,
+    ))
     active_tasks = await list_active_tasks_for_owner(db, user.id, drama_project_id=project_id)
     by_episode_id: dict[int, list] = {}
     for task in active_tasks:
@@ -246,11 +245,9 @@ async def list_episodes(
     for ep in episodes:
         ep.active_tasks = _expand_episode_task_items(by_episode_id.get(int(ep.id), []))
     content = project.script.episode_content if project.script else None
-    rows = content.get("episodes", []) if isinstance(content, dict) else content
     script_bodies = {
-        int(row.get("episodeNumber") or 0): str(row.get("body") or row.get("content") or "")
-        for row in (rows or [])
-        if isinstance(row, dict)
+        row["episodeNumber"]: str(row.get("body", row.get("content")) or "")
+        for row in episode_rows(content)
     }
     return [_episode_out(ep, script_bodies=script_bodies) for ep in episodes]
 
@@ -328,9 +325,21 @@ async def confirm_episode_from_script(
 
     locked = (
         await db.execute(
-            select(DramaProject).where(DramaProject.id == project.id).with_for_update()
+            select(DramaProject).where(DramaProject.id == project.id).with_for_update().execution_options(populate_existing=True)
         )
     ).scalar_one()
+    # Serialize confirmation before billing or asset extraction, including retries.
+    from app.services.teams.script_updates import episode_number
+    boards = (await db.scalars(select(DramaEpisode).where(DramaEpisode.project_id == project.id))).all()
+    indexed = {}
+    for board in boards:
+        number = episode_number((board.params or {}).get("episodeNumber"))
+        if number in indexed:
+            raise HTTPException(409, f"第 {number} 集分镜编号重复")
+        indexed[number] = board
+    if body.episode_number in indexed:
+        ep = await get_owned_episode(db, indexed[body.episode_number].id, user)
+        return DramaConfirmEpisodeOut(episode=await _episode_out_with_tasks(db, user, ep), reused=True)
     params = dict(locked.params or {}) if isinstance(locked.params, dict) else {}
     if str(params.get("assets_seed_status") or "") == "generating":
         raise HTTPException(status_code=409, detail="资产抽取进行中，请稍后再确认")
@@ -479,10 +488,13 @@ async def plan_episode_fragments(
     # 入队单集 LLM 分镜；前端轮询 episode.params.fragment_plan_status
     req = body or DramaPlanFragmentsRequest()
     ep = await get_owned_episode(db, episode_id, user)
+    await db.refresh(ep, attribute_names=["params", "fragments"], with_for_update=True)
     await get_owned_drama_project(db, ep.project_id, user)
 
     params = dict(ep.params or {})
     existing = str(params.get("fragment_plan_status") or "")
+    if existing == "completed" and not req.force:
+        return await _episode_out_with_tasks(db, user, ep)
     # force 时允许重入队（避免旧任务异常后卡在 generating）
     if existing == "generating" and not req.force:
         logger.info("单集分镜已在进行中 episode_id=%s", episode_id)
@@ -494,6 +506,7 @@ async def plan_episode_fragments(
         # 非 force：有保护分镜则拒绝
         protected = any(
             (f.video or "").strip()
+            or (f.cover or "").strip()
             or (isinstance(f.params, dict) and f.params.get("user_edited"))
             for f in (ep.fragments or [])
         )

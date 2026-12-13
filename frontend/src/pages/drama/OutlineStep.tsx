@@ -83,12 +83,9 @@ export function OutlineStep({
   const summaryStatus = getSummaryStatus(script)
   const episodeStatus = getEpisodeContentStatus(script)
   const assetsSeedStatus = getAssetsSeedStatus(project)
-  const episodeCount =
-    Number(
-      summary?.episodeCount ||
-        (script?.params || {}).episode_count ||
-        project.params?.episode_count,
-    ) || 0
+  const episodeCount = Math.max(0, ...[
+    summary?.episodeCount, script?.params?.episode_count, project.params?.episode_count,
+  ].map(Number).filter(n => Number.isInteger(n) && n <= 120))
   const imageStyleId = getImageStyleId(script, project)
 
   function openSourceModal() {
@@ -248,8 +245,13 @@ export function OutlineStep({
         const prog = current.params?.episode_content_progress as { done?: number; total?: number } | undefined
         setProgress({ done: Number(prog?.done) || 0, total: Number(prog?.total) || 0 })
         const target = Number(current.summary?.episodeCount || current.params?.episode_count || fresh.params?.episode_count) || 0
-        const bodies = parseEpisodeBodies(current)
-        notifyOutlineReady(episodeState !== 'failed' && autoMissingEpisodeCount(bodies, target) === 0 && hasSubstantialEpisode(bodies))
+        try {
+          const bodies = parseEpisodeBodies(current)
+          notifyOutlineReady(episodeState !== 'failed' && autoMissingEpisodeCount(bodies, target) === 0 && hasSubstantialEpisode(bodies))
+        } catch {
+          // The episode panel displays the specific integrity error.
+          notifyOutlineReady(false)
+        }
         // Observe an already-running job; a terminal state never starts a new one.
         if ([summaryState, episodeState, assetState].includes('generating') && Date.now() - started < 45 * 60 * 1000) {
           timer = setTimeout(() => void refresh(), 2000)
@@ -606,7 +608,6 @@ export function OutlineStep({
         storyType={String(summary?.storyType || '') || undefined}
         onScriptChange={setScript}
         onProjectChange={onProjectChange}
-        onError={onError}
         onOpenEpisodes={() => undefined}
       />
     </div>

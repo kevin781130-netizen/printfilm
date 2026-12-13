@@ -204,6 +204,7 @@ class DramaConfirmEpisodeRequest(BaseModel):
 
 
 class DramaConfirmEpisodeOut(BaseModel):
+    reused: bool = False
     episode: DramaEpisodeOut
     assets_status: str = "done"
     created_count: int = 0
@@ -303,8 +304,8 @@ class DramaComposeEpisodeRequest(BaseModel):
 
 
 class DramaPlanFragmentsRequest(BaseModel):
-    # force 是否覆盖已有视频/手改分镜（单集 AI 重切默认 true）
-    force: bool = True
+    # 仅显式确认重新分镜时允许覆盖。
+    force: bool = False
     # fallback_rules LLM 失败时是否回退规则切分
     fallback_rules: bool = True
     # skill_ids 本次注入的 Agent Skill；None 表示全部启用，[] 表示不注入

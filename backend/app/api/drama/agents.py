@@ -392,12 +392,8 @@ async def episode_script(
 
 
 def _existing_episodes(content: object) -> list:
-    # 从 episode_content 取出分集数组
-    if isinstance(content, dict) and isinstance(content.get("episodes"), list):
-        return list(content["episodes"])
-    if isinstance(content, list):
-        return list(content)
-    return []
+    from app.services.teams.script_updates import episode_rows
+    return episode_rows(content)
 
 
 def _apply_episode_count(project, script, total: int) -> None:
@@ -428,8 +424,7 @@ async def add_episode(
     project = await get_owned_drama_project(db, body.project_id, user, with_script=True)
     if not project.script or not project.script.summary:
         raise HTTPException(status_code=400, detail="请先生成剧本摘要")
-    if project.team_id is not None:
-        project.script = await locked_script(db, project.id)
+    project.script = await locked_script(db, project.id)
     params = dict(project.script.params or {})
     if str(params.get("episode_content_status") or "") == "generating":
         raise HTTPException(status_code=409, detail="全集剧本正在生成，请完成后再加集")
@@ -440,7 +435,8 @@ async def add_episode(
         episodes, episode_number = append_manual_episode(existing, body.title)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    project.script.episode_content = {"episodes": episodes}
+    content = project.script.episode_content
+    project.script.episode_content = {**(content if isinstance(content, dict) else {}), "episodes": episodes}
     current_total = resolve_episode_target(
         project.script.summary if isinstance(project.script.summary, dict) else {},
         project.params,

@@ -17,10 +17,32 @@ export type OutlineDirectoryEpisode = {
 // 解析 episode_content 为分集数组
 export function parseEpisodeBodies(script: DramaScript | null | undefined): DramaEpisodeBody[] {
   const raw = script?.episode_content
-  if (!raw) return []
-  if (Array.isArray(raw)) return raw
-  if (Array.isArray(raw.episodes)) return raw.episodes
-  return []
+  if (raw == null) return []
+  const rows = Array.isArray(raw) ? raw : raw.episodes
+  if (!Array.isArray(rows)) {
+    if (typeof raw === 'object' && !Object.keys(raw).length) return []
+    throw new Error('分集格式损坏，无法安全编辑')
+  }
+  const seen = new Set<number>()
+  return rows.map((row, index) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('分集格式损坏')
+    const episodeNumber = checkedEpisodeNumber('episodeNumber' in row ? row.episodeNumber : index + 1)
+    if (seen.has(episodeNumber)) throw new Error(`第 ${episodeNumber} 集编号重复`)
+    seen.add(episodeNumber)
+    const legacy = row as DramaEpisodeBody & { content?: string }
+    for (const value of [row.title, row.summary, row.body, row.creative, legacy.content]) {
+      if (value != null && typeof value !== 'string') throw new Error(`第 ${episodeNumber} 集内容格式损坏`)
+    }
+    return { ...row, episodeNumber, body: row.body === undefined ? legacy.content : row.body }
+  })
+}
+
+export function checkedEpisodeNumber(value: unknown): number {
+  const text = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : ''
+  if (!/^\d{1,3}$/.test(text) || Number(text) < 1 || Number(text) > 120) {
+    throw new Error('分集编号无效，无法安全匹配')
+  }
+  return Number(text)
 }
 
 // 去空白后的正文字数
@@ -80,7 +102,7 @@ export function buildOutlineDirectory(
       return [num, ep] as const
     }),
   )
-  const total = Math.max(episodeCount, bodies.length, 0)
+  const total = Math.max(Number.isInteger(episodeCount) && episodeCount <= 120 ? episodeCount : 0, ...byNumber.keys(), 0)
   if (total <= 0) return []
   return Array.from({ length: total }, (_, i) => {
     const episodeNumber = i + 1

@@ -11,7 +11,7 @@ import BrandMark from '../BrandMark'
 import CreateChoiceModal from '../ui/CreateChoiceModal'
 import { USER_UPDATED_EVENT } from '../../lib/userEvents'
 import { loadSessionUser } from '../../lib/sessionUser'
-import { CODE_VIDEO_URL } from '../../lib/siteLinks'
+import { codeVideoHref } from '../../lib/siteLinks'
 import { HOME_NAV, CREATION_NAV, RESOURCE_NAV, PERSONAL_NAV, resolveNavActive, type NavActive } from '../../lib/siteNavigation'
 import { useI18n } from '../../i18n'
 import LanguageSwitch from './LanguageSwitch'
@@ -189,7 +189,7 @@ export default function SiteNav({ active }: Props) {
   }
 
   function renderCodeVideo(expanded = false) {
-    return <a href={CODE_VIDEO_URL} target="_blank" rel="noopener noreferrer" className={`pf-topbar-link${expanded ? ' pf-topbar-menu-link' : ''}`} onClick={() => setMenuOpen(false)}>
+    return <a href={codeVideoHref(Boolean(user))} target="_blank" rel="noopener noreferrer" className={`pf-topbar-link${expanded ? ' pf-topbar-menu-link' : ''}`} onClick={() => setMenuOpen(false)}>
       {expanded && <CodeXml size={18} strokeWidth={1.8} aria-hidden />}
       <span>{t('nav.codeVideo')}</span>
     </a>
