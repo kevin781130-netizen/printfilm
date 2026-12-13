@@ -28,6 +28,20 @@ from app.services.studio_tools import video_result_filename
 REAL_ENGINE_ARTIFACT = Path(__file__).resolve().parents[1] / "static/generated/p0/tools/u9003/v_3_00000000.mp4"
 
 
+@pytest.mark.parametrize("mute", [False, True])
+def test_local_video_soundtrack_matches_request(tmp_path, mute):
+    incoming = tmp_path / "source.incoming"
+    _ffmpeg(incoming, "-f", "lavfi", "-i", "sine=duration=0.5", "-c:v", "libvpx",
+            "-c:a", "libopus", "-f", "webm")
+    path = studio_tools._finalize_video_download(incoming, "local-task", "local", mute=mute)
+    streams = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+        text=True, timeout=30,
+    ).splitlines()
+    assert streams == (["video"] if mute else ["video", "audio"])
+    assert studio_tools._verified_video_owner(path, "local-task")
+
+
 def _ffmpeg(out: Path, *args: str) -> bytes:
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
                     "testsrc=size=96x64:rate=12:duration=0.5", *args, str(out)], check=True, timeout=120)

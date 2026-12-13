@@ -98,7 +98,7 @@ def _verified_video_owner(dest: Path, task_id: str) -> bool:
 
 # 下载到中性临时名后按实际字节判定容器，原子改名为 v_<sha256>.<实际扩展名>；
 # 不支持的容器、或与上游 data URI 声明不符时删除临时文件并明确失败。
-def _finalize_video_download(incoming: Path, task_id: str, source_url: str) -> Path:
+def _finalize_video_download(incoming: Path, task_id: str, source_url: str, *, mute: bool = False) -> Path:
     try:
         normalized = storage.normalize_video_container(incoming)  # VP8+PCM Matroska → 合规 WebM
     except RuntimeError:
@@ -112,6 +112,22 @@ def _finalize_video_download(incoming: Path, task_id: str, source_url: str) -> P
         os.replace(incoming, final)
         return final
     _, mime, ext = normalized
+    if mute:
+        # H3 may return a soundtrack even for a silent request. Keep the
+        # encoded video intact and hash only the final delivery bytes.
+        silent = incoming.with_name(f"{uuid.uuid4().hex}{ext}")
+        try:
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
+                 "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm",
+                 "-i", str(incoming), "-map", "0:v:0", "-c:v", "copy", "-an", str(silent)],
+                check=True, timeout=120, capture_output=True,
+            )
+            if storage.detect_video_container(silent) != (mime, ext):
+                raise RuntimeError("VIDEO_MUTE_INVALID_CONTAINER")
+            os.replace(silent, incoming)
+        finally:
+            silent.unlink(missing_ok=True)
     if source_url.startswith("data:"):
         declared = source_url[5:].split(";", 1)[0].split(",", 1)[0].strip().lower()
         if declared in {"video/mp4", "video/webm"} and declared != mime:
@@ -455,7 +471,7 @@ async def start_video_tool(
 
 
 # 单次查询视频任务；成功则下载并同步 OSS
-async def poll_video_task(user: User, task_id: str, *, on_stage=None) -> dict:
+async def poll_video_task(user: User, task_id: str, *, on_stage=None, mute: bool = False) -> dict:
     ark = get_ark()
     result = await ark.fetch_task_once(task_id)
     usage = {
@@ -479,7 +495,7 @@ async def poll_video_task(user: User, task_id: str, *, on_stage=None) -> dict:
                 # 归属或格式无法确认：下载到中性临时名，按实际字节定扩展名后原子落盘并记录归属
                 incoming = out_dir / video_result_filename(task_id, ".incoming")
                 await transfer_video_asset(ark, result, result.url, incoming)
-                verified = await asyncio.to_thread(_finalize_video_download, incoming, task_id, result.url)
+                verified = await asyncio.to_thread(_finalize_video_download, incoming, task_id, result.url, mute=mute)
             url = publish_public(verified)
         return {
             "status": "succeeded",

@@ -29,6 +29,9 @@ def commands(config):
 
 def environment():
     env = os.environ.copy()
+    # Match the Windows UAT launcher and the H3 ComfyUI cold-start budget.
+    if not env.get("FILMPRINT_ENGINE_HOOK_TIMEOUT_SEC", "").strip():
+        env["FILMPRINT_ENGINE_HOOK_TIMEOUT_SEC"] = "300"
     env.update(PRINTFILM_STUDIO_ENABLED="true", TASK_RUNTIME_ENABLED="false",
                FILMPRINT_ENGINE_HOOK_URL="http://127.0.0.1:9100",
                FILMPRINT_ENGINE_HOOK_TOKEN=env.get("FILMPRINT_ENGINE_HOOK_TOKEN", "").strip() or secrets.token_hex(32))

@@ -1,7 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import JSZip from 'jszip'
-import { videoDownloadExtension, downloadSingleVideo, zipVideosClient, triggerBlobDownload } from '../src/lib/clientDownload.ts'
+import { fetchMediaBlob, videoDownloadExtension, downloadSingleVideo, zipVideosClient, triggerBlobDownload } from '../src/lib/clientDownload.ts'
+
+test('gallery downloads bypass cached previews while preserving media credentials', async t => {
+  const request = t.mock.method(globalThis, 'fetch', async () => new Response('media'))
+  for (const [path, credentials] of [['shot.png', 'omit'], ['studio_' + 'a'.repeat(32) + '.mp4', 'include']]) {
+    const url = 'http://127.0.0.1:8000/static/generated/p0/' + path
+    assert.equal(await (await fetchMediaBlob(url)).text(), 'media')
+    assert.deepEqual(request.mock.calls.at(-1).arguments, [url, { mode: 'cors', credentials, cache: 'no-store' }])
+  }
+})
 
 /** 伪造 fetch（回应的 Content-Type 即 Blob.type）与最小 DOM，记录触发下载时的文件名 */
 function withDownloadEnv(responses, fn) {

@@ -26,7 +26,10 @@ mapped = mmap.mmap(files[0].fileno(), 0, access=mmap.ACCESS_READ)
 print('ready', flush=True)
 sys.stdin.readline()
 """
-    args = [sys.executable, "-c", script, *profile["component_paths"].values()]
+    # Windows venv launchers proxy stdin/stdout to another PID. Start the
+    # interpreter directly so the process under observation owns the files.
+    exe = sys._base_executable if os.name == "nt" else sys.executable
+    args = [exe, "-c", script, *profile["component_paths"].values()]
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
             assert child.stdout.readline().strip() == b"ready"

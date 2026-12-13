@@ -66,11 +66,19 @@ def weights(profile, packs, pid):
 def decode(path, kind):
     common = ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
               "mov,mp4,m4a,3gp,3g2,mj2,png_pipe,jpeg_pipe,webp_pipe,image2"]
+    if kind == "video":
+        # Studio normalizes sd-server VP8 + PCM to WebM. FFmpeg uses a
+        # shared demuxer for Matroska and WebM, so check the WebM DocType.
+        with Path(path).open("rb") as handle:
+            header = handle.read(64)
+        if header.startswith(b"\x1aE\xdf\xa3") and b"\x42\x82\x84webm" in header:
+            common[-1] += ",matroska,webm"
     data = subprocess.check_output(["ffprobe", *common, "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,duration", "-of", "json", str(path)],
+        "-show_entries", "stream=width,height,duration:format=duration", "-of", "json", str(path)],
         timeout=30, stderr=subprocess.DEVNULL)
-    stream, = json.loads(data)["streams"]
-    duration = float(stream.get("duration", 0))
+    probe = json.loads(data)
+    stream, = probe["streams"]
+    duration = float(stream.get("duration", probe.get("format", {}).get("duration", 0)))
     if min(stream["width"], stream["height"]) <= 0 or (kind == "video" and not 1 <= duration <= 5):
         raise RuntimeError("invalid_media")
     progress = subprocess.check_output(["ffmpeg", "-nostdin", "-xerror", *common, "-i", str(path),

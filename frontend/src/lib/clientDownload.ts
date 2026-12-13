@@ -25,7 +25,9 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
 }
 
 export async function fetchMediaBlob(url: string): Promise<Blob> {
-  const res = await fetch(url, { mode: 'cors', credentials: mediaFetchCredentials(url) })
+  // A gallery preview can cache a response without CORS headers. Request
+  // a fresh, readable response without replacing the preview cache.
+  const res = await fetch(url, { mode: 'cors', credentials: mediaFetchCredentials(url), cache: 'no-store' })
   if (!res.ok) {
     throw new Error(`下载失败（${res.status}）`)
   }

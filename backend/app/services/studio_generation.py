@@ -227,7 +227,10 @@ async def poll_generation_video(task_id: int) -> None:
             async def stage_changed(stage):
                 task.provider_status = stage
                 await db.commit()
-            data = await poll_video_task(user, task.provider_task_id, on_stage=stage_changed)
+            options = {}
+            if local_video and (task.payload or {}).get("generate_audio") is False:
+                options["mute"] = True
+            data = await poll_video_task(user, task.provider_task_id, on_stage=stage_changed, **options)
             task.provider_status = data["status"]
             if data["status"] == "succeeded":
                 usage = data.get("usage") or {}

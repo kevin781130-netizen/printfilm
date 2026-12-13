@@ -17,6 +17,18 @@ def test_decode(tmp_path):
             ev.decode(path, kind)
 
 
+def test_webm_from_local_delivery(tmp_path):
+    path = tmp_path / "out.mp4"  # media() stages all videos with this name
+    for container in ("webm", "matroska"):
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=4",
+                        "-frames:v", "8", "-c:v", "libvpx", "-f", container, str(path)], check=True)
+        if container == "webm":
+            assert ev.decode(path, "video")["frames"] == 8
+        else:
+            with pytest.raises(subprocess.CalledProcessError):
+                ev.decode(path, "video")
+
+
 def test_no_remote():
     with pytest.raises(RuntimeError):
         ev.media("https://example.org/static/out.mp4", "video")
