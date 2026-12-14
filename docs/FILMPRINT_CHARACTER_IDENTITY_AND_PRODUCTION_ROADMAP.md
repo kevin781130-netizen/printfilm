@@ -31,15 +31,15 @@ GitHub compare 證實此基準比正式交付分支 `fix/knife02-model-evidence-
 
 ### 2.1 角色定型規格
 
-預設「三視圖」模式：正面、左側、右側的同一人，使用相同中性表情、服裝、畫風、光線、比例、背景；左右依角色自身方位標記。提供傳統正／側／背模板（服裝導向），不混淆兩種。推薦可補背面全身、正面全身、臉部特寫至六張；再利用現有九個槽位 front / left_profile / right_profile / back / closeup_face / full_body / costume / expression_sheet / action_pose。預設三張為完整的最低可用模板，缺失額外槽位不阻塞；有明確背面鏡頭而無背面資料則提示或按策略阻塞。
+P0 修訂（使用者 2026-12-14 決策）：每個角色造型以一張三視圖合成圖（canonical character sheet）為身份母版，不要求 AI 輸出三個獨立檔案，不切割、不新增自動裁切流程。預設橫向三欄：正面、左側面、右側面，三者必須為同一角色、相同服裝、髮型、比例、畫風、中性表情、均勻光線及簡潔背景；全身完整、各欄互不重疊、避免文字、水印和裝飾。可依需要選擇傳統正／側／背模板，明確記錄 layout。單張圖即構成最低可用定型資料；現有九槽位保留相容，六／九視圖及獨立多圖僅列未來選配，不列 P0 必要功能。
 
-流程：建立角色／匯入現有角色 → 選擇或生成正面母圖 → 用母圖作身份參考逐張衍生側面與背面（不得從純文字各自隨機生成）→ 並排人工檢視／視覺 QC → 單槽重做 → 確認並鎖定 Look revision。可選輸出一張角色設定拼圖，僅供人審或明確相容模型使用；原始單張始終保留，避免模型把拼圖分格生成進鏡頭。三視圖有助於定型，不保證所有角度、表情或影片幀完全相同。
+流程：建立角色／匯入現有角色 → 一次生成或上傳一張三視圖母版（若已有正面參考，生成時可引用）→ 整圖預覽，確認三欄是同一人物 → 不合格則重生整張／人工修圖 → 鎖定 Look revision → 分鏡生圖時依 Provider 已驗證能力引用原圖。整張母版是身份參考而非分鏡首幀；提示詞明確要求生成單一場景、單一構圖，不照搬三欄、不複製同一角色成三人。Provider 不支援此參考或實測會複製拼圖時，標示不相容／待驗證，改由人工提供已定稿的單鏡圖或換用相容模型，不擅自切圖、不靜默丟棄身份參考。I2V 使用定稿分鏡圖，不能直接將母版作首幀。三視圖有助定型但不保證精準一致。
 
 ### 2.2 資料契約（提議，非現有 API）
 
 身份：Character ID（角色穩定識別）、名稱與別名、身份描述、專案範圍、可選 Voice ID。
-造型：Look ID（同一角色多套服裝／年齡／時期）、不可變 Look revision、style、slot→已授權 asset ID + media version + SHA256、角色／服裝結構描述、母圖來源與生成證據、狀態 DRAFT / REVIEW_REQUIRED / LOCKED / SUPERSEDED。
-分鏡：shot_id / revision + character_id / look_id / look_revision + slot identities + reference manifest hash + 模型與 adapter 版本、實際接受的 reference role、用量及 QC。
+造型：Look ID（同一角色多套服裝／年齡／時期）、不可變 Look revision、style、canonical_sheet→已授權 asset ID + media version + SHA256 + layout（舊 slot 結構維持相容，不要求填滿）、角色／服裝結構描述、母圖來源與生成證據、狀態 DRAFT / REVIEW_REQUIRED / LOCKED / SUPERSEDED。
+分鏡：shot_id / revision + character_id / look_id / look_revision + canonical sheet identity（及既有選配 slot identities）+ reference manifest hash + 模型與 adapter 版本、實際接受的 reference role、用量及 QC。
 生成結果：artifact_id、task_id、輸入快照、原始檔案版本、選中版本、視覺 QC 報告；保留生成結果與選中決策分離，過期或晚到不得自動覆蓋新結果。
 
 先以現有角色資產元資料、Canvas production revision 與既有媒體資產服務擴充；P0 不預先建立獨立角色資料庫。第一刀追查 DramaAsset ↔ Canvas production asset ↔ 分鏡引用 ID 的真實寫入和同步；如果需要規範化資料表，以正式遷移及單一寫入邊界為準，由 Chief 審查後才實施。兩種工作台必須讀同一身份資料；Canvas 只保留綁定與快照，不建立互相獨立的可編輯副本。舊專案無定型資料時仍可使用原流程（LEGACY / NOT_CONFIGURED），不得自動標為已驗收。已鎖定內容不得被 Agent 重新抽取／改 prompt 覆蓋；解鎖或換裝建立新 revision／Look，受影響下游標過期，不刪除歷史。手動選擇舊成果須保留決策紀錄。
@@ -58,17 +58,17 @@ GitHub compare 證實此基準比正式交付分支 `fix/knife02-model-evidence-
 | `production/productionController.ts`、`productionModel.ts`、`productionApi.ts`、`productionClient.ts` | 擴充型別、服務端狀態、版本衝突與 action eligibility；不可另開輪詢器 |
 | `features/printfilm-studio/api.ts`、`api/drama.ts` | 沿用現有認證、錯誤處理與 client；API 契約由後端定義 |
 
-建議新增共用 `frontend/src/features/character-identity/`（實際落點以現有 import 邊界審查為準）：CharacterIdentityDialog、LookSelector、ReferenceSlotGrid、ReferencePlanPreview、IdentityQcPanel、identityApi、types。不要複製兩套表單、不要使用 localStorage 當角色真相、不要把秘鑰或特徵向量暴露給一般前端。
+建議新增共用 `frontend/src/features/character-identity/`（實際落點以現有 import 邊界審查為準）：CharacterIdentityDialog、LookSelector、CharacterSheetPreview、ReferencePlanPreview、IdentityQcPanel、identityApi、types。不要複製兩套表單、不要使用 localStorage 當角色真相、不要把秘鑰或特徵向量暴露給一般前端。
 
-UI 操作：素材庫→角色→「角色定型」→選三／六／九視圖→上傳或由母圖衍生→並排檢視／單張重生→確認鎖定。分鏡卡顯示已綁角色與 Look；生成按鈕旁顯示「實際送出參考」與缺口原因；生成後 QC 卡列出身份、服裝、時間點和建議。所有主要狀態由後端回傳；支援載入、空態、錯誤、排隊、取消、唯讀、編輯鎖、重新載入及版本衝突；窄螢幕可捲動。現有簡體中文 UI 文案沿用專案 i18n 慣例，企劃使用繁體中文。
+UI 操作：素材庫→角色→「角色定型」→生成或上傳一張三視圖合成圖→整圖預覽／整圖重生→確認鎖定；P0 僅一張圖片欄位，不提供切割或三／六／九張上傳要求。分鏡卡顯示已綁角色與 Look；生成按鈕旁顯示「實際送出參考」與缺口原因；生成後 QC 卡列出身份、服裝、時間點和建議。所有主要狀態由後端回傳；支援載入、空態、錯誤、排隊、取消、唯讀、編輯鎖、重新載入及版本衝突；窄螢幕可捲動。現有簡體中文 UI 文案沿用專案 i18n 慣例，企劃使用繁體中文。
 
 ### 2.4 後端與生成接線
 
-1. REST/Agent/MCP 共用 IdentityService 與既有專案授權；新增／擴充角色定型查詢、槽位上傳/衍生、確認、建立新 Look、分鏡參考預覽、視覺 QC。具體路由命名在第一刀核實 router prefix 後決定；不提供平行寫入捷徑。寫入採 expected revision/document version 與冪等 request ID。
+1. REST/Agent/MCP 共用 IdentityService 與既有專案授權；新增／擴充角色定型查詢、三視圖母版上傳/生成、確認、建立新 Look、分鏡參考預覽、視覺 QC。具體路由命名在第一刀核實 router prefix 後決定；不提供平行寫入捷徑。寫入採 expected revision/document version 與冪等 request ID。
 2. `integration/assets.py`、`services/drama/asset_reference_views.py`：沿用既有媒體上傳、受權 URL、私有資產解析。禁止公開永久 URL、跨專案越權、任意檔案路徑與 SSRF。
 3. `production_pipeline.py`、`agent/story_references.py`、`agent/story_workflow.py`：從已鎖定角色／造型解析分鏡引用，缺必需角色或版本不明時拒絕嚴格模式派發；舊模式相容但顯示未受控。
 4. `integration/generation_inputs.py` 的 prepare_inputs 與 `integration/generation_routes.py`、`production_dispatch.py`、`production_lifecycle.py`、Drama/短片實際任務入口共用 reference resolver；逐一查清路徑，不只修 Studio。前端傳參不能作為唯一信任來源。
-5. 依 `services/media_models/reference_limits.py`、strategy catalog、provider_adapters、ComfyUI registry 實際能力選參考：按鏡位選主視圖＋必要特寫／全身、場景、風格、前鏡。分鏡定稿圖優先固定身份；上一鏡只能輔助，不可替代角色母版或傳播錯誤。不能盲送九張；多人時保留身份與角色對應、順序／語義標籤，容量不足則要求換模型、先生成構圖圖或明確人工接受降級。
+5. 依 `services/media_models/reference_limits.py`、strategy catalog、provider_adapters、ComfyUI registry 實際能力選參考：優先使用整張 canonical sheet 作一份身份參考，搭配必要場景、風格、前鏡；不得假設可提取單欄獨立圖。分鏡定稿圖優先固定身份；上一鏡只能輔助，不可替代角色母版或傳播錯誤。不能盲送九張；多人時保留身份與角色對應、順序／語義標籤，容量不足則要求換模型、先生成構圖圖或明確人工接受降級。
 6. 模式嚴格區分 T2V、I2V、首尾幀、全能參考。I2V 若只收一張圖，先生成已通過身份 QC 的分鏡圖，再送首幀；首尾幀均需同角色一致；全能參考才依契約附額外身份圖。禁止把角色左右視圖當成影片的首尾幀或假稱 Provider 已消費所有參考。實際 manifest 記錄送出／拒絕／降級項及原因。
 7. 能力允許時插入 IP-Adapter、InstantID、PuLID、LoRA 等可選身份控制 Adapter；無相容證據不啟用。不能宣稱 H3 支援所有控制技術。角色 LoRA 訓練另立選配項，需資料同意、授權及真實 smoke。
 8. `continuity_qc.py`：保留 structural/media QC，新增獨立 visual_identity verdict（PASS / FAIL / REVIEW_REQUIRED / NOT_RUN / BLOCKED）；未取得可靠視覺證據不得 PASS。抽幀可從首／中／尾與轉場、動作、高風險片段取樣，依實測擴充；不聲稱稀疏抽樣等同全幀驗證。
@@ -77,20 +77,20 @@ UI 操作：素材庫→角色→「角色定型」→選三／六／九視圖�
 
 ### 2.5 自動 QC、候選與重拍
 
-生成後先存不可變結果，再做媒體與視覺 QC。FAIL 指出具體原因（身份、服裝、髮型、時序），只重做失敗槽位或鏡頭。沿用 execute_targeted_retake；初期預設人工觸發，後續 Autopilot 才在明確成本、次數、時間上限內重試（現有 MAX_TARGETED_RETAKES=5 是上限之一，不視為必定使用五次）。同鏡候選可並排對比並選優；保留所有有效候選與歷史，不能自動把人工選中的版本換掉。API timeout 不代表上游失敗，先取回原任務；不能因 QC 或下載問題無條件再購買一次生成。
+生成後先存不可變結果，再做媒體與視覺 QC。FAIL 指出具體原因（身份、服裝、髮型、時序），只重做失敗的角色母版或鏡頭。沿用 execute_targeted_retake；初期預設人工觸發，後續 Autopilot 才在明確成本、次數、時間上限內重試（現有 MAX_TARGETED_RETAKES=5 是上限之一，不視為必定使用五次）。同鏡候選可並排對比並選優；保留所有有效候選與歷史，不能自動把人工選中的版本換掉。API timeout 不代表上游失敗，先取回原任務；不能因 QC 或下載問題無條件再購買一次生成。
 
 ## 3. P0 驗收門檻（先做此階段）
 
 | Gate | 驗收 |
 |---|---|
-| ID-01 | 舊專案能開啟；三視圖模板與九槽位兼容；缺圖、格式錯誤及不支援模型有明確提示 |
-| ID-02 | 正面母圖衍生左右視圖；同一角色可鎖定 Look；重開／重啟保留；其他角色、不同造型、跨集引用不混淆 |
+| ID-01 | 舊專案能開啟；一張三視圖母版即可定型，舊九槽位兼容；不切割、不強制多圖；缺圖、格式錯誤及不支援模型有明確提示 |
+| ID-02 | 一次生成或上傳一張三視圖合成母版；同一角色可鎖定 Look；重開／重啟保留；其他角色、不同造型、跨集引用不混淆 |
 | ID-03 | Canvas 與漫劇 UI 指向同一身份來源；編輯鎖、權限、並發 revision 衝突、舊資產映射及回滾驗證 |
 | ID-04 | 模型能力矩陣：T2V/I2V/首尾幀/全能參考、多人、超額、缺失；前後端與實際 Provider payload 一致；無靜默降級 |
 | ID-05 | 真人與動漫的正負樣本、換衣與不同人、背面與遮擋、角色互換；視覺 QC 區分 PASS/FAIL/REVIEW_REQUIRED/BLOCKED，保存證據 |
-| ID-06 | 真實 5090 生成：至少兩個固定角色、每人三視圖，涵蓋同角色不同鏡位、雙人同框、不同服裝、跨場／跨集；至少 6 個實際鏡頭（包括正、側、遠景、雙人與動作）。比較原流程及定型流程；同 prompt/模型/參數、可控時同 seed；人審盲評並記錄失敗，不以單一相似分數代替 |
+| ID-06 | 真實 5090 生成：至少兩個固定角色、每人一張三視圖母版（另檢查成片是否錯誤出現三欄或重複人物），涵蓋同角色不同鏡位、雙人同框、不同服裝、跨場／跨集；至少 6 個實際鏡頭（包括正、側、遠景、雙人與動作）。比較原流程及定型流程；同 prompt/模型/參數、可控時同 seed；人審盲評並記錄失敗，不以單一相似分數代替 |
 | ID-07 | 單鏡重拍、候選不覆蓋、換版過期、晚到結果保留但不搶選、取消／重開與原任務取回；驗證 GPU lease 最終釋放 |
-| ID-08 | Playwright 真實 UI：建立角色→生成／上傳三視圖→鎖定→建立分鏡→預覽參考→派發→QC→定向重拍→重開；驗證最終媒體播放／下載 |
+| ID-08 | Playwright 真實 UI：建立角色→生成／上傳一張三視圖母版→整圖預覽→鎖定→建立分鏡→預覽參考→派發→QC→定向重拍→重開；驗證最終媒體播放／下載 |
 | ID-09 | 定向回歸後完整 backend / frontend / admin / build / migration / security；無新增未解釋失敗；輸出 commit SHA、實際環境、log、exit code、任務 ID、輸入輸出 hash、QC 證據 |
 
 真實品質的驗收需實際作品測試；先建立 baseline 與測試集、凍結評估條件，再定可接受誤判率和品質門檻。資源不足、模型不相容、缺樣本只能標 BLOCKED/NOT_RUN。Mock PASS ≠ GPU PASS ≠ 視覺 PASS。不能因自動重試最後碰巧成功而隱去前面失敗。
@@ -127,7 +127,7 @@ UI 操作：素材庫→角色→「角色定型」→選三／六／九視圖�
 
 KNIFE 01（先執行）：只讀接線盤點＋定向測試 baseline；畫出 Studio、Drama、短片從 Asset → UI → API → reference resolver → Provider → TaskRun → QC 的真實函式與欄位；釐清同一角色的跨表／畫布映射、引用上限及實際 payload；輸出差距清單、最小變更檔案、資料遷移決策、測試樣本計畫。若缺少本機實測環境，先保留 BLOCKED。不得修改正式功能。
 KNIFE 02：角色身份／Look revision 契約與資料遷移、舊專案相容、權限與單一寫入邊界。
-KNIFE 03：共用角色三視圖 UI、上傳、母圖衍生、預覽、鎖定與版本。
+KNIFE 03：共用單張三視圖母版 UI、生成／上傳、整圖預覽、整圖重生、鎖定與版本；不做切割與多槽位新 UI。
 KNIFE 04：分鏡綁定、三種入口共用參考解析、Provider 能力和實際 payload 證據。
 KNIFE 05：視覺 QC、候選、定向重拍、避免誤 PASS；先測樣本再校準。
 KNIFE 06：5090 真實多鏡、雙角色、跨集、瀏覽器、取消恢復、全回歸及封版。P0 未通過不得宣告身份一致性完成。P1–P4 各自另立分支/里程碑；不在本分支偷加全自動、剪輯器或新渲染框架。
