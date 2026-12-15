@@ -2,6 +2,8 @@
 .pf-workspace-dialog.is-identity{width:min(860px,calc(100vw - 32px))}
 .ci-body{display:grid;gap:14px}
 .ci-body p{margin:0}
+/* 操作结果固定在可视区顶部，滚动到下方操作时仍能看到失败原因。 */
+.ci-body>[role=alert],.ci-body>[role=status]{position:sticky;top:0;z-index:2;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--soft)}
 .ci-body section{display:grid;gap:10px}
 .ci-body fieldset{border:1px solid var(--line);border-radius:12px;padding:16px;margin:0;min-width:0;display:grid;gap:12px}
 .ci-body fieldset.ci-row{border:0;padding:0}
