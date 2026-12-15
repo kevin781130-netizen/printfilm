@@ -11,12 +11,12 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import String, cast, select, update
 from starlette.concurrency import run_in_threadpool
 
 from app.models import Project, Shot
-from app.models_drama import DramaAsset, DramaProject, IDENTITY_KEY, SHEET_KEY
+from app.models_drama import DramaAsset, DramaEpisode, DramaEpisodeFragment, DramaProject, IDENTITY_KEY, SHEET_KEY
 from app.models_printfilm_studio import PrintfilmStudioCanvasDocument as Canvas
 from app.services import private_media
 from app.services.teams.access import get_team
@@ -67,7 +67,91 @@ class BindShort(Version):
     shot_version: Positive
 
 
-Mutation = Annotated[Propose | Lock | BindCanvas | BindShort, Field(discriminator="action")]
+class BindDrama(Version):
+    action: Literal["bind_drama"]
+    episode_id: Positive
+    fragment_id: Positive
+
+
+class Unbind(Command):
+    """Release one target. The superseded record stays in history."""
+    action: Literal["unbind"]
+    character_id: Id
+    kind: Literal["canvas", "short", "drama"]
+    node_id: str | None = Field(default=None, min_length=1, max_length=200)
+    short_project_id: Positive | None = None
+    shot_id: Positive | None = None
+    fragment_id: Positive | None = None
+
+    @model_validator(mode="after")
+    def _complete(self):
+        """Each kind needs exactly its own locator."""
+        given = {name for name in ("node_id", "short_project_id", "shot_id", "fragment_id") if getattr(self, name) is not None}
+        if given != {"canvas": {"node_id"}, "short": {"short_project_id", "shot_id"}, "drama": {"fragment_id"}}[self.kind]:
+            raise ValueError("解除绑定的目标不完整")
+        return self
+
+
+Mutation = Annotated[Propose | Lock | BindCanvas | BindShort | BindDrama | Unbind, Field(discriminator="action")]
+
+
+def binding_key(target):
+    """Stable identity of a target; versions and snapshots are deliberately excluded."""
+    field = {"canvas": "node_id", "short": "shot_id", "drama": "fragment_id"}[target["kind"]]
+    return target["kind"], target["project_id"], target[field]
+
+
+def latest_bindings(state):
+    """The last record per target governs; earlier ones are history."""
+    return {binding_key(b["target"]): b for b in state["bindings"]}
+
+
+def locked_revision(state, look_id):
+    """Newest approved revision of one Look, or None."""
+    return next((item["look_revision"] for item in reversed(state["looks"].get(look_id, []))
+                 if item["status"] == "LOCKED"), None)
+
+
+def binding_issue(state, binding):
+    """Why a stored binding may no longer be used, judged from identity data only."""
+    if binding.get("unbound_at"):
+        return "unbound"
+    locked = locked_revision(state, binding["look_id"])
+    if locked is None or locked != binding["look_revision"]:
+        return "look_revised"
+    return "superseded" if binding["stale"] else None
+
+
+def canvas_issue(document, asset_id, target):
+    """A canvas save never expires a binding; only a lost or re-pointed node does."""
+    nodes = [n for n in (document or {}).get("nodes", []) if n.get("id") == target["node_id"]]
+    if len(nodes) != 1:
+        return "target_missing"
+    data = nodes[0].get("data") or {}
+    if nodes[0].get("type") == "character" and data.get("assetId") not in (None, asset_id):
+        return "target_changed"
+    production = data.get("productionAssetId")
+    if production != target.get("production_asset_id"):
+        return "target_changed"
+    if production is not None:
+        record = ((document.get("production") or {}).get("assets") or {}).get(production) or {}
+        if record.get("revision") != target.get("asset_revision"):
+            return "target_changed"
+    return None
+
+
+def valid_state(asset, project):
+    """Deep copy of the stored identity, refusing foreign or malformed records."""
+    if asset.params is not None and not isinstance(asset.params, dict):
+        raise HTTPException(409, "旧资产参数需要人工核对")
+    state = deepcopy((asset.params or {}).get(IDENTITY_KEY))
+    if IDENTITY_KEY in (asset.params or {}) and (
+            not isinstance(state, dict) or not isinstance(state.get("looks"), dict)
+            or not isinstance(state.get("requests"), dict) or not isinstance(state.get("bindings"), list)
+            or state.get("project_id") != project.id
+            or state.get("asset_id") != asset.id or state.get("schema") != 1):
+        raise HTTPException(409, "身份来源不匹配")
+    return state
 
 
 def _digest(url, pid):
@@ -89,12 +173,14 @@ def _digest(url, pid):
     return hashlib.sha256(raw).hexdigest()
 
 
-async def _sheet(db, character, sheet_id):
+async def canonical_sheet(db, character, sheet_id, *, lock=True):
+    """Read the private sheet row and hash the file on disk right now."""
     pid = character.project_id
-    row = await db.scalar(select(DramaAsset).where(
+    query = select(DramaAsset).where(
         DramaAsset.id == sheet_id, DramaAsset.project_id == pid,
         DramaAsset.type == "material", DramaAsset.asset_type == "image",
-    ).with_for_update().execution_options(populate_existing=True))
+    ).execution_options(populate_existing=True)
+    row = await db.scalar(query.with_for_update() if lock else query)
     if not row or not isinstance(row.params, dict) or not (row.url or "").startswith(f"/static/generated/p{pid}/studio_"):
         raise HTTPException(422, "母图必须是本项目的私有图片素材")
     digest = await run_in_threadpool(_digest, row.url, pid)
@@ -119,16 +205,7 @@ async def _load(db, user, asset_id, *, write=False):
     if not pair:
         raise HTTPException(404, "角色不存在")
     asset, project = pair
-    if asset.params is not None and not isinstance(asset.params, dict):
-        raise HTTPException(409, "旧资产参数需要人工核对")
-    state = deepcopy((asset.params or {}).get(IDENTITY_KEY))
-    if IDENTITY_KEY in (asset.params or {}) and (
-            not isinstance(state, dict) or not isinstance(state.get("looks"), dict)
-            or not isinstance(state.get("requests"), dict) or not isinstance(state.get("bindings"), list)
-            or state.get("project_id") != project.id
-            or state.get("asset_id") != asset.id or state.get("schema") != 1):
-        raise HTTPException(409, "身份来源不匹配")
-    return asset, project, state
+    return asset, project, valid_state(asset, project)
 
 
 async def _view(db, project, state):
@@ -136,27 +213,31 @@ async def _view(db, project, state):
         return {"status": "NOT_CONFIGURED", "revision": 0}
     view = {k: deepcopy(v) for k, v in state.items() if k != "requests"}
     # Keep historical approval records immutable. Derive the current lock per Look.
-    view["locked_revisions"] = {
-        lid: next((item["look_revision"] for item in reversed(history)
-                   if item["status"] == "LOCKED"), None)
-        for lid, history in view["looks"].items()
-    }
+    view["locked_revisions"] = {lid: locked_revision(view, lid) for lid in view["looks"]}
+    for binding in view["bindings"]:
+        if reason := binding_issue(state, binding):
+            binding.update(stale=True, stale_reason=reason)
     active = [b for b in view["bindings"] if not b["stale"]]
-    if not active:
-        return view
-    canvas_version = await db.scalar(select(Canvas.document_version).where(Canvas.project_id == project.id))
-    shots = {b["target"]["shot_id"] for b in active if b["target"]["kind"] == "short"}
-    allowed = set()
-    if shots and project.team_id is None:
-        allowed = set((await db.execute(select(Shot.project_id, Shot.id, Shot.version)
-                      .join(Project, Shot.project_id == Project.id)
-                      .where(Shot.id.in_(shots), Project.user_id == project.user_id))).all())
+    kinds = {kind: {binding_key(b["target"])[2] for b in active if b["target"]["kind"] == kind}
+             for kind in ("canvas", "short", "drama")}
+    document = await db.scalar(select(Canvas.document).where(Canvas.project_id == project.id)) if kinds["canvas"] else None
+    shots, fragments = set(), set()
+    if kinds["short"] and project.team_id is None:
+        shots = set((await db.execute(select(Shot.project_id, Shot.id).join(Project, Shot.project_id == Project.id)
+                    .where(Shot.id.in_(kinds["short"]), Project.user_id == project.user_id))).tuples())
+    if kinds["drama"]:
+        fragments = set(await db.scalars(select(DramaEpisodeFragment.id).join(DramaEpisode).where(
+            DramaEpisodeFragment.id.in_(kinds["drama"]), DramaEpisode.project_id == project.id)))
     for binding in active:
         target = binding["target"]
         if target["kind"] == "canvas":
-            binding["stale"] = target["document_version"] != canvas_version
+            reason = canvas_issue(document, state["asset_id"], target)
+        elif target["kind"] == "short":
+            reason = None if (target["project_id"], target["shot_id"]) in shots else "target_missing"
         else:
-            binding["stale"] = (target["project_id"], target["shot_id"], target["shot_version"]) not in allowed
+            reason = None if target["fragment_id"] in fragments else "target_missing"
+        if reason:
+            binding.update(stale=True, stale_reason=reason)
     return view
 
 
@@ -208,6 +289,13 @@ async def _target(db, project, asset, cmd):
                 raise HTTPException(409, "制片资产版本已变化")
             target.update(production_asset_id=aid, asset_revision=record["revision"])
         return target
+    if isinstance(cmd, BindDrama):
+        found = await db.scalar(select(DramaEpisodeFragment.id).join(DramaEpisode).where(
+            DramaEpisodeFragment.id == cmd.fragment_id, DramaEpisode.id == cmd.episode_id,
+            DramaEpisode.project_id == project.id).with_for_update(of=DramaEpisodeFragment))
+        if found is None:
+            raise HTTPException(404, "漫剧分镜不存在")
+        return {"kind": "drama", "project_id": project.id, "episode_id": cmd.episode_id, "fragment_id": cmd.fragment_id}
     shot = await db.scalar(select(Shot.version).join(Project, Shot.project_id == Project.id).where(
         Project.id == cmd.short_project_id, Project.user_id == project.user_id,
         Shot.id == cmd.shot_id).with_for_update())
@@ -217,6 +305,19 @@ async def _target(db, project, asset, cmd):
         raise HTTPException(409, "短片镜头版本已变化")
     return {"kind": "short", "project_id": cmd.short_project_id, "shot_id": cmd.shot_id,
             "shot_version": shot}
+
+
+def _unbind(state, project, cmd, user_id, now):
+    """Mark the governing record of one target as released and return it."""
+    if cmd.character_id != state["character_id"]:
+        raise HTTPException(409, "角色或造型版本已变化")
+    target = {"kind": cmd.kind, "project_id": cmd.short_project_id if cmd.kind == "short" else project.id,
+              "node_id": cmd.node_id, "shot_id": cmd.shot_id, "fragment_id": cmd.fragment_id}
+    binding = latest_bindings(state).get(binding_key(target))
+    if binding is None or binding.get("unbound_at"):
+        raise HTTPException(404, "此目标没有可解除的绑定")
+    binding.update(stale=True, unbound_at=now, unbound_by=user_id)
+    return binding
 
 
 async def write_identity(db, user, asset_id, cmd: Mutation, *, session=None, token=None, version=None):
@@ -236,15 +337,18 @@ async def write_identity(db, user, asset_id, cmd: Mutation, *, session=None, tok
         return {**(await _view(db, project, state)), "receipt": previous["receipt"]}
     if cmd.expected_revision != state["revision"]:
         raise HTTPException(409, {"message": "角色版本冲突", "revision": state["revision"]})
-    look_id = cmd.look_id or uuid4().hex
+    now = datetime.now(UTC).isoformat()
+    released = _unbind(state, project, cmd, user.id, now) if isinstance(cmd, Unbind) else None
+    look_id = released["look_id"] if released else cmd.look_id or uuid4().hex
     history = state["looks"].get(look_id, [])
-    if cmd.look_id and not history:
+    if not released and cmd.look_id and not history:
         raise HTTPException(404, "造型不存在")
     if isinstance(cmd, Version) and (cmd.character_id != state["character_id"] or cmd.look_revision != len(history)):
         raise HTTPException(409, "角色或造型版本已变化")
-    now = datetime.now(UTC).isoformat()
-    if isinstance(cmd, Propose):
-        row, digest = await _sheet(db, asset, cmd.sheet_asset_id)
+    if released:
+        pass
+    elif isinstance(cmd, Propose):
+        row, digest = await canonical_sheet(db, asset, cmd.sheet_asset_id)
         pin = {"asset_id": asset.id, "sha256": digest}
         if row.params.get(SHEET_KEY, pin) != pin:
             raise HTTPException(409, "母图已变化或属于其他角色")
@@ -259,7 +363,7 @@ async def write_identity(db, user, asset_id, cmd: Mutation, *, session=None, tok
     else:
         item = history[-1]
         sheet = item["canonical_sheet"]
-        row, digest = await _sheet(db, asset, sheet["asset_id"])
+        row, digest = await canonical_sheet(db, asset, sheet["asset_id"])
         if digest != sheet["sha256"] or row.params.get(SHEET_KEY) != {"asset_id": asset.id, "sha256": digest}:
             raise HTTPException(409, "母图版本已变化")
         if isinstance(cmd, Lock):
@@ -274,16 +378,14 @@ async def write_identity(db, user, asset_id, cmd: Mutation, *, session=None, tok
                 raise HTTPException(409, "请先锁定造型")
             target = await _target(db, project, asset, cmd)
             for binding in state["bindings"]:
-                old_target = binding["target"]
-                if (old_target["kind"], old_target["project_id"], old_target.get("node_id"), old_target.get("shot_id")) == (
-                    target["kind"], target["project_id"], target.get("node_id"), target.get("shot_id")
-                ):
+                if binding_key(binding["target"]) == binding_key(target):
                     binding["stale"] = True
             state["bindings"].append(dict(target=target, character_id=cmd.character_id,
                 look_id=look_id, look_revision=cmd.look_revision, canonical_sheet=deepcopy(sheet),
                 stale=False, bound_at=now, bound_by=user.id))
     state["revision"] += 1
-    receipt = dict(revision=state["revision"], look_id=look_id, look_revision=len(history))
+    receipt = dict(revision=state["revision"], look_id=look_id,
+                   look_revision=released["look_revision"] if released else len(history))
     state["requests"][cmd.request_id] = dict(digest=fingerprint, receipt=receipt)
     await _store(db, asset, IDENTITY_KEY, state)
     return {**(await _view(db, project, state)), "receipt": receipt}

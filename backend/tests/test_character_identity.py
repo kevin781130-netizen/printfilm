@@ -179,7 +179,8 @@ async def test_explicit_bindings(ctx):
             await db.commit()
             await c.store(doc)
             reopened = (await c.client.get(c.path, headers=c.hdr(c.owner))).json()
-            assert all(b["stale"] for b in reopened["bindings"])
+            # 一般保存与镜头自身版本递增都不是身份改版（KNIFE 04）
+            assert not any(b["stale"] for b in reopened["bindings"])
             await c.send({**c.propose, "look_id": c.ids["look_id"], "request_id": "r2",
                           "expected_revision": 4})
             latest = await c.send({**c.lock, "look_revision": 2, "request_id": "l2", "expected_revision": 5})
