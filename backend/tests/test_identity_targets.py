@@ -3,10 +3,11 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from app.models import Project, Shot, Template
 from app.models_drama import DramaEpisode, DramaEpisodeFragment
+from app.models_tasks import TaskRun
 from tests.test_character_identity import ctx, proposed  # noqa: F401
 from tests.test_uni08_production_dispatch import d  # noqa: F401
 
@@ -44,6 +45,8 @@ async def locked(ctx):  # noqa: F811
     c.act, c.view = act, view
     yield c
     async with c.factory() as db:
+        own_tasks = TaskRun.episode_id.in_([c.episode, c.foreign_episode])
+        await db.execute(update(TaskRun).where(own_tasks).values(episode_id=None, fragment_id=None))
         await db.execute(delete(DramaEpisode).where(DramaEpisode.id.in_([c.episode, c.foreign_episode])))
         await db.commit()
 

@@ -1070,7 +1070,7 @@ async def regen_image(
         raise HTTPException(status_code=404, detail="分镜不存在")
     project.status = ProjectStatus.IMAGING
     project.error_msg = None
-    await db.commit()
+    await db.flush()  # 与建单同一事务：被拒绝时状态随之回滚，不会卡在生成中
     await _create_kepu_task(
         db,
         user,
@@ -1103,7 +1103,7 @@ async def regen_video(
         raise HTTPException(status_code=400, detail="请先生成该镜画面")
     project.status = ProjectStatus.VIDEOING
     project.error_msg = None
-    await db.commit()
+    await db.flush()  # 与建单同一事务：被拒绝时状态随之回滚，不会卡在生成中
     await _create_kepu_task(
         db,
         user,

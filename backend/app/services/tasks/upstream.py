@@ -45,13 +45,15 @@ def _append_event(
 ) -> None:
     """仅修改内存对象并 add 事件，不查询、不 flush、不 commit。"""
     provider_id = payload.get("provider_task_id")
-    if task is not None:
+    # 角色母版等附属证据只追加事件，不改写上游状态
+    primary = event_type.startswith("upstream.")
+    if task is not None and primary:
         task.provider_name = str(payload.get("provider") or "tokenfree")
         response = payload.get("response") or {}
         body = response.get("body") if isinstance(response, dict) else None
         state = body.get("status") if isinstance(body, dict) else None
         task.provider_status = str(state or ("failed" if event_type.endswith("failed") else "accepted"))[:32]
-    if step is not None:
+    if step is not None and primary:
         step.provider_name = str(payload.get("provider") or "tokenfree")
     if event_type == "upstream.request.accepted" and payload.get("is_video_submit") and provider_id:
         if task is not None:
@@ -155,6 +157,9 @@ async def _safe_record(task_id: int, event_type: str, payload: dict[str, Any]) -
         logger.warning("upstream event unavailable task_id=%s event_type=%s", task_id, event_type)
 
 
+record_event = _safe_record
+
+
 async def observed_request(
     client: Any, method: str, endpoint: str, *, provider: str = "tokenfree", **kwargs: Any
 ) -> Any:
@@ -162,8 +167,12 @@ async def observed_request(
     # 延迟导入：billing 包 __init__ 会反向导入本模块，模块级导入会形成循环
     from app.services.billing.context import get_current_task_run_id, get_current_team_id
 
+    from app.services.identity_reference_runtime import inspect_submission, record_submission
+
     method = method.upper()
     send = getattr(client, method.lower())
+    # 任务已绑定角色母版时，请求体缺少母版就不发送
+    identity = inspect_submission(method, endpoint, kwargs)
     task_id = get_current_task_run_id()
     if task_id is None:
         return await send(endpoint, **kwargs)
@@ -208,6 +217,7 @@ async def observed_request(
                    "error": {"type": type(exc).__name__, "message": str(exc)}}
         if not is_poll or _should_record_poll(task_id, endpoint, provider_id, f"network:{type(exc).__name__}"):
             await _safe_record(task_id, "upstream.request.poll" if is_poll else "upstream.request.failed", payload)
+        await record_submission(identity, provider=provider, endpoint=endpoint, status_code=None, accepted=False, error=type(exc).__name__)
         raise
     elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
     # 以下留痕处理不得改变已成功返回的 HTTP 请求，避免业务据异常重复提交。
@@ -232,6 +242,8 @@ async def observed_request(
                 await _safe_record(task_id, "upstream.request.poll", payload)
         else:
             await _safe_record(task_id, "upstream.request.failed" if failed else "upstream.request.accepted", payload)
+        await record_submission(identity, provider=provider, endpoint=endpoint, status_code=code, accepted=not failed,
+                                error=str(error or "") or (f"HTTP {code}" if code >= 400 else None))
     except Exception:  # noqa: BLE001
         logger.warning("upstream response observation unavailable task_id=%s", task_id)
     return response

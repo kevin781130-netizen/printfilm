@@ -96,6 +96,7 @@ from app.services.engine_channels import (
     is_local_image_channel,
     is_local_video_channel,
 )
+from app.services.identity_reference_runtime import body_references, image_references, video_references
 from app.services.localai_image_provider import register_openai_image_adapter
 from app.services.local_video_provider import (
     LOCAL_VIDEO_TASK_PREFIX,
@@ -1037,6 +1038,7 @@ class ArkGateway:
             source_text=source_text,
         )
 
+    @image_references
     async def gen_image(
         self,
         prompt: str,
@@ -1669,6 +1671,7 @@ class ArkGateway:
         hi = int(getattr(s, "seedance_duration_max", 30) or 30)
         return int(max(lo, min(int(round(float(duration))), hi)))
 
+    @video_references
     async def gen_video_i2v(
         self,
         image_url: str,
@@ -1886,6 +1889,7 @@ class ArkGateway:
             resolved.append(copy)
         return resolved
 
+    @body_references
     async def gen_video_seedance_body(
         self,
         body: dict[str, Any],

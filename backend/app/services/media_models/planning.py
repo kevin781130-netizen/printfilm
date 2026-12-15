@@ -10,6 +10,8 @@ from sqlalchemy.orm import selectinload
 from app.config import get_settings
 from app.models import Project
 from app.services.logical_model_router import resolve_logical_model_id, resolve_upstream_model
+from app.services.drama.reference_resolver import PAYLOAD_KEY, IdentityReferenceError
+from app.services.identity_reference_runtime import plan_references, swap_covers
 from .prices import active_book, expected_price_version, resolve_strategy
 from .runtime import pin_route
 from . import MediaValidationError, get_strategy
@@ -110,7 +112,16 @@ async def plan_items(db, task) -> list[dict]:
         strategy = resolve_strategy(model)
         if strategy.capability != capability:
             raise MediaValidationError("model", "模型类型与生成任务不匹配")
-        normalized = strategy.normalize_and_validate(params or {})
+        params = params or {}
+        if p.get(PAYLOAD_KEY):
+            strategy.normalize_and_validate(params)  # 先报告与角色母版无关的参数错误
+            params = plan_references(p, capability, params, pin_route(capability, model), target)
+            try:
+                normalized = strategy.normalize_and_validate(params)
+            except MediaValidationError as exc:
+                raise IdentityReferenceError("IDENTITY_REFERENCE_UNSUPPORTED", f"加入角色母版后超出所选模型能力：{exc}") from exc
+        else:
+            normalized = strategy.normalize_and_validate(params)
         items.append({"operation_id": f"{capability}:{target if target is not None else len(items)}",
                       "capability": capability, "model_id": strategy.model_id, "strategy_id": strategy.model_id,
                       "strategy_version": strategy.version, "params": normalized,
@@ -220,7 +231,7 @@ async def plan_items(db, task) -> list[dict]:
                     linked = select(DramaFragmentAssetRef.asset_id).where(DramaFragmentAssetRef.fragment_id == fragment.id)
                     assets = list((await db.execute(select(DramaAsset).where(DramaAsset.project_id == project.id,
                         or_(DramaAsset.id.in_(linked), DramaAsset.id.in_(mentioned))))).scalars().all())
-                    payloads = build_fragment_ref_payloads(project, assets)
+                    payloads = swap_covers(build_fragment_ref_payloads(project, assets), (p.get(PAYLOAD_KEY) or {}).get("refs") or [])
                     catalog = build_seedance_reference_catalog(payloads, script=fragment.content or "")
                     helper_needed = not (catalog.images or catalog.audios or catalog.videos)
                     previous = await find_previous_episode_fragment(db, fragment) if project_link_last_frame_enabled(project) else None

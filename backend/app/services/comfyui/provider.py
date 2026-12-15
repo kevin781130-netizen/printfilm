@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 
+from app.services.identity_reference_runtime import inspect_uploads, note_upload, record_submission
 from app.services.provider_adapters import (
     ProviderAdapter,
     ProviderAsset,
@@ -245,6 +246,7 @@ class ComfyUIProviderAdapter(ProviderAdapter):
                 names.append(None)
                 continue
             data, suffix = await _reference_bytes(str(url))
+            note_upload(data)
             digest = hashlib.sha256(data).hexdigest()[:24]
             names.append(await client.upload_image(data, f"pf_{digest}{suffix}", subfolder="filmprint", overwrite=True))
         return names
@@ -357,9 +359,16 @@ class ComfyUIProviderAdapter(ProviderAdapter):
                                             "；".join(p["message"] for p in problems[:5]), detail=problems)
                     names = await self._upload_references(client, slot_urls)
                     applied = apply_template(template.data, {**values, "seed": applied.seed}, reference_names=names, loras=loras)
+                    identity = inspect_uploads()  # 角色母版沒有上傳就不送出 Workflow
                     posted = True  # 從這裡開始，回應遺失也可能已經入列
-                    await client.submit_prompt(applied.prompt, prompt_id=prompt_id, client_id=CLIENT_ID,
-                                               extra_data={"filmprint": contract.to_extra()})
+                    try:
+                        await client.submit_prompt(applied.prompt, prompt_id=prompt_id, client_id=CLIENT_ID,
+                                                   extra_data={"filmprint": contract.to_extra()})
+                    except ComfyUIError as exc:
+                        await record_submission(identity, provider="comfyui", endpoint=client.origin + "/prompt",
+                                                status_code=exc.status_code, accepted=False, error=exc.code)
+                        raise
+                    await record_submission(identity, provider="comfyui", endpoint=client.origin + "/prompt", status_code=200, accepted=True)
                     applied_meta.update(seed=applied.seed, loras=applied.loras, parameters=applied.parameters,
                                         graph_nodes=sorted({n["class_type"] for n in applied.prompt.values()}))
                 posted = True

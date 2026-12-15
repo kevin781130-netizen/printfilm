@@ -145,6 +145,7 @@ async def run_tool(
     model_id: str = Form("", max_length=128, description="生成模型标识；留空时使用工具默认模型"), resolution: str = Form("", max_length=16, description="输出分辨率，按所选模型支持的值填写"),
     generate_audio: bool | None = Form(default=None, description="生成声音；留空按模型能力默认开启"),
     node_id: str = Form("", max_length=128, description="画布节点编号，供批量轮询按 node_id 回写"),
+    identity_node_id: str = Form("", max_length=200, description="读取角色绑定的来源画布节点；留空时使用 node_id"),
     video_mode: str = Form("", max_length=32, description="视频模式：text_to_video 文生视频、first_last_frame 首尾帧、omni_reference 全能参考；留空兼容旧流程"), references: str = Form("[]", max_length=8000, description="按当前模型数量限制提交 JSON 数组；每项包含 role，以及 file_index 或 asset_id 之一"),
     price_version: int | None = Form(default=None, ge=0, description="客户端确认的价格版本；传入有效版本时用于价格一致性校验"),
     lora_selections: str = Form("[]", max_length=8000, description="LoRA 选择 JSON 数组（依序注入）：[{lora, strength_model, strength_clip?, enabled?}]；只有本机 ComfyUI Workflow 宣告 LoRA 锚点时可派发"),
@@ -165,6 +166,8 @@ async def run_tool(
         raise HTTPException(422, "lora_selections 必须是 JSON 数组") from None
     if node_id.strip():
         params["node_id"] = node_id.strip()
+    if isinstance(identity_node_id, str) and identity_node_id.strip():
+        params["identity_node_id"] = identity_node_id.strip()
     for name, raw_value, upper in (("seed", seed, 2**53 - 1), ("steps", steps, 200)):
         if raw_value.strip():
             try:

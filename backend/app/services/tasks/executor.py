@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from app.database import AsyncSessionLocal
 from app.services.billing.context import billing_scope
 from app.services.billing.settlement import freeze_for_task, settle_task
+from app.services.identity_reference_runtime import identity_scope, report_unsent
 from app.services.tasks.handlers import get_task_handler
 from app.services.tasks.service import append_task_event, get_task_for_runtime, set_task_step_state
 
@@ -102,7 +103,10 @@ async def execute_task_run(task_id: int) -> None:
                 handler = get_task_handler(task.domain, task.task_type)
             # Handlers read the loaded task snapshot and own their database sessions.
             # Release this read transaction before waiting on a provider or its semaphore.
-            result = await handler.executor(task) if handler else {"ok": False, "error": "missing_handler"}
+            # 重试与恢复同样重新核对角色母版；核对失败则不调用 Provider
+            async with identity_scope(task):
+                result = await handler.executor(task) if handler else {"ok": False, "error": "missing_handler"}
+                await report_unsent(task, result)
             async with AsyncSessionLocal() as db:
                 # A new session also observes cancellation/provider state committed by handlers.
                 # Reload steps with selectinload; refresh would unload the relationship.
@@ -221,7 +225,7 @@ async def _fail_task(db, task, exc: Exception) -> None:
     step = task.steps[0] if task.steps else None
     set_task_step_state(task, step, status="failed", now=now)
     task.status = "failed"
-    task.error_code = type(exc).__name__
+    task.error_code = str(getattr(exc, "code", None) or type(exc).__name__)[:64]
     task.error_message = format_exception_message(exc, fallback="任务执行失败", limit=500)
     task.finished_at = now
     await append_task_event(

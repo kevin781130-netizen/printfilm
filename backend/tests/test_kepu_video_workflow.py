@@ -49,7 +49,7 @@ def _project(**overrides):
 def _api_context(monkeypatch, project):
     """隔离拥有者查询与数据库提交，仅记录实际路由创建的任务。"""
     monkeypatch.setattr(projects, "_get_owned_project", AsyncMock(return_value=project))
-    db = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+    db = SimpleNamespace(commit=AsyncMock(), flush=AsyncMock(), rollback=AsyncMock())
     user = SimpleNamespace(id=project.user_id)
     return db, user
 

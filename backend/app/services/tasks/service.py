@@ -136,6 +136,14 @@ async def create_task(
     if handler is None:
         raise ValueError("当前任务类型尚未接入任务平台")
     from app.services.billing.settlement import ensure_balance_for_task
+    from app.services.drama.reference_resolver import IdentityReferenceError, attach, record_refusal
+
+    try:
+        # 三个工作台共用：解析已绑定的角色母版并固定到任务
+        await attach(db, body, user.id)
+    except IdentityReferenceError as exc:
+        await record_refusal(body, user.id, exc)
+        raise
 
     balance_probe = TaskRun(
         domain=body.domain,
@@ -151,7 +159,11 @@ async def create_task(
         shot_id=body.shot_id,
     )
     from app.services.media_models.planning import prepare_task_media
-    await prepare_task_media(db, balance_probe)
+    try:
+        await prepare_task_media(db, balance_probe)
+    except IdentityReferenceError as exc:
+        await record_refusal(body, user.id, exc)
+        raise
     if body.domain == "studio" and body.drama_project_id is not None:
         balance_probe.billing_payer_user_id = user.id
     estimate_fen = await ensure_balance_for_task(db, user, balance_probe)

@@ -36,6 +36,9 @@ async def create_media_task(canvas, kind: str, prompt: str, **options: Any) -> d
     story = story_video_inputs(document, source) if kind == 'video' else None
     story_asset = kind == 'image' and source and source.get('data', {}).get('sourceScriptId') and source.get('data', {}).get('storyKind') in {'character', 'scene'} and source.get('type') == source['data']['storyKind']
     story_output = bool(story or story_asset or reuse_node and source)
+    if source:
+        # 角色绑定从来源节点读取；结果可能写入另一个新节点
+        options['identity_node_id'] = source['id']
     if story_output:
         if source.get('data', {}).get('status') in {'queued', 'running', 'awaiting_composite'}:
             raise ValueError('该节点已有生成任务，请等待完成后重试')

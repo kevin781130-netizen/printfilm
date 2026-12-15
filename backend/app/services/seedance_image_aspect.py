@@ -156,6 +156,11 @@ async def ensure_seedance_compatible_image_url(image_url: str) -> str:
     if not padded:
         return raw
 
+    from app.services import private_media
+    if private_media.is_private_input(padded):
+        # 私有参考图加边后仍留在私有目录，只给出短效签名网址
+        return private_media.ref_url(padded)
+
     local_url = storage.rel_static_url(padded)
     public = storage.republish_url(local_url, sync=True)
     if public and str(public).startswith(("http://", "https://", "/static/")):

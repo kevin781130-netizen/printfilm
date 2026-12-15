@@ -1,3 +1,4 @@
+from app.services.identity_reference_runtime import reference_support
 from .prices import active_book, resolve_strategy
 from .runtime import pin_route
 
@@ -26,7 +27,9 @@ async def priced_catalog(db, catalog: dict) -> dict:
             row["price_version"] = catalog["price_version"]
             row["available_resolutions"] = [x for x in strategy.resolutions if x in prices] if book else list(strategy.resolutions)
             try:
-                pin_route(strategy.capability, row["id"])
+                route = pin_route(strategy.capability, row["id"])
+                support = reference_support(strategy.capability, route, {}, 1)
+                row["character_reference"] = {"status": support["status"], "reason": support["reason"]}
                 row["available"] = bool(row["available_resolutions"])
             except ValueError:
                 row["available"] = False

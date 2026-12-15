@@ -1581,7 +1581,9 @@ async def prepare_fragment_video_for_submit(
             fragment,
             ref_assets,
         )
-    ref_payloads = build_fragment_ref_payloads(project, ref_assets)
+    from app.services.identity_reference_runtime import active_refs, swap_covers
+    # 已绑定角色一律以锁定母版代替旧封面；占位在提交阶段才换成短效网址
+    ref_payloads = swap_covers(build_fragment_ref_payloads(project, ref_assets), active_refs())
     style_id = str((project.params or {}).get("image_style_id") or "").strip() or None
     catalog = build_seedance_reference_catalog(ref_payloads)
     # board 始终可用于静帧；视频参考图只在已有角色/场景图时挂上，避免封面被当成主体

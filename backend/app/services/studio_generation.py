@@ -95,6 +95,16 @@ def validate_generation(tool_id: str, prompt: str, params: dict, file_count: int
     return kind
 
 
+async def identity_refs(db, user_id: int, task_type: str, params: dict, drama_project_id: int | None) -> list[dict]:
+    """挑选 Workflow 前先知道是否会带角色母版；身份错误留给建单阶段统一拒绝与留痕。"""
+    from app.services.drama.reference_resolver import IdentityReferenceError, resolve
+    try:
+        return await resolve(db, TaskRun(domain="studio", task_type=task_type, requested_by=user_id,
+                                         payload=params, drama_project_id=drama_project_id))
+    except IdentityReferenceError:
+        return []
+
+
 async def enqueue_generation(db, user, *, tool_id: str, prompt: str, params: dict, files: list[Path], drama_project_id: int | None = None) -> dict:
     if params.get("auto_binding"):
         from app.services.auto_image import recheck
@@ -103,7 +113,9 @@ async def enqueue_generation(db, user, *, tool_id: str, prompt: str, params: dic
     if kind in {"image", "video"}:
         # 本機 ComfyUI 路由：建立任務時就鎖定 Workflow 版本，之後重試／恢復不會被新版本偷偷切換
         from app.services.comfyui.dispatch import pin_workflow_version
-        pinned = pin_workflow_version(kind, params.get("model_id"), has_reference=bool(files) or tool_id in {"i2i", "i2p", "v2v"},
+        has_identity = bool(await identity_refs(db, user.id, f"tool_{kind}", {**params, "tool_id": tool_id}, drama_project_id))
+        pinned = pin_workflow_version(kind, params.get("model_id"),
+                                      has_reference=bool(files) or has_identity or tool_id in {"i2i", "i2p", "v2v"},
                                       workflow_id=params.get("workflow_id"))
         if pinned:
             params = {**params, "workflow_id": pinned}

@@ -210,7 +210,8 @@ async def dispatch_production_video(
     except ValueError as exc:
         message = str(exc)
         raise ProductionDispatchError(
-            "INSUFFICIENT_BALANCE" if "余额" in message else "DISPATCH_REJECTED", message, 402 if "余额" in message else 422
+            "INSUFFICIENT_BALANCE" if "余额" in message else getattr(exc, "code", "DISPATCH_REJECTED"), message,
+            402 if "余额" in message else 422
         ) from None
 
     task = await db.get(TaskRun, int(queued["platform_task_id"]))
