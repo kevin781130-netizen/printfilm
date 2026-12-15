@@ -28,6 +28,8 @@ import { GlobalAssetPickerModal, importGlobalAssetToProject } from './GlobalAsse
 import { DramaVoiceAssetCard } from './DramaVoiceAssetCard'
 import Pagination from '../../components/ui/Pagination'
 import { dialog } from '../../lib/dialog'
+import { RoleIdentity } from '../../features/character-identity/CharacterIdentityStatus'
+import { useLoadIdentities } from '../../features/character-identity/identityStore'
 import { handleBillingError, isBillingError } from '../../lib/billingError'
 import { alertDramaGenError, formatDramaGenError, isUpstreamAccountError } from '../../lib/dramaGenError'
 import { pageCountOf } from '../../lib/pagination'
@@ -236,6 +238,9 @@ export function AssetsStep({ projectId, onError }: AssetsStepProps) {
     const start = (safePage - 1) * pageSize
     return filtered.slice(start, start + pageSize)
   }, [filtered, safePage, pageSize])
+
+  // 当前页角色的定型状态来自共用身份接口，与画布、短片一致
+  useLoadIdentities(pageItems.filter((a) => (a.type || '').toLowerCase() === 'character').map((a) => a.id))
 
   // 持久化项目画面风格
   async function persistStyle(styleId: string) {
@@ -870,6 +875,11 @@ export function AssetsStep({ projectId, onError }: AssetsStepProps) {
                 </button>
                 {isCharacter ? (
                   <>
+                    <RoleIdentity
+                      role={{ id: asset.id, name: asset.name, project_id: projectId }}
+                      model={genOptions.model_id || undefined}
+                      resolution={genOptions.resolution || undefined}
+                    />
                     {DRAMA_VOICE_BINDING_ENABLED ? (
                       voice ? (
                         <CharacterVoicePreviewButton

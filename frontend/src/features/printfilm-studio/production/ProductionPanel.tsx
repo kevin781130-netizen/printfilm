@@ -6,6 +6,7 @@ import { ProductionController } from './productionController'
 import { productionApi } from './productionClient'
 import { deriveStages, failureText, isVideoWrittenBack, shotAssetIssues, type StageInfo, type ProductionShot } from './productionModel'
 import './production.css'
+import { ProductionIdentity } from '../../character-identity/CharacterIdentityStatus'
 
 /** 產線面板：四階段狀態 + 單鏡影片（派發／狀態／QC／預覽／取消／重試／恢復）。資料一律來自後端持久化結果。 */
 export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: number; canEdit: boolean; onClose: () => void }) {
@@ -85,7 +86,7 @@ function ShotInfo({ shot, view }: { shot: ProductionShot; view: NonNullable<Retu
     <ul className="pf-production-assets">{shot.asset_ids.map((id) => {
       const asset = view.assets[id]
       const warn = issues.missing.includes(id) ? '缺少' : issues.unconfirmed.includes(id) ? '待确认' : issues.outdated.includes(id) ? '版本过期' : '已确认'
-      return <li key={id}>{asset ? `${asset.name}（${asset.kind}）v${asset.revision}` : id}<em data-warn={warn !== '已确认'}>{warn}</em></li>
+      return <li key={id}>{asset ? `${asset.name}（${asset.kind}）v${asset.revision}` : id}<em data-warn={warn !== '已确认'}>{warn}</em>{asset && <ProductionIdentity asset={asset} version={view.document_version} />}</li>
     })}</ul>
     {shot.previs && <p className="pf-production-previs"><img alt={`${shot.shot_id} Previs`} src={resolveToolMediaUrl(shot.previs.artifact_url) || shot.previs.artifact_url} /><small>SHA256 {shot.previs.sha256}<br />分镜修订 r{shot.previs.storyboard_revision}{shot.previs.stale ? ` · 已过期：${shot.previs.stale_reason}` : ''}</small></p>}
   </div>

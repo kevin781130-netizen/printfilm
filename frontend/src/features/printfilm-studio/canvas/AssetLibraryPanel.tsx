@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { FolderOpen, ImagePlus, Search, Star, Upload, X, Film, Mic } from 'lucide-react'
 import { dramaApi } from '../../../api/drama'
 import type { ProjectAsset } from '../types'
+import { dialog } from '../../../lib/dialog'
+import { RoleIdentity } from '../../character-identity/CharacterIdentityStatus'
+import { useLoadIdentities } from '../../character-identity/identityStore'
 
 export const ASSET_DRAG_TYPE = 'application/x-printfilm-asset'
 export function assetMediaKind(asset: ProjectAsset): 'image' | 'video' | 'audio' {
@@ -14,9 +17,9 @@ function assetTags(asset: ProjectAsset): string[] {
   return Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : []
 }
 
-type Props = { projectId: number; assets: ProjectAsset[]; writable: boolean; acceptKinds?: readonly string[]; onClose: () => void; onUpload: () => void; onGenerate: () => void; onPick: (asset: ProjectAsset) => Promise<void> }
+type Props = { projectId: number; assets: ProjectAsset[]; writable: boolean; acceptKinds?: readonly string[]; onCreated?: (asset: ProjectAsset) => void; onClose: () => void; onUpload: () => void; onGenerate: () => void; onPick: (asset: ProjectAsset) => Promise<void> }
 
-export function AssetLibraryPanel({ projectId, assets, writable, acceptKinds, onClose, onUpload, onGenerate, onPick }: Props) {
+export function AssetLibraryPanel({ projectId, assets, writable, acceptKinds, onCreated, onClose, onUpload, onGenerate, onPick }: Props) {
   const [source, setSource] = useState<'project' | 'library'>('project')
   const [library, setLibrary] = useState<ProjectAsset[]>([])
   const [loading, setLoading] = useState(false)
@@ -52,6 +55,15 @@ export function AssetLibraryPanel({ projectId, assets, writable, acceptKinds, on
   const pages = Math.max(1, Math.ceil(visible.length / 24))
   const currentPage = Math.min(page, pages)
   const pageItems = visible.slice((currentPage - 1) * 24, currentPage * 24)
+  useLoadIdentities(pageItems.filter((asset) => asset.type === 'character').map((asset) => asset.id))
+  /** 在当前项目建立角色，随后可直接进行角色定型。 */
+  const createCharacter = async () => {
+    const name = (await dialog.prompt({ title: '新增角色', message: '输入角色名称', placeholder: '例如：大禹', confirmText: '创建' }))?.trim()
+    if (!name) return
+    setError('')
+    try { onCreated?.(await dramaApi.createAsset({ project_id: projectId, type: 'character', asset_type: 'image', name, params: { kind: 'character' } })) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : '创建角色失败') }
+  }
   useEffect(() => { setPage(1) }, [source, query, tag, filter])
   useEffect(() => { if (grid.current) grid.current.scrollTop = 0 }, [currentPage, source, query, tag, filter])
   const toggleFavorite = (id: number) => {
@@ -71,6 +83,7 @@ export function AssetLibraryPanel({ projectId, assets, writable, acceptKinds, on
     <div className="pf-library-filters">{[['all', '全部'], ['favorite', '已收藏'], ['image', '图片'], ['video', '视频'], ['audio', '音频'], ['character', '角色'], ['scene', '场景'], ['prop', '道具'], ['voice', '声音'], ['material', '其他']].map(([id, label]) => <button type="button" key={id} className={filter === id ? 'is-active' : ''} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</button>)}</div>
     <label className="pf-library-tags">标签<select aria-label="素材标签" value={tag} onChange={(event) => setTag(event.target.value)}><option value="">全部标签</option>{tags.map((item) => <option key={item}>{item}</option>)}</select></label>
     <button type="button" className="pf-library-source" onClick={() => setSource((current) => current === 'project' ? 'library' : 'project')}><FolderOpen size={17} />{source === 'project' ? '从我的素材添加' : '返回项目素材'}</button>
+    {filter === 'character' && source === 'project' && onCreated && <button type="button" className="pf-library-source" disabled={!writable} onClick={() => void createCharacter()}>新增角色</button>}
     <p className="pf-library-hint">{writable ? acceptKinds ? '仅展示可用的参考素材，点击后新建节点并自动连线' : '点击放到画布中间，或拖到指定位置' : '只读模式：可浏览素材，获取编辑锁后添加'}</p>
     {error && <p className="pf-library-error" role="alert">{error}</p>}
     <div ref={grid} className="pf-library-grid" aria-busy={loading}>
@@ -83,6 +96,7 @@ export function AssetLibraryPanel({ projectId, assets, writable, acceptKinds, on
             <span>{pending === asset.id ? '正在添加…' : asset.name || `素材 #${asset.id}`}</span>
           </button>
           <button type="button" className={`pf-library-star${favorites.includes(asset.id) ? ' is-active' : ''}`} onClick={() => toggleFavorite(asset.id)} aria-label={`${favorites.includes(asset.id) ? '取消收藏' : '收藏'} ${asset.name || asset.id}`} aria-pressed={favorites.includes(asset.id)}><Star size={15} /></button>
+          {asset.type === 'character' && <RoleIdentity className="ci-chip" writable={writable} role={{ id: asset.id, name: asset.name, project_id: (asset as { project_id?: number }).project_id || projectId }} />}
         </article>
       })}
       {!loading && visible.length === 0 && <p className="pf-library-empty">{items.length ? '没有符合筛选条件的素材' : '暂无素材，可导入文件或生成图片'}</p>}

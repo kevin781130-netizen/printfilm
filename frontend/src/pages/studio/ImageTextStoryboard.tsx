@@ -9,6 +9,7 @@ import { formatMmSs, isProjectWideBusy, isShotGenerating, statusLabel } from '..
 import { shotDisplayDurationSec } from '../../lib/segmentDuration'
 import { scenePromptForDisplay } from '../../promptDisplay'
 import './imageTextStoryboard.css'
+import { TargetIdentity } from '../../features/character-identity/CharacterIdentityStatus'
 
 type Props = {
   project: Project
@@ -101,6 +102,7 @@ export default function ImageTextStoryboard({ project, template, busy, running, 
                 <h3>{shot.overlay_title || mt("场景 {0}", [shot.shot_no])}</h3>
                 <div className="pf-is-script-field"><label>{mt("旁白")}</label><p>{shot.narration || mt("暂无旁白，点击编辑补充")}</p></div>
                 <div className="pf-is-script-field"><label>{mt("画面")}</label><p>{scenePromptForDisplay(shot.img_prompt) || mt("暂无画面描述")}</p></div>
+                <TargetIdentity target={{ kind: 'short', project_id: project.id, shot_id: shot.id, shot_version: shot.version }} />
                 <footer><button type="button" className="pf-btn pf-btn-ghost pf-btn-sm" disabled={shotBusy} onClick={() => onEditShot(shot, 'narration')}><Pencil size={13} />{mt("编辑旁白")}</button><button type="button" className="pf-btn pf-btn-outline pf-btn-sm" disabled={shotBusy} onClick={() => onEditShot(shot)}>{mt("编辑分镜")}</button></footer>
               </article>
             })}
@@ -120,7 +122,7 @@ export default function ImageTextStoryboard({ project, template, busy, running, 
                 status={{ label: generating ? mt("生成中") : imageReady ? mt("画面已就绪") : shot.status === 'FAILED' ? mt("生成失败") : mt("待生成"), tone: generating ? 'producing' : imageReady ? 'completed' : 'draft' }}
                 description={shot.narration} meta={<span>{shot.audio_url ? mt("✓ 配音已就绪") : mt("○ 等待配音")}</span>}
                 onOpen={() => onPreviewShot(shot)} openLabel={mt("预览镜头 {0}", [shot.shot_no])}
-                actions={<><button type="button" className="pf-btn pf-btn-ghost pf-btn-sm" disabled={shotBusy} onClick={() => onEditShot(shot)}>{mt("编辑")}</button><button type="button" className="pf-btn pf-btn-outline pf-btn-sm" disabled={shotBusy} onClick={() => onRegenImage(shot)}><RefreshCw size={12} />{imageReady ? mt("重绘画面") : mt("生成画面")}</button></>} />
+                actions={<><TargetIdentity target={{ kind: 'short', project_id: project.id, shot_id: shot.id, shot_version: shot.version }} /><button type="button" className="pf-btn pf-btn-ghost pf-btn-sm" disabled={shotBusy} onClick={() => onEditShot(shot)}>{mt("编辑")}</button><button type="button" className="pf-btn pf-btn-outline pf-btn-sm" disabled={shotBusy} onClick={() => onRegenImage(shot)}><RefreshCw size={12} />{imageReady ? mt("重绘画面") : mt("生成画面")}</button></>} />
             })}
           </ProjectGrid>
         </section>

@@ -1,0 +1,34 @@
+/* 共用角色定型样式：对话框沿用 WorkspaceDialog 变量，入口在浅色页面与画布节点内共用。 */
+.pf-workspace-dialog.is-identity{width:min(860px,calc(100vw - 32px))}
+.ci-body{display:grid;gap:14px}
+.ci-body p{margin:0}
+.ci-body section{display:grid;gap:10px}
+.ci-body fieldset{border:1px solid var(--line);border-radius:12px;padding:16px;margin:0;min-width:0;display:grid;gap:12px}
+.ci-body fieldset.ci-row{border:0;padding:0}
+.ci-row{display:flex;flex-wrap:wrap;align-items:end;gap:12px}
+.ci-row>label{flex:1 1 180px;min-width:0}
+.ci-row>small{flex:1}
+.ci-body code{display:block;overflow-wrap:anywhere;font-size:12px;color:var(--muted)}
+.ci-empty{text-align:center;padding:34px 16px;border:1px dashed var(--line);border-radius:12px;color:var(--muted)}
+.pf-workspace-dialog .ci-image{display:block;width:100%;padding:0;background:var(--soft);cursor:zoom-in;overflow:auto;max-height:52vh}
+.ci-image img{display:block;width:100%;max-height:50vh;object-fit:contain}
+.ci-image.zoom{cursor:zoom-out;max-height:72vh;text-align:left}
+.ci-image.zoom img{width:auto;max-width:none;max-height:none}
+.pf-workspace-dialog button.ci-primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.pf-workspace-dialog button.ci-primary:hover:not(:disabled){background:#68448e}
+.ci-affected{margin:0;padding-left:20px;font-size:13px}
+.ci-entry{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;max-width:100%}
+.ci-entry small,.ci-target small{font-size:12px;color:#77747f;overflow-wrap:anywhere}
+.ci-entry .pf-btn{display:inline-flex;align-items:center;gap:4px}
+.ci-target{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;min-width:0}
+.ci-target select{font:inherit;font-size:12px;max-width:190px;padding:4px 6px;border:1px solid #d9d5e2;border-radius:7px;background:#fff;color:#45414f}
+.ci-chip{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:12px;line-height:1.5;padding:3px 9px;border:1px solid #d9d5e2;border-radius:99px;background:#fff;color:#45414f;cursor:pointer;text-align:left}
+.ci-chip:disabled{opacity:.5;cursor:not-allowed}
+.ci-chip em{font-style:normal;color:#4e7a55}
+.ci-chip.is-review em{color:#96691c}
+.ci-chip.is-outdated em{color:#b54b55}
+.pf-studio-shell.is-dark .ci-chip,.pf-studio-shell.is-dark .ci-target select{background:#302e39;color:#ede9f2;border-color:#44404e}
+.pf-library .pf-library-card>.ci-entry{position:absolute;z-index:1;top:8px;left:8px;right:42px;flex-direction:column;align-items:flex-start;gap:4px}
+.pf-library .pf-library-card>.ci-entry small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;padding:2px 6px;border-radius:6px;background:rgba(255,255,255,.92);line-height:1.35}
+.pf-studio-shell.is-dark .pf-library-card>.ci-entry small{background:rgba(38,36,46,.92);color:#ede9f2}
+@media(max-width:600px){.ci-body fieldset{padding:12px}.ci-row>label,.ci-row>button{flex-basis:100%}.ci-image{max-height:40vh}}

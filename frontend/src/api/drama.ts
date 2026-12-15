@@ -286,6 +286,12 @@ export type DramaVoiceGenerateResult = {
 }
 
 export const dramaApi = {
+  identity: (assetId: number) =>
+    request<import('../features/character-identity/identity').Identity>(`/api/drama/assets/${assetId}/identity`),
+  changeIdentity: (assetId: number, body: Record<string, unknown>) =>
+    request<import('../features/character-identity/identity').Identity>(`/api/drama/assets/${assetId}/identity`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
   listProjects: (params?: DramaProjectListParams) => {
     const sp = new URLSearchParams()
     if (params?.relation) sp.set('relation', params.relation)

@@ -12,7 +12,7 @@ import { setStorySequence } from './storyboard/storyboardState'
 import { DefaultModelPanel, ModelLibraryPanel, WalletPanel, WorkspaceUtilityPanel } from './WorkspacePanels'
 import { ProductionPanel } from './production/ProductionPanel'
 import { legacyPollEligible, isProductionManagedNode } from './production/productionModel'
-import { defaultNodeData, storeSnapshot } from './workspacePreferences'
+import { defaultNodeData, readNodeDefaults, storeSnapshot } from './workspacePreferences'
 import { writingContext, writingDependents, writingInputSignature, createWritingReferenceResolver, linkedWritingResult, toggleWritingReference, assertWritingParameters } from './canvas/writingContext'
 import { connectedGenerationPrompt } from './canvas/generationPrompt'
 import { WritingRunStore } from './canvas/WritingRunStore'
@@ -96,6 +96,7 @@ import { StudioComposerContext, StudioNodeActionsContext, type StudioComposerSta
 import type { ComposerAction } from './canvas/PromptComposer'
 import { estimateStudioTool, getGenerationConfig, queryStudioTasks, resolveToolMediaUrl, runStudioTool, type ToolReferenceInput, type ToolRunRecord } from '../../api/tools'
 import { catalogImageModels, catalogModelLabel, catalogVideoModels, resolveCatalogModelSelection, useMediaModelsCatalog } from '../../hooks/useMediaModelsCatalog'
+import { CanvasIdentityScope, type IdentityScopeValue } from '../character-identity/IdentityScope'
 import './printfilmStudio.css'
 import './studioEditors.css'
 import './sourceParity.css'
@@ -435,6 +436,13 @@ function PrintfilmStudioWorkspace() {
     printfilmStudioApi.getAssets(projectId).then((result) => active && setAssets(result.assets || [])).catch((error) => { if (active) setStatus(error instanceof Error ? error.message : '素材库加载失败') })
     return () => { active = false }
   }, [assetsOpen, composerOpen, agentOpen, inspectorOpen, viewMode, projectId, validProjectId])
+  // 角色定型随画布恢复：首次就绪即读取角色清单，不等素材库打开。
+  useEffect(() => {
+    if (!canvasReady || sessionExpired) return
+    let active = true
+    printfilmStudioApi.getAssets(projectId).then((result) => { if (active) setAssets(result.assets || []) }).catch((error) => { if (active) setStatus(error instanceof Error ? error.message : '素材库加载失败') })
+    return () => { active = false }
+  }, [canvasReady, projectId, sessionExpired])
   const taskListRefreshKey = nodes.filter(node=>node.data.taskId).map(node=>`${node.data.taskId}:${node.data.status || ''}`).sort().join('|')
   useEffect(() => {
     if (!bottomOpen || !validProjectId) return
@@ -766,6 +774,16 @@ function PrintfilmStudioWorkspace() {
     const timer = window.setTimeout(() => { void save() }, 1200)
     return () => window.clearTimeout(timer)
   }, [nodes, edges, viewport, version, projectId, validProjectId, save])
+  /** 绑定角色造型前先落盘画布，避免引用服务端不存在的节点或旧版本。 */
+  const prepareIdentityTarget = useCallback<NonNullable<IdentityScopeValue['prepare']>>(async (target) => {
+    if (dirtyRef.current) await save()
+    if (dirtyRef.current) throw new Error('画布尚未保存，请稍后重试绑定')
+    return target.kind === 'canvas' ? { ...target, document_version: versionRef.current } : target
+  }, [save])
+  const identityScope = useMemo<IdentityScopeValue>(() => ({
+    roles: assets.filter((asset) => asset.type === 'character').map(({ id, name }) => ({ id, name, project_id: projectId })),
+    writable: canEdit, prepare: prepareIdentityTarget, canvas: { projectId, version }, model: readNodeDefaults().image || undefined,
+  }), [assets, canEdit, prepareIdentityTarget, projectId, version])
   agentHandlerRef.current = (event) => {
     if (!mountedRef.current) return
     const type = String(event.type || 'event')
@@ -2242,7 +2260,7 @@ function PrintfilmStudioWorkspace() {
     if (action === 'theme') {const next=workspaceTheme==='light'?'dark':'light';setWorkspaceTheme(next);localStorage.setItem('printfilm.theme',next);return}
     setWorkspacePanel(action)
   }
-  return <StudioNodeActionsContext.Provider value={nodeActions}><StudioComposerContext.Provider value={composerState}><div className={`pf-studio-shell is-immersive is-${workspaceTheme}`} onMouseDown={(event) => { if (event.button === 2) return; const target = event.target as HTMLElement | null; if (target?.closest('.pf-pane-add') || target?.closest('.pf-workspace-toolbar') || target?.closest('.pf-context-menu')) return; setContextMenu(null); setPaneAddMenu(null) }}>
+  return <CanvasIdentityScope value={identityScope}><StudioNodeActionsContext.Provider value={nodeActions}><StudioComposerContext.Provider value={composerState}><div className={`pf-studio-shell is-immersive is-${workspaceTheme}`} onMouseDown={(event) => { if (event.button === 2) return; const target = event.target as HTMLElement | null; if (target?.closest('.pf-pane-add') || target?.closest('.pf-workspace-toolbar') || target?.closest('.pf-context-menu')) return; setContextMenu(null); setPaneAddMenu(null) }}>
     <input hidden ref={importCanvasRef} type="file" accept=".json,application/json" onChange={async (event) => {
       const file = event.target.files?.[0]; event.target.value = ''; if (!file || !canEdit) return
       try {
@@ -2313,7 +2331,7 @@ function PrintfilmStudioWorkspace() {
 
 
       </section>}
-      {assetsOpen && <AssetLibraryPanel projectId={projectId} assets={assets} writable={canEdit} acceptKinds={referenceTargetId ? nodeMediaKind(nodes.find((node) => node.id === referenceTargetId)) === 'image' ? ['image'] : nodeMediaKind(nodes.find((node) => node.id === referenceTargetId)) === 'audio' ? [] : ['image_to_video', 'first_last_frame'].includes(String(nodes.find((node) => node.id === referenceTargetId)?.data.videoMode)) ? ['image'] : nodes.find((node) => node.id === referenceTargetId)?.data.videoMode === 'text_to_video' ? [] : ['image', 'video', 'audio'] : undefined} onClose={() => { setAssetsOpen(false); setReferenceTargetId(null) }} onUpload={() => { setSelectedNodeId(null); uploadRef.current?.click() }} onGenerate={() => addFromCatalog({ id: 'image', label: '图片', type: 'image', editor: 'edit' })} onPick={(asset) => referenceTargetId ? placeReferenceAsset(asset, referenceTargetId) : placeAsset(asset.id)} />}
+      {assetsOpen && <AssetLibraryPanel projectId={projectId} assets={assets} onCreated={(asset) => setAssets((current) => current.some((item) => item.id === asset.id) ? current : [asset, ...current])} writable={canEdit} acceptKinds={referenceTargetId ? nodeMediaKind(nodes.find((node) => node.id === referenceTargetId)) === 'image' ? ['image'] : nodeMediaKind(nodes.find((node) => node.id === referenceTargetId)) === 'audio' ? [] : ['image_to_video', 'first_last_frame'].includes(String(nodes.find((node) => node.id === referenceTargetId)?.data.videoMode)) ? ['image'] : nodes.find((node) => node.id === referenceTargetId)?.data.videoMode === 'text_to_video' ? [] : ['image', 'video', 'audio'] : undefined} onClose={() => { setAssetsOpen(false); setReferenceTargetId(null) }} onUpload={() => { setSelectedNodeId(null); uploadRef.current?.click() }} onGenerate={() => addFromCatalog({ id: 'image', label: '图片', type: 'image', editor: 'edit' })} onPick={(asset) => referenceTargetId ? placeReferenceAsset(asset, referenceTargetId) : placeAsset(asset.id)} />}
       {agentOpen && <AgentPanel proposals={{ nodes, states: (document.agentProposalStates || {}) as ProposalStates, writable: canEdit, busy: agentRunning || proposalBusy, onAction: changeAgentProposal, onRun: openDependencyRun }} selectedNodeIds={selectedNodeIds} onHistoryChange={(session) => { setSessionId(session.id); setAgentEvents(sessionEvents(session)); setAnswer('') }} onDockWidth={setAgentDockWidth} projectId={projectId} sessionId={sessionId} events={agentEvents} answer={answer} running={agentRunning} prompt={prompt} nodes={nodes} edges={edges} assets={assets} headers={editLockRequestHeaders(canvasTarget)} writable={canEdit} onPrompt={setPrompt} onSend={askAgent} onRepairStory={repairAgentStory} onGenerateMedia={(id, kind) => { const node = nodesRef.current.find(item => item.id === id); if (node && !nodeResultReady(node)) { openDependencyRun([id]); return }; setSelectedNodeIds([id]); openSelectionComposer(kind === 'video' ? 'video' : 'edit', undefined, id) }} onStop={() => void stopAgent()} onClose={() => setAgentOpen(false)} onSelectSession={(id) => { if (agentRunning) return; agentAbort.current?.abort(); agentAbort.current = null; setSessionId(id); setAnswer(''); setAgentEvents([]) }} />}
     </main>
     <footer className={`pf-studio-footer${bottomOpen ? ' is-open' : ''}`} hidden={!bottomOpen}><button type="button" className="pf-footer-toggle" onClick={() => setBottomOpen((value) => !value)}><Box size={14} /> 资产与任务 <ChevronDown size={14} /></button>{bottomOpen && <div className="pf-footer-drawer"><div className="pf-drawer-tab is-active"><Box size={14} /> 资产 <span>{nodes.length}</span></div><div className="pf-drawer-tab"><Sparkles size={14} /> 任务 <span>{tasks.length}</span></div><button type="button" onClick={() => setAssetsOpen(true)}>打开素材库</button><div className="pf-task-list">{tasks.slice(0, 4).map((task) => <div className="pf-task-row" key={task.id}><span>{task.task_type}</span><b className={`is-${task.status}`}>{task.status}</b></div>)}</div><button type="button" disabled={!canEdit} onClick={() => importCanvasRef.current?.click()}>导入画布 JSON</button><button type="button" disabled={!canEdit} onClick={() => void save()}>立即保存</button><button type="button" className="pf-reset-button" onClick={() => void resetCanvas()}>清空当前画布</button></div>}<span className="pf-footer-note">{agentOpen ? 'Agent 已连接当前画布' : 'Agent 已收起'}</span>{!agentOpen && <button type="button" className="pf-open-agent" onClick={() => setAgentOpen(true)}><Bot size={14} /> 打开 Agent</button>}</footer>
@@ -2406,7 +2424,7 @@ function PrintfilmStudioWorkspace() {
     {contextMenu && <StudioContextMenu menu={contextMenu} actions={menuActions} onSelect={runMenuAction} onClose={() => setContextMenu(null)} />}
     {!!batchNodeIds.length && <BatchRunDialog nodes={nodes.filter(node => batchNodeIds.includes(node.id))} imageModels={catalogImageModels(mediaCatalog).filter((model) => model.available !== false)} videoModels={catalogVideoModels(mediaCatalog).filter((model) => model.available !== false)} balance={wallet?.balance_yuan} onQuote={quoteAgentBatch} onRun={runAgentBatch} onClose={() => setBatchNodeIds([])} />}
     {inspectorOpen && inspectorDraft && <StudioInspector nodeId={selectedNodeId || undefined} references={selectedNode ? writingContext(selectedNode,nodes,edges).references : []} draft={inspectorDraft} kind={selectedNode?.type === 'group' ? 'group' : nodeMediaKind(selectedNode)} writable={canEdit} onChange={setInspectorDraft} onSave={saveInspector} onClose={() => setInspectorOpen(false)} />}
-  </div></StudioComposerContext.Provider></StudioNodeActionsContext.Provider>
+  </div></StudioComposerContext.Provider></StudioNodeActionsContext.Provider></CanvasIdentityScope>
 }
 
 

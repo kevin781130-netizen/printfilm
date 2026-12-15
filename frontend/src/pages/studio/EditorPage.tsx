@@ -5,6 +5,8 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../../api'
 import type { Project, Shot } from '../../api'
 import BillingErrorNotice from '../../components/billing/BillingErrorNotice'
+import { ShortIdentityScope } from '../../features/character-identity/IdentityScope'
+import { TargetIdentity } from '../../features/character-identity/CharacterIdentityStatus'
 import AppShell from '../../components/layout/AppShell'
 import ComingSoon from '../../components/ui/ComingSoon'
 import { STATUS_CN, shotsByNo } from '../../lib/status'
@@ -425,6 +427,7 @@ export default function EditorPage() {
         </section>
 
         <aside>
+          {shot && project ? <ShortIdentityScope><TargetIdentity target={{ kind: 'short', project_id: project.id, shot_id: shot.id, shot_version: shot.version }} /></ShortIdentityScope> : null}
           <div className="pf-panel-tabs">
             {PANEL_TABS.map((t) => (
               <button

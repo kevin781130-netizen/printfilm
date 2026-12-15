@@ -11,7 +11,8 @@ export function loadScriptConverter(): Promise<Convert> {
     //  - 「賬」→「帳」：台灣慣用帳號／帳戶／帳單
     //  - 「引數」→「參數」：本產品的「参数」指生成／設定參數（parameter），不是函式引數（argument）
     //  - 「解除安裝」→「卸載」：本產品的「卸载」指模型自 GPU 卸載（unload），不是解除安裝軟體
-    return ((text: string) => base(text).replace(/賬/g, '帳').replace(/引數/g, '參數').replace(/解除安裝/g, '卸載')) as Convert
+    //  - 「三檢視」→「三視圖」：角色設定圖的固定稱呼，不是介面檢視（view）
+    return ((text: string) => base(text).replace(/賬/g, '帳').replace(/引數/g, '參數').replace(/解除安裝/g, '卸載').replace(/三檢視/g, '三視圖')) as Convert
   })
   return pending
 }

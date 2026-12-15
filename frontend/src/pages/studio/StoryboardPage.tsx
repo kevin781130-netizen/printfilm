@@ -8,6 +8,8 @@ import type { Project, Shot, Template } from '../../api'
 import AppShell from '../../components/layout/AppShell'
 import Stepper from '../../components/ui/Stepper'
 import ImageTextStoryboard from './ImageTextStoryboard'
+import { ShortIdentityScope } from '../../features/character-identity/IdentityScope'
+import { TargetIdentity } from '../../features/character-identity/CharacterIdentityStatus'
 import {
   IconChevronLeft,
   IconDownload,
@@ -726,7 +728,7 @@ export default function StoryboardPage() {
   })
 
   return (
-    <AppShell active="studio" wide>
+    <AppShell active="studio" wide><ShortIdentityScope>
       {!isFullPipeline ? <>
         {error ? <BillingErrorNotice message={storyboardError(error, locale)} /> : null}
         {project.error_msg ? <p className="pf-error">{storyboardError(project.error_msg, locale)}</p> : null}
@@ -1144,6 +1146,7 @@ title={st("用当前镜头重新拼接")}
                                 {narration ? `“${narration}”` : '—'}
                               </span>
                             </button>
+                            <TargetIdentity target={{ kind: 'short', project_id: project.id, shot_id: shot.id, shot_version: shot.version }} />
                           </td>
                           <td className="col-seg">
                             <button
@@ -1670,7 +1673,7 @@ title={st("用当前镜头重新拼接")}
           </div>
         </div>
       ) : null}
-    </AppShell>
+    </ShortIdentityScope></AppShell>
   )
 }
 import { ProjectMediaCostSummary } from '../../components/billing/ProjectMediaCostSummary'

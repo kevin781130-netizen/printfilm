@@ -9,6 +9,7 @@ import { collectMediaUrls } from '../canvas/imageVariants'
 import { WorkspaceDialog } from '../WorkspacePanels'
 import { storyDuration, storyKinds, storyLabels, storyMedia, storySequence, storyStatus, storyTitle, type StoryKind, type StoryNode } from './storyboardState'
 import './storyboard.css'
+import { BoundLooks, NodeIdentity } from '../../character-identity/CharacterIdentityStatus'
 
 const TextEditor = lazy(() => import('../canvas/TextNodeEditor').then(module => ({ default: module.TextNodeEditor })))
 const icons = { audio: AudioLines, text: FileText, image: ImageIcon, video: Film }
@@ -66,7 +67,7 @@ export function StoryboardWorkspace({ nodes, selectedId, onSelect, onAdd, onLoca
     return <button type="button" key={node.id} className={`pf-board-card${node.id === detailId ? ' is-active' : ''}`} aria-label={`打开${storyTitle(node)}`} aria-pressed={node.id === detailId} onClick={() => choose(node)}>
       <span className="pf-board-card-title">{storyTitle(node)}</span>
       <span className={`pf-board-thumb is-${type}`}>{type === 'text' ? <span>{nodeDraft(node) || '点击编写内容'}</span> : media && type === 'image' ? <img src={media} alt="" loading="lazy"/> : media && type === 'video' ? <video src={media} preload="metadata" muted/> : <><Icon size={30}/><small>{state}</small></>}</span>
-      <small>{type === 'image' && node.data.naturalWidth ? `图片 · ${node.data.naturalWidth} × ${node.data.naturalHeight}` : String(node.data.modelId || node.data.writingModel || storyLabels[type])}</small><small>{state}</small>
+      <small>{type === 'image' && node.data.naturalWidth ? `图片 · ${node.data.naturalWidth} × ${node.data.naturalHeight}` : String(node.data.modelId || node.data.writingModel || storyLabels[type])}</small><small>{state}</small><BoundLooks nodeId={node.id}/>
     </button>
   }
   const section = (type: StoryKind, sidebar = false) => {
@@ -91,6 +92,7 @@ export function StoryboardWorkspace({ nodes, selectedId, onSelect, onAdd, onLoca
             { label: '下载', run: () => actions.download(selected.id) },
             { label: '删除节点', run: () => actions.remove(selected.id), edit: true },
           ].filter(item => !item.hide).map(item => <button disabled={item.edit && (!writable || busy)} key={item.label} onClick={() => { item.run(); setMenu(false) }}>{item.label}</button>)}</div>}</div></div>
+          {kind !== 'audio' && <NodeIdentity nodeId={selected.id} assetId={selected.data.assetId} picker/>}
           {kind !== 'text' && storyMedia(selected) && <div className="pf-board-media-tools">
             {kind === 'image' ? <><button disabled={!writable || busy} onClick={() => actions.openComposer(selected.id, 'edit')}><Pencil size={16}/>编辑图片</button><button disabled={!writable || busy} onClick={() => actions.openComposer(selected.id, 'crop')}><Scissors size={16}/>裁剪</button><button disabled={!writable} onClick={() => actions.openComposer(selected.id, 'video')}><Film size={16}/>图生视频</button><button disabled={!writable} onClick={() => actions.openComposer(selected.id, 'reference')}><Film size={16}/>参考生成视频</button></> : <><button disabled={!writable || busy} onClick={() => actions.mediaEdit(selected.id, 'trim')}><Scissors size={16}/>裁剪{storyLabels[kind]}</button>{kind === 'video' && <button disabled={!writable} onClick={() => actions.mediaEdit(selected.id, 'extract_audio')}><AudioLines size={16}/>提取音频</button>}<button disabled={!writable || busy} onClick={() => onSelect(selected.id)}><Pencil size={16}/>生成设置</button></>}
             <button aria-label="下载素材" onClick={() => actions.download(selected.id)}><Download size={16}/></button><button aria-label="预览素材" onClick={() => actions.preview(selected.id)}><Eye size={16}/></button>{['image','video'].includes(kind) && <button disabled={!writable || sequence.some(node => node.id === selected.id)} onClick={() => addToSequence(selected)}><Plus size={16}/>加入分镜</button>}

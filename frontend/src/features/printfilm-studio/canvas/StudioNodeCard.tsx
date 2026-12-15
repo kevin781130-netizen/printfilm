@@ -21,6 +21,8 @@ import { mediaNodeWidth, showNodePanels } from './nodePresentation'
 import { nodeDraft } from './nodeDraft'
 import { PromptInput } from './PromptInput'
 import { PromptText } from './PromptText'
+import { NodeIdentity } from '../../character-identity/CharacterIdentityStatus'
+import { isCanvasCharacter } from './storyGenerationInputs'
 import { linkedWritingResult, type WritingReference } from './writingContext'
 import { mentionQuery, mentionToken, plainPrompt, type PromptReference } from './promptMentions'
 
@@ -282,6 +284,7 @@ const StudioNodeView = memo(function StudioNodeView({ id, data, type, selected, 
     >
       {body}
       {(data.status === 'failed' || data.status === 'awaiting_composite') && <p role="alert" className="pf-node-error">{studioGenerationError(data.error)}</p>}
+      <NodeIdentity nodeId={id} assetId={data.assetId} character={isCanvasCharacter({ id, type, data })} />
       {!busy && !isText && !isImage && caption ? <p className="pf-skel-caption">{plainPrompt(caption)}</p> : null}
     </NodeSkeleton>
   </div>
