@@ -213,7 +213,8 @@ async def copy_asset(db, team_id: int | None, user_id: int, asset_id: int, targe
     await _task_conflicts(db, target_id, ("asset", 0))
     copier = await copier_for(db, target)
     try:
-        params = await copier.rewrite(asset.params or {}, clean=True)
+        from app.models_drama import portable_asset_params
+        params = await copier.rewrite(portable_asset_params(asset.params) or {}, clean=True)
         from app.services.drama.asset_metadata import current_media_metadata
         params["media_metadata"] = await copier.rewrite(current_media_metadata(asset.params))
         params["copy_origin"] = {"asset_id": asset.id, "project_id": asset.project_id}

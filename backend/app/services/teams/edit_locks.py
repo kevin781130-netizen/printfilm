@@ -149,7 +149,11 @@ async def validate_lock(db: AsyncSession, project: DramaProject, user_id: int, r
         return None
     await _project(db, project.team_id, user_id, project.id)
     lock = (await db.execute(select(TeamEditLock).where(TeamEditLock.project_id == project.id, TeamEditLock.user_id == user_id, TeamEditLock.session_id == session_id, TeamEditLock.token_hash == token_digest(token)).with_for_update())).scalar_one_or_none()
-    if not lock or lock.expires_at <= datetime.now(UTC) or lock.version != version:
+    # SQLite returns UTC timestamps without tzinfo even for timezone=True.
+    expires = lock.expires_at if lock else None
+    if expires is not None and expires.tzinfo is None:
+        expires = expires.replace(tzinfo=UTC)
+    if not expires or expires <= datetime.now(UTC) or lock.version != version:
         raise HTTPException(status_code=409, detail={"message": "编辑权限已变化，请重新获取后刷新内容"})
     if (lock.resource_type, lock.resource_id) != (resource_type, resource_id) and lock.resource_type != "structure":
         raise HTTPException(status_code=409, detail={"message": "编辑凭证与目标内容不匹配"})

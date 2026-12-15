@@ -14,13 +14,14 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import User
-from app.models_drama import DramaAsset, DramaProject
+from app.models_drama import DramaAsset, DramaProject, portable_asset_params
 from app.services.drama.access import get_owned_asset
 from app.services import private_media
 
 
 def asset_out(asset: DramaAsset) -> dict:
-    return {key: getattr(asset, key) for key in ('id', 'name', 'type', 'asset_type', 'url', 'cover', 'params')}
+    result = {key: getattr(asset, key) for key in ('id', 'name', 'type', 'asset_type', 'url', 'cover')}
+    return {**result, "params": portable_asset_params(asset.params)}
 
 
 async def import_asset(db: AsyncSession, project: DramaProject, user: User, source_id: int) -> DramaAsset:
@@ -29,7 +30,7 @@ async def import_asset(db: AsyncSession, project: DramaProject, user: User, sour
         return source
     source = await get_owned_asset(db, source_id, user)
     copied = DramaAsset(project_id=project.id, name=source.name, type=source.type, asset_type=source.asset_type,
-                        url=source.url, cover=source.cover, params=deepcopy(source.params))
+                        url=source.url, cover=source.cover, params=deepcopy(portable_asset_params(source.params)))
     db.add(copied)
     await db.commit()
     await db.refresh(copied)

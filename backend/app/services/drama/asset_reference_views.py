@@ -18,7 +18,8 @@ async def clean_asset_reference_params(db, params, *, user_id: int, team_id: int
     """Copy current/version snapshots, retaining URLs while authorizing each identity."""
     if not isinstance(params, dict):
         return None
-    cleaned = deepcopy(params)
+    from app.models_drama import portable_asset_params
+    cleaned = deepcopy(portable_asset_params(params))
 
     async def clean_snapshot(snapshot):
         if isinstance(snapshot, dict) and "references" in snapshot:

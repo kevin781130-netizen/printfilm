@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.models import Project, ToolRun
-from app.models_drama import DramaAsset, DramaProject
+from app.models_drama import DramaAsset, DramaProject, portable_asset_params
 from app.models_tasks import TaskRun
 from app.schemas_media_library import LibraryGenerationStatus, MediaLibraryItem, MediaLibraryMeta, MediaLibraryPage
 from app.services.drama.workflow import resolve_drama_workflow
@@ -142,7 +142,7 @@ async def library_page(db, user_id: int, team_id: int | None, *, kind="all", med
             row = MediaLibraryItem(
                 key=f"drama:{asset.id}", id=asset.id, source_kind="drama", source_id=asset.id,
                 type=primary, asset_type=asset.asset_type, media_kind=media, name=asset.name,
-                cover=asset.cover, url=asset.url, params=asset.params, updated_at=asset.updated_at,
+                cover=asset.cover, url=asset.url, params=portable_asset_params(asset.params), updated_at=asset.updated_at,
                 project_id=project.id, project_kind="drama", project_title=project.title,
                 project_url=f"/drama/projects/{project.id}{suffix}",
             )

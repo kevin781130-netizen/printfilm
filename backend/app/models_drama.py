@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
+
+from sqlalchemy import event, inspect, select
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -87,6 +90,48 @@ class DramaAsset(Base):
     fragment_refs: Mapped[list["DramaFragmentAssetRef"]] = relationship(
         back_populates="asset", cascade="all, delete-orphan"
     )
+
+
+# The identity service uses an explicit compare-and-swap UPDATE. Ordinary
+# ORM flushes (including stale Agent sessions) cannot mint or erase references.
+IDENTITY_KEY = "_filmprint_identity_v1"
+SHEET_KEY = "_filmprint_sheet_v1"
+
+
+def portable_asset_params(params):
+    if not isinstance(params, dict):
+        return params
+    return {k: v for k, v in params.items() if k not in (IDENTITY_KEY, SHEET_KEY)}
+
+
+@event.listens_for(DramaAsset, "before_insert")
+def _new_asset(mapper, connection, asset):
+    asset.params = portable_asset_params(asset.params)
+
+
+@event.listens_for(DramaAsset, "before_delete")
+@event.listens_for(DramaAsset, "before_update")
+def _guard_asset(mapper, connection, asset):
+    from fastapi import HTTPException
+
+    state = inspect(asset)
+    deleting = asset in state.session.deleted
+    if not deleting and not any(state.attrs[k].history.has_changes() for k in
+                                ("id", "params", "type", "asset_type", "project_id", "url", "cover", "name")):
+        return
+    saved = connection.scalar(select(DramaAsset.params).where(
+        DramaAsset.id == state.identity[0]).with_for_update())
+    old = saved if isinstance(saved, dict) else {}
+    new = asset.params if isinstance(asset.params, dict) else {}
+    keys = (IDENTITY_KEY, SHEET_KEY)
+    if not any(k in old or k in new for k in keys):
+        return
+    if deleting or any(state.attrs[k].history.has_changes() for k in
+                       ("id", "type", "asset_type", "project_id", "url", "cover", "name")):
+        raise HTTPException(409, "定型资产受保护，请创建新版本")
+    for key in (*keys, "prompt", "visualPrompt", "description"):
+        if (key in old) != (key in new) or json.dumps(old.get(key), sort_keys=True) != json.dumps(new.get(key), sort_keys=True):
+            raise HTTPException(409, "定型版本冲突，请刷新后重试")
 
 
 class DramaEpisode(Base):

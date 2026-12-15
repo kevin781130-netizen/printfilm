@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, Path as APIPath
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile, Path as APIPath
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,7 +38,28 @@ from app.services.drama.seed import (
     seed_assets_from_script,
 )
 
+from app.services.drama.character_identity import Mutation, read_identity, write_identity
+
 router = APIRouter()
+
+
+@router.get("/assets/{asset_id}/identity")
+async def character_identity(asset_id: int, db: AsyncSession = Depends(get_db),
+                             user: User = Depends(get_current_user)):
+    return await read_identity(db, user, asset_id)
+
+
+@router.post("/assets/{asset_id}/identity")
+async def change_character_identity(
+    asset_id: int, body: Mutation, db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+    session: str | None = Header(None, alias="X-Edit-Session"),
+    token: str | None = Header(None, alias="X-Edit-Token"),
+    version: int | None = Header(None, alias="X-Edit-Version"),
+):
+    result = await write_identity(db, user, asset_id, body, session=session, token=token, version=version)
+    await db.commit()
+    return result
 
 
 @router.get(
