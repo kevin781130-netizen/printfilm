@@ -9,7 +9,7 @@ import { readNodeDefaults } from '../printfilm-studio/workspacePreferences'
 import '../printfilm-studio/workspaceChrome.css'
 import { editLockRequestHeaders } from '../teams/editLocks'
 import { CharacterSheetPreview } from './CharacterSheetPreview'
-import { bindCommand, bindingsAt, bindingStatus, identityLabel, latestBindings, sheetPrompt, targetLabel, type Identity, type Role, type Target } from './identity'
+import { bindCommand, bindingsAt, bindingStatus, identityLabel, latestBindings, sheetPrompt, targetLabel, unbindCommand, type Identity, type Role, type Target } from './identity'
 import { publishIdentity } from './identityStore'
 import { generateSheet, generatedFile, inspectSheet } from './media'
 import './identity.css'
@@ -162,12 +162,17 @@ export function CharacterIdentityDialog({ role, close, target, prepare, model, r
   const ids = { character_id: state?.character_id, look_id: look, look_revision: revision }
   const affected = state ? latestBindings(state, look) : []
   const already = target && state && bindingsAt(state, target).some(b => !b.stale && b.look_id === look && b.look_revision === revision)
+  const bound = !!target && !!state && bindingsAt(state, target).length > 0
   const waiting = item?.status === 'REVIEW_REQUIRED' && revision === history.length
   /** 绑定前由工作台确认目标已保存，再以服务端版本提交。 */
   async function bind() {
     if (!target) return
     const saved = prepare ? await prepare(target) : target
-    await write({ ...bindCommand(saved), ...ids }, saved.kind === 'short' ? '已绑定此镜头。' : '已绑定此节点。')
+    await write({ ...bindCommand(saved), ...ids }, saved.kind === 'canvas' ? '已绑定此节点。' : '已绑定此镜头。')
+  }
+  /** 解除后不再带入此角色；历史记录保留，可随时重新绑定。 */
+  async function unbind() {
+    if (target) await write({ ...unbindCommand(target), character_id: state?.character_id }, '已解除绑定，之后的生成不再使用此角色。')
   }
   function leave() {
     if (busy && (!task || !window.confirm('关闭只停止等待，任务可能继续计费。可在生成历史中查找。'))) return
@@ -195,6 +200,8 @@ export function CharacterIdentityDialog({ role, close, target, prepare, model, r
               {history.map(r => <option key={r.look_revision} value={r.look_revision}>R{r.look_revision} · {current === r.look_revision ? '当前锁定' : r.status === 'LOCKED' ? '历史锁定' : '待确认'}</option>)}
             </select></label>}
           </fieldset>
+          {editable && bound && target && <div className="ci-row"><small>{targetLabel(target)} 正在使用此角色</small>
+            <button type="button" disabled={!!busy} onClick={() => run('解除中…', unbind)}>{target.kind === 'canvas' ? '解除此节点绑定' : '解除此镜头绑定'}</button></div>}
           {sheet ? <section>
             <CharacterSheetPreview projectId={pid} sheet={sheet} onReady={onReady} />
             {affected.length > 0 && <div><b>使用此造型的引用</b><ul className="ci-affected">{affected.map(b =>
@@ -205,7 +212,7 @@ export function CharacterIdentityDialog({ role, close, target, prepare, model, r
               <button type="button" className="ci-primary" disabled={!ready || !confirmed || !!busy} onClick={() => run('锁定中…', () => write({ action:'lock', ...ids, confirmed:true, sha256:sheet.sha256 }, '版本已锁定，后续修改将创建新版。'))}>确认锁定</button>
             </div>}
             {editable && target && current === revision && revision === history.length &&
-              <button type="button" className="ci-primary" disabled={!ready || !!busy || already} onClick={() => run('绑定中…', bind)}>{already ? '已绑定' : target.kind === 'short' ? '绑定到此镜头' : '绑定到此节点'}</button>}
+              <button type="button" className="ci-primary" disabled={!ready || !!busy || already} onClick={() => run('绑定中…', bind)}>{already ? '已绑定' : target.kind === 'canvas' ? '绑定到此节点' : '绑定到此镜头'}</button>}
           </section> : <p className="ci-empty">一张横向整图 · 正面 / 左侧 / 右侧<br/>三栏全身完整，不切割。PNG、JPEG 或 WebP，最大 20 MiB。</p>}
           {editable && <fieldset disabled={!!busy}>
             <legend>{look ? '创建新版本 · 保留历史' : '创建造型'}</legend>

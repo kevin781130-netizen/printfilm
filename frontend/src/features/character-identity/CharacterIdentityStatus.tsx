@@ -1,7 +1,8 @@
 import { lazy, Suspense, useContext, useState } from 'react'
 import { UserRoundCheck } from 'lucide-react'
 import { IdentityScopeContext } from './IdentityScope'
-import { bindingsAt, bindingStatus, identityLabel, lookLabel, type Role, type Target } from './identity'
+import { useMediaModelsCatalog } from '../../hooks/useMediaModelsCatalog'
+import { bindingsAt, bindingStatus, identityLabel, lookLabel, referenceNotices, type Role, type Target } from './identity'
 import { refreshIdentity, useIdentityMap } from './identityStore'
 import './identity.css'
 
@@ -26,8 +27,15 @@ export function RoleIdentity({ role, writable = true, className = 'pf-btn pf-btn
   </span>
 }
 
+/** 已绑定角色时提示所选模型能否接收母版，避免提交后才发现。 */
+function ReferenceSupport({ models }: { models: (string | null | undefined)[] }) {
+  const catalog = useMediaModelsCatalog()
+  return referenceNotices([...(catalog?.image_models ?? []), ...(catalog?.video_models ?? [])], models).map(item =>
+    <small key={item.id} role="note" className={'ci-support' + (item.blocked ? ' is-blocked' : '')}>{item.text}</small>)
+}
+
 /** 镜头或节点的角色造型：列出各角色当前绑定，可打开同一对话框新增或更新。 */
-export function TargetIdentity({ target, picker = true }: { target: Target; picker?: boolean }) {
+export function TargetIdentity({ target, picker = true, models = [] }: { target: Target; picker?: boolean; models?: (string | null | undefined)[] }) {
   const scope = useContext(IdentityScopeContext)
   const identity = useIdentityMap()
   const [role, setRole] = useState<Role>()
@@ -54,19 +62,20 @@ export function TargetIdentity({ target, picker = true }: { target: Target; pick
               <option value="">{bound.length ? '更换或添加角色造型…' : '绑定角色造型…'}</option>
               {usable.map(item => <option key={item.id} value={item.id}>{item.name || '角色'} #{item.id}</option>)}
             </select>)}
+    {bound.length > 0 && models.some(Boolean) && <ReferenceSupport models={models} />}
     {role && <Suspense fallback={null}><Dialog role={role} writable={scope.writable} target={target} prepare={scope.prepare} model={scope.model} close={() => setRole(undefined)} /></Suspense>}
   </div>
 }
 
 /** 画布节点：角色素材节点显示自身定型，其他节点只显示已绑定造型。 */
-export function NodeIdentity({ nodeId, assetId, character = false, picker = false }: { nodeId: string; assetId?: unknown; character?: boolean; picker?: boolean }) {
+export function NodeIdentity({ nodeId, assetId, character = false, picker = false, model }: { nodeId: string; assetId?: unknown; character?: boolean; picker?: boolean; model?: unknown }) {
   const scope = useContext(IdentityScopeContext)
   if (!scope?.canvas) return null
   const target: Target = { kind: 'canvas', project_id: scope.canvas.projectId, node_id: nodeId, document_version: scope.canvas.version }
   const own = scope.roles.find(role => role.id === assetId)
   return <>
     {own && <RoleIdentity role={own} writable={scope.writable} target={target} prepare={scope.prepare} model={scope.model} className="ci-chip" />}
-    <TargetIdentity target={target} picker={picker || character && !own} />
+    <TargetIdentity target={target} picker={picker || character && !own} models={typeof model === 'string' ? [model] : []} />
   </>
 }
 

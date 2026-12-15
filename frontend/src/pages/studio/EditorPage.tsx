@@ -427,7 +427,7 @@ export default function EditorPage() {
         </section>
 
         <aside>
-          {shot && project ? <ShortIdentityScope><TargetIdentity target={{ kind: 'short', project_id: project.id, shot_id: shot.id, shot_version: shot.version }} /></ShortIdentityScope> : null}
+          {shot && project ? <ShortIdentityScope><TargetIdentity target={{ kind: 'short', project_id: project.id, shot_id: shot.id, shot_version: shot.version }} models={[project.image_model, project.video_model]} /></ShortIdentityScope> : null}
           <div className="pf-panel-tabs">
             {PANEL_TABS.map((t) => (
               <button

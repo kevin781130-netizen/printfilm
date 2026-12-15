@@ -24,6 +24,13 @@ export function CanvasIdentityScope({ value, children }: { value: IdentityScopeV
   return <IdentityScopeContext.Provider value={value}>{children}</IdentityScopeContext.Provider>
 }
 
+/** 漫剧分集范围：只提供本项目资产库内的角色。 */
+export function DramaIdentityScope({ roles, writable, children }: { roles: Role[]; writable: boolean; children: ReactNode }) {
+  useLoadIdentities(roles.map(role => role.id))
+  const value = useMemo(() => ({ roles, writable }), [roles, writable])
+  return <IdentityScopeContext.Provider value={value}>{children}</IdentityScopeContext.Provider>
+}
+
 /** 短片范围：可选本人个人空间漫剧项目内的角色；团队角色由后端拒绝跨范围绑定。 */
 export function ShortIdentityScope({ children }: { children: ReactNode }) {
   const [roles, setRoles] = useState<Role[]>([])

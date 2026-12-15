@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bindCommand, bindingsAt, bindingStatus, identityLabel, latestBindings, lookLabel, sheetPrompt, validateSheet } from '../src/features/character-identity/identity.ts'
+import { bindCommand, bindingsAt, bindingStatus, identityLabel, latestBindings, lookLabel, referenceNotices, sheetPrompt, targetLabel, unbindCommand, validateSheet } from '../src/features/character-identity/identity.ts'
 import { createIdentityCache } from '../src/features/character-identity/identityCache.ts'
 
 const canvas = { kind: 'canvas', project_id: 1, node_id: 'n1', document_version: 3 }
@@ -27,10 +27,11 @@ test('labels keep looks independent and distinguish locked from pending revision
   assert.equal(lookLabel(state, 'b'), '造型 2')
 })
 
-test('targets never match another project or kind and go stale after edits', () => {
+test('targets never match another project or kind, and saving the canvas never expires them', () => {
   assert.equal(bindingsAt(state, canvas)[0].look_revision, 2)
   assert.equal(bindingsAt(state, canvas).length, 1)
-  assert.equal(bindingsAt(state, { ...canvas, document_version: 4 })[0].stale, true)
+  assert.equal(bindingsAt(state, { ...canvas, document_version: 4 })[0].stale, false)
+  assert.equal(bindingsAt(state, { ...short, shot_version: 9 })[0].look_revision, 1)
   assert.deepEqual(bindingsAt(state, { ...canvas, project_id: 2 }), [])
   assert.deepEqual(bindingsAt(state, { ...short, shot_id: 6 }), [])
 })
@@ -41,6 +42,27 @@ test('a replaced look revision lists every affected canvas and short reference',
   assert.equal(bindingStatus(state, state.bindings[2]).tone, 'outdated')
   assert.equal(bindingStatus(state, state.bindings[1]).tone, 'locked')
   assert.equal(bindingStatus(state, { look_id: 'a', look_revision: 2, stale: true }).tone, 'review')
+})
+
+test('drama fragments bind and release without leaving the old look behind', () => {
+  const drama = { kind: 'drama', project_id: 1, episode_id: 3, fragment_id: 5 }
+  assert.deepEqual(bindCommand(drama), { action: 'bind_drama', episode_id: 3, fragment_id: 5 })
+  assert.deepEqual(unbindCommand(drama), { action: 'unbind', kind: 'drama', fragment_id: 5 })
+  assert.deepEqual(unbindCommand(canvas), { action: 'unbind', kind: 'canvas', node_id: 'n1' })
+  assert.deepEqual(unbindCommand(short), { action: 'unbind', kind: 'short', short_project_id: 9, shot_id: 5 })
+  assert.equal(targetLabel(drama), '漫剧分集 #3 分镜 #5')
+  const row = { look_id: 'a', look_revision: 2, target: drama, stale: false }
+  const on = { ...state, bindings: [row] }
+  assert.equal(bindingsAt(on, drama).length, 1)
+  const off = { ...state, bindings: [row, { ...row, stale: true, unbound_at: 'now', stale_reason: 'unbound' }] }
+  assert.deepEqual([bindingsAt(off, drama), latestBindings(off, 'a')], [[], []])
+  assert.equal(bindingStatus(state, { ...row, stale: true, stale_reason: 'target_missing' }).text, '目标已不存在')
+})
+
+test('models that cannot take the sheet are named instead of silently accepted', () => {
+  const models = [['a', 'supported'], ['b', 'unsupported'], ['c', 'unverified']].map(([id, status]) => ({ id, label: id, character_reference: { status, reason: 'r' } }))
+  assert.deepEqual(referenceNotices(models, ['a', undefined, 'missing']), [])
+  assert.deepEqual(referenceNotices(models, ['b', 'b', 'c']).map(item => item.blocked), [true, false])
 })
 
 test('prompt asks for one uncropped sheet and validation matches the server limits', () => {

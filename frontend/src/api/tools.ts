@@ -128,6 +128,8 @@ export type ToolRunPayload = {
   generateAudio?: boolean
   priceVersion?: number
   nodeId?: string
+  /** 读取角色绑定的来源节点；结果写入新节点时与 nodeId 不同 */
+  identityNodeId?: string
   loraSelections?: { id: string; weight: number }[]
 }
 
@@ -195,6 +197,7 @@ export async function runStudioTool(payload: ToolRunPayload): Promise<ToolRunRes
   body.append('voice', payload.voice || 'narrator_calm')
   if (payload.generateAudio !== undefined) body.append('generate_audio', String(payload.generateAudio))
   if (payload.nodeId) body.append('node_id', payload.nodeId)
+  if (payload.identityNodeId) body.append('identity_node_id', payload.identityNodeId)
   if (payload.videoMode) body.append('video_mode', payload.videoMode)
   if (payload.references) body.append('references', JSON.stringify(payload.references))
   if (payload.priceVersion !== undefined) body.append('price_version', String(payload.priceVersion))

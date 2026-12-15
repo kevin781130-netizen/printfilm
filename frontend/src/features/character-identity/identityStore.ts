@@ -13,6 +13,11 @@ export const publishIdentity = cache.publish
 /** 强制重新读取，供错误重试使用。 */
 export const refreshIdentity = cache.refresh
 
+/** 是否有任一角色存在生效绑定；用于决定生成前是否必须先保存画布。 */
+export function hasBindings(ids: number[]) {
+  return ids.some(id => cache.get(id)?.state?.bindings?.some(item => !item.stale))
+}
+
 /** 订阅缓存；返回值按角色资产编号读取，未读取时为 undefined。 */
 export function useIdentityMap() {
   useSyncExternalStore(cache.subscribe, cache.version)

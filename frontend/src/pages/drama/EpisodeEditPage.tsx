@@ -65,6 +65,8 @@ import { EpisodeEditAssetPanel } from './EpisodeEditAssetPanel'
 import { EpisodeEditHeaderControls } from './EpisodeEditHeaderControls'
 import { EpisodeEditPromptEditor } from './EpisodeEditPromptEditor'
 import { EpisodeEditReferenceStrip } from './EpisodeEditReferenceStrip'
+import { TargetIdentity } from '../../features/character-identity/CharacterIdentityStatus'
+import { DramaIdentityScope } from '../../features/character-identity/IdentityScope'
 import { EpisodeEditSidePane } from './EpisodeEditSidePane'
 import {
   GlobalAssetPickerModal,
@@ -204,6 +206,11 @@ function EpisodeEditInner() {
 
   const selected = fragments[selectedIndex] || null
   const selectedDuration = selected?.duration_sec ?? 8
+  // identityRoles 可绑定到本镜的项目角色
+  const identityRoles = useMemo(
+    () => assets.filter((asset) => asset.type === 'character').map(({ id, name, project_id }) => ({ id, name, project_id })),
+    [assets],
+  )
   // generatingIds 当前分集排队/生成中的分镜 id
   const generatingIds = useMemo(() => {
     const ids = new Set<number>()
@@ -1592,6 +1599,16 @@ function EpisodeEditInner() {
           </div>
 
           <EpisodeEditReferenceStrip items={selectedRefItems} onSelect={focusLinkedAsset} />
+          <DramaIdentityScope roles={identityRoles} writable={!readOnly}>
+            {selected?.id && episode ? (
+              <TargetIdentity
+                target={{ kind: 'drama', project_id: episode.project_id, episode_id: eid, fragment_id: selected.id }}
+                models={[modelId]}
+              />
+            ) : selected ? (
+              <p className="ci-target"><small>保存分镜后可绑定角色造型</small></p>
+            ) : null}
+          </DramaIdentityScope>
 
           <div className={`drama-ep-editor-box ${editing ? 'editing' : ''}`}>
             <EpisodeEditPromptEditor

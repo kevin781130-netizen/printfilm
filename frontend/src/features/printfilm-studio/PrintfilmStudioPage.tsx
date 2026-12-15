@@ -96,6 +96,7 @@ import { StudioComposerContext, StudioNodeActionsContext, type StudioComposerSta
 import type { ComposerAction } from './canvas/PromptComposer'
 import { estimateStudioTool, getGenerationConfig, queryStudioTasks, resolveToolMediaUrl, runStudioTool, type ToolReferenceInput, type ToolRunRecord } from '../../api/tools'
 import { catalogImageModels, catalogModelLabel, catalogVideoModels, resolveCatalogModelSelection, useMediaModelsCatalog } from '../../hooks/useMediaModelsCatalog'
+import { hasBindings } from '../character-identity/identityStore'
 import { CanvasIdentityScope, type IdentityScopeValue } from '../character-identity/IdentityScope'
 import './printfilmStudio.css'
 import './studioEditors.css'
@@ -1324,7 +1325,12 @@ function PrintfilmStudioWorkspace() {
       if (reuseSource && ['queued', 'running', 'awaiting_composite'].includes(String(source.data.status))) throw new Error('该节点已有任务，请等待完成或创建新节点')
       const targetNodeId = reuseSource ? source.id : `node-${crypto.randomUUID()}`
       if (autoChoice && autoChoice.model_id !== genModel) throw new Error('選模條件已變更，請重新選模')
-      const result = await runStudioTool({ projectId, autoBinding: autoChoice?.binding, editHeaders: editLockRequestHeaders(canvasTarget), toolId, loraSelections: toRequestSelections(loraSelections), prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
+      if (dirtyRef.current && hasBindings(assets.filter(item => item.type === 'character').map(item => item.id))) {
+        // 角色绑定与连线以服务端画布为准：先落盘，避免漏带母版
+        await save()
+        if (dirtyRef.current) throw new Error('画布尚未保存，无法确认角色绑定，请稍后重试')
+      }
+      const result = await runStudioTool({ projectId, identityNodeId: source?.id, autoBinding: autoChoice?.binding, editHeaders: editLockRequestHeaders(canvasTarget), toolId, loraSelections: toRequestSelections(loraSelections), prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
       if (!mountedRef.current) return
       const type = action === 'audio' ? 'audio' : isVideoAction || toolId === 't2v' ? 'video' : source?.type === 'inpaint' || source?.type === 'outpaint' || action === 'inpaint' || action === 'outpaint' ? (source?.type === 'inpaint' || action === 'inpaint' ? 'inpaint' : 'outpaint') : 'image'
       const resultUrls = (result.urls || []).map((item) => resolveToolMediaUrl(item) || item).filter(Boolean)
