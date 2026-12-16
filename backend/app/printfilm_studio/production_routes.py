@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Body, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,7 +14,11 @@ from app.models import User
 from app.models_printfilm_studio import PrintfilmStudioCanvasDocument
 from app.printfilm_studio import ensure_enabled
 from app.printfilm_studio.production_dispatch import ProductionDispatchError, dispatch_production_video
-from app.printfilm_studio.production_pipeline import resume_production
+from app.printfilm_studio.production_pipeline import (
+    ProductionPipelineError,
+    resume_production,
+    update_shot_director_fields,
+)
 
 router = APIRouter(prefix="/printfilm-studio", tags=["printfilm-studio-production"])
 
@@ -42,6 +46,16 @@ class CancelVideoRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     task_id: str | None = Field(default=None, max_length=128)
+
+
+class UpdateShotDirectorFieldsRequest(BaseModel):
+    """單鏡導演審批／派發欄位更新（全部可選，未傳入者不動）。"""
+
+    model_config = {"extra": "forbid"}
+
+    execution_mode: str | None = Field(default=None, max_length=16)
+    target_duration_sec: float | None = Field(default=None, ge=2.0, le=15.0)
+    approval_status: str | None = Field(default=None, max_length=32)
 
 
 def _http(exc: ProductionDispatchError) -> HTTPException:
@@ -106,6 +120,52 @@ async def cancel_shot_video(
 
     return await _commit_or_http(db, cancel_production_video(
         db, operator=user, project_id=project_id, shot_id=shot_id, task_id=body.task_id if body else None))
+
+
+@router.patch("/projects/{project_id}/production/shots/{shot_id}/director")
+async def update_shot_director_fields(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    body: UpdateShotDirectorFieldsRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """更新單鏡導演欄位：execution_mode / target_duration_sec / approval_status。
+
+    僅回寫畫布文件，不觸發生成；派發時再以 approval_status 與 execution_mode 作閘門。
+    """
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    document, version = dict(row.document or {}), int(row.document_version)
+    try:
+        new_doc, shot = update_shot_director_fields(
+            document,
+            project_id=project.id,
+            shot_id=shot_id,
+            execution_mode=body.execution_mode,
+            target_duration_sec=body.target_duration_sec,
+            approval_status=body.approval_status,
+        )
+    except ProductionPipelineError as exc:
+        raise _http(exc) from None
+    saved = await db.scalar(
+        update(PrintfilmStudioCanvasDocument)
+        .where(PrintfilmStudioCanvasDocument.id == row.id)
+        .values(document=new_doc, document_version=version + 1, updated_by=user.id)
+        .returning(PrintfilmStudioCanvasDocument.id)
+        .execution_options(synchronize_session=False)
+    )
+    if saved is None:
+        raise ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409)
+    await db.commit()
+    return {"shot_id": shot_id, "shot": shot, "document_version": version + 1}
 
 
 @router.post("/projects/{project_id}/production/shots/{shot_id}/retry", status_code=202)
@@ -195,8 +255,9 @@ def production_view(doc: dict, document_version: int) -> dict:
         if not isinstance(shot, dict):
             continue
         shots[sid] = {
-            **{k: shot.get(k) for k in ("shot_id", "order", "title", "prompt", "duration", "camera", "revision",
-                                         "stale", "stale_reason", "asset_ids", "asset_revisions")},
+            **{k: shot.get(k) for k in ("shot_id", "order", "title", "prompt", "duration", "camera",
+                                         "execution_mode", "target_duration_sec", "approval_status",
+                                         "revision", "stale", "stale_reason", "asset_ids", "asset_revisions")},
             "previs": _public_previs(shot.get("previs")),
             "video_task": shot.get("video_task"),
             "video": _public_video(shot.get("video")),
