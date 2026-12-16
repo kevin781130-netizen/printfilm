@@ -118,4 +118,6 @@ def test_local_resolvers_read_signed_and_internal_urls_without_http(env):
     assert storage.local_path_from_url(url) == path
     from app.services.comfyui.provider import _platform_static_path
     assert _platform_static_path(url) == path
-    assert storage.local_path_from_url(url[:-1] + "0") is None
+    # 末位必須真的改變：簽名本來就以 0 結尾時，固定換成 0 等於沒有竄改
+    tampered = url[:-1] + ("1" if url[-1] == "0" else "0")
+    assert storage.local_path_from_url(tampered) is None
