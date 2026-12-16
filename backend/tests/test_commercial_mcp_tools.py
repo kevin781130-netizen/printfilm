@@ -256,7 +256,7 @@ async def test_tools_list_includes_new_tools_with_annotations(env):
     )
     assert resp.status_code == 200
     rows = resp.json()["result"]["tools"]
-    assert len(rows) == 26  # 18 existing + 8 commercial
+    assert len(rows) == 29  # 18 existing + 8 commercial + 3 drama (W296)
     by_name = {r["name"]: r for r in rows}
     assert NEW_TOOLS <= set(by_name)
     assert by_name["memory_get_context"]["risk_level"] == "READ_ONLY"

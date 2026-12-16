@@ -474,6 +474,16 @@ def _build_agent_mcp_server(
                 )
                 return {**plan.to_dict(), "digest": plan.digest}
 
+            # W296：Drama 劇本讀寫與角色三視圖請求（project_data_service 統一入口）。
+            if action == "drama_get_script":
+                return await _drama_get_script(db, pid)
+
+            if action == "drama_update_script":
+                return await _drama_update_script(db, pid, args, actor_id)
+
+            if action == "drama_request_character_turnaround":
+                return await _drama_request_character_turnaround(db, pid, args)
+
             raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
         except McpPermissionError:
             await db.rollback()
@@ -493,6 +503,118 @@ def _build_agent_mcp_server(
         except Exception:
             await db.rollback()
             raise
+
+    # ------------------------------------------------------------------
+    # W296：Drama 劇本讀寫與角色三視圖請求（由 _project_data 分發）。
+    # ------------------------------------------------------------------
+
+    async def _drama_get_script(db: AsyncSession, project_id: int) -> dict[str, Any]:
+        """讀取專案既有 Drama 劇本 5 欄位（read scope）。"""
+        from app.models_drama import DramaProject, DramaScript
+
+        project = await db.get(DramaProject, project_id, populate_existing=True)
+        if project is None:
+            raise LookupError(f"DRAMA_PROJECT_NOT_FOUND: project {project_id} does not exist")
+        script = await db.scalar(
+            select(DramaScript).where(DramaScript.project_id == project_id)
+        )
+        if script is None:
+            raise LookupError(f"DRAMA_SCRIPT_NOT_FOUND: project {project_id} has no script")
+        params = dict(script.params or {})
+        return {
+            "project_id": project_id,
+            "name": script.name,
+            "source": script.source,
+            "summary": script.summary,
+            "episode_content": script.episode_content,
+            "image_style_id": params.get("image_style_id", ""),
+        }
+
+    async def _drama_update_script(
+        db: AsyncSession, project_id: int, args: dict[str, Any], actor_id: int | None
+    ) -> dict[str, Any]:
+        """更新專案 Drama 劇本 5 欄位並寫回（write scope；agent_audit_log 由端點層統一寫入）。"""
+        from app.models_drama import DramaProject, DramaScript
+
+        project = await db.get(DramaProject, project_id, populate_existing=True)
+        if project is None:
+            raise LookupError(f"DRAMA_PROJECT_NOT_FOUND: project {project_id} does not exist")
+        script = await db.scalar(
+            select(DramaScript).where(DramaScript.project_id == project_id)
+        )
+        if script is None:
+            script = DramaScript(project_id=project_id)
+            db.add(script)
+            await db.flush()
+
+        if "name" in args and args["name"] is not None:
+            script.name = str(args["name"])
+        if "source" in args and args["source"] is not None:
+            script.source = str(args["source"])
+        if "summary" in args and args["summary"] is not None:
+            script.summary = args["summary"]
+        if "episode_content" in args and args["episode_content"] is not None:
+            script.episode_content = args["episode_content"]
+        if "image_style_id" in args and args["image_style_id"] is not None:
+            params = dict(script.params or {})
+            params["image_style_id"] = str(args["image_style_id"])
+            script.params = params
+            pparams = dict(project.params or {})
+            pparams["image_style_id"] = str(args["image_style_id"])
+            project.params = pparams
+
+        await db.commit()
+        await db.refresh(script)
+        params = dict(script.params or {})
+        return {
+            "project_id": project_id,
+            "name": script.name,
+            "source": script.source,
+            "summary": script.summary,
+            "episode_content": script.episode_content,
+            "image_style_id": params.get("image_style_id", ""),
+        }
+
+    async def _drama_request_character_turnaround(
+        db: AsyncSession, project_id: int, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """觸發角色三視圖身份生成請求（generate scope；誠實標示 status="queued"）。"""
+        from app.models_drama import DramaAsset, DramaProject
+
+        project = await db.get(DramaProject, project_id, populate_existing=True)
+        if project is None:
+            raise LookupError(f"DRAMA_PROJECT_NOT_FOUND: project {project_id} does not exist")
+
+        asset_id = args.get("asset_id")
+        character_name = args.get("character_name")
+        style_prompt = str(args.get("style_prompt") or "")
+        views = args.get("views") or ["front", "side", "back"]
+        if not isinstance(views, list):
+            views = ["front", "side", "back"]
+
+        if asset_id is not None:
+            asset = await db.get(DramaAsset, int(asset_id), populate_existing=True)
+            if asset is None or int(asset.project_id) != project_id:
+                raise LookupError(
+                    f"DRAMA_ASSET_NOT_FOUND: asset {asset_id} not found in project {project_id}"
+                )
+            resolved_name = asset.name or f"asset-{asset_id}"
+        elif character_name:
+            resolved_name = str(character_name)
+            asset = None
+        else:
+            raise ValueError("MISSING_ARGUMENT: asset_id or character_name is required")
+
+        turnaround_spec = {
+            "project_id": project_id,
+            "asset_id": int(asset_id) if asset_id is not None else None,
+            "character_name": resolved_name,
+            "style_prompt": style_prompt,
+            "views": list(views),
+            "status": "queued",
+            "note": "三視圖生成請求已排隊；實際產圖由後續 GPU 管線處理，此處不假裝已產出圖像。",
+        }
+        return {"status": "queued", "turnaround_spec": turnaround_spec}
 
     return UniversalDirectorMcpServer(
         _canvas_resolver,

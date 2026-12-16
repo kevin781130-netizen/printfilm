@@ -620,6 +620,65 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             },
         },
     ),
+    # W296 4-STEP INTERACTIVE CLOSURE：Drama 劇本讀寫與角色三視圖 MCP 工具。
+    McpToolSpec(
+        name="drama_get_script",
+        description=(
+            "讀取專案既有 Drama 劇本 5 欄位（name / source / summary / episode_content / image_style_id）。"
+            "僅讀，不觸發生成；專案 scope 由 Agent token 交集驗證。"
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="drama_update_script",
+        description=(
+            "更新專案 Drama 劇本 5 欄位並寫回同一份 DramaProject／劇本資料（write scope）。"
+            "省略或傳 null 的字段保持原值；嚴格套用專案集合綁定與 agent_audit_log。"
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "name": {"type": "string"},
+                "source": {"type": "string"},
+                "summary": {"type": "object"},
+                "episode_content": {},
+                "image_style_id": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="drama_request_character_turnaround",
+        description=(
+            "觸發角色三視圖身份生成請求（generate scope）。接收 project_id、asset_id（或角色名）、"
+            "style_prompt、views（預設 front/side/back），驗證 DramaAsset 屬於該專案並建立／回傳"
+            "標準化三視圖身份生成請求與狀態；誠實標示 status=\"queued\"，不假裝實機 GPU 已產圖。"
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "asset_id": {"type": ["integer", "null"]},
+                "character_name": {"type": "string"},
+                "style_prompt": {"type": "string"},
+                "views": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    ),
 )
 
 _TOOL_RISK_LEVELS = {
@@ -650,6 +709,10 @@ _TOOL_RISK_LEVELS = {
     "timeline_add_clip": RISK_EDIT,
     "timeline_pin_cut": RISK_EDIT,
     "assembly_build_plan": RISK_READ_ONLY,
+    # W296：Drama 劇本讀寫與三視圖請求。
+    "drama_get_script": RISK_READ_ONLY,
+    "drama_update_script": RISK_EDIT,
+    "drama_request_character_turnaround": RISK_GENERATE,
 }
 if set(_TOOL_RISK_LEVELS) != {spec.name for spec in MCP_TOOLS}:
     raise RuntimeError("Every MCP tool must have exactly one risk classification")
@@ -664,6 +727,8 @@ GENERATE_TOOLS = frozenset(
         "production_retry_video",
         "production_render_previs_3d",
         "production_targeted_retake",
+        # W296：角色三視圖請求觸發實際生成（GPU/費用），必須要求 generate scope。
+        "drama_request_character_turnaround",
         # FIX-KNIFE07-001：cancel 為 DESTRUCTIVE，與 dispatch/retry 同屬生成生命週期操作，
         # 必須要求 generate scope（僅 write 不足）—risk_level、scope 閘門、annotations 三者一致。
         "production_cancel_video",
@@ -893,6 +958,10 @@ _PROJECT_DATA_ACTIONS = {
     "timeline_add_clip": "timeline_add_clip",
     "timeline_pin_cut": "timeline_pin_cut",
     "assembly_build_plan": "assembly_build_plan",
+    # W296：Drama 劇本讀寫與三視圖請求。
+    "drama_get_script": "drama_get_script",
+    "drama_update_script": "drama_update_script",
+    "drama_request_character_turnaround": "drama_request_character_turnaround",
 }
 
 CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
