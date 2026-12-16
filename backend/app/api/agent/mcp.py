@@ -20,6 +20,8 @@ Security invariants:
 from __future__ import annotations
 
 import logging
+import re
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -104,8 +106,8 @@ class _AgentCanvasPort:
         return self._version
 
 
-def _build_agent_mcp_server(db: AsyncSession) -> UniversalDirectorMcpServer:
-    """Construct the shared MCP server with Agent canvas resolver + production service."""
+def _build_agent_mcp_server(db: AsyncSession, allowed_projects: frozenset[int]) -> UniversalDirectorMcpServer:
+    """Construct the shared MCP server with Agent canvas resolver + production service + run snapshots."""
 
     async def _canvas_resolver(project_id: int):
         return _AgentCanvasPort(db, project_id)
@@ -158,7 +160,53 @@ def _build_agent_mcp_server(db: AsyncSession) -> UniversalDirectorMcpServer:
             await db.rollback()
             raise
 
-    return UniversalDirectorMcpServer(_canvas_resolver, production_service=_service)
+    async def _run_snapshot(run_id: str) -> dict[str, Any]:
+        """TaskRun snapshot resolver with token project-set enforcement (KNIFE-08)."""
+        from app.models_tasks import TaskRun
+        from app.printfilm_studio.mcp_server import McpPermissionError
+
+        raw = run_id[5:] if run_id.startswith("task-") else run_id
+        try:
+            task_pk = int(raw)
+        except ValueError:
+            raise LookupError(f"RUN_NOT_FOUND: {run_id}") from None
+        task = await db.get(TaskRun, task_pk)
+        if task is None:
+            raise LookupError(f"RUN_NOT_FOUND: {run_id}")
+        owner_project_id = task.drama_project_id if task.drama_project_id is not None else task.project_id
+        if owner_project_id is None or int(owner_project_id) not in allowed_projects:
+            raise McpPermissionError(
+                "MCP_PROJECT_FORBIDDEN",
+                f"run {run_id!r} is outside the agent token scope",
+            )
+        now = datetime.now(UTC).isoformat()
+
+        def _iso(value: Any) -> Any:
+            return value.isoformat() if hasattr(value, "isoformat") else value
+
+        return {
+            "uri": f"filmprint://runs/{run_id}/snapshot",
+            "run_id": run_id,
+            "task_id": int(task.id),
+            "domain": task.domain,
+            "task_type": task.task_type,
+            "status": task.status,
+            "provider_status": task.provider_status,
+            "error_code": task.error_code,
+            "error_message": str(task.error_message)[:500] if task.error_message else None,
+            "project_id": int(owner_project_id),
+            "shot_id": task.shot_id,
+            "created_at": _iso(task.created_at),
+            "updated_at": _iso(task.updated_at),
+            "generated_at": now,
+            "evidence_as_of": now,
+        }
+
+    return UniversalDirectorMcpServer(
+        _canvas_resolver,
+        production_service=_service,
+        run_snapshot_resolver=_run_snapshot,
+    )
 
 
 async def _audit(
@@ -238,6 +286,11 @@ async def agent_mcp_jsonrpc(request: Request, db: AsyncSession = Depends(get_db)
         project_id = int(raw_project_id) if raw_project_id is not None else None
     except (TypeError, ValueError):
         project_id = None
+    if project_id is None and method == "resources/read":
+        # projects/{id}/snapshot 的專案歸屬由 URI 決定，納入 scope 交集與稽核。
+        uri_match = re.fullmatch(r"filmprint://projects/(\d+)/snapshot", str(params.get("uri") or ""))
+        if uri_match:
+            project_id = int(uri_match.group(1))
 
     summary: dict[str, Any] = {"method": method, "tool": tool_name, "project_id": project_id, "params_keys": sorted(params.keys())}
 
@@ -269,7 +322,7 @@ async def agent_mcp_jsonrpc(request: Request, db: AsyncSession = Depends(get_db)
         allow_generate=None if scope["allow_generate"] else False,
     )
 
-    server = _build_agent_mcp_server(db)
+    server = _build_agent_mcp_server(db, scope["allowed_project_ids"])
     try:
         result = await server.handle_jsonrpc(auth, payload)
     except Exception as exc:  # noqa: BLE001 — 不回傳堆疊／連線字串

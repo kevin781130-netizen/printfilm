@@ -74,17 +74,23 @@ async def test_initialize_returns_instructions_and_resources_capability(tmp_path
     assert result["protocolVersion"] == "2025-06-18"
 
 
-async def test_resources_and_prompts_return_valid_empty_lists(tmp_path):
+async def test_resources_return_real_catalog_and_prompts_stay_empty(tmp_path):
+    # KNIFE-08 取代 Phase 1 空列表：11 支真實 Resources + 2 模板；prompts 維持空列表。
     server = _make_server(tmp_path)
     auth = McpAuthContext(principal_id="phase1-client", allowed_project_ids=frozenset({101}))
 
     resources = await _rpc(server, auth, 2, "resources/list")
-    assert "error" not in resources  # 不再以 -32601 拒絕探索
-    assert resources["result"] == {"resources": []}
+    assert "error" not in resources  # 不以 -32601 拒絕探索
+    uris = {row["uri"] for row in resources["result"]["resources"]}
+    assert len(uris) == 11 and "filmprint://qc/policy" in uris
 
     templates = await _rpc(server, auth, 3, "resources/templates/list")
     assert "error" not in templates
-    assert templates["result"] == {"resourceTemplates": []}
+    template_uris = {row["uriTemplate"] for row in templates["result"]["resourceTemplates"]}
+    assert template_uris == {
+        "filmprint://projects/{project_id}/snapshot",
+        "filmprint://runs/{run_id}/snapshot",
+    }
 
     prompts = await _rpc(server, auth, 4, "prompts/list")
     assert "error" not in prompts

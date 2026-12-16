@@ -2,9 +2,9 @@
 
 Exposes PrintFilm's existing model discovery, provider capability registry,
 four-stage production pipeline, continuity QC, and single-GPU lease status over
-JSON-RPC 2.0 MCP methods (`initialize`, `tools/list`, `tools/call`); `resources/list`,
-`resources/templates/list`, and `prompts/list` return valid empty lists in Phase 1
-(real Resources land in Phase 2).
+JSON-RPC 2.0 MCP methods (`initialize`, `tools/list`, `tools/call`); KNIFE-08 adds
+11 real static resources plus `projects/{id}/snapshot` and `runs/{id}/snapshot`
+templates (see ``mcp_resources``), while `prompts/list` remains a valid empty list.
 
 Security invariants:
 - Read-only by default (`allow_write=False`).
@@ -22,9 +22,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from app.printfilm_studio import mcp_resources
 from app.printfilm_studio.agent.executor import CanvasPort
 from app.printfilm_studio.continuity_qc import (
     audit_project_continuity,
@@ -609,11 +611,14 @@ class UniversalDirectorMcpServer:
         *,
         previs_output_dir: Path | None = None,
         production_service: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
+        run_snapshot_resolver: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
     ) -> None:
         self._canvas_resolver = canvas_resolver
         self._previs_output_dir = previs_output_dir
         # 正式派發／取消／重試／狀態由宿主注入（綁定已認證 Operator 與 DB 交易），與 REST 共用同一組服務。
         self._production_service = production_service
+        # runs/{id}/snapshot 由宿主注入 TaskRun 解析器（含專案 scope 覆核）；未注入時回明確不可用錯誤。
+        self._run_snapshot_resolver = run_snapshot_resolver
 
     def _media_root(self, project_id: int) -> Path:
         """專案媒體根目錄：測試可注入固定目錄，正式環境為各專案獨立的 generated/p{id}。"""
@@ -653,6 +658,43 @@ class UniversalDirectorMcpServer:
                 }
             )
         return result
+
+    def list_resources(self) -> list[dict[str, Any]]:
+        """KNIFE-08：11 支靜態真實 Resources（參數化專案/Run 快照走 templates）。"""
+        return mcp_resources.list_resources()
+
+    def list_resource_templates(self) -> list[dict[str, Any]]:
+        return mcp_resources.list_resource_templates()
+
+    async def read_resource(self, auth: McpAuthContext, uri: str) -> dict[str, Any]:
+        """讀取一支 Resource；專案/Runs 快照強制專案 scope（跨專案回 -32003）。"""
+        static = mcp_resources.read_static_resource(uri)
+        if static is not None:
+            return static
+        match = re.fullmatch(r"filmprint://projects/([^/]+)/snapshot", uri)
+        if match:
+            try:
+                project_id = int(match.group(1))
+            except ValueError:
+                raise LookupError(f"RESOURCE_NOT_FOUND: {uri}") from None
+            auth.require_project(project_id)
+            canvas = await self._canvas_resolver(project_id)
+            doc, version = await canvas.load()
+            now = datetime.now(UTC).isoformat()
+            return {
+                "uri": uri,
+                "project_id": project_id,
+                "document_version": version,
+                "production": resume_production(doc),
+                "generated_at": now,
+                "evidence_as_of": now,
+            }
+        match = re.fullmatch(r"filmprint://runs/([^/]+)/snapshot", uri)
+        if match:
+            if self._run_snapshot_resolver is None:
+                raise ValueError("RUN_SNAPSHOT_UNAVAILABLE: this endpoint has no run snapshot resolver")
+            return await self._run_snapshot_resolver(match.group(1))
+        raise LookupError(f"RESOURCE_NOT_FOUND: {uri}")
 
     async def call_tool(
         self, auth: McpAuthContext, name: str, arguments: dict[str, Any] | None = None
@@ -946,11 +988,28 @@ class UniversalDirectorMcpServer:
                         "instructions": SERVER_INSTRUCTIONS,
                     },
                 }
-            # Phase 1：Resource/Prompt 探索回合法空列表（取代 -32601，避免 DSH 0.3.0-rc.2 探索錯誤）；Phase 2 再填真實 Resource。
+            # KNIFE-08：11 支靜態 Resources + 2 參數化模板（projects/runs snapshot）；
+            # prompts 維持 Phase 1 空列表（13 支資源清單不含 prompts）。
             if method == "resources/list":
-                return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}}
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": self.list_resources()}}
             if method == "resources/templates/list":
-                return {"jsonrpc": "2.0", "id": req_id, "result": {"resourceTemplates": []}}
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"resourceTemplates": self.list_resource_templates()}}
+            if method == "resources/read":
+                uri = str(params.get("uri") or "")
+                payload = await self.read_resource(auth, uri)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "contents": [
+                            {
+                                "uri": uri,
+                                "mimeType": "application/json",
+                                "text": json.dumps(payload, ensure_ascii=False),
+                            }
+                        ]
+                    },
+                }
             if method == "prompts/list":
                 return {"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}}
             if method == "tools/list":
@@ -983,6 +1042,12 @@ class UniversalDirectorMcpServer:
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "error": {"code": -32003, "message": str(exc), "data": {"code": exc.code}},
+            }
+        except LookupError as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32002, "message": str(exc), "data": {"code": "RESOURCE_NOT_FOUND"}},
             }
         except (ProductionPipelineError, ValueError) as exc:
             return {

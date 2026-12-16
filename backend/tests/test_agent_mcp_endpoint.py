@@ -301,7 +301,7 @@ async def test_agent_endpoint_rate_limit_returns_envelope(agent_env, monkeypatch
         agent_route.rate_limiter.reset()
 
 
-async def test_agent_endpoint_notification_and_empty_resources(agent_env):
+async def test_agent_endpoint_notification_and_resources_catalog(agent_env):
     client = agent_env["client"]
 
     notify = await client.post(
@@ -311,7 +311,15 @@ async def test_agent_endpoint_notification_and_empty_resources(agent_env):
     )
     assert notify.status_code == 202 and notify.content == b""
 
-    for method, key in (("resources/list", "resources"), ("resources/templates/list", "resourceTemplates"), ("prompts/list", "prompts")):
-        resp = await _rpc(client, _READ_TOKEN, method)
-        assert resp.status_code == 200, (method, resp.text)
-        assert resp.json()["result"] == {key: []}
+    # KNIFE-08：resources/list 回 11 支真實 URI、templates 回 2 支模板；prompts 維持空列表。
+    listed = await _rpc(client, _READ_TOKEN, "resources/list")
+    assert listed.status_code == 200, listed.text
+    assert len(listed.json()["result"]["resources"]) == 11
+
+    templates = await _rpc(client, _READ_TOKEN, "resources/templates/list")
+    assert templates.status_code == 200, templates.text
+    assert len(templates.json()["result"]["resourceTemplates"]) == 2
+
+    prompts = await _rpc(client, _READ_TOKEN, "prompts/list")
+    assert prompts.status_code == 200, prompts.text
+    assert prompts.json()["result"] == {"prompts": []}
