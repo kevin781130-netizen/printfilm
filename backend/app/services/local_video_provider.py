@@ -673,6 +673,14 @@ class SdCppVideoAdapter(ProviderAdapter):
         if request.capability != "video" or request.model_id.casefold() != connection.upstream_model.casefold():
             raise ValueError("video request does not match the pinned sd-server route")
         params = request.parameters
+        # KNIFE-10 P1-2 fail-closed：sd.cpp 本地影片不支援角色參考圖（僅首尾幀）；
+        # 收到非空 reference_images 時必須在發送前明確拒絕，禁止靜默丟棄後假裝已套用。
+        reference_images = params.get("reference_images")
+        if reference_images:
+            raise ValueError(
+                "SDCPP_REFERENCE_IMAGES_UNSUPPORTED: sd.cpp adapter does not accept "
+                "reference_images (first/last-frame only); refusing to silently drop them"
+            )
         prompt = params.get("prompt")
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("sd-server video request requires a non-empty prompt")

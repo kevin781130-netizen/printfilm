@@ -205,7 +205,10 @@ async def test_d01_applied_h3_profile_loads_and_appends_to_original_log(uat):
             patch("app.services.engine_controller.check_listen_port_bindable", return_value=None):
         code, body = await _load(controller)
     assert code == 500 and body["error"].startswith("ENGINE_EXITED_EARLY"), body  # mock 程序立即結束
-    assert len(calls) == 1 and calls[0]["argv"][0] == str(uat.exe.resolve())
+    # KNIFE-10 P0-3：load 前基線捕獲經 query_nvidia_smi→subprocess.run→Popen，
+    # 屬量測查詢非引擎啟動；排除後引擎啟動本身仍嚴格斷言恰好一次。
+    engine_calls = [c for c in calls if not any("nvidia-smi" in str(a).lower() for a in c["argv"])]
+    assert len(engine_calls) == 1 and engine_calls[0]["argv"][0] == str(uat.exe.resolve())
     assert uat.legacy_log.read_text(encoding="utf-8") == "previous H3 run\nnew H3 run\n"  # 附加，不截斷
 
 
