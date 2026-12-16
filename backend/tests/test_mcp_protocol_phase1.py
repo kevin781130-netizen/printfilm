@@ -4,7 +4,7 @@
 - initialize 回傳 SERVER_INSTRUCTIONS（utf-8 bytes < 8192）與 resources capability；
 - resources/list、resources/templates/list、prompts/list 回合法空列表（不再 -32601）；
 - 18/18 工具皆含 4 項標準 annotations 與合法 outputSchema；
-- allow_generate=False 時一般寫入允許、4 個生成類工具一律 -32003；
+- allow_generate=False 時一般寫入允許、5 個生成類工具（含 DESTRUCTIVE 的 production_cancel_video）一律 -32003；
 - allow_generate=None（預設）向後相容既有 allow_write 行為。
 """
 from __future__ import annotations
@@ -128,6 +128,13 @@ async def test_all_tools_have_standard_annotations_and_output_schema(tmp_path):
     assert by_name["production_upsert_asset"]["annotations"]["writePermitted"] is True
     assert by_name["discover_models"]["annotations"]["readOnlyHint"] is True
     assert by_name["production_cancel_video"]["annotations"]["idempotentHint"] is True
+    # FIX-KNIFE07-001：cancel 為唯一 DESTRUCTIVE 工具，destructiveHint 必須與 risk_level 一致為 True。
+    assert by_name["production_cancel_video"]["risk_level"] == "DESTRUCTIVE"
+    assert by_name["production_cancel_video"]["annotations"]["destructiveHint"] is True
+    assert by_name["production_cancel_video"]["annotations"]["writePermitted"] is False  # 受 generate 閘門拒絕
+    for other_name, other in by_name.items():
+        if other_name != "production_cancel_video":
+            assert other["annotations"]["destructiveHint"] is False, other_name
     assert by_name["discover_models"]["annotations"]["openWorldHint"] is True
 
 
@@ -160,7 +167,7 @@ async def test_allow_generate_false_blocks_generation_tools_but_allows_writes(tm
     assert upsert["result"]["isError"] is False
     assert upsert["result"]["structuredContent"]["asset"]["asset_id"] == "char-phase1"
 
-    # 4 個生成類工具即便參數齊全、allow_write=True，一律 -32003 fail-closed。
+    # 5 個生成類工具（含 production_cancel_video）即便參數齊全、allow_write=True，一律 -32003 fail-closed。
     generate_calls = [
         (
             "production_dispatch_video",
@@ -172,6 +179,7 @@ async def test_allow_generate_false_blocks_generation_tools_but_allows_writes(tm
         ),
         ("production_render_previs_3d", {"project_id": 101, "shot_id": "shot-1"}),
         ("production_targeted_retake", {"project_id": 101, "shot_id": "shot-1", "reason": "phase1-probe"}),
+        ("production_cancel_video", {"project_id": 101, "shot_id": "shot-1"}),
     ]
     assert {name for name, _ in generate_calls} == set(GENERATE_TOOLS)
     for req_id, (tool_name, arguments) in enumerate(generate_calls, start=20):
@@ -225,3 +233,36 @@ async def test_allow_generate_default_none_preserves_legacy_write_behavior(tmp_p
         {"project_id": 101, "shot_id": "shot-legacy"},
     )
     assert previs["previs"]["size_bytes"] > 500
+
+
+async def test_cancel_video_generate_scope_gate(tmp_path):
+    """FIX-KNIFE07-001：cancel 納入 GENERATE_TOOLS — 無 generate scope 拒絕、有則放行至正式服務。"""
+    store = {101: _InMemoryCanvas()}
+
+    async def resolver(project_id: int):
+        return store[project_id]
+
+    async def _stub_service(action: str, args: dict[str, Any]) -> dict[str, Any]:
+        assert action == "cancel"
+        return {"status": "cancelled", "shot_id": args["shot_id"]}
+
+    server = UniversalDirectorMcpServer(resolver, previs_output_dir=tmp_path, production_service=_stub_service)
+
+    # read+write（無 generate）：-32003 MCP_GENERATE_FORBIDDEN，正式服務不被呼叫。
+    denied = await _rpc(
+        server,
+        McpAuthContext(principal_id="writer-only", allowed_project_ids=frozenset({101}), allow_write=True, allow_generate=False),
+        40,
+        "tools/call",
+        {"name": "production_cancel_video", "arguments": {"project_id": 101, "shot_id": "shot-1"}},
+    )
+    assert denied["error"]["code"] == -32003
+    assert denied["error"]["data"]["code"] == "MCP_GENERATE_FORBIDDEN"
+
+    # 具備 generate scope：通過權限閘門並委派正式服務。
+    allowed = await server.call_tool(
+        McpAuthContext(principal_id="generator", allowed_project_ids=frozenset({101}), allow_write=True, allow_generate=True),
+        "production_cancel_video",
+        {"project_id": 101, "shot_id": "shot-1"},
+    )
+    assert allowed == {"status": "cancelled", "shot_id": "shot-1"}

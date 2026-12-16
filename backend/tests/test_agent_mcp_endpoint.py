@@ -153,6 +153,9 @@ async def test_agent_endpoint_read_scope_and_query_allow_write_is_ignored(agent_
     assert by_name["discover_models"]["risk_level"] == "READ_ONLY"
     assert by_name["production_dispatch_video"]["risk_level"] == "GENERATE"
     assert by_name["production_upsert_asset"]["risk_level"] == "EDIT"
+    # FIX-KNIFE07-001：cancel 為唯一 DESTRUCTIVE 工具，annotations 與 risk_level 必須一致。
+    assert by_name["production_cancel_video"]["risk_level"] == "DESTRUCTIVE"
+    assert by_name["production_cancel_video"]["annotations"]["destructiveHint"] is True
 
     status = await _call(client, _READ_TOKEN, "get_production_status", {"project_id": proj_id})
     assert status.status_code == 200
@@ -217,6 +220,18 @@ async def test_agent_endpoint_write_scope_and_generate_gate(agent_env):
 
     dispatch_denied = await _call(client, _WRITE_TOKEN, "production_dispatch_video", {"project_id": proj_id, "shot_id": "shot-agent-1"})
     assert dispatch_denied.json()["error"]["data"]["code"] == "MCP_GENERATE_FORBIDDEN"
+
+    # FIX-KNIFE07-001：cancel 同樣要求 generate scope（僅 read+write 必須在 HTTP 200 信封內被拒）。
+    cancel_denied = await _call(client, _WRITE_TOKEN, "production_cancel_video", {"project_id": proj_id, "shot_id": "shot-agent-1"})
+    assert cancel_denied.status_code == 200
+    assert cancel_denied.json()["error"]["code"] == -32003
+    assert cancel_denied.json()["error"]["data"]["code"] == "MCP_GENERATE_FORBIDDEN"
+
+    # 具備 generate scope 時通過權限閘門（無進行中任務時由正式服務回業務結果，不得再是權限錯誤）。
+    cancel_allowed = await _call(client, _GENERATE_TOKEN, "production_cancel_video", {"project_id": proj_id, "shot_id": "shot-agent-1"})
+    assert cancel_allowed.status_code == 200
+    body = cancel_allowed.json()
+    assert not (body.get("error", {}).get("data", {}).get("code") == "MCP_GENERATE_FORBIDDEN"), body
 
     # generate scope 通過閘門：缺參數回 -32602 而非權限錯誤。
     dispatch_missing = await _call(client, _GENERATE_TOKEN, "production_dispatch_video", {"project_id": proj_id, "shot_id": "shot-agent-1"})

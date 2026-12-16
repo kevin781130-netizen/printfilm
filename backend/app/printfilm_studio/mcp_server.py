@@ -460,10 +460,14 @@ GENERATE_TOOLS = frozenset(
         "production_retry_video",
         "production_render_previs_3d",
         "production_targeted_retake",
+        # FIX-KNIFE07-001：cancel 為 DESTRUCTIVE，與 dispatch/retry 同屬生成生命週期操作，
+        # 必須要求 generate scope（僅 write 不足）—risk_level、scope 閘門、annotations 三者一致。
+        "production_cancel_video",
     }
 )
 
-# 標準 MCP annotations 的逐工具判定（destructiveHint 恆 False：本伺服器無刪除類工具）。
+# 標準 MCP annotations 的逐工具判定（destructiveHint 依 risk_level==DESTRUCTIVE 判定；
+# 目前僅 production_cancel_video 為 DESTRUCTIVE）。
 _IDEMPOTENT_TOOLS = frozenset(
     {
         "discover_models",
@@ -649,7 +653,7 @@ class UniversalDirectorMcpServer:
                     "annotations": {
                         "risk_level": spec.risk_level,
                         "readOnlyHint": not spec.mutating,
-                        "destructiveHint": False,
+                        "destructiveHint": spec.risk_level == RISK_DESTRUCTIVE,
                         "idempotentHint": spec.name in _IDEMPOTENT_TOOLS,
                         "openWorldHint": spec.name in _OPEN_WORLD_TOOLS,
                         # 保留既有 writePermitted 相容語意；Generate Scope 明確拒絕時為 False。
