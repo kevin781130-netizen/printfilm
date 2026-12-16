@@ -168,7 +168,8 @@ async def test_capabilities_models_engines_workflows_lifecycle_payloads(tmp_path
 
     caps = await _read_text(server, auth, "filmprint://capabilities")
     assert {row["name"] for row in caps["tools"]} == {spec.name for spec in MCP_TOOLS}
-    assert len(caps["tools"]) == 18
+    # COMMERCIAL-SPRINT-1：18 既有 + 8 新（Memory/Timeline/Assembly）= 26。
+    assert len(caps["tools"]) == 26
 
     models = await _read_text(server, auth, "filmprint://models/catalog")
     assert isinstance(models["logical_models"], list)

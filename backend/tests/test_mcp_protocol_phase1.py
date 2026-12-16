@@ -108,7 +108,8 @@ async def test_all_tools_have_standard_annotations_and_output_schema(tmp_path):
 
     listed = await _rpc(server, auth, 5, "tools/list")
     tools = listed["result"]["tools"]
-    assert len(tools) == 18 == len(MCP_TOOLS)
+    # COMMERCIAL-SPRINT-1：18 既有 + 8 新（Memory/Timeline/Assembly）= 26。
+    assert len(tools) == 26 == len(MCP_TOOLS)
     assert {t["name"] for t in tools} == {spec.name for spec in MCP_TOOLS}
 
     for tool in tools:

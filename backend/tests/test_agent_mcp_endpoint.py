@@ -144,7 +144,8 @@ async def test_agent_endpoint_read_scope_and_query_allow_write_is_ignored(agent_
 
     tools = await _rpc(client, _READ_TOKEN, "tools/list")
     tool_rows = tools.json()["result"]["tools"]
-    assert len(tool_rows) == 18
+    # COMMERCIAL-SPRINT-1：18 支既有 + 8 支 Memory/Timeline/Assembly = 26。
+    assert len(tool_rows) == 26
     for row in tool_rows:
         assert row["outputSchema"]["type"] == "object"
         for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
@@ -156,6 +157,16 @@ async def test_agent_endpoint_read_scope_and_query_allow_write_is_ignored(agent_
     # FIX-KNIFE07-001：cancel 為唯一 DESTRUCTIVE 工具，annotations 與 risk_level 必須一致。
     assert by_name["production_cancel_video"]["risk_level"] == "DESTRUCTIVE"
     assert by_name["production_cancel_video"]["annotations"]["destructiveHint"] is True
+    # COMMERCIAL-SPRINT-1：新工具風險/唯讀標記精確斷言。
+    for _name in ("memory_get_context", "assembly_build_plan"):
+        assert by_name[_name]["risk_level"] == "READ_ONLY", _name
+        assert by_name[_name]["annotations"]["readOnlyHint"] is True, _name
+    for _name in ("memory_upsert_character_bible", "memory_upsert_episode_recap",
+                  "memory_upsert_relationship_lock", "timeline_create_cut",
+                  "timeline_add_clip", "timeline_pin_cut"):
+        assert by_name[_name]["risk_level"] == "EDIT", _name
+        assert by_name[_name]["annotations"]["readOnlyHint"] is False, _name
+        assert by_name[_name]["annotations"]["destructiveHint"] is False, _name
 
     status = await _call(client, _READ_TOKEN, "get_production_status", {"project_id": proj_id})
     assert status.status_code == 200
