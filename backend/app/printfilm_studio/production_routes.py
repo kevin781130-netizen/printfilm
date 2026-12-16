@@ -1,6 +1,9 @@
 """S3：Production 影片派發 REST（使用者範圍；與 MCP 共用 production_dispatch 服務）。"""
 from __future__ import annotations
 
+import hashlib
+import os
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path
@@ -16,9 +19,18 @@ from app.printfilm_studio import ensure_enabled
 from app.printfilm_studio.production_dispatch import ProductionDispatchError, dispatch_production_video
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
+    get_dispatchable_shots,
     resume_production,
     update_shot_director_fields,
 )
+from app.services import storage
+from app.services.audio_driven_timeline import (
+    AudioDrivenBuildOptions,
+    ScriptSceneInput,
+    build_audio_driven_timeline,
+)
+from app.services.studio_assembly import StudioAssemblyService
+from app.services.timeline_v3 import get_timeline_pin
 
 router = APIRouter(prefix="/printfilm-studio", tags=["printfilm-studio-production"])
 
@@ -226,6 +238,162 @@ async def production_status(
     if row is None:
         raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
     return production_view(dict(row.document or {}), int(row.document_version))
+
+
+class AssembleEpisodeRequest(BaseModel):
+    """一鍵合成成片請求：僅收集可派發鏡頭，建立時間軸並組裝；可選真實 FFmpeg 渲染。"""
+
+    model_config = {"extra": "forbid"}
+
+    render_mp4: bool = Field(default=False, description="是否呼叫 FFmpeg 產出真實 MP4；false 僅產出 plan 與 pin")
+    media_path_map: dict[str, str] | None = Field(
+        default=None, description="media_ref -> 本機檔案路徑對應表；未提供時嘗試從專案媒體目錄解析"
+    )
+    cut_name: str = Field(default="assemble_cut", max_length=64, description="時間軸切名（slug）")
+    domain: str = Field(default="studio", max_length=16, description="assembly domain: studio / drama / project")
+
+
+class AssembleEpisodeResult(BaseModel):
+    pin_id: int
+    plan_digest: str
+    rendered: bool
+    output_mp4: str | None = None
+    size_bytes: int | None = None
+    duration_sec: float | None = None
+    missing_assets: list[str] = Field(default_factory=list)
+
+
+@router.post(
+    "/projects/{project_id}/production/assemble-episode",
+    response_model=AssembleEpisodeResult,
+    summary="一鍵合成成片 MP4（W296 缺口 3）",
+    description=(
+        "僅收集 approval_status='approved' 且 execution_mode!='skip' 的鏡頭，"
+        "呼叫 audio_driven_timeline 寫入 KNIFE-12 時間軸並產出 TimelinePin，"
+        "再呼叫 StudioAssemblyService 產出確定性 AssemblyPlan＋SHA256。"
+        "若 render_mp4=True 且全部素材可讀，直接呼叫 FFmpeg 產出真實 MP4；"
+        "若素材缺失，誠實回傳 rendered=false 與 missing_assets，絕不偽造渲染成功。"
+    ),
+)
+async def assemble_episode(
+    project_id: Annotated[int, Path(gt=0)],
+    body: AssembleEpisodeRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> AssembleEpisodeResult:
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    document = dict(row.document or {})
+
+    dispatchable = get_dispatchable_shots(document, project_id)
+    if not dispatchable:
+        raise HTTPException(
+            400,
+            {"code": "NO_DISPATCHABLE_SHOTS", "message": "沒有可派發的鏡頭（需 approval_status=approved 且 execution_mode!=skip）"},
+        )
+
+    # 將可派發鏡頭轉為音驅時間軸場景
+    scenes = []
+    for idx, shot in enumerate(dispatchable, start=1):
+        asset_ids = shot.get("asset_ids") or []
+        video_asset_ref = str(asset_ids[0]) if asset_ids else ""
+        scenes.append(
+            ScriptSceneInput(
+                scene_index=idx,
+                narration_text=str(shot.get("prompt") or ""),
+                visual_prompt=str(shot.get("prompt") or ""),
+                video_asset_ref=video_asset_ref,
+                min_duration_ms=int(float(shot.get("target_duration_sec") or 5.0) * 1000),
+            )
+        )
+
+    # 建立時間軸切並自動 pin
+    result = await build_audio_driven_timeline(
+        db,
+        project_id,
+        scenes,
+        options=AudioDrivenBuildOptions(
+            cut_name=body.cut_name,
+            auto_pin=True,
+            title=f"Episode assemble {project_id}",
+            description="W296 一鍵合成成片",
+            actor_id=user.id,
+        ),
+    )
+    pin = result.pin
+    if pin is None:
+        raise HTTPException(500, {"code": "PIN_NOT_CREATED", "message": "時間軸 pin 未成功建立"})
+    await db.commit()
+    await db.refresh(pin)
+
+    # 建立確定性 AssemblyPlan
+    plan = await StudioAssemblyService().plan_for_pin(
+        db, project_id, int(pin.id), domain=body.domain
+    )
+    plan_digest = plan.digest
+
+    if not body.render_mp4:
+        return AssembleEpisodeResult(
+            pin_id=int(pin.id),
+            plan_digest=plan_digest,
+            rendered=False,
+        )
+
+    # 檢查素材可讀性並決定是否可渲染
+    media_refs = list(plan.media_refs)
+    project_media_dir = Path(storage.project_dir(project_id))
+    resolved_map: dict[str, str] = dict(body.media_path_map or {})
+    missing: list[str] = []
+
+    for ref in media_refs:
+        if ref in resolved_map:
+            continue
+        candidate = project_media_dir / ref
+        if candidate.is_file():
+            resolved_map[ref] = str(candidate)
+        else:
+            missing.append(ref)
+
+    if missing:
+        return AssembleEpisodeResult(
+            pin_id=int(pin.id),
+            plan_digest=plan_digest,
+            rendered=False,
+            missing_assets=missing,
+        )
+
+    # 真實 FFmpeg 渲染（在執行緒池中跑，避免阻塞事件迴圈）
+    output_dir = project_media_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / f"episode_{project_id}_{pin.id}.mp4"
+    if output_path.exists():
+        output_path.unlink()
+
+    from fastapi.concurrency import run_in_threadpool
+    from app.services.ffmpeg_plan_compiler import render_assembly_plan_with_ffmpeg
+
+    evidence = await run_in_threadpool(
+        render_assembly_plan_with_ffmpeg,
+        plan,
+        resolved_map,
+        str(output_path),
+    )
+
+    return AssembleEpisodeResult(
+        pin_id=int(pin.id),
+        plan_digest=plan_digest,
+        rendered=True,
+        output_mp4=str(output_path),
+        size_bytes=evidence.size_bytes,
+        duration_sec=evidence.elapsed_sec,
+    )
 
 
 def _public_previs(previs: object) -> dict | None:

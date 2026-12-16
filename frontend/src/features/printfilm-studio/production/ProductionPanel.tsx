@@ -36,6 +36,8 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
   const [editDuration, setEditDuration] = useState<number | null>(null)
   const [editApproval, setEditApproval] = useState<'draft' | 'approved' | 'retake_requested' | null>(null)
   const [saving, setSaving] = useState(false)
+  const [assembling, setAssembling] = useState(false)
+  const [assembleResult, setAssembleResult] = useState<{ rendered: boolean; output_mp4?: string; missing_assets?: string[] } | null>(null)
 
   const initEdit = () => {
     if (!shot) return
@@ -79,6 +81,29 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     }
   }
 
+  const assembleEpisode = async () => {
+    if (!view || !canEdit || state.busy) return
+    const dispatchable = shots.filter(s => shotIsDispatchable(s))
+    if (!dispatchable.length) return
+    setAssembling(true)
+    setAssembleResult(null)
+    try {
+      const result = await productionApi.assembleEpisode(projectId, { render_mp4: true })
+      setAssembleResult({
+        rendered: result.rendered,
+        output_mp4: result.output_mp4,
+        missing_assets: result.missing_assets,
+      })
+      await controller.reload()
+    } catch (cause) {
+      // eslint-disable-next-line no-console
+      console.error('assemble episode failed', cause)
+      setAssembleResult({ rendered: false, missing_assets: [] })
+    } finally {
+      setAssembling(false)
+    }
+  }
+
   return <WorkspaceDialog title="影片产线" kind="production" onClose={onClose}>
     <div className="pf-production" data-project-id={projectId}>
       {state.loading && <p className="pf-muted" role="status">正在读取产线状态…</p>}
@@ -107,10 +132,25 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
               <div className="pf-production-buttons">
                 <button type="button" className="pf-primary" disabled={!actions.generate.enabled} title={actions.generate.reason} onClick={() => void controller.generate(options)}>生成视频</button>
                 <button type="button" className="pf-primary" disabled={!canEdit || state.busy || !shots.some(s => shotIsDispatchable(s) && s.previs)} onClick={() => void dispatchAllApproved()}>只派發已核准鏡頭</button>
+                <button type="button" className="pf-primary" disabled={!canEdit || state.busy || assembling} onClick={() => void assembleEpisode()}>🎬 一鍵合成成片 MP4</button>
                 <button type="button" disabled={!actions.cancel.enabled} title={actions.cancel.reason} onClick={() => { if (window.confirm('取消该镜头进行中的视频任务？')) void controller.cancel() }}>取消</button>
                 <button type="button" disabled={!actions.retry.enabled} title={actions.retry.reason} onClick={() => void controller.retry(options)}>{actions.retry.mode === 'recover_giveup' ? '恢复' : '重试'}</button>
               </div>
               {[actions.generate, actions.cancel, actions.retry].some((a) => a.reason) && <small className="pf-muted pf-production-reasons">{!actions.generate.enabled && `生成：${actions.generate.reason}　`}{!actions.cancel.enabled && shot.video_task && `取消：${actions.cancel.reason}　`}{!actions.retry.enabled && shot.video_task && `重试：${actions.retry.reason}`}</small>}
+              {assembleResult && <div className="pf-production-assemble-result">
+                {assembleResult.rendered && assembleResult.output_mp4 && <>
+                  <b className="pf-good">✅ 成片已合成</b>
+                  <small>輸出：{assembleResult.output_mp4}</small>
+                </>}
+                {!assembleResult.rendered && assembleResult.missing_assets && assembleResult.missing_assets.length > 0 && <>
+                  <b className="pf-warn">⚠️ 素材缺失，未渲染</b>
+                  <small>缺少：{assembleResult.missing_assets.join('、')}</small>
+                </>}
+                {!assembleResult.rendered && (!assembleResult.missing_assets || assembleResult.missing_assets.length === 0) && <>
+                  <b className="pf-warn">⚠️ 合成未完成</b>
+                  <small>請確認鏡頭皆已核准且具備可讀媒體檔。</small>
+                </>}
+              </div>}
             </div>
             {failure && <div className="pf-production-failure" role="alert"><b>失败详情</b><p>{failure}</p>{status?.failure && <small>分类：{status.failure.category} · {status.failure.retryable ? '可重试' : '不可重试，需调整请求'}</small>}</div>}
             {status?.task && <dl className="pf-production-meta">

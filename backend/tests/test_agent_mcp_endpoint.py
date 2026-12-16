@@ -144,8 +144,8 @@ async def test_agent_endpoint_read_scope_and_query_allow_write_is_ignored(agent_
 
     tools = await _rpc(client, _READ_TOKEN, "tools/list")
     tool_rows = tools.json()["result"]["tools"]
-    # COMMERCIAL-SPRINT-1：18 支既有 + 8 支 Memory/Timeline/Assembly = 26。
-    assert len(tool_rows) == 26
+    # COMMERCIAL-SPRINT-1：18 支既有 + 8 支 Memory/Timeline/Assembly + 3 支 Drama (W296) = 29。
+    assert len(tool_rows) == 29
     for row in tool_rows:
         assert row["outputSchema"]["type"] == "object"
         for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):

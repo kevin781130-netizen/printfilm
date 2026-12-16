@@ -32,6 +32,18 @@ export type UpdateShotDirectorResult = {
   shot_id: string; shot: ProductionShot; document_version: number
 }
 
+export type AssembleEpisodeOptions = {
+  render_mp4?: boolean
+  media_path_map?: Record<string, string>
+  cut_name?: string
+  domain?: 'studio' | 'drama' | 'project'
+}
+export type AssembleEpisodeResult = {
+  pin_id: number; plan_digest: string; rendered: boolean
+  output_mp4?: string; size_bytes?: number; duration_sec?: number
+  missing_assets?: string[]
+}
+
 /** 後端錯誤（detail.code／message）轉為可辨識的例外。 */
 export class ProductionApiError extends Error {
   code: string
@@ -76,6 +88,9 @@ export function createProductionApi(request: Request) {
     /** 更新單鏡導演欄位（execution_mode / target_duration_sec / approval_status）。 */
     updateShotDirector: (projectId: number, shotId: string, fields: ShotDirectorFields) =>
       post<UpdateShotDirectorResult>(`${shot(projectId, shotId)}/director`, fields),
+    /** 一鍵合成成片 MP4（W296 缺口 3）：收集可派發鏡頭、建立時間軸 pin、組裝 plan，可選真實 FFmpeg 渲染。 */
+    assembleEpisode: (projectId: number, options: AssembleEpisodeOptions) =>
+      post<AssembleEpisodeResult>(`${base(projectId)}/assemble-episode`, options),
   }
 }
 export type ProductionApi = ReturnType<typeof createProductionApi>
