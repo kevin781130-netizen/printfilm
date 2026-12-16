@@ -1191,6 +1191,9 @@ class UniversalDirectorMcpServer:
                 prompt=str(args["prompt"]),
                 asset_ids=[str(x) for x in args["asset_ids"]],
                 duration=int(args.get("duration") or 5),
+                execution_mode=str(args.get("execution_mode") or "video"),
+                target_duration_sec=float(args.get("target_duration_sec") or 5.0),
+                approval_status=str(args.get("approval_status") or "draft"),
             )
             version = await canvas.save(updated)
             return {"version": version, "shot": shot}

@@ -26,6 +26,10 @@ export type QcSummary = { status?: string; checks?: unknown[]; issues?: unknown[
 export type ProductionShot = {
   shot_id: string; order: number; title: string; prompt: string; duration: number; camera: string; revision: number
   stale: boolean; stale_reason: string; asset_ids: string[]; asset_revisions: Record<string, number>
+  /** 導演審批／派發欄位（向下相容，舊鏡頭缺失時以預設值推斷）。 */
+  execution_mode?: 'image' | 'video' | 'skip'
+  target_duration_sec?: number
+  approval_status?: 'draft' | 'approved' | 'retake_requested'
   previs: ProductionPrevis | null; video_task: ShotVideoTask | null; video: ShotVideo | null
 }
 export type ProductionSummary = {
@@ -192,6 +196,21 @@ export function failureText(shot: ProductionShot | null | undefined, status?: Ta
 /** 版本比對：較舊的文件版本不得覆蓋較新的結果（晚到回應）。 */
 export function isNewerOrSame(current: number | null | undefined, incoming: number | null | undefined) {
   return Number(incoming) >= Number(current ?? -1)
+}
+
+/** 向下相容：舊鏡頭缺欄位時以預設值推斷（execution_mode 預設 video、approval_status 預設 draft）。 */
+export function shotExecutionMode(shot: ProductionShot | null | undefined): 'image' | 'video' | 'skip' {
+  return (shot?.execution_mode ?? 'video') as 'image' | 'video' | 'skip'
+}
+export function shotTargetDurationSec(shot: ProductionShot | null | undefined): number {
+  return Number(shot?.target_duration_sec ?? 5.0)
+}
+export function shotApprovalStatus(shot: ProductionShot | null | undefined): 'draft' | 'approved' | 'retake_requested' {
+  return (shot?.approval_status ?? 'draft') as 'draft' | 'approved' | 'retake_requested'
+}
+export function shotIsDispatchable(shot: ProductionShot | null | undefined): boolean {
+  if (!shot) return false
+  return shotApprovalStatus(shot) === 'approved' && shotExecutionMode(shot) !== 'skip'
 }
 
 /**

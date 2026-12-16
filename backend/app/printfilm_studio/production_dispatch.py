@@ -29,6 +29,7 @@ from app.models_tasks import TaskRun
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     VIDEO_TASK_ACTIVE,
+    get_dispatchable_shots,
     mark_video_pending,
     prepare_video_generation,
     validate_shot_id,
@@ -145,6 +146,19 @@ async def dispatch_production_video(
     shot = ((document.get("production") or {}).get("shots") or {}).get(sid)
     if not isinstance(shot, dict):
         raise ProductionDispatchError("SHOT_NOT_FOUND", f"shot {sid!r} does not exist", 404)
+    # 審批與派發閘門：只允許派發 approval_status == 'approved' 且 execution_mode != 'skip' 的鏡頭。
+    if shot.get("approval_status") != "approved":
+        raise ProductionDispatchError(
+            "SHOT_NOT_APPROVED",
+            f"shot {sid!r} is not approved (approval_status={shot.get('approval_status')!r}); 僅可派發已核准鏡頭",
+            403,
+        )
+    if shot.get("execution_mode") == "skip":
+        raise ProductionDispatchError(
+            "SHOT_SKIPPED",
+            f"shot {sid!r} is marked execution_mode='skip'; 跳過鏡頭不得派發影片生成",
+            422,
+        )
     request_key = (client_request_id or "").strip()[:128] or None
     if request_key:
         replay = await db.scalar(

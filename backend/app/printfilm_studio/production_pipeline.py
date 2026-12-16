@@ -362,6 +362,90 @@ def confirm_asset(
     return encode_canvas_document(doc), deepcopy(asset)
 
 
+_VALID_EXECUTION_MODES = frozenset({"image", "video", "skip"})
+_VALID_APPROVAL_STATUSES = frozenset({"draft", "approved", "retake_requested"})
+_TARGET_DURATION_MIN = 2.0
+_TARGET_DURATION_MAX = 15.0
+
+
+def _coerce_execution_mode(value: Any) -> str:
+    mode = str(value or "video").strip().lower()
+    if mode not in _VALID_EXECUTION_MODES:
+        raise ProductionPipelineError(
+            "INVALID_EXECUTION_MODE",
+            f"execution_mode must be one of {sorted(_VALID_EXECUTION_MODES)}, got {value!r}",
+        )
+    return mode
+
+
+def _coerce_target_duration_sec(value: Any) -> float:
+    try:
+        secs = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ProductionPipelineError(
+            "INVALID_TARGET_DURATION", f"target_duration_sec must be a float, got {value!r}"
+        ) from exc
+    if not (_TARGET_DURATION_MIN <= secs <= _TARGET_DURATION_MAX):
+        raise ProductionPipelineError(
+            "INVALID_TARGET_DURATION",
+            f"target_duration_sec must be in [{_TARGET_DURATION_MIN}, {_TARGET_DURATION_MAX}], got {secs}",
+        )
+    return secs
+
+
+def _coerce_approval_status(value: Any) -> str:
+    status = str(value or "draft").strip().lower()
+    if status not in _VALID_APPROVAL_STATUSES:
+        raise ProductionPipelineError(
+            "INVALID_APPROVAL_STATUS",
+            f"approval_status must be one of {sorted(_VALID_APPROVAL_STATUSES)}, got {value!r}",
+        )
+    return status
+
+
+def get_dispatchable_shots(doc: dict[str, Any], project_id: int) -> list[dict[str, Any]]:
+    """回傳可派發生成的鏡頭清單：僅限 approval_status == 'approved' 且 execution_mode != 'skip'。
+
+    完全向下相容：舊資料若無這兩個欄位，execution_mode 預設 'video'（可派發）、
+    approval_status 預設 'draft'（不可派發），故舊分鎮預設不會被誤派發。
+    """
+    prod = doc.get("production") or {}
+    shots = prod.get("shots") or {}
+    dispatchable: list[dict[str, Any]] = []
+    for shot in shots.values():
+        if not isinstance(shot, dict):
+            continue
+        if shot.get("approval_status") != "approved":
+            continue
+        if shot.get("execution_mode") == "skip":
+            continue
+        dispatchable.append(shot)
+    return dispatchable
+
+
+def update_shot_director_fields(
+    document: dict[str, Any],
+    *,
+    project_id: int,
+    shot_id: str,
+    execution_mode: str | None = None,
+    target_duration_sec: float | None = None,
+    approval_status: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """更新單鏡的導演審批／派發欄位（完全向下相容，未傳入者不動）。"""
+    sid = validate_shot_id(shot_id)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, sid)
+    if execution_mode is not None:
+        shot["execution_mode"] = _coerce_execution_mode(execution_mode)
+    if target_duration_sec is not None:
+        shot["target_duration_sec"] = _coerce_target_duration_sec(target_duration_sec)
+    if approval_status is not None:
+        shot["approval_status"] = _coerce_approval_status(approval_status)
+    shot["updated_at"] = time.time()
+    return encode_canvas_document(doc), deepcopy(shot)
+
+
 def create_storyboard_shot(
     document: dict[str, Any],
     *,
@@ -373,8 +457,17 @@ def create_storyboard_shot(
     asset_ids: list[str],
     duration: int = 5,
     camera: str = "medium_shot",
+    execution_mode: str = "video",
+    target_duration_sec: float = 5.0,
+    approval_status: str = "draft",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Bind confirmed assets and their exact revisions into a storyboard shot."""
+    """Bind confirmed assets and their exact revisions into a storyboard shot.
+
+    新增三個導演審批／派發欄位（完全向下相容，舊資料不受影響）：
+      - execution_mode: 'image' | 'video' | 'skip'（預設 'video'）
+      - target_duration_sec: float，範圍 2.0–15.0（預設 5.0）
+      - approval_status: 'draft' | 'approved' | 'retake_requested'（預設 'draft'）
+    """
     sid = validate_shot_id(shot_id)
     if not asset_ids:
         raise ProductionPipelineError("ASSET_REQUIRED", "storyboard shot must reference at least one confirmed asset")
@@ -403,6 +496,9 @@ def create_storyboard_shot(
         "prompt": (prompt or "").strip(),
         "duration": int(duration),
         "camera": camera.strip() or "medium_shot",
+        "execution_mode": _coerce_execution_mode(execution_mode),
+        "target_duration_sec": _coerce_target_duration_sec(target_duration_sec),
+        "approval_status": _coerce_approval_status(approval_status),
         "asset_ids": list(dict.fromkeys(asset_ids)),
         "asset_revisions": locked_revisions,
         "revision": revision,

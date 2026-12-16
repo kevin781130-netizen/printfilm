@@ -23,6 +23,15 @@ export type CancelResult = {
 }
 export type EligibilityResult = RetryVerdict & { project_id: number; shot_id: string; task_id: string | null }
 
+export type ShotDirectorFields = {
+  execution_mode?: 'image' | 'video' | 'skip'
+  target_duration_sec?: number
+  approval_status?: 'draft' | 'approved' | 'retake_requested'
+}
+export type UpdateShotDirectorResult = {
+  shot_id: string; shot: ProductionShot; document_version: number
+}
+
 /** 後端錯誤（detail.code／message）轉為可辨識的例外。 */
 export class ProductionApiError extends Error {
   code: string
@@ -64,6 +73,9 @@ export function createProductionApi(request: Request) {
     retry: (projectId: number, shotId: string, params: DispatchParams & { retry_of?: string }) => post<DispatchResult>(`${shot(projectId, shotId)}/retry`, params),
     /** 請求取消；終止由後端 scheduler 確認後才寫回 Shot。 */
     cancel: (projectId: number, shotId: string, taskId?: string) => post<CancelResult>(`${shot(projectId, shotId)}/cancel`, taskId ? { task_id: taskId } : {}),
+    /** 更新單鏡導演欄位（execution_mode / target_duration_sec / approval_status）。 */
+    updateShotDirector: (projectId: number, shotId: string, fields: ShotDirectorFields) =>
+      post<UpdateShotDirectorResult>(`${shot(projectId, shotId)}/director`, fields),
   }
 }
 export type ProductionApi = ReturnType<typeof createProductionApi>

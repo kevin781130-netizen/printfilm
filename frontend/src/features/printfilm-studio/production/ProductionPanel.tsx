@@ -4,7 +4,7 @@ import { catalogVideoModels, resolveCatalogModelSelection, useMediaModelsCatalog
 import { resolveToolMediaUrl } from '../../../api/tools'
 import { ProductionController } from './productionController'
 import { productionApi } from './productionClient'
-import { deriveStages, failureText, isVideoWrittenBack, shotAssetIssues, type StageInfo, type ProductionShot } from './productionModel'
+import { deriveStages, failureText, isVideoWrittenBack, shotApprovalStatus, shotExecutionMode, shotIsDispatchable, shotTargetDurationSec, type ShotDirectorFields, type StageInfo, type ProductionShot } from './productionModel'
 import './production.css'
 import { ProductionIdentity } from '../../character-identity/CharacterIdentityStatus'
 
@@ -31,6 +31,54 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
   const options = { model_id: modelId }
   const failure = failureText(shot, status)
 
+  // 單鏡導演欄位編輯狀態
+  const [editMode, setEditMode] = useState<'image' | 'video' | 'skip' | null>(null)
+  const [editDuration, setEditDuration] = useState<number | null>(null)
+  const [editApproval, setEditApproval] = useState<'draft' | 'approved' | 'retake_requested' | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  const initEdit = () => {
+    if (!shot) return
+    setEditMode(shotExecutionMode(shot))
+    setEditDuration(shotTargetDurationSec(shot))
+    setEditApproval(shotApprovalStatus(shot))
+  }
+
+  const saveShotDirector = async () => {
+    if (!shot || !canEdit) return
+    const fields: ShotDirectorFields = {}
+    if (editMode !== null) fields.execution_mode = editMode
+    if (editDuration !== null) fields.target_duration_sec = editDuration
+    if (editApproval !== null) fields.approval_status = editApproval
+    setSaving(true)
+    try {
+      const result = await productionApi.updateShotDirector(projectId, shot.shot_id, fields)
+      setSaving(false)
+      initEdit()
+      await controller.reload()
+    } catch (cause) {
+      setSaving(false)
+      // eslint-disable-next-line no-console
+      console.error('update shot director fields failed', cause)
+    }
+  }
+
+  const dispatchAllApproved = async () => {
+    if (!view || !canEdit || state.busy) return
+    const dispatchable = shots.filter(s => shotIsDispatchable(s) && s.previs)
+    if (!dispatchable.length) return
+    setSaving(true)
+    try {
+      for (const s of dispatchable) {
+        await controller.generate({ model_id: modelId || models[0]?.id || '' })
+        // 等待畫面重載後再處理下一鏡，避免 client_request_id 衝突
+        await controller.reload()
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return <WorkspaceDialog title="影片产线" kind="production" onClose={onClose}>
     <div className="pf-production" data-project-id={projectId}>
       {state.loading && <p className="pf-muted" role="status">正在读取产线状态…</p>}
@@ -41,17 +89,24 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
         <ol className="pf-production-stages" aria-label="四阶段">{stages.map((stage, index) => <StageCard key={stage.key} index={index + 1} stage={stage} />)}</ol>
         <div className="pf-production-body">
           <nav className="pf-production-shots" aria-label="镜头列表">
-            {shots.map((item) => <button key={item.shot_id} type="button" aria-pressed={item.shot_id === shotId} onClick={() => void controller.selectShot(item.shot_id)}>
-              <b>{item.shot_id}</b><span>{item.title}</span><small>r{item.revision}{item.stale ? ' · 过期' : ''}</small>
+            {shots.map((item) => <button key={item.shot_id} type="button" aria-pressed={item.shot_id === shotId} onClick={() => { void controller.selectShot(item.shot_id); initEdit() }}>
+              <b>{item.shot_id}</b><span>{item.title}</span><small>r{item.revision}{item.stale ? ' · 过期' : ''}{item.approval_status ? ` · ${item.approval_status}` : ''}{item.execution_mode ? ` · ${item.execution_mode}` : ''}</small>
             </button>)}
           </nav>
           {shot && <section className="pf-production-detail" aria-label="镜头详情">
             <ShotInfo shot={shot} view={view} />
+            <DirectorFields
+              shot={shot}
+              canEdit={canEdit}
+              mode={editMode} duration={editDuration} approval={editApproval}
+              onModeChange={setEditMode} onDurationChange={setEditDuration} onApprovalChange={setEditApproval}
+              onInit={initEdit} onSave={saveShotDirector} saving={saving} />
             <VideoSection shot={shot} />
             <div className="pf-production-controls">
               <label>视频模型<select value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={state.busy}>{models.map((m) => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}</select></label>
               <div className="pf-production-buttons">
                 <button type="button" className="pf-primary" disabled={!actions.generate.enabled} title={actions.generate.reason} onClick={() => void controller.generate(options)}>生成视频</button>
+                <button type="button" className="pf-primary" disabled={!canEdit || state.busy || !shots.some(s => shotIsDispatchable(s) && s.previs)} onClick={() => void dispatchAllApproved()}>只派發已核准鏡頭</button>
                 <button type="button" disabled={!actions.cancel.enabled} title={actions.cancel.reason} onClick={() => { if (window.confirm('取消该镜头进行中的视频任务？')) void controller.cancel() }}>取消</button>
                 <button type="button" disabled={!actions.retry.enabled} title={actions.retry.reason} onClick={() => void controller.retry(options)}>{actions.retry.mode === 'recover_giveup' ? '恢复' : '重试'}</button>
               </div>
@@ -90,6 +145,55 @@ function ShotInfo({ shot, view }: { shot: ProductionShot; view: NonNullable<Retu
     })}</ul>
     {shot.previs && <p className="pf-production-previs"><img alt={`${shot.shot_id} Previs`} src={resolveToolMediaUrl(shot.previs.artifact_url) || shot.previs.artifact_url} /><small>SHA256 {shot.previs.sha256}<br />分镜修订 r{shot.previs.storyboard_revision}{shot.previs.stale ? ` · 已过期：${shot.previs.stale_reason}` : ''}</small></p>}
   </div>
+}
+
+function shotAssetIssues(shot: ProductionShot, assets: Record<string, { status: string; revision: number; name: string; kind: string } | undefined>) {
+  const missing: string[] = [], unconfirmed: string[] = [], outdated: string[] = []
+  for (const id of shot.asset_ids || []) {
+    const asset = assets[id]
+    if (!asset) { missing.push(id); continue }
+    if (asset.status !== 'confirmed') unconfirmed.push(id)
+    else if (Number(shot.asset_revisions?.[id]) !== Number(asset.revision)) outdated.push(id)
+  }
+  return { missing, unconfirmed, outdated }
+}
+
+function DirectorFields({
+  shot, canEdit, mode, duration, approval, onModeChange, onDurationChange, onApprovalChange, onInit, onSave, saving,
+}: {
+  shot: ProductionShot; canEdit: boolean
+  mode: 'image' | 'video' | 'skip' | null; duration: number | null; approval: 'draft' | 'approved' | 'retake_requested' | null
+  onModeChange: (v: 'image' | 'video' | 'skip' | null) => void; onDurationChange: (v: number | null) => void; onApprovalChange: (v: 'draft' | 'approved' | 'retake_requested' | null) => void
+  onInit: () => void; onSave: () => void; saving: boolean
+}) {
+  const durationOptions = [4, 6, 8]
+  return <fieldset disabled={!canEdit || saving} className="pf-production-director">
+    <legend>导演审批与派发</legend>
+    <div className="pf-production-director-row">
+      <label>执行模式
+        <select value={mode ?? shotExecutionMode(shot)} onChange={(e) => onModeChange((e.target.value as any))} disabled={!canEdit || saving}>
+          <option value="image">先生图 image</option>
+          <option value="video">生影片 video</option>
+          <option value="skip">跳过 skip</option>
+        </select>
+      </label>
+      <label>目标秒数
+        <input type="number" min="2" max="15" step="0.5" value={duration ?? shotTargetDurationSec(shot)} onChange={(e) => onDurationChange(Number(e.target.value))} disabled={!canEdit || saving} />
+        {durationOptions.map((sec) => <button key={sec} type="button" disabled={!canEdit || saving} onClick={() => onDurationChange(sec)}>{sec}s</button>)}
+      </label>
+      <label>审批状态
+        <select value={approval ?? shotApprovalStatus(shot)} onChange={(e) => onApprovalChange((e.target.value as any))} disabled={!canEdit || saving}>
+          <option value="draft">草稿 draft</option>
+          <option value="approved">✅ 核准 approved</option>
+          <option value="retake_requested">🔄 重拍 retake_requested</option>
+        </select>
+      </label>
+      <button type="button" className="pf-primary" disabled={!canEdit || saving} onClick={onSave}>{saving ? '保存中…' : '保存导演字段'}</button>
+    </div>
+    <p className="pf-production-director-hint">
+      仅 approval_status=approved 且 execution_mode≠skip 的镜头会被「只派發已核准鏡頭」派发；草稿与跳过一律不派发。
+    </p>
+  </fieldset>
 }
 
 function VideoSection({ shot }: { shot: ProductionShot }) {
