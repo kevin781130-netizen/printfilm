@@ -2,11 +2,15 @@
 
 Exposes PrintFilm's existing model discovery, provider capability registry,
 four-stage production pipeline, continuity QC, and single-GPU lease status over
-JSON-RPC 2.0 MCP methods (`initialize`, `tools/list`, `tools/call`).
+JSON-RPC 2.0 MCP methods (`initialize`, `tools/list`, `tools/call`); `resources/list`,
+`resources/templates/list`, and `prompts/list` return valid empty lists in Phase 1
+(real Resources land in Phase 2).
 
 Security invariants:
 - Read-only by default (`allow_write=False`).
 - Explicit write permission required for any mutating tool.
+- Phase 1 Generate Scope: `allow_generate=False` fail-closes generation tools
+  (`-32003`) even when `allow_write=True`; default `None` preserves legacy behavior.
 - Project-scoped authorization enforced on every project operation.
 - Shares the exact same services, strategy registry, and GPU lease authority as
   the internal Agent runtime (no second Agent authority or project store).
@@ -17,7 +21,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -51,6 +55,30 @@ from app.services.provider_adapters import provider_adapters
 
 _SAFE_MEDIA_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
+# 統一風險分類；ADMIN 保留給未來管理工具，目前 18 工具均不授予 Admin 能力。
+RISK_READ_ONLY = "READ_ONLY"
+RISK_EDIT = "EDIT"
+RISK_GENERATE = "GENERATE"
+RISK_DESTRUCTIVE = "DESTRUCTIVE"
+RISK_ADMIN = "ADMIN"
+RISK_LEVELS = frozenset({RISK_READ_ONLY, RISK_EDIT, RISK_GENERATE, RISK_DESTRUCTIVE, RISK_ADMIN})
+
+# initialize 回傳的伺服器守則（<6KB）：FILMPRINT AI FILM DIRECTOR 內核原則。
+SERVER_INSTRUCTIONS = """FILMPRINT AI FILM DIRECTOR & PRODUCTION ORCHESTRATOR — 核心守則（MUST FOLLOW）
+
+本伺服器是 FILMPRINT 的正式生產管線，所有事實以工具回傳為準。
+
+1. 不虛構：不得捏造模型、參數、狀態或未驗證的功能。模型以 discover_models 為準；未知模型回 ADAPTER_REQUIRED 時停工並回報，不得猜測替代。
+2. 必走 Preflight：dispatch／record 前先呼叫 production_prepare_video，保存 previs_sha256 與 storyboard_revision 並原樣回傳；版本過期立即重新 Preflight，不得強送。
+3. 唯一權威：任務狀態看 TaskRun／Scheduler，GPU 佔用看 GPU Lease。畫布與對話記憶不是權威，不得自行宣稱完成。
+4. 提交 ≠ 成功：dispatch／retry 回傳僅代表受理；必須以 production_get_task_status 與最終 QC 確認後才可回報完成。
+5. 檔案存在 ≠ 合格：品質以 evaluate_shot_qc／audit_continuity 正式判定為準；NOT_RUN 絕不等於 PASS。
+6. 不無限重試：先讀 failure category 與 retryable；不可重試即停止回報。retry 是新任務且可能計費，必須有明確失敗證據。
+7. 不覆蓋原素材：保留原始 asset／shot／歷史輸出，修正用新版本或 targeted retake，禁止刪除或覆寫。
+8. 不擅自付費：生成類工具（dispatch、retry、render_previs、targeted_retake）會產生費用與 GPU 佔用，未獲授權不得呼叫；-32003 權限錯誤不得繞過。
+
+流程：四階段 Asset → Storyboard → Previs → Video 逐步推進，每步核對專案範圍與版本鎖；回報如實引用狀態碼與 QC 結果，不得美化失敗。"""
+
 
 class McpPermissionError(PermissionError):
     """Raised when an MCP client lacks write permission or project scope."""
@@ -67,6 +95,9 @@ class McpAuthContext:
     principal_id: str
     allowed_project_ids: frozenset[int]
     allow_write: bool = False  # Read-only by default
+    # Phase 1 Generate Scope：None＝向後相容（僅受 allow_write 約束）；
+    # 顯式 False 時生成類工具一律拒絕（-32003），即使 allow_write=True。
+    allow_generate: bool | None = None
 
     def require_project(self, project_id: int) -> None:
         if int(project_id) not in self.allowed_project_ids:
@@ -82,6 +113,14 @@ class McpAuthContext:
                 f"tool {tool_name!r} requires explicit write permission (server defaults to read-only)",
             )
 
+    def require_generate(self, tool_name: str) -> None:
+        """Phase 1 Generate Scope：allow_generate 顯式 False 時，生成類工具一律 fail-closed。"""
+        if self.allow_generate is False:
+            raise McpPermissionError(
+                "MCP_GENERATE_FORBIDDEN",
+                f"tool {tool_name!r} requires explicit generate permission (agent scope denies generation)",
+            )
+
 
 @dataclass(frozen=True)
 class McpToolSpec:
@@ -90,6 +129,7 @@ class McpToolSpec:
     mutating: bool
     project_scoped: bool
     input_schema: dict[str, Any]
+    risk_level: str = RISK_READ_ONLY
 
 
 MCP_TOOLS: tuple[McpToolSpec, ...] = (
@@ -385,7 +425,165 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
     ),
 )
 
+_TOOL_RISK_LEVELS = {
+    "discover_models": RISK_READ_ONLY,
+    "check_model_adapter": RISK_READ_ONLY,
+    "get_provider_capabilities": RISK_READ_ONLY,
+    "get_gpu_lease_status": RISK_READ_ONLY,
+    "get_production_status": RISK_READ_ONLY,
+    "audit_continuity": RISK_READ_ONLY,
+    "evaluate_shot_qc": RISK_READ_ONLY,
+    "production_prepare_video": RISK_READ_ONLY,
+    "production_get_task_status": RISK_READ_ONLY,
+    "production_upsert_asset": RISK_EDIT,
+    "production_confirm_asset": RISK_EDIT,
+    "production_create_shot": RISK_EDIT,
+    "production_record_video": RISK_EDIT,
+    "production_render_previs_3d": RISK_GENERATE,
+    "production_dispatch_video": RISK_GENERATE,
+    "production_retry_video": RISK_GENERATE,
+    "production_targeted_retake": RISK_GENERATE,
+    "production_cancel_video": RISK_DESTRUCTIVE,
+}
+if set(_TOOL_RISK_LEVELS) != {spec.name for spec in MCP_TOOLS}:
+    raise RuntimeError("Every MCP tool must have exactly one risk classification")
+MCP_TOOLS = tuple(replace(spec, risk_level=_TOOL_RISK_LEVELS[spec.name]) for spec in MCP_TOOLS)
+
 _TOOLS_BY_NAME: dict[str, McpToolSpec] = {spec.name: spec for spec in MCP_TOOLS}
+
+# Phase 1 Generate Scope：會實際觸發生成（費用/GPU）的工具集合。
+GENERATE_TOOLS = frozenset(
+    {
+        "production_dispatch_video",
+        "production_retry_video",
+        "production_render_previs_3d",
+        "production_targeted_retake",
+    }
+)
+
+# 標準 MCP annotations 的逐工具判定（destructiveHint 恆 False：本伺服器無刪除類工具）。
+_IDEMPOTENT_TOOLS = frozenset(
+    {
+        "discover_models",
+        "check_model_adapter",
+        "get_provider_capabilities",
+        "get_gpu_lease_status",
+        "get_production_status",
+        "audit_continuity",
+        "evaluate_shot_qc",
+        "production_prepare_video",
+        "production_get_task_status",
+        "production_upsert_asset",
+        "production_confirm_asset",
+        "production_cancel_video",
+    }
+)
+
+_OPEN_WORLD_TOOLS = frozenset(
+    {
+        "discover_models",
+        "check_model_adapter",
+        "get_provider_capabilities",
+        "production_dispatch_video",
+        "production_retry_video",
+        "production_targeted_retake",
+    }
+)
+
+# 基本 outputSchema（合法 JSON Schema object；未列出的工具回通用 object）。
+_TOOL_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "discover_models": {
+        "type": "object",
+        "properties": {
+            "logical_models": {"type": "array", "items": {"type": "object"}},
+            "defaults": {"type": "object"},
+            "channels": {"type": "array", "items": {"type": "object"}},
+        },
+    },
+    "check_model_adapter": {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string"},
+            "architecture": {"type": "string"},
+            "adapter_id": {"type": "string"},
+            "capabilities": {"type": "array", "items": {"type": "string"}},
+            "runtime_compatibility": {"type": "string"},
+            "error": {"type": "string"},
+        },
+    },
+    "get_provider_capabilities": {
+        "type": "object",
+        "properties": {
+            "strategies": {"type": "array", "items": {"type": "string"}},
+            "provider_adapters": {"type": "array", "items": {"type": "object"}},
+            "status": {"type": "string"},
+            "strategy": {"type": "object"},
+            "model_id": {"type": "string"},
+            "error": {"type": "string"},
+        },
+    },
+    "get_gpu_lease_status": {"type": "object"},
+    "get_production_status": {"type": "object"},
+    "audit_continuity": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "passed": {"type": "boolean"},
+            "issues": {"type": "array", "items": {"type": "object"}},
+        },
+    },
+    "evaluate_shot_qc": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "shot_id": {"type": "string"},
+            "passed": {"type": "boolean"},
+            "status": {"type": "string"},
+            "recommended_action": {"type": "string"},
+            "issues": {"type": "array", "items": {"type": "object"}},
+            "probe": {"type": ["object", "null"]},
+        },
+    },
+    "production_upsert_asset": {
+        "type": "object",
+        "properties": {
+            "version": {"type": "integer"},
+            "asset": {"type": "object"},
+            "invalidated_shots": {"type": "array"},
+        },
+    },
+    "production_confirm_asset": {
+        "type": "object",
+        "properties": {"version": {"type": "integer"}, "asset": {"type": "object"}},
+    },
+    "production_create_shot": {
+        "type": "object",
+        "properties": {"version": {"type": "integer"}, "shot": {"type": "object"}},
+    },
+    "production_render_previs_3d": {
+        "type": "object",
+        "properties": {"version": {"type": "integer"}, "previs": {"type": "object"}},
+    },
+    "production_prepare_video": {
+        "type": "object",
+        "properties": {
+            "previs_sha256": {"type": "string"},
+            "storyboard_revision": {"type": "integer"},
+        },
+    },
+    "production_dispatch_video": {"type": "object"},
+    "production_cancel_video": {"type": "object"},
+    "production_retry_video": {"type": "object"},
+    "production_get_task_status": {"type": "object"},
+    "production_record_video": {
+        "type": "object",
+        "properties": {"version": {"type": "integer"}, "video": {"type": "object"}},
+    },
+    "production_targeted_retake": {
+        "type": "object",
+        "properties": {"version": {"type": "integer"}, "shot": {"type": "object"}},
+    },
+}
 
 # 由宿主注入的正式服務處理的工具（工具名 → 服務動作）。
 _PRODUCTION_SERVICE_ACTIONS = {
@@ -435,14 +633,22 @@ class UniversalDirectorMcpServer:
     def list_tools(self, auth: McpAuthContext) -> list[dict[str, Any]]:
         result = []
         for spec in MCP_TOOLS:
+            generate_denied = spec.name in GENERATE_TOOLS and auth.allow_generate is False
             result.append(
                 {
                     "name": spec.name,
                     "description": spec.description,
                     "inputSchema": spec.input_schema,
+                    "outputSchema": _TOOL_OUTPUT_SCHEMAS.get(spec.name, {"type": "object"}),
+                    "risk_level": spec.risk_level,
                     "annotations": {
+                        "risk_level": spec.risk_level,
                         "readOnlyHint": not spec.mutating,
-                        "writePermitted": bool(auth.allow_write) if spec.mutating else True,
+                        "destructiveHint": False,
+                        "idempotentHint": spec.name in _IDEMPOTENT_TOOLS,
+                        "openWorldHint": spec.name in _OPEN_WORLD_TOOLS,
+                        # 保留既有 writePermitted 相容語意；Generate Scope 明確拒絕時為 False。
+                        "writePermitted": (bool(auth.allow_write) and not generate_denied) if spec.mutating else True,
                     },
                 }
             )
@@ -457,6 +663,8 @@ class UniversalDirectorMcpServer:
             raise ValueError(f"UNKNOWN_TOOL: {name}")
         if spec.mutating:
             auth.require_write(name)
+        if name in GENERATE_TOOLS:
+            auth.require_generate(name)
         if spec.project_scoped:
             if "project_id" not in args:
                 raise ValueError("MISSING_PROJECT_ID: project_id is required")
@@ -731,9 +939,20 @@ class UniversalDirectorMcpServer:
                     "result": {
                         "protocolVersion": self._negotiate_protocol_version(params.get("protocolVersion")),
                         "serverInfo": {"name": "printfilm-universal-director", "version": "1.0.0"},
-                        "capabilities": {"tools": {"listChanged": False}},
+                        "capabilities": {
+                            "tools": {"listChanged": False},
+                            "resources": {"listChanged": False},
+                        },
+                        "instructions": SERVER_INSTRUCTIONS,
                     },
                 }
+            # Phase 1：Resource/Prompt 探索回合法空列表（取代 -32601，避免 DSH 0.3.0-rc.2 探索錯誤）；Phase 2 再填真實 Resource。
+            if method == "resources/list":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}}
+            if method == "resources/templates/list":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"resourceTemplates": []}}
+            if method == "prompts/list":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}}
             if method == "tools/list":
                 return {
                     "jsonrpc": "2.0",

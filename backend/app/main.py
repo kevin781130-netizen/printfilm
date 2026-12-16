@@ -176,6 +176,9 @@ from app.api.retired_teams import router as retired_teams_router
 app.include_router(retired_teams_router, prefix="/api")
 app.include_router(team_content.personal_router, prefix="/api")
 app.include_router(admin_router, prefix="/api")
+# Agent MCP（Bearer 服務令牌）：刪除以下兩行即可秒回滾停用，不影響 /api/admin/mcp。
+from app.api.agent.mcp import router as agent_mcp_router
+app.include_router(agent_mcp_router, prefix="/api")
 
 # 下游扩展仅注册独立路由和初始化，不改变原发布、生成及存储逻辑。
 from app.marketplace.bootstrap import install as install_marketplace
