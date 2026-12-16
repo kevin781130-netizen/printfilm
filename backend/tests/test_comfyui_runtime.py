@@ -373,7 +373,11 @@ async def test_external_mode_never_spawns_or_kills_and_reports_release_honestly(
         return httpx.Response(200, json={})
 
     real_client = httpx.AsyncClient
+    # KNIFE-10 P0-3：external /free 後須以實測 VRAM 回收驗證才可宣告 RELEASED；
+    # mock query_nvidia_smi 回有效樣本（基線帶內）模擬已回收，不弱化任何原斷言。
+    smi_sample = {"available": True, "name": "Mock GPU", "memory_used_mib": 1024, "memory_total_mib": 32768}
     with patch("app.services.engine_controller.httpx.AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler))), \
+            patch("app.services.engine_controller.query_nvidia_smi", return_value=smi_sample), \
             patch("subprocess.Popen") as popen, patch("subprocess.run") as run:
         code, body = await controller.handle_hook(HookRequest(action="load", engine="local-comfyui-image", model_id="m", request_id="l1"))
         assert code == 200 and body["state"] == "LOADED" and body["pid"] is None and body["external"] is True

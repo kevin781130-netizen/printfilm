@@ -71,6 +71,24 @@ class EngineHookNotConfiguredError(EngineHookError):
     code = ENGINE_NOT_CONFIGURED
 
 
+class VramAdmissionError(GpuLeaseError):
+    """KNIFE-10 P1-1: manifest VRAM admission gate failures (fail-closed)."""
+
+    code = "VRAM_ADMISSION_FAILED"
+
+
+class VramUnknownError(VramAdmissionError):
+    """Available VRAM could not be measured (nvidia-smi unavailable/invalid); refuse to start."""
+
+    code = "VRAM_UNKNOWN"
+
+
+class VramInsufficientError(VramAdmissionError):
+    """Measured available VRAM is below the manifest-required VRAM; refuse to start."""
+
+    code = "VRAM_INSUFFICIENT"
+
+
 MANUAL_RECOVERY_REQUIRED = "MANUAL_RECOVERY_REQUIRED"
 TERMINAL_VERIFIED_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 VALID_AUDIT_PHASES = frozenset({"PREPARED", "COMMITTED", "ABORTED", "REJECTED"})
@@ -562,6 +580,7 @@ class GpuLeaseManager:
         state_file: Path | None = None,
         default_ttl_sec: float = 1800.0,
         pid_alive_checker: Callable[[int], bool] | None = None,
+        vram_query: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._state_file = state_file
         self._state_seen = False
@@ -601,6 +620,8 @@ class GpuLeaseManager:
         self._in_memory_recovery_state: dict[str, Any] | None = None
         self._default_ttl_sec = max(10.0, float(default_ttl_sec))
         self._pid_alive = pid_alive_checker or _pid_alive
+        # KNIFE-10 P1-1：VRAM 實測查詢可注入（測試用）；None 時延遲呼叫 engine_controller.query_nvidia_smi。
+        self._vram_query = vram_query
         self._active_leases: dict[str, GpuLease] = {}
         self._leases_by_operation: dict[str, str] = {}
         self._leases_by_task: dict[str, str] = {}
@@ -1668,7 +1689,20 @@ class GpuLeaseManager:
         try:
             if switched:
                 prev_release = self._release_hooks.get(prev_engine)
-                if prev_release is not None:
+                # KNIFE-10 P0-1 fail-closed：舊引擎可能實際常駐（已驗證 LOADED，或本 manager
+                # 登記過其 load hook 故可能經 hook 載入）且缺少 release hook 時，絕不可先啟動
+                # 第二個大型 Runtime 再事後標記未配置，必須在任何新 load 前拒絕。
+                # 從未載入過的未驗證 residency（無 load hook 且非已驗證常駐）沒有程序需要釋放，
+                # 沿用既有未驗證語意直接載入新引擎，不在此強制 release hook。
+                prev_may_be_resident = prev_is_verified_loaded or prev_engine in self._load_hooks
+                if prev_release is None:
+                    if prev_may_be_resident:
+                        raise EngineHookNotConfiguredError(
+                            f"{ENGINE_HOOK_NOT_CONFIGURED}: no release hook registered for previous "
+                            f"engine={prev_engine!r}; refusing to load {engine_key!r} while the previous "
+                            "engine may still hold the GPU"
+                        )
+                else:
                     await prev_release(prev_engine, prev_model)
                     release_executed = True
             if needs_load:
@@ -1767,6 +1801,71 @@ class GpuLeaseManager:
             self._persist_state_unlocked()
             return lease, prev_residency
 
+    def _query_vram(self) -> dict[str, Any]:
+        if self._vram_query is not None:
+            return self._vram_query() or {}
+        from app.services.engine_controller import query_nvidia_smi
+
+        return query_nvidia_smi()
+
+    @staticmethod
+    def _resolve_required_vram_gb(required_vram_gb: Any, manifest: Any) -> float | None:
+        """KNIFE-10 P1-1：解析 admission 門檻（顯式參數優先，其次 manifest.hardware）。
+
+        未提供門檻（None）或 manifest 未宣告（缺欄位/0）時回 None＝不啟用閘門，
+        保證既有未傳 VRAM 參數的呼叫方行為不變；顯式傳入非法數值則 fail-fast。
+        """
+        if required_vram_gb is not None:
+            if (
+                isinstance(required_vram_gb, bool)
+                or not isinstance(required_vram_gb, (int, float))
+                or not math.isfinite(float(required_vram_gb))
+                or float(required_vram_gb) <= 0
+            ):
+                raise ValueError("required_vram_gb must be a positive finite number")
+            return float(required_vram_gb)
+        if manifest is None:
+            return None
+        if isinstance(manifest, dict):
+            hardware = manifest.get("hardware")
+            value = hardware.get("min_vram_gb") if isinstance(hardware, dict) else None
+            if value is None:
+                value = manifest.get("min_vram_gb")
+        else:
+            hardware = getattr(manifest, "hardware", None)
+            value = getattr(hardware, "min_vram_gb", None) if hardware is not None else None
+            if value is None:
+                value = getattr(manifest, "min_vram_gb", None)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value) if float(value) > 0 else None
+
+    def _enforce_vram_admission(
+        self, *, required_vram_gb: float | None = None, manifest: Any = None
+    ) -> None:
+        """KNIFE-10 P1-1 全域 Manifest VRAM admission gate（acquire 唯一入口、claim 前執行）。
+
+        有門檻時以實測可用 VRAM 比對：量測失效 → VRAM_UNKNOWN，不足 → VRAM_INSUFFICIENT，
+        一律 fail-closed 拒絕（不建立 lease、不執行任何 load hook）；無門檻則直接放行（相容）。
+        """
+        required = self._resolve_required_vram_gb(required_vram_gb, manifest)
+        if required is None:
+            return
+        sample = self._query_vram()
+        used = sample.get("memory_used_mib")
+        total = sample.get("memory_total_mib")
+        if not sample.get("available") or type(used) is not int or type(total) is not int:
+            raise VramUnknownError(
+                f"VRAM_UNKNOWN: cannot verify available VRAM for required {required:g} GiB "
+                "(nvidia-smi unavailable or invalid); refusing to start"
+            )
+        available_gb = (total - used) / 1024.0
+        if available_gb < required:
+            raise VramInsufficientError(
+                f"VRAM_INSUFFICIENT: required {required:g} GiB, available {available_gb:.2f} GiB "
+                f"(used {used} MiB / total {total} MiB); refusing to start"
+            )
+
     async def acquire_lease(
         self,
         *,
@@ -1779,11 +1878,18 @@ class GpuLeaseManager:
         device_id: str = "gpu:0",
         ttl_sec: float | None = None,
         wait_timeout_sec: float = 30.0,
+        required_vram_gb: float | None = None,
+        manifest: Any = None,
     ) -> GpuLease:
-        """Acquire an exclusive, cross-process atomic GPU lease for one heavy generation task."""
+        """Acquire an exclusive, cross-process atomic GPU lease for one heavy generation task.
+
+        KNIFE-10 P1-1：傳入 ``required_vram_gb`` 或帶 ``hardware.min_vram_gb`` 的 manifest 時，
+        先經 VRAM admission gate（未知/不足 fail-closed）；未傳門檻的既有呼叫行為不變。
+        """
         op_key = (operation_id or "").strip()
         if not op_key:
             raise ValueError("operation_id must be non-empty")
+        self._enforce_vram_admission(required_vram_gb=required_vram_gb, manifest=manifest)
         ttl = self._default_ttl_sec if ttl_sec is None else max(5.0, float(ttl_sec))
         if not math.isfinite(ttl) or not device_id.strip():
             raise ValueError("GPU lease requires a finite TTL and a device ID")
@@ -1956,6 +2062,8 @@ class GpuLeaseManager:
         device_id: str = "gpu:0",
         ttl_sec: float | None = None,
         wait_timeout_sec: float = 30.0,
+        required_vram_gb: float | None = None,
+        manifest: Any = None,
     ) -> AsyncIterator[GpuLease]:
         """Context manager guaranteeing release on completion, error, or cancellation."""
         acquired = await self.acquire_lease(
@@ -1968,6 +2076,8 @@ class GpuLeaseManager:
             device_id=device_id,
             ttl_sec=ttl_sec,
             wait_timeout_sec=wait_timeout_sec,
+            required_vram_gb=required_vram_gb,
+            manifest=manifest,
         )
         try:
             yield acquired

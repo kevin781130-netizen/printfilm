@@ -20,6 +20,7 @@ import asyncio
 import hmac
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -217,6 +218,14 @@ def query_nvidia_smi() -> dict[str, Any]:
         return {"available": False, "name": "", "memory_used_mib": None, "memory_total_mib": None}
 
 
+def _valid_vram_used(sample: Any) -> int | None:
+    """KNIFE-10 P0-3：僅 available 且 memory_used_mib 為真整數時回傳讀值，否則 None（未知）。"""
+    if not isinstance(sample, dict) or not sample.get("available"):
+        return None
+    used = sample.get("memory_used_mib")
+    return used if type(used) is int else None
+
+
 class _ExternalRuntimeHandle:
     """External 模式的佔位程序物件：Controller 不擁有該程序，poll() 永遠回報仍在執行、pid 不明。"""
 
@@ -272,6 +281,8 @@ class _ManagedProcess:
     proc: subprocess.Popen[Any]
     started_at: float
     log_handle: Any = None
+    # KNIFE-10 P0-3：load 前實測 VRAM 基線（MiB）；卸載回收驗證以此比對。未知為 None。
+    vram_before_load_mib: int | None = None
 
 
 class HookRequest(BaseModel):
@@ -296,6 +307,11 @@ class LocalEngineController:
         log_roots: list[str] | None = None,
         registry: Any | None = None,
         trusted_runtimes: dict[str, Any] | None = None,
+        vram_poll_interval_sec: float = 0.25,
+        vram_reclaim_timeout_sec: float = 10.0,
+        vram_reclaim_threshold_mib: int | None = None,
+        vram_reclaim_tolerance_mib: int = 512,
+        vram_reclaim_min_drop_mib: int = 1,
     ) -> None:
         from app.services.engine_controller_management import derive_browse_roots
         from app.services.engines.paths import AllowedRoots, validate_log_roots
@@ -316,6 +332,26 @@ class LocalEngineController:
         self._idempotency: dict[str, tuple[int, dict[str, Any]]] = {}
         self._trusted_legacy_log_files: dict[str, Path] = {}
         self._trusted_legacy_executables: dict[str, str] = {}
+        # KNIFE-10 P0-3 VRAM 回收驗證設定（可配置輪詢/逾時/門檻；非法值 fail-fast）。
+        poll = float(vram_poll_interval_sec)
+        reclaim_timeout = float(vram_reclaim_timeout_sec)
+        if not math.isfinite(poll) or poll <= 0:
+            raise ValueError("vram_poll_interval_sec must be positive and finite")
+        if not math.isfinite(reclaim_timeout) or reclaim_timeout < 0:
+            raise ValueError("vram_reclaim_timeout_sec must be finite and >= 0")
+        if vram_reclaim_threshold_mib is not None and (
+            type(vram_reclaim_threshold_mib) is not int or vram_reclaim_threshold_mib < 0
+        ):
+            raise ValueError("vram_reclaim_threshold_mib must be None or an integer >= 0")
+        if type(vram_reclaim_tolerance_mib) is not int or vram_reclaim_tolerance_mib < 0:
+            raise ValueError("vram_reclaim_tolerance_mib must be an integer >= 0")
+        if type(vram_reclaim_min_drop_mib) is not int or vram_reclaim_min_drop_mib < 0:
+            raise ValueError("vram_reclaim_min_drop_mib must be an integer >= 0")
+        self._vram_poll_interval_sec = poll
+        self._vram_reclaim_timeout_sec = reclaim_timeout
+        self._vram_reclaim_threshold_mib = vram_reclaim_threshold_mib
+        self._vram_reclaim_tolerance_mib = vram_reclaim_tolerance_mib
+        self._vram_reclaim_min_drop_mib = vram_reclaim_min_drop_mib
         self._capture_trusted_legacy_entries()
 
     def _capture_trusted_legacy_entries(self) -> None:
@@ -443,8 +479,59 @@ class LocalEngineController:
                 pass
             managed.log_handle = None
 
+    async def _wait_for_vram_reclaimed(
+        self,
+        *,
+        used_before_unload_mib: int | None,
+        baseline_before_load_mib: int | None,
+        pid_alive: Any = None,
+        require_pid_exit: bool = False,
+    ) -> tuple[bool, dict[str, Any]]:
+        """KNIFE-10 P0-3：以實測 VRAM 輪詢取代固定 sleep，逾時或量測失效一律不宣告回收。
+
+        成功條件（任一有效樣本且 pid 條件滿足）：
+        1. 設定門檻時：``used <= vram_reclaim_threshold_mib``；
+        2. 有 load 前基線時：``used <= baseline + tolerance``；
+        3. 否則：``used <= used_before_unload - min_drop``。
+        ``query_nvidia_smi`` 失效（available=False / used=None）的樣本永不構成成功；
+        逾時內未達條件回 ``(False, last_sample)`` 由呼叫方 fail-closed 處理。
+        """
+        deadline = time.monotonic() + self._vram_reclaim_timeout_sec
+        last_sample: dict[str, Any] = {}
+        while True:
+            sample = query_nvidia_smi()
+            last_sample = sample if isinstance(sample, dict) else {}
+            used = _valid_vram_used(last_sample)
+            if used is not None:
+                pid_ok = (not require_pid_exit) or pid_alive is None or not pid_alive()
+                if pid_ok:
+                    if self._vram_reclaim_threshold_mib is not None:
+                        if used <= self._vram_reclaim_threshold_mib:
+                            return True, last_sample
+                    elif baseline_before_load_mib is not None:
+                        if used <= baseline_before_load_mib + self._vram_reclaim_tolerance_mib:
+                            return True, last_sample
+                        # 卸載前已在基線帶內且卸載後未增長：本無超額佔用可回收，視為已回收。
+                        if (
+                            used_before_unload_mib is not None
+                            and used_before_unload_mib <= baseline_before_load_mib + self._vram_reclaim_tolerance_mib
+                            and used <= used_before_unload_mib
+                        ):
+                            return True, last_sample
+                    elif used_before_unload_mib is not None:
+                        if used <= used_before_unload_mib - self._vram_reclaim_min_drop_mib:
+                            return True, last_sample
+            if time.monotonic() >= deadline:
+                return False, last_sample
+            await asyncio.sleep(self._vram_poll_interval_sec)
+
     async def _release_external(self, managed: _ManagedProcess) -> tuple[bool, str]:
-        """External Runtime：確認沒有進行中的工作後要求 free_url 卸載模型；絕不終止外部程序。"""
+        """External Runtime：確認沒有進行中的工作後要求 free_url 卸載模型；絕不終止外部程序。
+
+        KNIFE-10 P0-3：/free 後必須通過 VRAM 回收輪詢驗證（比對 load 前基線/門檻/
+        卸載前後落差）才回 True；量測失效回 VRAM_UNKNOWN、逾時未回收回
+        VRAM_RECLAIM_UNVERIFIED，呼叫方據此 fail-closed 不宣告完成。
+        """
         spec = managed.spec
         try:
             async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
@@ -452,13 +539,25 @@ class LocalEngineController:
                     queue = (await client.get(spec.busy_url)).json()
                     if (queue.get("queue_running") or []) or (queue.get("queue_pending") or []):
                         return False, "EXTERNAL_RUNTIME_BUSY"
+                used_before_free = _valid_vram_used(query_nvidia_smi())
                 if spec.free_url:
                     resp = await client.post(spec.free_url, json={"unload_models": True, "free_memory": True})
                     if resp.status_code >= 400:
                         return False, f"EXTERNAL_FREE_FAILED: HTTP {resp.status_code}"
         except Exception as exc:  # noqa: BLE001
             return False, f"EXTERNAL_FREE_FAILED: {type(exc).__name__}"
-        await asyncio.sleep(2.0)  # ComfyUI 在下一次佇列迴圈處理 free 旗標
+        reclaimed, sample = await self._wait_for_vram_reclaimed(
+            used_before_unload_mib=used_before_free,
+            baseline_before_load_mib=managed.vram_before_load_mib,
+            require_pid_exit=False,  # 外部程序依法存活，只驗 VRAM 回收
+        )
+        if not reclaimed:
+            if _valid_vram_used(sample) is None:
+                return False, "VRAM_UNKNOWN: nvidia-smi unavailable; cannot verify VRAM reclaim after /free"
+            return False, (
+                "VRAM_RECLAIM_UNVERIFIED: VRAM did not return to baseline/threshold after /free "
+                f"(last_used_mib={sample.get('memory_used_mib')})"
+            )
         return True, ""
 
     async def _terminate_process(self, managed: _ManagedProcess) -> bool:
@@ -655,7 +754,19 @@ class LocalEngineController:
                         "vram_used_mib": gpu["memory_used_mib"],
                     }
                 # Stale unhealthy process: clean up before relaunching.
-                await self._terminate_process(existing)
+                # KNIFE-10 P0-2：終止失敗必須 fail-closed，絕不刪除 _active 並啟動新程序。
+                terminated = await self._terminate_process(existing)
+                if not terminated:
+                    return 500, {
+                        "ok": False,
+                        "state": "FAILED",
+                        "engine": engine,
+                        "model_id": model_id,
+                        "device_id": device_id,
+                        "operation_id": operation_id,
+                        "request_id": request_id,
+                        "error": f"ENGINE_TERMINATE_FAILED: pid={existing.proc.pid}",
+                    }
                 self._active.pop(device_id, None)
             else:
                 return 409, {
@@ -669,6 +780,7 @@ class LocalEngineController:
                 }
 
         if spec.mode == "external":
+            vram_before_load = _valid_vram_used(query_nvidia_smi())  # KNIFE-10 P0-3 回收基線
             if not await self._probe_health(spec.health_url):
                 return 503, {
                     "ok": False,
@@ -680,7 +792,8 @@ class LocalEngineController:
                     "error": "EXTERNAL_RUNTIME_UNAVAILABLE: 外部 Runtime 未啟動或健康檢查失敗",
                 }
             self._active[device_id] = _ManagedProcess(engine=engine, model_id=model_id, device_id=device_id, spec=spec,
-                                                      proc=_ExternalRuntimeHandle(), started_at=time.time())  # type: ignore[arg-type]
+                                                      proc=_ExternalRuntimeHandle(), started_at=time.time(),  # type: ignore[arg-type]
+                                                      vram_before_load_mib=vram_before_load)
             gpu = query_nvidia_smi()
             return 200, {
                 "ok": True, "state": "LOADED", "action": "load", "engine": engine, "model_id": model_id,
@@ -738,6 +851,8 @@ class LocalEngineController:
             stdout_target = log_handle
             stderr_target = log_handle
 
+        vram_before_load = _valid_vram_used(query_nvidia_smi())  # KNIFE-10 P0-3 回收基線（啟動前實測）
+
         port_problem = check_listen_port_bindable(list(spec.command), spec.health_url)
         if port_problem:
             if log_handle is not None:
@@ -775,6 +890,7 @@ class LocalEngineController:
             proc=proc,
             started_at=time.time(),
             log_handle=log_handle,
+            vram_before_load_mib=vram_before_load,
         )
 
         deadline = time.monotonic() + spec.startup_timeout_sec
@@ -831,6 +947,19 @@ class LocalEngineController:
         existing = self._active.get(device_id)
         if existing is None:
             gpu = query_nvidia_smi()
+            if _valid_vram_used(gpu) is None:
+                # KNIFE-10 P0-3：量測失效時不得宣告 UNLOADED（fail-closed）。
+                return 503, {
+                    "ok": False,
+                    "state": "UNKNOWN",
+                    "action": "unload",
+                    "engine": engine,
+                    "model_id": model_id,
+                    "device_id": device_id,
+                    "operation_id": operation_id,
+                    "request_id": request_id,
+                    "error": "VRAM_UNKNOWN: nvidia-smi unavailable; cannot verify unloaded VRAM state",
+                }
             return 200, {
                 "ok": True,
                 "state": "UNLOADED",
@@ -882,6 +1011,7 @@ class LocalEngineController:
                 "vram_used_mib": gpu["memory_used_mib"],
             }
 
+        used_before_unload = _valid_vram_used(query_nvidia_smi())
         exited = await self._terminate_process(existing)
         if not exited:
             return 500, {
@@ -893,10 +1023,34 @@ class LocalEngineController:
                 "request_id": request_id,
                 "error": f"ENGINE_TERMINATE_FAILED: pid={existing.proc.pid}",
             }
+        # KNIFE-10 P0-3：程序退出後以實測 VRAM 輪詢驗證回收（取代固定 sleep 0.2）；
+        # 未通過驗證絕不刪除 _active、絕不宣告 UNLOADED，保留條目供重試卸載核對。
+        reclaimed, sample = await self._wait_for_vram_reclaimed(
+            used_before_unload_mib=used_before_unload,
+            baseline_before_load_mib=existing.vram_before_load_mib,
+            pid_alive=lambda: existing.proc.poll() is None,
+            require_pid_exit=True,
+        )
+        if not reclaimed:
+            unverified = (
+                "VRAM_UNKNOWN: nvidia-smi unavailable; cannot verify VRAM reclaim after process exit"
+                if _valid_vram_used(sample) is None
+                else (
+                    "VRAM_RECLAIM_UNVERIFIED: VRAM did not return to baseline/threshold after process "
+                    f"exit (last_used_mib={sample.get('memory_used_mib')})"
+                )
+            )
+            return 500, {
+                "ok": False,
+                "state": "FAILED",
+                "engine": engine,
+                "model_id": model_id,
+                "device_id": device_id,
+                "operation_id": operation_id,
+                "request_id": request_id,
+                "error": unverified,
+            }
         self._active.pop(device_id, None)
-        # Allow CUDA driver brief moment to reclaim VRAM after OS process exit.
-        await asyncio.sleep(0.2)
-        gpu = query_nvidia_smi()
         return 200, {
             "ok": True,
             "state": "UNLOADED",
@@ -906,7 +1060,7 @@ class LocalEngineController:
             "device_id": device_id,
             "operation_id": operation_id,
             "request_id": request_id,
-            "vram_used_mib": gpu["memory_used_mib"],
+            "vram_used_mib": sample.get("memory_used_mib"),
         }
 
     async def shutdown_all(self) -> None:
