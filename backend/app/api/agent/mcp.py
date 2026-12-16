@@ -41,6 +41,7 @@ from app.services.agent_mcp_auth import (
     record_agent_audit,
     resolve_agent_scope,
 )
+from app.services.agent_token_admin import runtime_rate_limit_for_token
 
 logger = logging.getLogger("app.api.agent.mcp")
 
@@ -48,6 +49,29 @@ router = APIRouter(prefix="/agent", tags=["agent-mcp"])
 
 # 每 Token 一個漏斗令牌桶（程序內；測試可呼叫 reset）。
 rate_limiter = TokenBucketRateLimiter()
+
+# COMMERCIAL-SPRINT-1：經 agent_token_admin 簽發並登記 runtime rate 的 token，
+# 在本程序內使用專屬令牌桶（capacity=per_min，refill=per_min/60s）；未登記走全域桶。
+# 限制誠實邊界見 agent_token_admin 模組 docstring（無持久化 per-token 欄位）。
+_dedicated_rate_limiters: dict[int, TokenBucketRateLimiter] = {}
+
+
+def _limiter_for_token(token_id: int) -> TokenBucketRateLimiter:
+    per_min = runtime_rate_limit_for_token(int(token_id))
+    if per_min is None:
+        return rate_limiter
+    limiter = _dedicated_rate_limiters.get(int(token_id))
+    if limiter is None:
+        limiter = TokenBucketRateLimiter(
+            capacity=float(per_min), refill_rate_per_second=float(per_min) / 60.0
+        )
+        _dedicated_rate_limiters[int(token_id)] = limiter
+    return limiter
+
+
+def reset_dedicated_rate_limiters() -> None:
+    """Clear dedicated per-token buckets (tests/maintenance)."""
+    _dedicated_rate_limiters.clear()
 
 _RECOGNIZED_SCOPES = frozenset({"read", "write", "generate"})
 
@@ -106,8 +130,14 @@ class _AgentCanvasPort:
         return self._version
 
 
-def _build_agent_mcp_server(db: AsyncSession, allowed_projects: frozenset[int]) -> UniversalDirectorMcpServer:
-    """Construct the shared MCP server with Agent canvas resolver + production service + run snapshots."""
+def _build_agent_mcp_server(
+    db: AsyncSession, allowed_projects: frozenset[int], *, actor_id: int | None = None
+) -> UniversalDirectorMcpServer:
+    """Construct the shared MCP server with Agent canvas resolver + production service + run snapshots.
+
+    ``actor_id`` is the authenticated token id recorded as created_by/updated_by
+    by the COMMERCIAL-SPRINT-1 project-data service below.
+    """
 
     async def _canvas_resolver(project_id: int):
         return _AgentCanvasPort(db, project_id)
@@ -202,10 +232,273 @@ def _build_agent_mcp_server(db: AsyncSession, allowed_projects: frozenset[int]) 
             "evidence_as_of": now,
         }
 
+    async def _project_data(action: str, args: dict[str, Any]) -> dict[str, Any]:
+        """COMMERCIAL-SPRINT-1 共用服務：Memory/Timeline/Assembly（與既有服務同一 DB 交易邊界）。
+
+        Upsert 語意：未帶 expected_version＝建立（已存在回 DUPLICATE）；帶了＝以該版本
+        部分更新（過期回 VERSION_CONFLICT）。寫入成功即 commit；任一失敗 rollback 並映射為
+        含穩定 CODE 的 ValueError（→ -32602）或 LookupError（→ -32002），維持 HTTP 200 信封。
+        """
+        from copy import deepcopy
+
+        from app.printfilm_studio.mcp_server import McpPermissionError
+        from app.services import project_memory as pm
+        from app.services import studio_assembly as sa
+        from app.services import timeline_v3 as tl
+
+        pid = int(args["project_id"])
+
+        def _iso(value: Any) -> Any:
+            return value.isoformat() if hasattr(value, "isoformat") else value
+
+        def _bible_out(row: Any) -> dict[str, Any]:
+            return {
+                "id": row.id, "project_id": row.project_id, "character_key": row.character_key,
+                "display_name": row.display_name,
+                "appearance_anchors": deepcopy(row.appearance_anchors or {}),
+                "personality_traits": deepcopy(row.personality_traits or []),
+                "default_costume": row.default_costume or "",
+                "invariants": deepcopy(row.invariants or []), "notes": row.notes or "",
+                "drama_asset_id": row.drama_asset_id, "version": int(row.version),
+                "created_at": _iso(row.created_at), "updated_at": _iso(row.updated_at),
+            }
+
+        def _recap_out(row: Any) -> dict[str, Any]:
+            return {
+                "id": row.id, "project_id": row.project_id, "episode_no": int(row.episode_no),
+                "title": row.title or "", "summary": row.summary or "",
+                "key_events": deepcopy(row.key_events or []),
+                "open_threads": deepcopy(row.open_threads or []),
+                "story_state": deepcopy(row.story_state or {}),
+                "drama_episode_id": row.drama_episode_id, "version": int(row.version),
+                "created_at": _iso(row.created_at), "updated_at": _iso(row.updated_at),
+            }
+
+        def _lock_out(row: Any) -> dict[str, Any]:
+            return {
+                "id": row.id, "project_id": row.project_id,
+                "character_a_key": row.character_a_key, "character_b_key": row.character_b_key,
+                "relation_status": row.relation_status or "",
+                "address_rules": deepcopy(row.address_rules or {}),
+                "evolution_note": row.evolution_note or "", "version": int(row.version),
+                "created_at": _iso(row.created_at), "updated_at": _iso(row.updated_at),
+            }
+
+        def _cut_out(row: Any) -> dict[str, Any]:
+            return {
+                "id": row.id, "project_id": row.project_id, "name": row.name,
+                "title": row.title or "", "description": row.description or "",
+                "version": int(row.version),
+                "created_at": _iso(row.created_at), "updated_at": _iso(row.updated_at),
+            }
+
+        def _clip_out(row: Any) -> dict[str, Any]:
+            return {
+                "id": row.id, "cut_id": row.cut_id, "track_kind": row.track_kind,
+                "track_index": int(row.track_index), "media_ref": row.media_ref or "",
+                "shot_ref": row.shot_ref or "", "clip_ref": row.clip_ref or "",
+                "source_version": row.source_version or "",
+                "source_in_ms": int(row.source_in_ms), "source_out_ms": int(row.source_out_ms),
+                "duration_ms": int(row.duration_ms), "timeline_start_ms": int(row.timeline_start_ms),
+                "timeline_end_ms": int(row.timeline_end_ms),
+                "transition": row.transition or "cut",
+                "transition_duration_ms": int(row.transition_duration_ms),
+                "label": row.label or "", "enabled": bool(row.enabled),
+                "properties": deepcopy(row.properties or {}),
+                "created_at": _iso(row.created_at), "updated_at": _iso(row.updated_at),
+            }
+
+        try:
+            if action == "memory_get_context":
+                return await pm.build_memory_context(
+                    db, pid,
+                    up_to_episode_no=args.get("up_to_episode_no"),
+                    character_keys=args.get("character_keys"),
+                )
+
+            if action == "memory_upsert_character_bible":
+                key = str(args["character_key"])
+                existing = await pm.get_character_bible(db, pid, key)
+                expected = args.get("expected_version")
+                if expected is not None:
+                    if existing is None:
+                        raise pm.ProjectMemoryNotFoundError(
+                            f"character bible {key!r} not found in project {pid}"
+                        )
+                    kwargs = {
+                        f: args[f]
+                        for f in ("display_name", "appearance_anchors", "personality_traits",
+                                  "default_costume", "invariants", "notes")
+                        if f in args
+                    }
+                    if "drama_asset_id" in args:  # explicit null unlinks the asset reference
+                        kwargs["drama_asset_id"] = args["drama_asset_id"]
+                    row = await pm.update_character_bible(
+                        db, pid, key, expected_version=expected, actor_id=actor_id,
+                        change_note=str(args.get("change_note") or ""), **kwargs,
+                    )
+                    created = False
+                else:
+                    if existing is not None:
+                        raise pm.ProjectMemoryDuplicateError(
+                            f"character bible {key!r} already exists; retry with its expected_version"
+                        )
+                    row = await pm.create_character_bible(
+                        db, pid, character_key=key,
+                        display_name=args.get("display_name"),
+                        appearance_anchors=args.get("appearance_anchors"),
+                        personality_traits=args.get("personality_traits"),
+                        default_costume=str(args.get("default_costume") or ""),
+                        invariants=args.get("invariants"), notes=str(args.get("notes") or ""),
+                        drama_asset_id=args.get("drama_asset_id"), actor_id=actor_id,
+                    )
+                    created = True
+                await db.commit()
+                await db.refresh(row)  # onupdate 欄位在 flush 後過期，序列化前重新整理
+                return {"character_bible": _bible_out(row), "version": int(row.version), "created": created}
+
+            if action == "memory_upsert_episode_recap":
+                episode_no = args["episode_no"]
+                existing = await pm.get_episode_recap(db, pid, episode_no)
+                expected = args.get("expected_version")
+                if expected is not None:
+                    if existing is None:
+                        raise pm.ProjectMemoryNotFoundError(
+                            f"episode recap {episode_no} not found in project {pid}"
+                        )
+                    kwargs = {
+                        f: args[f]
+                        for f in ("title", "summary", "key_events", "open_threads", "story_state")
+                        if f in args
+                    }
+                    if "drama_episode_id" in args:
+                        kwargs["drama_episode_id"] = args["drama_episode_id"]
+                    row = await pm.update_episode_recap(
+                        db, pid, episode_no, expected_version=expected, actor_id=actor_id, **kwargs
+                    )
+                    created = False
+                else:
+                    if existing is not None:
+                        raise pm.ProjectMemoryDuplicateError(
+                            f"episode recap {episode_no} already exists; retry with its expected_version"
+                        )
+                    row = await pm.create_episode_recap(
+                        db, pid, episode_no=episode_no, summary=args.get("summary"),
+                        title=str(args.get("title") or ""), key_events=args.get("key_events"),
+                        open_threads=args.get("open_threads"), story_state=args.get("story_state"),
+                        drama_episode_id=args.get("drama_episode_id"), actor_id=actor_id,
+                    )
+                    created = True
+                await db.commit()
+                await db.refresh(row)
+                return {"episode_recap": _recap_out(row), "version": int(row.version), "created": created}
+
+            if action == "memory_upsert_relationship_lock":
+                a_key, b_key = str(args["character_a_key"]), str(args["character_b_key"])
+                existing = await pm.get_relationship_lock(db, pid, a_key, b_key)
+                expected = args.get("expected_version")
+                if expected is not None:
+                    if existing is None:
+                        raise pm.ProjectMemoryNotFoundError(
+                            f"relationship lock ({a_key!r}, {b_key!r}) not found in project {pid}"
+                        )
+                    kwargs = {
+                        f: args[f]
+                        for f in ("relation_status", "address_rules", "evolution_note")
+                        if f in args
+                    }
+                    row = await pm.update_relationship_lock(
+                        db, pid, a_key, b_key, expected_version=expected, actor_id=actor_id, **kwargs
+                    )
+                    created = False
+                else:
+                    if existing is not None:
+                        raise pm.ProjectMemoryDuplicateError(
+                            "relationship lock already exists; retry with its expected_version"
+                        )
+                    row = await pm.create_relationship_lock(
+                        db, pid, character_a_key=a_key, character_b_key=b_key,
+                        relation_status=args.get("relation_status"),
+                        address_rules=args.get("address_rules"),
+                        evolution_note=str(args.get("evolution_note") or ""), actor_id=actor_id,
+                    )
+                    created = True
+                await db.commit()
+                await db.refresh(row)
+                return {"relationship_lock": _lock_out(row), "version": int(row.version), "created": created}
+
+            if action == "timeline_create_cut":
+                row = await tl.create_timeline_cut(
+                    db, pid, name=str(args["name"]), title=str(args.get("title") or ""),
+                    description=str(args.get("description") or ""), actor_id=actor_id,
+                )
+                await db.commit()
+                await db.refresh(row)
+                return {"cut": _cut_out(row), "version": int(row.version)}
+
+            if action == "timeline_add_clip":
+                clip = await tl.create_timeline_clip(
+                    db, pid, str(args["cut_name"]), expected_version=args["expected_version"],
+                    track_kind=args["track_kind"], track_index=args.get("track_index", 1),
+                    media_ref=str(args.get("media_ref") or ""), shot_ref=str(args.get("shot_ref") or ""),
+                    clip_ref=str(args.get("clip_ref") or ""),
+                    source_version=str(args.get("source_version") or ""),
+                    source_in_ms=args["source_in_ms"], source_out_ms=args["source_out_ms"],
+                    timeline_start_ms=args["timeline_start_ms"],
+                    transition=str(args.get("transition") or "cut"),
+                    transition_duration_ms=args.get("transition_duration_ms", 0),
+                    label=str(args.get("label") or ""),
+                    enabled=args.get("enabled", True),  # raw: service enforces a real bool
+                    properties=args.get("properties"), actor_id=actor_id,
+                )
+                await db.commit()
+                await db.refresh(clip)
+                cut = await tl.get_timeline_cut(db, pid, str(args["cut_name"]))
+                return {"clip": _clip_out(clip), "cut_version": int(cut.version) if cut else None}
+
+            if action == "timeline_pin_cut":
+                pin = await tl.pin_timeline_cut(
+                    db, pid, str(args["cut_name"]), expected_version=args["expected_version"],
+                    label=str(args.get("label") or ""), actor_id=actor_id,
+                )
+                await db.commit()
+                return {
+                    "pin_id": int(pin.id), "digest": pin.digest, "cut_name": pin.cut_name,
+                    "cut_version": int(pin.cut_version),
+                    "clip_count": int((pin.manifest or {}).get("clip_count") or 0),
+                }
+
+            if action == "assembly_build_plan":
+                plan = await sa.StudioAssemblyService().plan_for_pin(
+                    db, pid, int(args["pin_id"]), domain=str(args.get("domain") or "studio")
+                )
+                return {**plan.to_dict(), "digest": plan.digest}
+
+            raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
+        except McpPermissionError:
+            await db.rollback()
+            raise
+        except (pm.ProjectMemoryNotFoundError, tl.TimelineNotFoundError,
+                sa.AssemblyPinNotFoundError) as exc:
+            await db.rollback()
+            raise LookupError(f"{getattr(exc, 'code', 'NOT_FOUND')}: {exc}") from None
+        except (pm.ProjectMemoryVersionConflictError, tl.TimelineVersionConflictError,
+                pm.ProjectMemoryDuplicateError, tl.TimelineDuplicateError,
+                sa.AssemblyIntegrityError) as exc:
+            await db.rollback()
+            raise ValueError(f"{exc.code}: {exc}") from None
+        except ValueError as exc:  # domain validation errors (pm/tl/sa are ValueError subclasses)
+            await db.rollback()
+            raise ValueError(f"{getattr(exc, 'code', 'VALIDATION_ERROR')}: {exc}") from None
+        except Exception:
+            await db.rollback()
+            raise
+
     return UniversalDirectorMcpServer(
         _canvas_resolver,
         production_service=_service,
         run_snapshot_resolver=_run_snapshot,
+        project_data_service=_project_data,
     )
 
 
@@ -221,11 +514,14 @@ async def _audit(
     summary: dict[str, Any],
 ) -> None:
     """寫入審計並提交；失敗只回滾審計本身，不影響已完成的業務呼叫。"""
+    # 業務呼叫失敗時的 rollback 會使 token 列過期；先由 __dict__ 快照 id/name 避免惰性載入。
+    token_id = token.__dict__.get("id")
+    token_name = token.__dict__.get("name")
     try:
         await record_agent_audit(
             db,
-            agent_token_id=int(token.id),
-            agent_name=token.name or f"agent-token:{token.id}",
+            agent_token_id=int(token_id if token_id is not None else token.id),
+            agent_name=token_name or f"agent-token:{token_id if token_id is not None else token.id}",
             method=method,
             tool_or_resource=tool,
             project_id=project_id,
@@ -298,7 +594,7 @@ async def agent_mcp_jsonrpc(request: Request, db: AsyncSession = Depends(get_db)
         await _audit(db, token, method=method, tool=tool_name, project_id=project_id, decision="deny", error_code="INVALID_REQUEST", summary=summary)
         return _rpc_error(req_id, -32600, "Invalid Request: jsonrpc must be \"2.0\"")
 
-    if not rate_limiter.allow(token.id):
+    if not _limiter_for_token(int(token.id)).allow(token.id):
         await _audit(db, token, method=method, tool=tool_name, project_id=project_id, decision="deny", error_code="RATE_LIMITED", summary=summary)
         return _rpc_error(req_id, -32029, "Rate limit exceeded for this agent token", {"code": "RATE_LIMITED"})
 
@@ -322,7 +618,7 @@ async def agent_mcp_jsonrpc(request: Request, db: AsyncSession = Depends(get_db)
         allow_generate=None if scope["allow_generate"] else False,
     )
 
-    server = _build_agent_mcp_server(db, scope["allowed_project_ids"])
+    server = _build_agent_mcp_server(db, scope["allowed_project_ids"], actor_id=int(token.id))
     try:
         result = await server.handle_jsonrpc(auth, payload)
     except Exception as exc:  # noqa: BLE001 — 不回傳堆疊／連線字串

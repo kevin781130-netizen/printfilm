@@ -425,6 +425,201 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             },
         },
     ),
+    # COMMERCIAL-SPRINT-1：KNIFE-13 Project Memory / KNIFE-12 Timeline / KNIFE-14 Assembly 掛載。
+    # 全部 project_scoped（Agent 端點再以 token allowed_project_ids 交集驗證）；write 工具經 mutating 閘門。
+    McpToolSpec(
+        name="memory_get_context",
+        description=(
+            "Read-only Project Memory summary for a project: character bible, episode recaps, "
+            "relationship locks, flattened open threads and invariants. Optional up_to_episode_no "
+            "limits recaps to episodes <= that number; character_keys filters bible entries and "
+            "relationship locks touching those characters."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "up_to_episode_no": {"type": "integer"},
+                "character_keys": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="memory_upsert_character_bible",
+        description=(
+            "Create or update one character bible entry (write scope). Without expected_version the "
+            "entry is created (display_name required; fails if it already exists). With "
+            "expected_version the entry at that revision is partially updated and its version "
+            "increments; stale revisions fail with a version-conflict error - reload via "
+            "memory_get_context first. drama_asset_id optionally links a same-project character asset."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "character_key"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "character_key": {"type": "string"},
+                "display_name": {"type": "string"},
+                "appearance_anchors": {"type": "object"},
+                "personality_traits": {"type": "array", "items": {"type": "string"}},
+                "default_costume": {"type": "string"},
+                "invariants": {"type": "array", "items": {"type": "string"}},
+                "notes": {"type": "string"},
+                "drama_asset_id": {"type": ["integer", "null"]},
+                "expected_version": {"type": "integer"},
+                "change_note": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="memory_upsert_episode_recap",
+        description=(
+            "Create or update the structured recap for one episode number (write scope). Without "
+            "expected_version the recap is created (summary required; fails if it exists). With "
+            "expected_version it is partially updated and its version increments; stale revisions "
+            "fail with a version-conflict error."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "episode_no"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "episode_no": {"type": "integer"},
+                "title": {"type": "string"},
+                "summary": {"type": "string"},
+                "key_events": {"type": "array", "items": {"type": "string"}},
+                "open_threads": {"type": "array", "items": {"type": "string"}},
+                "story_state": {"type": "object"},
+                "drama_episode_id": {"type": ["integer", "null"]},
+                "expected_version": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="memory_upsert_relationship_lock",
+        description=(
+            "Create or update the pairwise relationship lock for two character keys (write scope; "
+            "pair order does not matter). Without expected_version it is created (relation_status "
+            "required). With expected_version it is partially updated; address_rules keys must be "
+            "one of the pair."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "character_a_key", "character_b_key"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "character_a_key": {"type": "string"},
+                "character_b_key": {"type": "string"},
+                "relation_status": {"type": "string"},
+                "address_rules": {"type": "object"},
+                "evolution_note": {"type": "string"},
+                "expected_version": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="timeline_create_cut",
+        description=(
+            "Create a named non-destructive timeline cut (e.g. rough_cut, directors_cut; write scope). "
+            "The name is an immutable lowercase slug unique per project; the new cut starts at version 1."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "name"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "name": {"type": "string"},
+                "title": {"type": "string"},
+                "description": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="timeline_add_clip",
+        description=(
+            "Add one non-destructive clip reference to a named cut (write scope). expected_version must "
+            "equal the cut's current version; the cut version increments and the new cut_version is "
+            "returned. source_out_ms must exceed source_in_ms; enabled clips on the same track must not "
+            "overlap in timeline time. At least one of media_ref/shot_ref/clip_ref is required."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "cut_name", "expected_version", "track_kind",
+                         "source_in_ms", "source_out_ms", "timeline_start_ms"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "cut_name": {"type": "string"},
+                "expected_version": {"type": "integer"},
+                "track_kind": {"type": "string", "enum": ["video", "audio", "music", "subtitle"]},
+                "track_index": {"type": "integer"},
+                "media_ref": {"type": "string"},
+                "shot_ref": {"type": "string"},
+                "clip_ref": {"type": "string"},
+                "source_version": {"type": "string"},
+                "source_in_ms": {"type": "integer"},
+                "source_out_ms": {"type": "integer"},
+                "timeline_start_ms": {"type": "integer"},
+                "transition": {"type": "string"},
+                "transition_duration_ms": {"type": "integer"},
+                "label": {"type": "string"},
+                "enabled": {"type": "boolean"},
+                "properties": {"type": "object"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="timeline_pin_cut",
+        description=(
+            "Freeze a named cut at expected_version into an immutable TimelinePin export snapshot "
+            "(write scope; pinning does not bump the cut version). Returns pin_id and the manifest "
+            "SHA256 digest for use with assembly_build_plan."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "cut_name", "expected_version"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "cut_name": {"type": "string"},
+                "expected_version": {"type": "integer"},
+                "label": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="assembly_build_plan",
+        description=(
+            "Verify a TimelinePin digest (fail-closed on tampering) and build the deterministic "
+            "AssemblyPlan for export: enabled segments only, source media list, in/out points, "
+            "transitions, audio/subtitle tracks, and the plan SHA256 digest. Read scope; does not "
+            "render - domain tags the plan for studio/drama/project delegation."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "pin_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "pin_id": {"type": "integer"},
+                "domain": {"type": "string", "enum": ["studio", "drama", "project"]},
+            },
+        },
+    ),
 )
 
 _TOOL_RISK_LEVELS = {
@@ -446,6 +641,15 @@ _TOOL_RISK_LEVELS = {
     "production_retry_video": RISK_GENERATE,
     "production_targeted_retake": RISK_GENERATE,
     "production_cancel_video": RISK_DESTRUCTIVE,
+    # COMMERCIAL-SPRINT-1：Memory/Timeline/Assembly（皆 EDIT 或 READ_ONLY；無 GENERATE/DESTRUCTIVE）。
+    "memory_get_context": RISK_READ_ONLY,
+    "memory_upsert_character_bible": RISK_EDIT,
+    "memory_upsert_episode_recap": RISK_EDIT,
+    "memory_upsert_relationship_lock": RISK_EDIT,
+    "timeline_create_cut": RISK_EDIT,
+    "timeline_add_clip": RISK_EDIT,
+    "timeline_pin_cut": RISK_EDIT,
+    "assembly_build_plan": RISK_READ_ONLY,
 }
 if set(_TOOL_RISK_LEVELS) != {spec.name for spec in MCP_TOOLS}:
     raise RuntimeError("Every MCP tool must have exactly one risk classification")
@@ -482,6 +686,9 @@ _IDEMPOTENT_TOOLS = frozenset(
         "production_upsert_asset",
         "production_confirm_asset",
         "production_cancel_video",
+        # COMMERCIAL-SPRINT-1：唯讀工具冪等；upsert/pin 帶版本鎖或建立新列，不標冪等。
+        "memory_get_context",
+        "assembly_build_plan",
     }
 )
 
@@ -589,6 +796,82 @@ _TOOL_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "type": "object",
         "properties": {"version": {"type": "integer"}, "shot": {"type": "object"}},
     },
+    # COMMERCIAL-SPRINT-1：Memory/Timeline/Assembly 基本輸出契約。
+    "memory_get_context": {
+        "type": "object",
+        "properties": {
+            "schema_version": {"type": "integer"},
+            "project_id": {"type": "integer"},
+            "character_bible": {"type": "array", "items": {"type": "object"}},
+            "episode_recaps": {"type": "array", "items": {"type": "object"}},
+            "relationship_locks": {"type": "array", "items": {"type": "object"}},
+            "open_threads": {"type": "array", "items": {"type": "string"}},
+            "counts": {"type": "object"},
+        },
+    },
+    "memory_upsert_character_bible": {
+        "type": "object",
+        "properties": {
+            "character_bible": {"type": "object"},
+            "version": {"type": "integer"},
+            "created": {"type": "boolean"},
+        },
+    },
+    "memory_upsert_episode_recap": {
+        "type": "object",
+        "properties": {
+            "episode_recap": {"type": "object"},
+            "version": {"type": "integer"},
+            "created": {"type": "boolean"},
+        },
+    },
+    "memory_upsert_relationship_lock": {
+        "type": "object",
+        "properties": {
+            "relationship_lock": {"type": "object"},
+            "version": {"type": "integer"},
+            "created": {"type": "boolean"},
+        },
+    },
+    "timeline_create_cut": {
+        "type": "object",
+        "properties": {"cut": {"type": "object"}, "version": {"type": "integer"}},
+    },
+    "timeline_add_clip": {
+        "type": "object",
+        "properties": {
+            "clip": {"type": "object"},
+            "cut_version": {"type": "integer"},
+        },
+    },
+    "timeline_pin_cut": {
+        "type": "object",
+        "properties": {
+            "pin_id": {"type": "integer"},
+            "digest": {"type": "string"},
+            "cut_name": {"type": "string"},
+            "cut_version": {"type": "integer"},
+            "clip_count": {"type": "integer"},
+        },
+    },
+    "assembly_build_plan": {
+        "type": "object",
+        "properties": {
+            "schema_version": {"type": "integer"},
+            "domain": {"type": "string"},
+            "project_id": {"type": "integer"},
+            "pin_id": {"type": "integer"},
+            "pin_digest": {"type": "string"},
+            "digest": {"type": "string"},
+            "video_segments": {"type": "array", "items": {"type": "object"}},
+            "audio_segments": {"type": "array", "items": {"type": "object"}},
+            "music_segments": {"type": "array", "items": {"type": "object"}},
+            "subtitle_segments": {"type": "array", "items": {"type": "object"}},
+            "media_refs": {"type": "array", "items": {"type": "string"}},
+            "total_duration_ms": {"type": "integer"},
+            "counts": {"type": "object"},
+        },
+    },
 }
 
 # 由宿主注入的正式服務處理的工具（工具名 → 服務動作）。
@@ -597,6 +880,19 @@ _PRODUCTION_SERVICE_ACTIONS = {
     "production_cancel_video": "cancel",
     "production_retry_video": "retry",
     "production_get_task_status": "status",
+}
+
+# COMMERCIAL-SPRINT-1：Memory/Timeline/Assembly 工具同樣由宿主注入共用正式服務
+# （綁定已認證 DB 交易）；未注入的端點呼叫回明確 UNAVAILABLE 錯誤，絕不靜默降級。
+_PROJECT_DATA_ACTIONS = {
+    "memory_get_context": "memory_get_context",
+    "memory_upsert_character_bible": "memory_upsert_character_bible",
+    "memory_upsert_episode_recap": "memory_upsert_episode_recap",
+    "memory_upsert_relationship_lock": "memory_upsert_relationship_lock",
+    "timeline_create_cut": "timeline_create_cut",
+    "timeline_add_clip": "timeline_add_clip",
+    "timeline_pin_cut": "timeline_pin_cut",
+    "assembly_build_plan": "assembly_build_plan",
 }
 
 CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
@@ -616,6 +912,7 @@ class UniversalDirectorMcpServer:
         previs_output_dir: Path | None = None,
         production_service: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
         run_snapshot_resolver: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
+        project_data_service: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     ) -> None:
         self._canvas_resolver = canvas_resolver
         self._previs_output_dir = previs_output_dir
@@ -623,6 +920,8 @@ class UniversalDirectorMcpServer:
         self._production_service = production_service
         # runs/{id}/snapshot 由宿主注入 TaskRun 解析器（含專案 scope 覆核）；未注入時回明確不可用錯誤。
         self._run_snapshot_resolver = run_snapshot_resolver
+        # COMMERCIAL-SPRINT-1：Memory/Timeline/Assembly 共用服務由宿主注入（相同交易/稽核邊界）。
+        self._project_data_service = project_data_service
 
     def _media_root(self, project_id: int) -> Path:
         """專案媒體根目錄：測試可注入固定目錄，正式環境為各專案獨立的 generated/p{id}。"""
@@ -793,6 +1092,9 @@ class UniversalDirectorMcpServer:
         project_id = int(args["project_id"])
         if name in _PRODUCTION_SERVICE_ACTIONS:
             return await self._production_call(_PRODUCTION_SERVICE_ACTIONS[name], project_id, args)
+        if name in _PROJECT_DATA_ACTIONS:
+            # Memory/Timeline/Assembly 不經 Canvas 文件，委派宿主共用 DB 服務。
+            return await self._project_data_call(_PROJECT_DATA_ACTIONS[name], project_id, args)
         canvas = await self._canvas_resolver(project_id)
         doc, _ = await canvas.load()
 
@@ -957,6 +1259,19 @@ class UniversalDirectorMcpServer:
             if exc.status == 403:
                 raise McpPermissionError(exc.code, exc.message) from None
             raise ValueError(f"{exc.code}: {exc.message}") from None
+
+    async def _project_data_call(self, action: str, project_id: int, args: dict[str, Any]) -> dict[str, Any]:
+        """委派宿主注入的 Memory/Timeline/Assembly 共用服務；未注入回明確不可用錯誤。
+
+        領域錯誤由宿主服務已映射為 ValueError（訊息含穩定 CODE）或 LookupError，
+        分別對應 JSON-RPC -32602 / -32002；權限錯誤維持 -32003。
+        """
+        if self._project_data_service is None:
+            raise ValueError(
+                "PROJECT_DATA_SERVICE_UNAVAILABLE: this MCP endpoint has no project-memory/"
+                "timeline/assembly service configured"
+            )
+        return await self._project_data_service(action, {**args, "project_id": project_id})
 
     def _negotiate_protocol_version(self, requested: Any) -> str:
         """回傳 client 要求且伺服器支援的協定版本，否則回傳伺服器最新版本。"""
