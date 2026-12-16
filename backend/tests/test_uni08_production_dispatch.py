@@ -173,6 +173,11 @@ async def d(request, tmp_path, monkeypatch):
     env = D(factory=factory, client=client, server=server, manager=manager, gateway=gateway, tmp=tmp_path, static=static, pid=pid, other_pid=other_pid,
             owner=ids["owner"], operator=ids["operator"], outsider=ids["outsider"], admin=ids["admin"])
     doc = build_document(static / "generated" / f"p{pid}", project_id=pid)
+    # 導演審批閘門（W288）：派發僅允許 approval_status="approved" 且 execution_mode!="skip"。
+    # 既有測試套件需顯式核准鏡頭，方可進入正常的派發與綁定驗證流程。
+    for _sid, _shot in (doc.get("production") or {}).get("shots", {}).items():
+        if isinstance(_shot, dict):
+            _shot["approval_status"] = "approved"
     async with factory() as db:
         db.add(PrintfilmStudioCanvasDocument(project_id=pid, document=doc, document_version=1,
                                              created_by=ids["owner"], updated_by=ids["owner"]))
