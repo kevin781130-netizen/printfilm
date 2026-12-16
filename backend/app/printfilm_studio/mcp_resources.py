@@ -316,6 +316,21 @@ def engines_registry_list() -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 — one bad manifest must not fail the catalog
             compatibility = {"status": "ERROR", "detail": type(exc).__name__}
         runtime = getattr(manifest, "runtime", None)
+        # Track3 P2：VRAM 規格位於 manifest.hardware（ManifestHardware），非頂層；
+        # 優先讀 hardware，缺值才回退頂層舊欄位（向下相容）。
+        hardware = getattr(manifest, "hardware", None)
+
+        def _hardware_value(field_name: str) -> Any:
+            if isinstance(hardware, dict):
+                return hardware.get(field_name)
+            return getattr(hardware, field_name, None)
+
+        min_vram = _hardware_value("min_vram_gb")
+        if min_vram is None:
+            min_vram = getattr(manifest, "min_vram_gb", None)
+        recommended_vram = _hardware_value("recommended_vram_gb")
+        if recommended_vram is None:
+            recommended_vram = getattr(manifest, "recommended_vram_gb", None)
         entries.append(
             {
                 "key": manifest.key,
@@ -324,8 +339,8 @@ def engines_registry_list() -> dict[str, Any]:
                 "capability": _enum_text(manifest.capability),
                 "adapter_id": manifest.adapter_id,
                 "runtime_kind": _enum_text(getattr(runtime, "kind", "")),
-                "min_vram_gb": getattr(manifest, "min_vram_gb", None),
-                "recommended_vram_gb": getattr(manifest, "recommended_vram_gb", None),
+                "min_vram_gb": min_vram,
+                "recommended_vram_gb": recommended_vram,
                 "compatibility": compatibility,
             }
         )

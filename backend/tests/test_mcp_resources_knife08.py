@@ -183,6 +183,9 @@ async def test_capabilities_models_engines_workflows_lifecycle_payloads(tmp_path
     assert isinstance(engines["engines"], list)
     for row in engines["engines"]:
         assert "compatibility" in row and "adapter_id" in row
+    # Track3 P2：VRAM 應讀 manifest.hardware（FL2VA manifest 明定 min 24 / recommended 32）。
+    fl2va = next(r for r in engines["engines"] if r["manifest_id"] == "minimax-h3-fl2va")
+    assert fl2va["min_vram_gb"] == 24 and fl2va["recommended_vram_gb"] == 32
 
     workflows = await _read_text(server, auth, "filmprint://workflows/catalog")
     assert isinstance(workflows["workflows"], list)
