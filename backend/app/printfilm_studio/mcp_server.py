@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from app.printfilm_studio import mcp_resources
+from app.printfilm_studio import preview_board
 from app.printfilm_studio.agent.executor import CanvasPort
 from app.printfilm_studio.continuity_qc import (
     audit_project_continuity,
@@ -854,6 +855,22 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             },
         },
     ),
+    # FP-INT-01：圖片預覽 HTML 看板匯出（供 DS Bot Canvas 視窗審核）。
+    McpToolSpec(
+        name="export_preview_board",
+        description=(
+            "Export a standalone HTML preview board (preview_board.html) listing real, "
+            "existing image media of the project (assets + shot previs/video). "
+            "Reports missing/non-image references honestly; no generation, no doc change."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {"project_id": {"type": "integer"}},
+        },
+    ),
 )
 
 _TOOL_RISK_LEVELS = {
@@ -870,6 +887,7 @@ _TOOL_RISK_LEVELS = {
     "production_confirm_asset": RISK_EDIT,
     "production_create_shot": RISK_EDIT,
     "production_record_video": RISK_EDIT,
+    "export_preview_board": RISK_EDIT,
     "production_render_previs_3d": RISK_GENERATE,
     "production_dispatch_video": RISK_GENERATE,
     "production_retry_video": RISK_GENERATE,
@@ -944,6 +962,8 @@ _IDEMPOTENT_TOOLS = frozenset(
         # COMMERCIAL-SPRINT-1：唯讀工具冪等；upsert/pin 帶版本鎖或建立新列，不標冪等。
         "memory_get_context",
         "assembly_build_plan",
+        # FP-INT-01：看板固定檔名覆寫，輸出確定 → 冪等。
+        "export_preview_board",
     }
 )
 
@@ -1363,6 +1383,14 @@ class UniversalDirectorMcpServer:
             return await self._project_data_call(_PROJECT_DATA_ACTIONS[name], project_id, args)
         canvas = await self._canvas_resolver(project_id)
         doc, _ = await canvas.load()
+
+        if name == "export_preview_board":
+            _, summary = preview_board.build_preview_board(
+                doc,
+                project_id=project_id,
+                media_root=self._media_root(project_id),
+            )
+            return summary
 
         if name == "get_production_status":
             return resume_production(doc)

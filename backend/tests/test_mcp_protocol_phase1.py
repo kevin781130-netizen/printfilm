@@ -109,8 +109,10 @@ async def test_all_tools_have_standard_annotations_and_output_schema(tmp_path):
     listed = await _rpc(server, auth, 5, "tools/list")
     tools = listed["result"]["tools"]
     # COMMERCIAL-SPRINT-1：18 既有 + 8 新（Memory/Timeline/Assembly）+ 3 新 Drama (W296) = 29；
-    # PORT-S3：+ 4 支 longstory 工具（plan/upload_ref/generate/read_context）= 33。
-    assert len(tools) == 33 == len(MCP_TOOLS)
+    # PORT-S3：+ 4 支 longstory 工具（plan/upload_ref/generate/read_context）= 33；
+    # SHUZHIDAOYAN-PORT-20261217（FP-INT-01 整併基準）：+ 6 支 turnaround/identity = 39；
+    # FP-INT-01：+ 1 支 export_preview_board（圖片預覽看板匯出）= 40。
+    assert len(tools) == 40 == len(MCP_TOOLS)
     assert {t["name"] for t in tools} == {spec.name for spec in MCP_TOOLS}
 
     for tool in tools:
