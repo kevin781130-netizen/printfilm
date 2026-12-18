@@ -16,7 +16,9 @@ from types import SimpleNamespace
 import pytest
 
 from app.services.engines.adapters import (
+    H3_NODE_ATTENTION_PATCH,
     H3_REF2VA_MAX_REF_IMAGES,
+    H3_UPLOAD_SUBFOLDER,
     MiniMaxH3Ref2VAComfyUIAdapter,
     build_h3_ref2va_workflow,
     h3_ref2va_task_type,
@@ -92,7 +94,7 @@ def test_workflow_builder_wires_refs_audio_and_chain():
         prompt="six field prompt",
         reference_images=[{"slot": 0, "url": "/face.png"}, {"slot": 1, "url": "/style.png"},
                           {"slot": 3, "url": "/extra.png"}],
-        audio="/voice.wav", duration_sec=6, fps=24, previous_latent="prev.safetensors")
+        audio="/voice.wav", duration_sec=6, fps=24)
     nodes = graph["nodes"]
     assert graph["task_type"] == "Ref2VA"
     generate = nodes["3"]["inputs"]
@@ -104,14 +106,6 @@ def test_workflow_builder_wires_refs_audio_and_chain():
     assert generate["mode"] == "reference"
     assert generate["audio_duration_auto"] == "off"
     assert nodes["4"]["inputs"]["h3_context"] == ["3", 2]
-    assert nodes["9"]["inputs"]["conditioning"] == ["4", 0]
-    assert nodes["10"]["inputs"]["latent_image"] == ["4", 1]
-    assert nodes["11"]["inputs"]["vae"] == ["4", 2]
-    assert nodes["12"]["inputs"]["vae"] == ["4", 3]
-    assert nodes["15"]["inputs"]["latent_path"] == "prev.safetensors"
-    assert nodes["16"]["inputs"]["context_length"] == "22"
-    assert nodes["16"]["inputs"]["audio_context_length"] == 24
-    assert nodes["17"]["inputs"]["match_tail"] is True
 
     tail = build_h3_ref2va_workflow(prompt="p", tail_first=True, tail_frame="/tail.png")
     assert tail["task_type"] == "I2VA"
@@ -132,6 +126,68 @@ def test_workflow_builder_wires_refs_audio_and_chain():
         build_h3_ref2va_workflow(prompt="p", resolution="4K")
     with pytest.raises(ValueError):
         build_h3_ref2va_workflow(prompt="p", ref_image_size="999")
+
+
+def test_previous_latent_is_rejected_fail_closed():
+    """長篇接力的 previous_latent 尚未支援：傳入必須明確拒絕，不得拼半套圖。"""
+    with pytest.raises(ValueError, match="PREVIOUS_LATENT_UNSUPPORTED"):
+        build_h3_ref2va_workflow(prompt="p", previous_latent="prev.safetensors")
+    # 拒絕後絕不留下任何 Motion-Context 節點。
+    graph = build_h3_ref2va_workflow(prompt="p")
+    assert not [node for node in graph["nodes"].values()
+                if "MotionContext" in str(node.get("class_type"))]
+
+
+def test_sampler_slots_feed_video_and_audio_decoders():
+    """SamplerCustomAdvanced slot0 → VAEDecode（影片）；slot1 → VAEDecodeAudio（音訊）。"""
+    nodes = build_h3_ref2va_workflow(prompt="p", audio="/a.wav")["nodes"]
+    assert nodes["10"]["class_type"] == "VAEDecode"
+    assert nodes["10"]["inputs"]["samples"] == ["9", 0]
+    assert nodes["11"]["class_type"] == "VAEDecodeAudio"
+    assert nodes["11"]["inputs"]["samples"] == ["9", 1]
+    # 音訊 VAE／影片 VAE 分別接 FeiHouEasyH3Output 的 slot 2／3。
+    assert nodes["10"]["inputs"]["vae"] == ["4", 2]
+    assert nodes["11"]["inputs"]["vae"] == ["4", 3]
+
+
+def test_sage_patch_carries_real_model_and_no_orphans():
+    """Sage patch 必須接 FeiHouEasyH3 的 MODEL，scheduler/guider 再吃 patch 輸出。"""
+    nodes = build_h3_ref2va_workflow(prompt="p")["nodes"]
+    assert nodes["2"]["inputs"]["model"] == ["3", 0]
+    assert nodes["6"]["inputs"]["model"] == ["2", 0]
+    assert nodes["8"]["inputs"]["model"] == ["2", 0]
+    # 沒有節點再直接吃 FeiHouEasyH3 的 model 輸出（孤懸的 patch 會被抓掉）。
+    for node_id, node in nodes.items():
+        if node["class_type"] != H3_NODE_ATTENTION_PATCH:
+            for value in node["inputs"].values():
+                if isinstance(value, list) and value == ["3", 0]:
+                    pytest.fail(f"節點 {node_id} 繞過 Sage patch 直取 MODEL")
+    # RandomNoise 只傳 noise_seed（本機 schema 無 model 輸入）。
+    assert list(nodes["7"]["inputs"]) == ["noise_seed"]
+    # 零孤節點：每個節點都可從輸出端抵達。
+    reachable = _reachable_nodes(nodes)
+    assert set(nodes) == reachable
+
+
+def _reachable_nodes(nodes):
+    outputish = {"VAEDecode", "VAEDecodeAudio", "VHS_VideoCombine",
+                 "FeiHouEasyH3PromptPreview"}
+    keep = {nid for nid, node in nodes.items() if node["class_type"] in outputish}
+    stack = list(keep)
+    while stack:
+        current = stack.pop()
+        for value in (nodes.get(current) or {}).get("inputs", {}).values():
+            if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str):
+                if value[0] in nodes and value[0] not in keep:
+                    keep.add(value[0])
+                    stack.append(value[0])
+    return keep
+
+
+def test_upload_subfolder_and_patch_constant():
+    """記錄固定值：上傳子目錄與 attention patch 的 class_type。"""
+    assert H3_UPLOAD_SUBFOLDER == "filmprint-h3"
+    assert H3_NODE_ATTENTION_PATCH == "MiniMaxH3MemoryEfficientSageAttentionPatch"
 
 
 # ------------------------------------------------------------------ real-node contract
@@ -186,8 +242,7 @@ def test_every_workflow_class_type_exists_on_the_real_host():
     if not known:
         pytest.skip("本機 ComfyUI 來源不可用，無法執行真實節點契約測試")
     graph = build_h3_ref2va_workflow(
-        prompt="six field prompt", reference_images=["/face.png"], audio="/voice.wav",
-        previous_latent="prev.safetensors")
+        prompt="six field prompt", reference_images=["/face.png"], audio="/voice.wav")
     missing = sorted({node["class_type"] for node in graph["nodes"].values()}
                      - known)
     assert not missing, f"輸出含本機不存在的假節點: {missing}"
@@ -215,8 +270,7 @@ def test_workflow_loader_fields_match_real_weights():
 
 
 def test_workflow_links_reference_existing_nodes_only():
-    graph = build_h3_ref2va_workflow(prompt="p", reference_images=["/a.png"],
-                                     audio="/a.wav", previous_latent="p.safetensors")
+    graph = build_h3_ref2va_workflow(prompt="p", reference_images=["/a.png"], audio="/a.wav")
     nodes = graph["nodes"]
     ids = set(nodes)
     for node_id, node in nodes.items():
@@ -280,8 +334,20 @@ class _MockHandler(BaseHTTPRequestHandler):
             self._json(200, {"prompt_id": payload.get("prompt_id"), "number": 1, "node_errors": {}})
             return
         if self.path == "/upload/image":
+            import re as _re
+            body = raw.decode("utf-8", "replace")
+            subfolder = "filmprint-h3"
+            match = _re.search(r'name="subfolder"\r?\n\r?\n([^\r\n]+)', body)
+            if match:
+                subfolder = match.group(1).strip()
+            filename_match = _re.search(r'name="image"; filename="([^"]+)"', body)
+            original = filename_match.group(1) if filename_match else "upload.bin"
+            extension = original.rsplit(".", 1)[-1] if "." in original else "bin"
             self.state.uploads.append(self.path)
-            self._json(200, {"name": "face_uploaded.png", "subfolder": "filmprint", "type": "input"})
+            # 忠實模擬真實 ComfyUI：保留原始副檔名並回傳 name + subfolder。
+            self.state.upload_seq = getattr(self.state, "upload_seq", 0) + 1
+            name = "face_uploaded_%d.%s" % (self.state.upload_seq, extension)
+            self._json(200, {"name": name, "subfolder": subfolder, "type": "input"})
             return
         if self.path.startswith("/api/jobs/") and self.path.endswith("/cancel"):
             self.state.cancelled.append(self.path)
@@ -292,6 +358,31 @@ class _MockHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True})
             return
         self._json(404, {"error": "not found"})
+
+
+@pytest.fixture()
+def face_image(tmp_path):
+    """建立一張真實 PNG 供上傳流程測試（不依賴任何外部素材）。"""
+    path = tmp_path / "face.png"
+    # 1x1 紅色 PNG（最小合法 PNG）
+    path.write_bytes(bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108020000009077"
+        "53de0000000c4944415408d763f8ffff3f03000000070482f13e00000000454e44ae426082"))
+    return str(path)
+
+
+@pytest.fixture()
+def wav_audio(tmp_path):
+    """建立一段 0.5s 的有效 WAV（16-bit PCM mono 8kHz）。"""
+    import struct
+    import wave
+    path = tmp_path / "drive.wav"
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(8000)
+        handle.writeframes(struct.pack("<" + "h" * 4000, *([1000, -1000] * 2000)))
+    return str(path)
 
 
 @pytest.fixture()
@@ -325,12 +416,16 @@ def _request(**params):
 # --------------------------------------------------------------------------- adapter flow
 
 
-def test_adapter_happy_path_submits_polls_and_delivers(mock_comfy):
+def test_adapter_happy_path_submits_polls_and_delivers(mock_comfy, face_image, wav_audio, tmp_path):
+    second = tmp_path / "style.png"
+    second.write_bytes(bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108020000009077"
+        "53de0000000c4944415408d763f8ffff3f03000000070482f13e00000000454e44ae426082"))
     adapter = MiniMaxH3Ref2VAComfyUIAdapter()
     manifest = _manifest()
     ctx = _context(mock_comfy.origin, manifest)
-    request = _request(prompt="[Shot 1] ...", reference_images=["/face.png", "/style.png"],
-                       audio="/voice.wav", duration_sec=6)
+    request = _request(prompt="[Shot 1] ...", reference_images=[face_image, str(second)],
+                       audio=wav_audio, duration_sec=6)
     submission = asyncio.run(adapter.submit_generation(ctx, request))
     assert submission.status == "queued"
     assert submission.provider_task_id.startswith("h3-ref2va-")
@@ -342,12 +437,19 @@ def test_adapter_happy_path_submits_polls_and_delivers(mock_comfy):
     sent = mock_comfy.state.submitted[-1]
     nodes = sent["prompt"] if "prompt" in sent else sent["prompt_nodes"]
     assert nodes["3"]["inputs"]["prompt"] == "[Shot 1] ..."
-    assert nodes["3"]["inputs"]["media_1"] == "/face.png"
+    assert nodes["3"]["inputs"]["media_1"].endswith(".png")
     assert nodes["3"]["inputs"]["media_type_1"] == "image"
-    assert nodes["3"]["inputs"]["media_2"] == "/style.png"
-    assert nodes["3"]["inputs"]["media_3"] == "/voice.wav"
+    assert nodes["3"]["inputs"]["media_2"].endswith(".png")
+    assert nodes["3"]["inputs"]["media_3"].endswith(".wav"), \
+        f"音訊上傳後必須保留 .wav 副檔名：{nodes['3']['inputs']['media_3']}"
     assert nodes["3"]["inputs"]["media_type_3"] == "audio"
     assert nodes["1"]["inputs"]["ref2va_model"].endswith("int8.safetensors")
+    # 上傳後必須帶回 ComfyUI input/ 的相對路徑（含子目錄）。
+    assert mock_comfy.state.uploads  # mock 有收到上傳呼叫
+    assert "filmprint-h3" in nodes["3"]["inputs"]["media_1"] or "/" in nodes["3"]["inputs"]["media_1"]
+    assert submission.metadata["audio"] is True
+    assert submission.metadata["audio_seconds"] > 0
+    assert submission.metadata["reference_count"] == 2
     assert sent["prompt_id"] == submission.provider_task_id
 
     result = asyncio.run(adapter.get_task_status(ctx, submission.provider_task_id))
@@ -357,10 +459,11 @@ def test_adapter_happy_path_submits_polls_and_delivers(mock_comfy):
     assert "filename=h3_out.mp4" in delivery.metadata["url"]
 
 
-def test_adapter_running_then_failed_and_cancel(mock_comfy):
+def test_adapter_running_then_failed_and_cancel(mock_comfy, face_image):
     adapter = MiniMaxH3Ref2VAComfyUIAdapter()
     ctx = _context(mock_comfy.origin, _manifest())
-    submission = asyncio.run(adapter.submit_generation(ctx, _request(prompt="p", reference_images=["/f.png"])))
+    submission = asyncio.run(adapter.submit_generation(
+        ctx, _request(prompt="p", reference_images=[face_image])))
     assert submission.metadata["task_type"] == "Ref2VA"
 
     mock_comfy.state.fail_next_prompt = True
@@ -384,12 +487,80 @@ def test_adapter_unreachable_runtime_fails_closed():
         asyncio.run(adapter.submit_generation(ctx, _request(prompt="p")))
 
 
+def test_adapter_refuses_submission_when_upload_fails(mock_comfy, face_image):
+    """上傳失敗（HTTP 4xx）必須 fail-closed 拒絕提交，絕不送半套圖。"""
+    original = _MockHandler.do_POST
+
+    def failing_upload(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        if self.path == "/upload/image":
+            self._json(400, {"error": "upload rejected"})
+            return
+        original(self)
+
+    _MockHandler.do_POST = failing_upload
+    try:
+        adapter = MiniMaxH3Ref2VAComfyUIAdapter()
+        ctx = _context(mock_comfy.origin, _manifest())
+        submitted_before = len(mock_comfy.state.submitted)
+        with pytest.raises(Exception):
+            asyncio.run(adapter.submit_generation(
+                ctx, _request(prompt="p", reference_images=[face_image])))
+        assert len(mock_comfy.state.submitted) == submitted_before, "失敗後不得送出 /prompt"
+    finally:
+        _MockHandler.do_POST = original
+
+
+def test_adapter_rejects_missing_reference_file(mock_comfy):
+    adapter = MiniMaxH3Ref2VAComfyUIAdapter()
+    ctx = _context(mock_comfy.origin, _manifest())
+    with pytest.raises(ValueError, match="UPLOAD_FAILED"):
+        asyncio.run(adapter.submit_generation(
+            ctx, _request(prompt="p", reference_images=["/nope/missing.png"])))
+
+
+def test_adapter_rejects_unreadable_audio_duration(mock_comfy, tmp_path):
+    adapter = MiniMaxH3Ref2VAComfyUIAdapter()
+    ctx = _context(mock_comfy.origin, _manifest())
+    broken = tmp_path / "broken.wav"
+    broken.write_bytes(b"not audio")
+    with pytest.raises(ValueError, match="UNREADABLE_AUDIO"):
+        asyncio.run(adapter.submit_generation(
+            ctx, _request(prompt="p", audio=str(broken))))
+
+
+def _real_face_image():
+    """保留給其他斷言的輔助（主要圖檔由 face_image fixture 提供）。"""
+    path = Path(r"E:\FILMPRINT\e2e_test\verified_frame.png")
+    if path.is_file():
+        return path
+    return Path(r"D:\AI\Outrun-Taipei-assets-v1\glb\BLD_Xinyi_Tower_A.glb")
+
+
+def test_upload_uses_relative_subfolder_path(mock_comfy, face_image, wav_audio):
+    """上傳後 media_N 必須是 ComfyUI 回傳的相對路徑（含子目錄），不是本機絕對路徑。"""
+    adapter = MiniMaxH3Ref2VAComfyUIAdapter()
+    ctx = _context(mock_comfy.origin, _manifest())
+    submission = asyncio.run(adapter.submit_generation(
+        ctx, _request(prompt="p", reference_images=[face_image], audio=wav_audio)))
+    assert submission.status == "queued"
+    sent = mock_comfy.state.submitted[-1]
+    nodes = sent["prompt"] if "prompt" in sent else sent["prompt_nodes"]
+    media_1 = nodes["3"]["inputs"]["media_1"]
+    assert ":" not in media_1, f"不得使用絕對路徑：{media_1}"
+    assert media_1.startswith("filmprint-h3/"), f"應帶上傳子目錄：{media_1}"
+    assert submission.metadata["audio_seconds"] > 0
+
+
 def test_adapter_supports_and_prepare_parameters():
     adapter = MiniMaxH3Ref2VAComfyUIAdapter()
     manifest = _manifest()
     assert adapter.supports(manifest) == []
     assert adapter.capability == "video"
-    prepared = adapter.prepare_generation_parameters(manifest, {"prompt": "p", "reference_images": ["/a.png", "/a.png"]})
+    prepared = adapter.prepare_generation_parameters(
+        manifest, {"prompt": "p", "reference_images": ["/a.png", "/a.png"]})
     assert prepared["reference_images"] == ["/a.png"]
     with pytest.raises(ValueError):
         adapter.prepare_generation_parameters(manifest, {"prompt": ""})
