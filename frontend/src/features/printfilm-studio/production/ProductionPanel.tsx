@@ -7,6 +7,7 @@ import { productionApi } from './productionClient'
 import { deriveStages, failureText, isVideoWrittenBack, shotApprovalStatus, shotExecutionMode, shotIsDispatchable, shotTargetDurationSec, type ShotDirectorFields, type StageInfo, type ProductionShot } from './productionModel'
 import './production.css'
 import { ProductionIdentity } from '../../character-identity/CharacterIdentityStatus'
+import { LongstoryAndGatePanel } from '../canvas/LongstoryAndGatePanel'
 
 /** 產線面板：四階段狀態 + 單鏡影片（派發／狀態／QC／預覽／取消／重試／恢復）。資料一律來自後端持久化結果。 */
 export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: number; canEdit: boolean; onClose: () => void }) {
@@ -162,6 +163,10 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
           </section>}
         </div>
       </>}
+      <details className="pf-production-advanced" style={{ marginTop: 12 }}>
+        <summary>長篇接力 · 9 圖參考鎖定 · 配音字幕 · 5090 GPU 閘門</summary>
+        <LongstoryAndGatePanel projectId={projectId} />
+      </details>
     </div>
   </WorkspaceDialog>
 }
