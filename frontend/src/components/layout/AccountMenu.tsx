@@ -4,6 +4,7 @@ import { Images, ListTodo, LogOut, Settings2, Store, UserRound, Wallet } from 'l
 import type { User } from '../../api'
 import { useI18n } from '../../i18n'
 import { PERSONAL_NAV } from '../../lib/siteNavigation'
+import { isLocalSoloMode } from '../../lib/solo'
 import UserAvatar from '../UserAvatar'
 
 type Props = {
@@ -72,7 +73,9 @@ export default function AccountMenu({ user, open, marketplaceEnabled, onOpenChan
           <Link to="/settings?tab=subscription" onClick={onNavigate}><Wallet size={17} aria-hidden /><span>{t('nav.balanceBilling')}</span></Link>
         </div>
       </nav>
-      <button type="button" className="pf-topbar-account-logout" onClick={onLogout}><LogOut size={17} aria-hidden /><span>{t('settings.logout')}</span></button>
+      {!isLocalSoloMode() && (
+        <button type="button" className="pf-topbar-account-logout" onClick={onLogout}><LogOut size={17} aria-hidden /><span>{t('settings.logout')}</span></button>
+      )}
     </div>}
   </div>
 }

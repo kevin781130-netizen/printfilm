@@ -1,4 +1,5 @@
 import { USER_UPDATED_EVENT } from '../lib/userEvents'
+import { isLocalSoloMode } from '../lib/solo'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -27,6 +28,9 @@ function modeFromParams(params: URLSearchParams): AuthMode {
 }
 
 export default function AuthPage() {
+  if (isLocalSoloMode()) {
+    return <Navigate to="/drama/projects/1" replace />
+  }
   const nav = useNavigate()
   const { t } = useI18n()
   const [params, setSearchParams] = useSearchParams()

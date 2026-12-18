@@ -11,6 +11,7 @@ import BrandMark from '../BrandMark'
 import CreateChoiceModal from '../ui/CreateChoiceModal'
 import { USER_UPDATED_EVENT } from '../../lib/userEvents'
 import { loadSessionUser } from '../../lib/sessionUser'
+import { isLocalSoloMode, localSoloUser } from '../../lib/solo'
 import { codeVideoHref } from '../../lib/siteLinks'
 import { HOME_NAV, CREATION_NAV, RESOURCE_NAV, PERSONAL_NAV, resolveNavActive, type NavActive } from '../../lib/siteNavigation'
 import { useI18n } from '../../i18n'
@@ -63,6 +64,7 @@ export default function SiteNav({ active }: Props) {
     /** 只有当前请求的明确 401 可以清理会话，切空间导致的取消不会登出。 */
     function refreshUser() {
       const currentGeneration = ++generation
+      if (isLocalSoloMode()) { setUser(localSoloUser()); return }
       if (!localStorage.getItem('token')) { setUser(null); return }
       void loadSessionUser({
         loadUser: () => api.me(),
@@ -160,6 +162,7 @@ export default function SiteNav({ active }: Props) {
 
   /** 沿用账户页的退出流程，同步所有会话订阅者。 */
   function logout() {
+    if (isLocalSoloMode()) return
     localStorage.removeItem('token')
     setUser(null)
     setAccountOpen(false)

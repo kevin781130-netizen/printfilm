@@ -1,5 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { useI18n } from './i18n'
 import DialogHost from './components/ui/DialogHost'
 import BillingAlertHost from './components/billing/BillingAlertHost'
@@ -38,6 +38,7 @@ import './styles/printfilm.css'
 import './App.css'
 
 import { CODE_VIDEO_GUEST_ACCESS } from './lib/siteLinks'
+import { isLocalSoloMode, LOCAL_SOLO_TOKEN } from './lib/solo'
 
 const CodeVideoPage = lazy(() => import('./pages/CodeVideoPage'))
 const Marketplace = lazy(() => import('./features/marketplace/Marketplace'))
@@ -50,6 +51,11 @@ function PersonalBusinessOverlays() {
 /** 用户端路由及全局交互宿主；旧团队书签转向项目团队。 */
 export default function App() {
   const { locale } = useI18n()
+  useEffect(() => {
+    if (isLocalSoloMode() && !localStorage.getItem('token')) {
+      localStorage.setItem(LOCAL_SOLO_TOKEN, LOCAL_SOLO_TOKEN)
+    }
+  }, [])
   return (
     <BrowserRouter>
       <Routes>
@@ -100,6 +106,7 @@ export default function App() {
         <Route path="/drama/projects/:projectId/canvas" element={<RequireAuth><PrintfilmStudioPage /></RequireAuth>} />
         <Route path="/drama/projects/:projectId/printfilm-studio" element={<RequireAuth><PrintfilmStudioPage /></RequireAuth>} />
         <Route path="/payments/return" element={<PaymentReturnPage />} />
+        <Route path="/login" element={<Navigate to="/drama/projects/1" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       <WeChatGroupFab />
