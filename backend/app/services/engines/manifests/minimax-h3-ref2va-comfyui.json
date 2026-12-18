@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "manifest_id": "minimax-h3-ref2va-comfyui",
+  "manifest_version": "1.0.0",
+  "engine_id": "minimax-h3-ref2va",
+  "engine_version": "h3-ref2va",
+  "model_id": "minimax-h3-ref2va",
+  "model_name": "MiniMax H3 Ref2VA（ComfyUI，鎖臉＋對嘴）",
+  "architecture": "minimax-h3.ref2va",
+  "model_format": "safetensors-int8",
+  "capability": "video",
+  "adapter_id": "minimax-h3-ref2va.comfyui.v1",
+  "api_protocol": "comfyui",
+  "runtime": {
+    "kind": "comfyui",
+    "served_model_id": "minimax-h3-ref2va",
+    "health_path": "/system_stats",
+    "default_port": 8188,
+    "startup_timeout_sec": 300,
+    "shutdown_timeout_sec": 30,
+    "executable_hint": "ComfyUI main.py（需 MiniMax H3 自訂節點）"
+  },
+  "components": [
+    {
+      "id": "diffusion_model",
+      "label": "H3 主擴散模型",
+      "role": "diffusion_model",
+      "kind": "file",
+      "required": true,
+      "extensions": [".safetensors"],
+      "formats": ["safetensors"],
+      "description": "E:\\ShuZhidaoyan\\app\\comfyui\\ComfyUI\\models\\diffusion_models\\minimax\\minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors（唯讀共用，不搬移）"
+    },
+    {
+      "id": "text_encoder",
+      "label": "Qwen3-VL 文字編碼器",
+      "role": "text_encoder",
+      "kind": "file",
+      "required": true,
+      "extensions": [".safetensors"],
+      "formats": ["safetensors"],
+      "description": "E:\\ShuZhidaoyan\\app\\comfyui\\ComfyUI\\models\\text_encoders\\qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
+    },
+    {
+      "id": "video_vae",
+      "label": "H3 影片 VAE",
+      "role": "video_vae",
+      "kind": "file",
+      "required": true,
+      "extensions": [".safetensors"],
+      "formats": ["safetensors"],
+      "description": "E:\\ShuZhidaoyan\\app\\comfyui\\ComfyUI\\models\\vae\\minimax_h3_video_vae_int8_convrot.safetensors"
+    },
+    {
+      "id": "audio_vae",
+      "label": "H3 音訊 VAE",
+      "role": "audio_vae",
+      "kind": "file",
+      "required": false,
+      "extensions": [".safetensors"],
+      "formats": ["safetensors"],
+      "description": "E:\\ShuZhidaoyan\\app\\comfyui\\ComfyUI\\models\\vae\\minimax_h3_audio_vae_fp32.safetensors（對嘴／音訊驅動必填）"
+    },
+    {
+      "id": "reference_image_slots",
+      "label": "參考圖槽位（鎖臉）",
+      "role": "reference_input",
+      "kind": "file",
+      "required": false,
+      "extensions": [".png", ".jpg", ".jpeg", ".webp"],
+      "description": "最多 9 張；slot 0-2 固定節點、≥3 自建 LoadImage；<Picture 1> 為身份錨點（由呼叫端於 request.parameters.reference_images 提供，非單一權重檔）"
+    },
+    {
+      "id": "driving_audio",
+      "label": "驅動音訊（對嘴）",
+      "role": "audio_input",
+      "kind": "file",
+      "required": false,
+      "extensions": [".wav", ".mp3", ".m4a", ".flac"],
+      "description": "<Audio 1> 完全驅動口型；無音訊時退回 T2VA／Ref2VA 靜音輸出（由 request.parameters.audio 提供）"
+    }
+  ],
+  "options": [],
+  "hardware": {
+    "accelerator": "cuda",
+    "min_vram_gb": 20,
+    "recommended_vram_gb": 32,
+    "notes": "int8/nvfp4 量化組合；RTX 5090 32GB 可負載但需單卡互斥（video_gate），不可與其他重型推論併載"
+  },
+  "quantization": "int8",
+  "supported_capabilities": ["reference_to_video", "text_to_video", "audio_driven_lipsync"],
+  "input_formats": ["text/plain", "image/png", "image/jpeg", "image/webp", "audio/wav"],
+  "output_formats": ["video/mp4"],
+  "generation_defaults": {
+    "resolution": "480P",
+    "aspect_ratio": "16:9",
+    "ref_image_size": "match",
+    "duration_sec": 6,
+    "fps": 24,
+    "seed": 1247,
+    "max_reference_images": 9
+  },
+  "description": "MiniMax H3 Ref2VA 的 ComfyUI 接線：參考圖鎖臉（<Picture N>）＋音訊驅動對嘴（<Audio 1> 完全驅動口型）。權重唯讀共用 E:\\ShuZhidaoyan\\app\\comfyui\\ComfyUI\\models（含 qwen3vl text encoder、video/audio VAE、motion-context 節點）；流程為 POST /prompt → 輪詢 /history。Mock HTTP 已驗證，實機 GPU 冒煙待 #W524 釋放顯卡後執行。"
+}

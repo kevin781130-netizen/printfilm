@@ -6,7 +6,12 @@ SdCppVideoEngineAdapter，H3 只覆寫生成參數預設值（例如固定 24 fp
 """
 from __future__ import annotations
 
+import json
+import re
+import shutil
+import subprocess
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -350,6 +355,442 @@ class ComfyUIVideoEngineAdapter(ComfyUIEngineAdapter):
     capability = "video"
 
 
+H3_REF2VA_MAX_REF_IMAGES = 9
+H3_REF2VA_DURATION_RANGE = (0.2, 30.0)
+H3_REF2VA_AUDIO_CONTEXT_FRAMES = 24
+
+# 真實本機節點／權重（來源：E:\ShuZhidaoyan\app\comfyui\ComfyUI\custom_nodes\
+# ComfyUI-FeiHou-Easy-H3\nodes.py 的 NODE_CLASS_MAPPINGS 與 INPUT_TYPES，
+# 以及 app\backend\h3_pipeline.py 的權重檔名）。不得編造。
+H3_NODE_LOADER = "FeiHouEasyH3Loader"
+H3_NODE_GENERATE = "FeiHouEasyH3"
+H3_NODE_OUTPUT = "FeiHouEasyH3Output"
+H3_NODE_PROMPT_PREVIEW = "FeiHouEasyH3PromptPreview"
+H3_NODE_ATTENTION_PATCH = "MiniMaxH3MemoryEfficientSageAttentionPatch"
+H3_NODE_SAMPLER_SELECT = "KSamplerSelect"
+H3_NODE_SCHEDULER = "BasicScheduler"
+H3_NODE_NOISE = "RandomNoise"
+H3_NODE_GUIDER = "BasicGuider"
+H3_NODE_SAMPLER = "SamplerCustomAdvanced"
+H3_NODE_VAE_DECODE = "VAEDecode"
+H3_NODE_VAE_DECODE_AUDIO = "VAEDecodeAudio"
+H3_NODE_VIDEO_COMBINE = "VHS_VideoCombine"
+# 本機 /object_info 的合法值（實機 #W578 回饋）：小寫 "none" 才是 FeiHouEasyH3Loader
+# 的 second_*_model 選項之一；大寫 "NONE" 會被 prompt 驗證拒絕。
+H3_NONE_MODEL = "none"
+# VHS_VideoCombine 的 required 輸入（本機 object_info：loop_count 為必填）。
+H3_VIDEO_COMBINE_LOOP_COUNT = 0
+# prompt_optimizer_provider 的合法值（本機 object_info）；空字串非合法選項。
+H3_PROMPT_OPTIMIZER_PROVIDER = "local/Florence-2-base-ft"
+
+H3_WEIGHTS = {
+    "fl2va_model": "minimax/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+    "ref2va_model": "minimax/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+    "text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+    "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+    "clip_type": "minimax",
+}
+H3_RESOLUTIONS = {"480P": (864, 480), "720P": (1280, 720)}
+H3_ASPECTS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+H3_REF_IMAGE_SHORT_EDGES = ("match", "480", "544", "640", "736", "768", "832", "928", "1024", "1088")
+# FeiHou Easy H3 以 media_N / media_type_N 傳遞已上傳的參考媒體（embedded gallery）。
+H3_MEDIA_IMAGE = "image"
+H3_MEDIA_AUDIO = "audio"
+H3_MEDIA_VIDEO = "video"
+# 上傳子目錄：ComfyUI input/ 之下，回傳相對路徑為 "<subfolder>/<name>"。
+H3_UPLOAD_SUBFOLDER = "filmprint-h3"
+
+
+def _probe_media_seconds(path: Path, *, ffprobe: str = "ffprobe") -> float | None:
+    """以 ffprobe 讀媒體時長；不可用或缺工具時回 None（呼叫端 fail-closed）。"""
+    executable = shutil.which(ffprobe)
+    if executable is None or not path.is_file():
+        return None
+    command = [executable, "-v", "error", "-show_entries", "format=duration",
+               "-of", "json", str(path)]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=60,
+                                   encoding="utf-8")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        payload = json.loads(completed.stdout or "{}")
+        return float(payload["format"]["duration"])
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None
+
+
+def normalize_h3_ref2va_references(reference_images: Any) -> tuple[tuple[int, str], ...]:
+    """正規化參考圖：(slot, path/url)；去重、上限 9、slot 缺號依序補（P1-2）。"""
+    if reference_images is None:
+        return ()
+    if isinstance(reference_images, (str, bytes)):
+        reference_images = [reference_images]
+    out: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(reference_images):
+        if isinstance(entry, dict):
+            slot, value = entry.get("slot"), entry.get("url") or entry.get("path") or entry.get("image")
+        elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+            slot, value = entry
+        else:
+            slot, value = None, entry
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"參考圖 #{index} 缺少有效路徑")
+        value = value.strip()
+        if value in seen:
+            continue
+        seen.add(value)
+        if slot is None:
+            slot = len(out)
+        if isinstance(slot, bool) or not isinstance(slot, int) or slot < 0:
+            raise ValueError(f"參考圖 slot 非法: {slot!r}")
+        out.append((slot, value))
+        if len(out) >= H3_REF2VA_MAX_REF_IMAGES:
+            break
+    out.sort(key=lambda item: item[0])
+    return tuple(out)
+
+
+def h3_ref2va_task_type(*, has_references: bool, tail_first: bool, audio: Any = None) -> str:
+    """I2VA（以上一段尾幀開場）／Ref2VA（有參考圖或音訊）／T2VA。"""
+    if tail_first:
+        return "I2VA"
+    if has_references or audio:
+        return "Ref2VA"
+    return "T2VA"
+
+
+def build_h3_ref2va_workflow(
+    *,
+    prompt: str,
+    reference_images: Any = (),
+    audio: Any = None,
+    tail_first: bool = False,
+    tail_frame: Any = None,
+    previous_latent: Any = None,
+    width: int | None = None,
+    height: int | None = None,
+    duration_sec: float = 6,
+    fps: float = 24,
+    seed: int = 1247,
+    steps: int = 20,
+    resolution: str = "480P",
+    aspect_ratio: str = "16:9",
+    ref_image_size: str = "match",
+    filename_prefix: str = "filmprint/ref2va",
+    save_latent_prefix: str | None = None,
+    clip_index: int | None = None,
+) -> dict[str, Any]:
+    """建立可被真實 ComfyUI ``POST /prompt`` 接受的 H3 Ref2VA API 格式圖。
+
+    所有 class_type、輸入欄位、節點回傳槽序與權重檔名皆對齊本機
+    ``ComfyUI-FeiHou-Easy-H3``（nodes.py）與 ``h3_pipeline.py``；參考圖／音訊
+    走 FeiHouEasyH3 的 ``media_N``／``media_type_N`` embedded gallery 傳遞。
+
+    ``previous_latent``（長篇接力的 latent 銜接）目前**不支援**：本函式只產生
+    單段獨立圖，傳入即 ``ValueError`` fail-closed，絕不拼出半套銜接節點。
+    """
+    if previous_latent is not None:
+        raise ValueError(
+            "PREVIOUS_LATENT_UNSUPPORTED: 單段 Ref2VA 圖不含 Motion-Context 銜接節點，"
+            "拒絕拼出半套鏈段圖；請改由鏈段流程另外提供") from None
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("prompt 不可為空")
+    refs = normalize_h3_ref2va_references(reference_images)
+    if len(refs) > H3_REF2VA_MAX_REF_IMAGES:
+        raise ValueError(f"參考圖最多 {H3_REF2VA_MAX_REF_IMAGES} 張")
+    if resolution not in H3_RESOLUTIONS:
+        raise ValueError(f"resolution 必須為 {sorted(H3_RESOLUTIONS)}")
+    if aspect_ratio not in H3_ASPECTS:
+        raise ValueError(f"aspect_ratio 必須為 {H3_ASPECTS}")
+    if ref_image_size not in H3_REF_IMAGE_SHORT_EDGES:
+        raise ValueError(f"ref_image_size 必須為 {H3_REF_IMAGE_SHORT_EDGES}")
+    if not H3_REF2VA_DURATION_RANGE[0] <= duration_sec <= H3_REF2VA_DURATION_RANGE[1]:
+        raise ValueError(f"duration_sec 必須介於 {H3_REF2VA_DURATION_RANGE[0]}–{H3_REF2VA_DURATION_RANGE[1]}")
+    if tail_first and not tail_frame:
+        raise ValueError("tail_first 需要 tail_frame（上一段真實尾幀）")
+    default_width, default_height = H3_RESOLUTIONS[resolution]
+    width = int(width or default_width)
+    height = int(height or default_height)
+
+    media: dict[str, str] = {}
+    media_types: dict[str, str] = {}
+    media_index = 1
+    for slot, value in refs:
+        media[f"media_{media_index}"] = value
+        media_types[f"media_type_{media_index}"] = H3_MEDIA_IMAGE
+        media_index += 1
+    if tail_first and tail_frame:
+        media[f"media_{media_index}"] = str(tail_frame)
+        media_types[f"media_type_{media_index}"] = H3_MEDIA_IMAGE
+        media_index += 1
+    if audio:
+        media[f"media_{media_index}"] = str(audio)
+        media_types[f"media_type_{media_index}"] = H3_MEDIA_AUDIO
+
+    task_type = h3_ref2va_task_type(has_references=bool(refs), tail_first=tail_first, audio=audio)
+    nodes: dict[str, dict[str, Any]] = {
+        "1": {"class_type": H3_NODE_LOADER, "inputs": {
+            "fl2va_model": H3_WEIGHTS["fl2va_model"],
+            "ref2va_model": H3_WEIGHTS["ref2va_model"],
+            "text_encoder": H3_WEIGHTS["text_encoder"],
+            "video_vae": H3_WEIGHTS["video_vae"],
+            "audio_vae": H3_WEIGHTS["audio_vae"],
+            "custom_second_sampling_models": False,
+            "second_fl2va_model": H3_NONE_MODEL,
+            "second_ref2va_model": H3_NONE_MODEL,
+            "second_sampling_use_lora": True}},
+        # FeiHouEasyH3 輸出 MODEL(slot 0) → Sage patch → scheduler 與 guider。
+        "2": {"class_type": H3_NODE_ATTENTION_PATCH, "inputs": {"model": ["3", 0]}},
+        "3": {"class_type": H3_NODE_GENERATE, "inputs": {
+            "h3_bundle": ["1", 0],
+            "mode": "reference",
+            "prompt": prompt,
+            "resolution": resolution,
+            "aspect_ratio": aspect_ratio,
+            "width": width, "height": height,
+            "audio_duration_auto": "off",
+            "seconds": float(duration_sec),
+            "advanced": False,
+            "fps": float(fps),
+            "keyframe_role": "first",
+            "ref_image_size": ref_image_size,
+            "reference_mention_mode": "index",
+            "prompt_optimizer_enabled": False,
+            "prompt_optimizer_provider": H3_PROMPT_OPTIMIZER_PROVIDER,
+            "prompt_optimizer_scene_guide": "none",
+            "force_offload": False,
+            "low_vram_streamed_attention": False,
+            "reference_text_only": False,
+            **media, **media_types}},
+        "4": {"class_type": H3_NODE_OUTPUT, "inputs": {"h3_context": ["3", 2]}},
+        "5": {"class_type": H3_NODE_SAMPLER_SELECT, "inputs": {"sampler_name": "euler"}},
+        # scheduler 與 guider 都吃 Sage patch 的真 MODEL 輸出，不接 FeiHouEasyH3。
+        "6": {"class_type": H3_NODE_SCHEDULER, "inputs": {
+            "model": ["2", 0], "scheduler": "normal", "steps": int(steps), "denoise": 1.0}},
+        # RandomNoise 只接受 noise_seed（真節目錄無 model 輸入）。
+        "7": {"class_type": H3_NODE_NOISE, "inputs": {"noise_seed": int(seed)}},
+        "8": {"class_type": H3_NODE_GUIDER, "inputs": {"model": ["2", 0], "conditioning": ["4", 0]}},
+        "9": {"class_type": H3_NODE_SAMPLER, "inputs": {
+            "noise": ["7", 0], "guider": ["8", 0], "sampler": ["5", 0],
+            "sigmas": ["6", 0], "latent_image": ["4", 1]}},
+        # SamplerCustomAdvanced: output=slot0（影片用）、denoised_output=slot1（音訊用）。
+        "10": {"class_type": H3_NODE_VAE_DECODE, "inputs": {"samples": ["9", 0], "vae": ["4", 2]}},
+        "11": {"class_type": H3_NODE_VAE_DECODE_AUDIO, "inputs": {"samples": ["9", 1], "vae": ["4", 3]}},
+        "12": {"class_type": H3_NODE_VIDEO_COMBINE, "inputs": {
+            "images": ["10", 0], "audio": ["11", 0], "frame_rate": float(fps),
+            "loop_count": H3_VIDEO_COMBINE_LOOP_COUNT,
+            "filename_prefix": filename_prefix, "format": "video/h264-mp4",
+            "pingpong": False, "save_output": True, "save_metadata": True,
+            "trim_to_audio": False, "pix_fmt": "yuv420p", "crf": 20}},
+        "13": {"class_type": H3_NODE_PROMPT_PREVIEW, "inputs": {"text": ["4", 5]}},
+    }
+    nodes = _prune_orphans(nodes)
+    return {"prompt": prompt, "task_type": task_type, "nodes": nodes}
+
+
+def _prune_orphans(nodes: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """移除無法從輸出節點（VAEDecode/VAEDecodeAudio/Preview）抵達的孤節點。
+
+    ComfyUI 仍會執行孤立節點；送出孤節點等於送一顆不定時炸彈，因此這裡
+    以輸出端反向 BFS 只保留真正參與產出的節點。
+    """
+    outputish = {H3_NODE_VAE_DECODE, H3_NODE_VAE_DECODE_AUDIO, H3_NODE_VIDEO_COMBINE,
+                 H3_NODE_PROMPT_PREVIEW, "SaveImage", "SaveAudio"}
+    keep: set[str] = set()
+    stack = [node_id for node_id, node in nodes.items() if node.get("class_type") in outputish]
+    keep.update(stack)
+    while stack:
+        current = stack.pop()
+        for key, value in (nodes.get(current) or {}).get("inputs", {}).items():
+            if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str):
+                source = value[0]
+                if source in nodes and source not in keep:
+                    keep.add(source)
+                    stack.append(source)
+    return {node_id: node for node_id, node in nodes.items() if node_id in keep}
+
+
+class MiniMaxH3Ref2VAComfyUIAdapter(ComfyUIVideoEngineAdapter):
+    """MiniMax H3 Ref2VA（ComfyUI）：參考臉鎖定＋音訊驅動對嘴。
+
+    提交流程：上傳／注入參考圖與驅動音訊 → 建立參數化工作流 → POST /prompt →
+    輪詢 /history/{prompt_id} → 取輸出影片。沿用既有 ComfyUIVideoEngineAdapter
+    的運行時管理（GPU lease／discover_models），僅覆寫提交與輪詢。
+    """
+
+    adapter_id = "minimax-h3-ref2va.comfyui.v1"
+    label = "MiniMax H3 Ref2VA（ComfyUI 鎖臉對嘴）"
+    capability = "video"
+    manifest_ids = ("minimax-h3-ref2va", "minimax-h3-ref2va-comfyui")
+
+    def supports(self, manifest: EngineManifest) -> list[str]:
+        problems: list[str] = super().supports(manifest)
+        if manifest.api_protocol not in self.api_protocols:
+            problems.append(f"Adapter 不支援協定 {manifest.api_protocol}")
+        if manifest.manifest_id not in self.manifest_ids and manifest.engine_id not in self.manifest_ids:
+            problems.append(f"Adapter 不適用於 Manifest {manifest.manifest_id}")
+        return problems
+
+    def prepare_generation_parameters(self, manifest: EngineManifest, params: dict[str, Any]) -> dict[str, Any]:
+        prepared = dict(params or {})
+        refs = normalize_h3_ref2va_references(prepared.get("reference_images"))
+        prepared["reference_images"] = [value for _, value in refs]
+        prepared["audio"] = prepared.get("audio")
+        if not isinstance(prepared.get("prompt"), str) or not prepared["prompt"].strip():
+            raise ValueError("Ref2VA 需要非空 prompt（六欄位提示詞）")
+        return prepared
+
+    def build_workflow(self, manifest: EngineManifest, params: dict[str, Any]) -> dict[str, Any]:
+        defaults = dict(manifest.generation_defaults or {})
+        resolution, aspect, ref_edge = (str(defaults.get("resolution", "480P")),
+                                        str(defaults.get("aspect_ratio", "16:9")),
+                                        str(defaults.get("ref_image_size", "match")))
+        return build_h3_ref2va_workflow(
+            prompt=params["prompt"],
+            reference_images=params.get("reference_images"),
+            audio=params.get("audio"),
+            tail_first=bool(params.get("tail_first", False)),
+            tail_frame=params.get("tail_frame"),
+            width=params.get("width"),
+            height=params.get("height"),
+            duration_sec=float(params.get("duration_sec", defaults.get("duration_sec", 6))),
+            fps=float(params.get("fps", defaults.get("fps", 24))),
+            seed=int(params.get("seed", defaults.get("seed", 1247))),
+            steps=int(params.get("inference_steps", 20)),
+            resolution=resolution,
+            aspect_ratio=aspect,
+            ref_image_size=ref_edge,
+            filename_prefix=str(params.get("filename_prefix", "filmprint/ref2va")),
+        )
+
+    async def _upload_media(self, client, params: dict[str, Any]) -> dict[str, Any]:
+        """把參考圖／尾幀／音訊上傳到 ComfyUI input/ 並換成回傳的相對路徑。
+
+    - 一律走 ``/upload/image``（本機唯一可用的媒體上傳端點），回傳值為
+      ComfyUI 給的 ``{name, subfolder, type}``；帶子目錄時組成
+      ``subfolder/name`` 相對路徑（對應 ``LoadImage`` annotated 名稱）。
+    - 上傳失敗（HTTP 4xx/5xx／回傳缺 name）→ 直接拋出，**禁止提交**半套圖。
+    - 音訊會額外核對時長（ffprobe）：讀不到或 <=0 → fail-closed 拒絕，
+      避免無聲道／空殼音訊被當成驅動音訊送出。
+    """
+        result = dict(params)
+        uploaded: list[str] = []
+        for value in params.get("reference_images") or []:
+            if re.match(r"^https?://", str(value)):
+                uploaded.append(value)
+                continue
+            path = Path(value)
+            if not path.is_file():
+                raise ValueError(f"UPLOAD_FAILED: 參考圖不存在 {value}")
+            uploaded.append(await client.upload_image(
+                path.read_bytes(), path.name, subfolder=H3_UPLOAD_SUBFOLDER, overwrite=True))
+        result["reference_images"] = uploaded
+
+        if params.get("tail_frame") is not None:
+            value = str(params["tail_frame"])
+            if not re.match(r"^https?://", value):
+                path = Path(value)
+                if not path.is_file():
+                    raise ValueError(f"UPLOAD_FAILED: 尾幀不存在 {value}")
+                result["tail_frame"] = await client.upload_image(
+                    path.read_bytes(), path.name, subfolder=H3_UPLOAD_SUBFOLDER, overwrite=True)
+
+        audio = params.get("audio")
+        if audio and not re.match(r"^https?://", str(audio)):
+            path = Path(audio)
+            if not path.is_file():
+                raise ValueError(f"UPLOAD_FAILED: 音訊不存在 {audio}")
+            seconds = _probe_media_seconds(path)
+            if seconds is None or seconds <= 0.0:
+                raise ValueError(f"UNREADABLE_AUDIO: 無法取得音訊時長 {audio}")
+            relative = await client.upload_image(
+                path.read_bytes(), path.name, subfolder=H3_UPLOAD_SUBFOLDER, overwrite=True)
+            result["audio"] = relative
+            result["audio_seconds"] = round(seconds, 3)
+        return result
+
+    async def submit_generation(self, ctx: EngineContext, request: ProviderRequest) -> ProviderSubmission:
+        from app.services.comfyui.client import ComfyUIClient
+
+        params = self.prepare_generation_parameters(ctx.manifest, dict(request.parameters))
+        client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
+        await client.system_stats()  # fail-closed：Runtime 不可達即拋錯
+        params = await self._upload_media(client, params)
+        workflow = self.build_workflow(ctx.manifest, params)
+        prompt_id = f"h3-ref2va-{request.operation_id or 'op'}"[:64]
+        await client.submit_prompt(workflow["nodes"], prompt_id=prompt_id,
+                                   client_id="filmprint-engine-admin")
+        generate_inputs = workflow["nodes"]["3"]["inputs"]
+        media_count = sum(1 for key in generate_inputs if key.startswith("media_")
+                          and not key.startswith("media_type_"))
+        return ProviderSubmission(status="queued", provider_task_id=prompt_id,
+                                  metadata={"task_type": workflow["task_type"],
+                                            "reference_count": len(params.get("reference_images", [])),
+                                            "media_count": media_count,
+                                            "audio": bool(params.get("audio")),
+                                            "audio_seconds": params.get("audio_seconds"),
+                                            "resolution": generate_inputs["resolution"],
+                                            "seconds": generate_inputs["seconds"]})
+
+    async def get_task_status(self, ctx: EngineContext, provider_task_id: str) -> ProviderResult:
+        from app.services.comfyui.client import ComfyUIError, ComfyUIClient
+
+        client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
+        try:
+            record = await client.history(provider_task_id)
+        except ComfyUIError as exc:
+            return ProviderResult(status="unknown", provider_task_id=provider_task_id,
+                                  error_code="COMFYUI_UNREACHABLE", error_message=str(exc)[:240])
+        if not record:
+            return ProviderResult(status="running", provider_task_id=provider_task_id)
+        status = (record.get("status") or {})
+        if status.get("completed"):
+            return ProviderResult(status="succeeded", provider_task_id=provider_task_id,
+                                  metadata={"history": record})
+        if status.get("status_str") in {"error", "failed"}:
+            return ProviderResult(status="failed", provider_task_id=provider_task_id,
+                                  error_code="COMFYUI_JOB_FAILED", error_message=str(status)[:240])
+        return ProviderResult(status="running", provider_task_id=provider_task_id)
+
+    async def retrieve_result(self, ctx: EngineContext, result: ProviderResult) -> ProviderDelivery:
+        from app.services.comfyui.client import ComfyUIClient
+        from app.services.provider_adapters import ProviderAsset
+
+        record = (result.metadata or {}).get("history") or {}
+        outputs = record.get("outputs") or {}
+        assets: list[ProviderAsset] = []
+        url = ""
+        for node in outputs.values():
+            if not isinstance(node, dict):
+                continue
+            for key in ("videos", "gifs", "images"):
+                for item in node.get(key, []) or []:
+                    filename, subfolder = item.get("filename", ""), item.get("subfolder", "")
+                    assets.append(ProviderAsset(uri=filename, media_type="video/mp4", role="primary",
+                                                metadata={"subfolder": subfolder, "type": item.get("type", "output")}))
+                    if not url:
+                        client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
+                        url = client.view_url(filename, subfolder, "output")
+        return ProviderDelivery(assets=tuple(assets), metadata={"url": url, "provider_task_id": result.provider_task_id})
+
+    async def cancel_task(self, ctx: EngineContext, provider_task_id: str) -> ProviderResult:
+        from app.services.comfyui.client import ComfyUIError, ComfyUIClient
+
+        client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
+        try:
+            cancelled = await client.cancel_job(provider_task_id)
+        except ComfyUIError as exc:
+            return ProviderResult(status="unknown", provider_task_id=provider_task_id,
+                                  error_code="COMFYUI_CANCEL_FAILED", error_message=str(exc)[:240])
+        return ProviderResult(status="cancelled" if cancelled else "unknown",
+                              provider_task_id=provider_task_id)
+
+
 def builtin_engine_adapters() -> list[EngineAdapter]:
     return [SdCppVideoEngineAdapter(), MiniMaxH3Adapter(), OpenAICompatibleEngineAdapter(),
-            ComfyUIEngineAdapter(), ComfyUIVideoEngineAdapter()]
+            ComfyUIEngineAdapter(), ComfyUIVideoEngineAdapter(), MiniMaxH3Ref2VAComfyUIAdapter()]
