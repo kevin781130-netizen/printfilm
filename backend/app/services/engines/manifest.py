@@ -21,7 +21,7 @@ MANIFEST_SCHEMA_VERSION = 1
 BUILTIN_MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
 MAX_MANIFEST_BYTES = 256 * 1024
 
-ManifestCapability = Literal["video", "image"]
+ManifestCapability = Literal["video", "image", "text"]
 ComponentKind = Literal["file", "dir"]
 ComponentFormat = Literal["gguf", "safetensors", "ckpt", "pt", "bin", "onnx", "any"]
 OptionType = Literal["bool", "int", "float", "string", "enum"]

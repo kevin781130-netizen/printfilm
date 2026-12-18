@@ -350,6 +350,239 @@ class ComfyUIVideoEngineAdapter(ComfyUIEngineAdapter):
     capability = "video"
 
 
+H3_REF2VA_MAX_REF_IMAGES = 9
+H3_REF2VA_RESOLUTIONS = ((832, 480), (480, 832), (1280, 720))
+H3_REF2VA_DURATION_RANGE = (1, 15)
+H3_REF2VA_AUDIO_CONTEXT_FRAMES = 24
+
+
+def normalize_h3_ref2va_references(reference_images: Any) -> tuple[tuple[int, str], ...]:
+    """正規化參考圖：(slot, path/url)；去重、上限 9、slot 缺號依序補（P1-2）。"""
+    if reference_images is None:
+        return ()
+    if isinstance(reference_images, (str, bytes)):
+        reference_images = [reference_images]
+    out: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(reference_images):
+        if isinstance(entry, dict):
+            slot, value = entry.get("slot"), entry.get("url") or entry.get("path") or entry.get("image")
+        elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+            slot, value = entry
+        else:
+            slot, value = None, entry
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"參考圖 #{index} 缺少有效路徑")
+        value = value.strip()
+        if value in seen:
+            continue
+        seen.add(value)
+        if slot is None:
+            slot = len(out)
+        if isinstance(slot, bool) or not isinstance(slot, int) or slot < 0:
+            raise ValueError(f"參考圖 slot 非法: {slot!r}")
+        out.append((slot, value))
+        if len(out) >= H3_REF2VA_MAX_REF_IMAGES:
+            break
+    out.sort(key=lambda item: item[0])
+    return tuple(out)
+
+
+def h3_ref2va_task_type(*, has_references: bool, tail_first: bool, audio: Any = None) -> str:
+    """I2VA（以上一段尾幀開場）／Ref2VA（有參考圖或音訊）／T2VA。"""
+    if tail_first:
+        return "I2VA"
+    if has_references or audio:
+        return "Ref2VA"
+    return "T2VA"
+
+
+def build_h3_ref2va_workflow(
+    *,
+    prompt: str,
+    reference_images: Any = (),
+    audio: Any = None,
+    tail_first: bool = False,
+    tail_frame: Any = None,
+    previous_latent: Any = None,
+    width: int = 832,
+    height: int = 480,
+    duration_sec: float = 6,
+    fps: float = 24,
+    seed: int = 1247,
+    steps: int = 6,
+    save_latent_prefix: str = "h3_context/filmprint/clip",
+    clip_index: int = 1,
+) -> dict[str, Any]:
+    """建立 H3 Ref2VA 的可參數化乾淨工作流圖（潔淨室，不依賴外部 JSON）。
+
+    節點契約沿用 MiniMax H3 自訂節點：137/142/143＝固定參考槽位 0-2、
+    890+N＝自建 LoadImage（≥3）、880+N＝LoadAudio、939＝尾幀 LoadImage、
+    200＝LoadLatent、201＝MotionContext、202＝Trim(match_tail)、203＝SaveLatent。
+    """
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("prompt 不可為空")
+    frames = duration_sec * fps
+    if not H3_REF2VA_DURATION_RANGE[0] <= frames / fps <= H3_REF2VA_DURATION_RANGE[1]:
+        raise ValueError(f"duration_sec 必須介於 {H3_REF2VA_DURATION_RANGE[0]}–{H3_REF2VA_DURATION_RANGE[1]}")
+    refs = normalize_h3_ref2va_references(reference_images)
+    task_type = h3_ref2va_task_type(has_references=bool(refs), tail_first=tail_first, audio=audio)
+    nodes: dict[str, dict[str, Any]] = {
+        "154": {"class_type": "MiniMaxH3Conditioning", "inputs": {
+            "prompt": prompt, "task_type": task_type, "clip_index": clip_index}},
+        "115": {"class_type": "MiniMaxH3AspectRatio", "inputs": {
+            "width": int(width), "height": int(height), "fps": float(fps), "duration_sec": float(duration_sec)}},
+        "129": {"class_type": "MiniMaxH3Sampling", "inputs": {
+            "seed": int(seed), "steps": int(steps), "cfg": 1.0, "sampler": "res_multistep", "scheduler": "beta"}},
+        "203": {"class_type": "MiniMaxH3MotionContextSaveLatent", "inputs": {
+            "filename_prefix": save_latent_prefix, "clip_index": int(clip_index)}},
+    }
+    if tail_first:
+        if not tail_frame:
+            raise ValueError("tail_first 需要 tail_frame（上一段真實尾幀）")
+        nodes["939"] = {"class_type": "LoadImage", "inputs": {"image": str(tail_frame)}}
+        nodes["154"]["inputs"]["first_frame"] = ["939", 0]
+    if refs:
+        for position, (slot, value) in enumerate(refs):
+            if slot in (0, 1, 2):
+                nodes[str((137, 142, 143)[slot])] = {"class_type": "LoadImage", "inputs": {"image": value}}
+            else:
+                nodes[str(890 + slot)] = {"class_type": "LoadImage", "inputs": {"image": value}}
+            nodes["154"]["inputs"].setdefault("reference_images", []).append(value)
+    if audio:
+        nodes["880"] = {"class_type": "LoadAudio", "inputs": {"audio": str(audio)}}
+        nodes["154"]["inputs"]["audio"] = ["880", 0]
+    if previous_latent:
+        nodes["200"] = {"class_type": "MiniMaxH3MotionContextLoadLatent",
+                        "inputs": {"latent_path": str(previous_latent)}}
+        nodes["201"] = {"class_type": "MiniMaxH3MotionContext", "inputs": {
+            "context_latent": ["200", 0], "context_length": "22",
+            "audio_context_length": H3_REF2VA_AUDIO_CONTEXT_FRAMES,
+            "conditioning": ["154", 0], "latent": ["154", 1]}}
+        nodes["202"] = {"class_type": "MiniMaxH3MotionContextTrim", "inputs": {
+            "trim_frames": ["201", 1], "match_tail": True}}
+    return {"prompt": prompt, "task_type": task_type, "nodes": nodes}
+
+
+class MiniMaxH3Ref2VAComfyUIAdapter(ComfyUIVideoEngineAdapter):
+    """MiniMax H3 Ref2VA（ComfyUI）：參考臉鎖定＋音訊驅動對嘴。
+
+    提交流程：上傳／注入參考圖與驅動音訊 → 建立參數化工作流 → POST /prompt →
+    輪詢 /history/{prompt_id} → 取輸出影片。沿用既有 ComfyUIVideoEngineAdapter
+    的運行時管理（GPU lease／discover_models），僅覆寫提交與輪詢。
+    """
+
+    adapter_id = "minimax-h3-ref2va.comfyui.v1"
+    label = "MiniMax H3 Ref2VA（ComfyUI 鎖臉對嘴）"
+    capability = "video"
+    manifest_ids = ("minimax-h3-ref2va", "minimax-h3-ref2va-comfyui")
+
+    def supports(self, manifest: EngineManifest) -> list[str]:
+        problems: list[str] = super().supports(manifest)
+        if manifest.api_protocol not in self.api_protocols:
+            problems.append(f"Adapter 不支援協定 {manifest.api_protocol}")
+        if manifest.manifest_id not in self.manifest_ids and manifest.engine_id not in self.manifest_ids:
+            problems.append(f"Adapter 不適用於 Manifest {manifest.manifest_id}")
+        return problems
+
+    def prepare_generation_parameters(self, manifest: EngineManifest, params: dict[str, Any]) -> dict[str, Any]:
+        prepared = dict(params or {})
+        refs = normalize_h3_ref2va_references(prepared.get("reference_images"))
+        prepared["reference_images"] = [value for _, value in refs]
+        prepared["audio"] = prepared.get("audio")
+        if not isinstance(prepared.get("prompt"), str) or not prepared["prompt"].strip():
+            raise ValueError("Ref2VA 需要非空 prompt（六欄位提示詞）")
+        return prepared
+
+    def build_workflow(self, manifest: EngineManifest, params: dict[str, Any]) -> dict[str, Any]:
+        defaults = dict(manifest.generation_defaults or {})
+        width, _, height = str(defaults.get("resolution", "832x480")).partition("x")
+        return build_h3_ref2va_workflow(
+            prompt=params["prompt"],
+            reference_images=params.get("reference_images"),
+            audio=params.get("audio"),
+            tail_first=bool(params.get("tail_first", False)),
+            tail_frame=params.get("tail_frame"),
+            previous_latent=params.get("previous_latent"),
+            width=int(width or 832), height=int(height or 480),
+            duration_sec=float(params.get("duration_sec", defaults.get("duration_sec", 6))),
+            fps=float(params.get("fps", defaults.get("fps", 24))),
+            seed=int(params.get("seed", defaults.get("seed", 1247))),
+            save_latent_prefix=str(params.get("save_latent_prefix", "h3_context/filmprint/clip")),
+            clip_index=int(params.get("clip_index", 1)),
+        )
+
+    async def submit_generation(self, ctx: EngineContext, request: ProviderRequest) -> ProviderSubmission:
+        from app.services.comfyui.client import ComfyUIClient
+
+        params = self.prepare_generation_parameters(ctx.manifest, dict(request.parameters))
+        client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
+        await client.system_stats()  # fail-closed：Runtime 不可達即拋錯
+        workflow = self.build_workflow(ctx.manifest, params)
+        prompt_id = f"h3-ref2va-{request.operation_id or 'op'}"[:64]
+        await client.submit_prompt(workflow["nodes"], prompt_id=prompt_id,
+                                   client_id="filmprint-engine-admin")
+        return ProviderSubmission(status="queued", provider_task_id=prompt_id,
+                                  metadata={"task_type": workflow["task_type"],
+                                            "reference_count": len(workflow["nodes"].get("154", {}).get(
+                                                "inputs", {}).get("reference_images", [])),
+                                            "audio": bool(workflow["nodes"].get("154", {}).get(
+                                                "inputs", {}).get("audio"))})
+
+    async def get_task_status(self, ctx: EngineContext, provider_task_id: str) -> ProviderResult:
+        from app.services.comfyui.client import ComfyUIError, ComfyUIClient
+
+        client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
+        try:
+            record = await client.history(provider_task_id)
+        except ComfyUIError as exc:
+            return ProviderResult(status="unknown", provider_task_id=provider_task_id,
+                                  error_code="COMFYUI_UNREACHABLE", error_message=str(exc)[:240])
+        if not record:
+            return ProviderResult(status="running", provider_task_id=provider_task_id)
+        status = (record.get("status") or {})
+        if status.get("completed"):
+            return ProviderResult(status="succeeded", provider_task_id=provider_task_id,
+                                  metadata={"history": record})
+        if status.get("status_str") in {"error", "failed"}:
+            return ProviderResult(status="failed", provider_task_id=provider_task_id,
+                                  error_code="COMFYUI_JOB_FAILED", error_message=str(status)[:240])
+        return ProviderResult(status="running", provider_task_id=provider_task_id)
+
+    async def retrieve_result(self, ctx: EngineContext, result: ProviderResult) -> ProviderDelivery:
+        from app.services.comfyui.client import ComfyUIClient
+        from app.services.provider_adapters import ProviderAsset
+
+        record = (result.metadata or {}).get("history") or {}
+        outputs = record.get("outputs") or {}
+        assets: list[ProviderAsset] = []
+        url = ""
+        for node in outputs.values():
+            if not isinstance(node, dict):
+                continue
+            for key in ("videos", "gifs", "images"):
+                for item in node.get(key, []) or []:
+                    filename, subfolder = item.get("filename", ""), item.get("subfolder", "")
+                    assets.append(ProviderAsset(uri=filename, media_type="video/mp4", role="primary",
+                                                metadata={"subfolder": subfolder, "type": item.get("type", "output")}))
+                    if not url:
+                        client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
+                        url = client.view_url(filename, subfolder, "output")
+        return ProviderDelivery(assets=tuple(assets), metadata={"url": url, "provider_task_id": result.provider_task_id})
+
+    async def cancel_task(self, ctx: EngineContext, provider_task_id: str) -> ProviderResult:
+        from app.services.comfyui.client import ComfyUIError, ComfyUIClient
+
+        client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
+        try:
+            cancelled = await client.cancel_job(provider_task_id)
+        except ComfyUIError as exc:
+            return ProviderResult(status="unknown", provider_task_id=provider_task_id,
+                                  error_code="COMFYUI_CANCEL_FAILED", error_message=str(exc)[:240])
+        return ProviderResult(status="cancelled" if cancelled else "unknown",
+                              provider_task_id=provider_task_id)
+
+
 def builtin_engine_adapters() -> list[EngineAdapter]:
     return [SdCppVideoEngineAdapter(), MiniMaxH3Adapter(), OpenAICompatibleEngineAdapter(),
-            ComfyUIEngineAdapter(), ComfyUIVideoEngineAdapter()]
+            ComfyUIEngineAdapter(), ComfyUIVideoEngineAdapter(), MiniMaxH3Ref2VAComfyUIAdapter()]

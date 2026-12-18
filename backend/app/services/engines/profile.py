@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .manifest import EngineManifest
 
 # 每種能力對應一個固定的引擎槽位（沿用既有渠道 ID、GPU Lease 引擎名與 Controller 設定鍵）
-ENGINE_SLOTS: dict[str, str] = {"video": "local-video", "image": "localai-image"}
+ENGINE_SLOTS: dict[str, str] = {"video": "local-video", "image": "localai-image", "text": "localai-text"}
 _EXTRA_ARG = re.compile(r"^[A-Za-z0-9_.,=:+\-]{1,120}$")
 _PROFILE_ID = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
