@@ -375,6 +375,13 @@ H3_NODE_SAMPLER = "SamplerCustomAdvanced"
 H3_NODE_VAE_DECODE = "VAEDecode"
 H3_NODE_VAE_DECODE_AUDIO = "VAEDecodeAudio"
 H3_NODE_VIDEO_COMBINE = "VHS_VideoCombine"
+# 本機 /object_info 的合法值（實機 #W578 回饋）：小寫 "none" 才是 FeiHouEasyH3Loader
+# 的 second_*_model 選項之一；大寫 "NONE" 會被 prompt 驗證拒絕。
+H3_NONE_MODEL = "none"
+# VHS_VideoCombine 的 required 輸入（本機 object_info：loop_count 為必填）。
+H3_VIDEO_COMBINE_LOOP_COUNT = 0
+# prompt_optimizer_provider 的合法值（本機 object_info）；空字串非合法選項。
+H3_PROMPT_OPTIMIZER_PROVIDER = "local/Florence-2-base-ft"
 
 H3_WEIGHTS = {
     "fl2va_model": "minimax/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
@@ -534,8 +541,8 @@ def build_h3_ref2va_workflow(
             "video_vae": H3_WEIGHTS["video_vae"],
             "audio_vae": H3_WEIGHTS["audio_vae"],
             "custom_second_sampling_models": False,
-            "second_fl2va_model": "NONE",
-            "second_ref2va_model": "NONE",
+            "second_fl2va_model": H3_NONE_MODEL,
+            "second_ref2va_model": H3_NONE_MODEL,
             "second_sampling_use_lora": True}},
         # FeiHouEasyH3 輸出 MODEL(slot 0) → Sage patch → scheduler 與 guider。
         "2": {"class_type": H3_NODE_ATTENTION_PATCH, "inputs": {"model": ["3", 0]}},
@@ -554,7 +561,7 @@ def build_h3_ref2va_workflow(
             "ref_image_size": ref_image_size,
             "reference_mention_mode": "index",
             "prompt_optimizer_enabled": False,
-            "prompt_optimizer_provider": "",
+            "prompt_optimizer_provider": H3_PROMPT_OPTIMIZER_PROVIDER,
             "prompt_optimizer_scene_guide": "none",
             "force_offload": False,
             "low_vram_streamed_attention": False,
@@ -576,6 +583,7 @@ def build_h3_ref2va_workflow(
         "11": {"class_type": H3_NODE_VAE_DECODE_AUDIO, "inputs": {"samples": ["9", 1], "vae": ["4", 3]}},
         "12": {"class_type": H3_NODE_VIDEO_COMBINE, "inputs": {
             "images": ["10", 0], "audio": ["11", 0], "frame_rate": float(fps),
+            "loop_count": H3_VIDEO_COMBINE_LOOP_COUNT,
             "filename_prefix": filename_prefix, "format": "video/h264-mp4",
             "pingpong": False, "save_output": True, "save_metadata": True,
             "trim_to_audio": False, "pix_fmt": "yuv420p", "crf": 20}},

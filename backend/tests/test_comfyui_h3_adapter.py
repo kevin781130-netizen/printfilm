@@ -190,6 +190,27 @@ def test_upload_subfolder_and_patch_constant():
     assert H3_NODE_ATTENTION_PATCH == "MiniMaxH3MemoryEfficientSageAttentionPatch"
 
 
+def test_real_host_contract_values_from_object_info():
+    """#W578 實機冒煙抓出的 3 處契約落差，必須以合法值送出。
+
+    本機 /object_info 回饋：second_*_model 合法值含小寫 "none"、VHS_VideoCombine
+    的 loop_count 為 required、prompt_optimizer_provider 合法值含
+    "local/Florence-2-base-ft"。這些值任一錯都會被 ComfyUI /prompt 驗證拒絕。
+    """
+    nodes = build_h3_ref2va_workflow(prompt="p", audio="/a.wav")["nodes"]
+    loader = nodes["1"]["inputs"]
+    assert loader["second_fl2va_model"] == "none", "不得使用大寫 NONE（本機 prompt 會拒）"
+    assert loader["second_ref2va_model"] == "none"
+    combine = nodes["12"]["inputs"]
+    assert "loop_count" in combine and isinstance(combine["loop_count"], int), \
+        "VHS_VideoCombine 的 loop_count 為 required，缺漏會被拒"
+    generate = nodes["3"]["inputs"]
+    assert generate["prompt_optimizer_provider"] == "local/Florence-2-base-ft", \
+        "prompt_optimizer_provider 空字串非本機合法選項"
+    # prompt_optimizer 關閉時 provider 仍須合法（開關與 provider 是兩個輸入）。
+    assert generate["prompt_optimizer_enabled"] is False
+
+
 # ------------------------------------------------------------------ real-node contract
 
 
