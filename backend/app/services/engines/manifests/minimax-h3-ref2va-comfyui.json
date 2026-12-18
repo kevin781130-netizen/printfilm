@@ -92,7 +92,9 @@
   "input_formats": ["text/plain", "image/png", "image/jpeg", "image/webp", "audio/wav"],
   "output_formats": ["video/mp4"],
   "generation_defaults": {
-    "resolution": "832x480",
+    "resolution": "480P",
+    "aspect_ratio": "16:9",
+    "ref_image_size": "match",
     "duration_sec": 6,
     "fps": 24,
     "seed": 1247,

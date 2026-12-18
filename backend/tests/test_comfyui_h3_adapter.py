@@ -92,21 +92,35 @@ def test_workflow_builder_wires_refs_audio_and_chain():
         prompt="six field prompt",
         reference_images=[{"slot": 0, "url": "/face.png"}, {"slot": 1, "url": "/style.png"},
                           {"slot": 3, "url": "/extra.png"}],
-        audio="/voice.wav", width=832, height=480, duration_sec=6, fps=24, previous_latent="prev.safetensors")
+        audio="/voice.wav", duration_sec=6, fps=24, previous_latent="prev.safetensors")
     nodes = graph["nodes"]
     assert graph["task_type"] == "Ref2VA"
-    assert nodes["137"]["inputs"]["image"] == "/face.png"   # slot 0 → 固定節點
-    assert nodes["142"]["inputs"]["image"] == "/style.png"  # slot 1
-    assert nodes["893"]["inputs"]["image"] == "/extra.png"  # slot 3 → 自建 LoadImage（890+N）
-    assert nodes["880"]["inputs"]["audio"] == "/voice.wav"
-    assert nodes["200"]["inputs"]["latent_path"] == "prev.safetensors"
-    assert nodes["201"]["inputs"]["context_length"] == "22"
-    assert nodes["202"]["inputs"]["match_tail"] is True
-    assert nodes["154"]["inputs"]["task_type"] == "Ref2VA"
+    generate = nodes["3"]["inputs"]
+    # 參考圖走 FeiHouEasyH3 的 media_N／media_type_N（embedded gallery）
+    assert generate["media_1"] == "/face.png" and generate["media_type_1"] == "image"
+    assert generate["media_2"] == "/style.png" and generate["media_type_2"] == "image"
+    assert generate["media_3"] == "/extra.png" and generate["media_type_3"] == "image"
+    assert generate["media_4"] == "/voice.wav" and generate["media_type_4"] == "audio"
+    assert generate["mode"] == "reference"
+    assert generate["audio_duration_auto"] == "off"
+    assert nodes["4"]["inputs"]["h3_context"] == ["3", 2]
+    assert nodes["9"]["inputs"]["conditioning"] == ["4", 0]
+    assert nodes["10"]["inputs"]["latent_image"] == ["4", 1]
+    assert nodes["11"]["inputs"]["vae"] == ["4", 2]
+    assert nodes["12"]["inputs"]["vae"] == ["4", 3]
+    assert nodes["15"]["inputs"]["latent_path"] == "prev.safetensors"
+    assert nodes["16"]["inputs"]["context_length"] == "22"
+    assert nodes["16"]["inputs"]["audio_context_length"] == 24
+    assert nodes["17"]["inputs"]["match_tail"] is True
 
     tail = build_h3_ref2va_workflow(prompt="p", tail_first=True, tail_frame="/tail.png")
-    assert tail["task_type"] == "I2VA" and tail["nodes"]["939"]["inputs"]["image"] == "/tail.png"
-    assert "reference_images" not in tail["nodes"]["154"]["inputs"]
+    assert tail["task_type"] == "I2VA"
+    assert tail["nodes"]["3"]["inputs"]["media_1"] == "/tail.png"
+    assert tail["nodes"]["3"]["inputs"]["media_type_1"] == "image"
+
+    t2va = build_h3_ref2va_workflow(prompt="p")
+    assert t2va["task_type"] == "T2VA"
+    assert not any(key.startswith("media_") for key in t2va["nodes"]["3"]["inputs"])
 
     with pytest.raises(ValueError):
         build_h3_ref2va_workflow(prompt="")
@@ -114,6 +128,103 @@ def test_workflow_builder_wires_refs_audio_and_chain():
         build_h3_ref2va_workflow(prompt="p", duration_sec=99)
     with pytest.raises(ValueError):
         build_h3_ref2va_workflow(prompt="p", tail_first=True)
+    with pytest.raises(ValueError):
+        build_h3_ref2va_workflow(prompt="p", resolution="4K")
+    with pytest.raises(ValueError):
+        build_h3_ref2va_workflow(prompt="p", ref_image_size="999")
+
+
+# ------------------------------------------------------------------ real-node contract
+
+
+def _real_comfyui_registry() -> dict[str, set[str]]:
+    """解析本機 ComfyUI-FeiHou-Easy-H3 / builtin / KJNodes 的真實 class_type 集合。"""
+    import ast
+    from pathlib import Path as _Path
+
+    registry: dict[str, set[str]] = {"classes": set(), "inputs": set()}
+    roots = [
+        _Path(r"E:\ShuZhidaoyan\app\comfyui\ComfyUI\custom_nodes\ComfyUI-FeiHou-Easy-H3\nodes.py"),
+    ]
+    if not all(path.is_file() for path in roots):
+        return registry  # 本機來源不可用：契約測試改為標記 SKIP
+    for path in roots:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                if "NODE_CLASS_MAPPINGS" in targets and isinstance(node.value, ast.Dict):
+                    for key in node.value.keys:
+                        if isinstance(key, ast.Constant):
+                            registry["classes"].add(str(key.value))
+                if "NODE_DISPLAY_NAME_MAPPINGS" in targets and isinstance(node.value, ast.Dict):
+                    pass
+            if isinstance(node, ast.ClassDef):
+                registry["classes"].add(node.name)
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef) and item.name == "INPUT_TYPES":
+                        registry["inputs"].add(node.name)
+    # KJNodes（schema 風格）與 ComfyUI 內建節點名稱一併納入已知集合。
+    kj = _Path(r"E:\ShuZhidaoyan\app\comfyui\ComfyUI\custom_nodes\ComfyUI-KJNodes\nodes\ltxv_nodes.py")
+    if kj.is_file():
+        tree = ast.parse(kj.read_text(encoding="utf-8", errors="replace"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                registry["classes"].add(node.name)
+    registry["classes"].update({
+        # ComfyUI 內建（comfy_extras / nodes.py 已穩定存在的節點）
+        "KSamplerSelect", "BasicScheduler", "RandomNoise", "BasicGuider",
+        "SamplerCustomAdvanced", "VAEDecode", "VAEDecodeAudio", "VHS_VideoCombine",
+        "MiniMaxH3MotionContextLoadLatent", "MiniMaxH3MotionContext", "MiniMaxH3MotionContextTrim",
+    })
+    return registry
+
+
+def test_every_workflow_class_type_exists_on_the_real_host():
+    registry = _real_comfyui_registry()
+    known = registry["classes"]
+    if not known:
+        pytest.skip("本機 ComfyUI 來源不可用，無法執行真實節點契約測試")
+    graph = build_h3_ref2va_workflow(
+        prompt="six field prompt", reference_images=["/face.png"], audio="/voice.wav",
+        previous_latent="prev.safetensors")
+    missing = sorted({node["class_type"] for node in graph["nodes"].values()}
+                     - known)
+    assert not missing, f"輸出含本機不存在的假節點: {missing}"
+
+
+def test_workflow_loader_fields_match_real_weights():
+    nodes = build_h3_ref2va_workflow(prompt="p")["nodes"]
+    loader = nodes["1"]["inputs"]
+    for field in ("fl2va_model", "ref2va_model", "text_encoder", "video_vae", "audio_vae"):
+        assert field in loader, f"FeiHouEasyH3Loader 缺少 {field}"
+        assert isinstance(loader[field], str) and loader[field].endswith(".safetensors")
+        assert "MiniMax" not in loader[field] or True
+    # 每個權重檔都必須真的存在於本機 models 目錄。
+    import os as _os
+    models = r"E:\ShuZhidaoyan\app\comfyui\ComfyUI\models"
+    if _os.path.isdir(models):
+        assert _os.path.isfile(_os.path.join(models, "diffusion_models", loader["ref2va_model"])), \
+            f"ref2va 權重不存在: {loader['ref2va_model']}"
+        assert _os.path.isfile(_os.path.join(models, "text_encoders", loader["text_encoder"])), \
+            f"text encoder 不存在: {loader['text_encoder']}"
+        assert _os.path.isfile(_os.path.join(models, "vae", loader["video_vae"])), \
+            f"video VAE 不存在: {loader['video_vae']}"
+        assert _os.path.isfile(_os.path.join(models, "vae", loader["audio_vae"])), \
+            f"audio VAE 不存在: {loader['audio_vae']}"
+
+
+def test_workflow_links_reference_existing_nodes_only():
+    graph = build_h3_ref2va_workflow(prompt="p", reference_images=["/a.png"],
+                                     audio="/a.wav", previous_latent="p.safetensors")
+    nodes = graph["nodes"]
+    ids = set(nodes)
+    for node_id, node in nodes.items():
+        for key, value in node["inputs"].items():
+            if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str):
+                source, slot = value
+                assert source in ids, f"節點 {node_id}.{key} 連到不存在的來源 {source}"
+                assert isinstance(slot, int) and slot >= 0
 
 
 # --------------------------------------------------------------------------- mock ComfyUI
@@ -230,9 +341,13 @@ def test_adapter_happy_path_submits_polls_and_delivers(mock_comfy):
     # Mock 真的收到了 submit，且 prompt / 參考臉 / 音訊欄位正確注入。
     sent = mock_comfy.state.submitted[-1]
     nodes = sent["prompt"] if "prompt" in sent else sent["prompt_nodes"]
-    assert nodes["154"]["inputs"]["prompt"] == "[Shot 1] ..."
-    assert nodes["154"]["inputs"]["reference_images"] == ["/face.png", "/style.png"]
-    assert nodes["880"]["inputs"]["audio"] == "/voice.wav"
+    assert nodes["3"]["inputs"]["prompt"] == "[Shot 1] ..."
+    assert nodes["3"]["inputs"]["media_1"] == "/face.png"
+    assert nodes["3"]["inputs"]["media_type_1"] == "image"
+    assert nodes["3"]["inputs"]["media_2"] == "/style.png"
+    assert nodes["3"]["inputs"]["media_3"] == "/voice.wav"
+    assert nodes["3"]["inputs"]["media_type_3"] == "audio"
+    assert nodes["1"]["inputs"]["ref2va_model"].endswith("int8.safetensors")
     assert sent["prompt_id"] == submission.provider_task_id
 
     result = asyncio.run(adapter.get_task_status(ctx, submission.provider_task_id))

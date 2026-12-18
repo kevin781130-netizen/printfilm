@@ -6,7 +6,9 @@ SdCppVideoEngineAdapter，H3 只覆寫生成參數預設值（例如固定 24 fp
 """
 from __future__ import annotations
 
+import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -351,9 +353,41 @@ class ComfyUIVideoEngineAdapter(ComfyUIEngineAdapter):
 
 
 H3_REF2VA_MAX_REF_IMAGES = 9
-H3_REF2VA_RESOLUTIONS = ((832, 480), (480, 832), (1280, 720))
-H3_REF2VA_DURATION_RANGE = (1, 15)
+H3_REF2VA_DURATION_RANGE = (0.2, 30.0)
 H3_REF2VA_AUDIO_CONTEXT_FRAMES = 24
+
+# 真實本機節點／權重（來源：E:\ShuZhidaoyan\app\comfyui\ComfyUI\custom_nodes\
+# ComfyUI-FeiHou-Easy-H3\nodes.py 的 NODE_CLASS_MAPPINGS 與 INPUT_TYPES，
+# 以及 app\backend\h3_pipeline.py 的權重檔名）。不得編造。
+H3_NODE_LOADER = "FeiHouEasyH3Loader"
+H3_NODE_GENERATE = "FeiHouEasyH3"
+H3_NODE_OUTPUT = "FeiHouEasyH3Output"
+H3_NODE_PROMPT_PREVIEW = "FeiHouEasyH3PromptPreview"
+H3_NODE_ATTENTION_PATCH = "MiniMaxH3MemoryEfficientSageAttentionPatch"
+H3_NODE_SAMPLER_SELECT = "KSamplerSelect"
+H3_NODE_SCHEDULER = "BasicScheduler"
+H3_NODE_NOISE = "RandomNoise"
+H3_NODE_GUIDER = "BasicGuider"
+H3_NODE_SAMPLER = "SamplerCustomAdvanced"
+H3_NODE_VAE_DECODE = "VAEDecode"
+H3_NODE_VAE_DECODE_AUDIO = "VAEDecodeAudio"
+H3_NODE_VIDEO_COMBINE = "VHS_VideoCombine"
+
+H3_WEIGHTS = {
+    "fl2va_model": "minimax/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+    "ref2va_model": "minimax/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+    "text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+    "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+    "clip_type": "minimax",
+}
+H3_RESOLUTIONS = {"480P": (864, 480), "720P": (1280, 720)}
+H3_ASPECTS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+H3_REF_IMAGE_SHORT_EDGES = ("match", "480", "544", "640", "736", "768", "832", "928", "1024", "1088")
+# FeiHou Easy H3 以 media_N / media_type_N 傳遞已上傳的參考媒體（embedded gallery）。
+H3_MEDIA_IMAGE = "image"
+H3_MEDIA_AUDIO = "audio"
+H3_MEDIA_VIDEO = "video"
 
 
 def normalize_h3_ref2va_references(reference_images: Any) -> tuple[tuple[int, str], ...]:
@@ -405,62 +439,120 @@ def build_h3_ref2va_workflow(
     tail_first: bool = False,
     tail_frame: Any = None,
     previous_latent: Any = None,
-    width: int = 832,
-    height: int = 480,
+    width: int | None = None,
+    height: int | None = None,
     duration_sec: float = 6,
     fps: float = 24,
     seed: int = 1247,
-    steps: int = 6,
+    steps: int = 20,
+    resolution: str = "480P",
+    aspect_ratio: str = "16:9",
+    ref_image_size: str = "match",
+    filename_prefix: str = "filmprint/ref2va",
     save_latent_prefix: str = "h3_context/filmprint/clip",
     clip_index: int = 1,
 ) -> dict[str, Any]:
-    """建立 H3 Ref2VA 的可參數化乾淨工作流圖（潔淨室，不依賴外部 JSON）。
+    """建立可被真實 ComfyUI ``POST /prompt`` 接受的 H3 Ref2VA API 格式圖。
 
-    節點契約沿用 MiniMax H3 自訂節點：137/142/143＝固定參考槽位 0-2、
-    890+N＝自建 LoadImage（≥3）、880+N＝LoadAudio、939＝尾幀 LoadImage、
-    200＝LoadLatent、201＝MotionContext、202＝Trim(match_tail)、203＝SaveLatent。
+    所有 class_type、輸入欄位、節點回傳槽序與權重檔名皆對齊本機
+    ``ComfyUI-FeiHou-Easy-H3``（nodes.py）與 ``h3_pipeline.py``；參考圖／音訊
+    走 FeiHouEasyH3 的 ``media_N``／``media_type_N`` embedded gallery 傳遞。
     """
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt 不可為空")
-    frames = duration_sec * fps
-    if not H3_REF2VA_DURATION_RANGE[0] <= frames / fps <= H3_REF2VA_DURATION_RANGE[1]:
-        raise ValueError(f"duration_sec 必須介於 {H3_REF2VA_DURATION_RANGE[0]}–{H3_REF2VA_DURATION_RANGE[1]}")
     refs = normalize_h3_ref2va_references(reference_images)
+    if len(refs) > H3_REF2VA_MAX_REF_IMAGES:
+        raise ValueError(f"參考圖最多 {H3_REF2VA_MAX_REF_IMAGES} 張")
+    if resolution not in H3_RESOLUTIONS:
+        raise ValueError(f"resolution 必須為 {sorted(H3_RESOLUTIONS)}")
+    if aspect_ratio not in H3_ASPECTS:
+        raise ValueError(f"aspect_ratio 必須為 {H3_ASPECTS}")
+    if ref_image_size not in H3_REF_IMAGE_SHORT_EDGES:
+        raise ValueError(f"ref_image_size 必須為 {H3_REF_IMAGE_SHORT_EDGES}")
+    if not H3_REF2VA_DURATION_RANGE[0] <= duration_sec <= H3_REF2VA_DURATION_RANGE[1]:
+        raise ValueError(f"duration_sec 必須介於 {H3_REF2VA_DURATION_RANGE[0]}–{H3_REF2VA_DURATION_RANGE[1]}")
+    if tail_first and not tail_frame:
+        raise ValueError("tail_first 需要 tail_frame（上一段真實尾幀）")
+    default_width, default_height = H3_RESOLUTIONS[resolution]
+    width = int(width or default_width)
+    height = int(height or default_height)
+
+    media: dict[str, str] = {}
+    media_types: dict[str, str] = {}
+    media_index = 1
+    for slot, value in refs:
+        media[f"media_{media_index}"] = value
+        media_types[f"media_type_{media_index}"] = H3_MEDIA_IMAGE
+        media_index += 1
+    if tail_first and tail_frame:
+        media[f"media_{media_index}"] = str(tail_frame)
+        media_types[f"media_type_{media_index}"] = H3_MEDIA_IMAGE
+        media_index += 1
+    if audio:
+        media[f"media_{media_index}"] = str(audio)
+        media_types[f"media_type_{media_index}"] = H3_MEDIA_AUDIO
+
     task_type = h3_ref2va_task_type(has_references=bool(refs), tail_first=tail_first, audio=audio)
     nodes: dict[str, dict[str, Any]] = {
-        "154": {"class_type": "MiniMaxH3Conditioning", "inputs": {
-            "prompt": prompt, "task_type": task_type, "clip_index": clip_index}},
-        "115": {"class_type": "MiniMaxH3AspectRatio", "inputs": {
-            "width": int(width), "height": int(height), "fps": float(fps), "duration_sec": float(duration_sec)}},
-        "129": {"class_type": "MiniMaxH3Sampling", "inputs": {
-            "seed": int(seed), "steps": int(steps), "cfg": 1.0, "sampler": "res_multistep", "scheduler": "beta"}},
-        "203": {"class_type": "MiniMaxH3MotionContextSaveLatent", "inputs": {
-            "filename_prefix": save_latent_prefix, "clip_index": int(clip_index)}},
+        "1": {"class_type": H3_NODE_LOADER, "inputs": {
+            "fl2va_model": H3_WEIGHTS["fl2va_model"],
+            "ref2va_model": H3_WEIGHTS["ref2va_model"],
+            "text_encoder": H3_WEIGHTS["text_encoder"],
+            "video_vae": H3_WEIGHTS["video_vae"],
+            "audio_vae": H3_WEIGHTS["audio_vae"],
+            "custom_second_sampling_models": False,
+            "second_fl2va_model": "NONE",
+            "second_ref2va_model": "NONE",
+            "second_sampling_use_lora": True}},
+        "2": {"class_type": H3_NODE_ATTENTION_PATCH, "inputs": {"model": ["1", 0]}},
+        "3": {"class_type": H3_NODE_GENERATE, "inputs": {
+            "h3_bundle": ["1", 0],
+            "mode": "reference",
+            "prompt": prompt,
+            "resolution": resolution,
+            "aspect_ratio": aspect_ratio,
+            "width": width, "height": height,
+            "audio_duration_auto": "off",
+            "seconds": float(duration_sec),
+            "advanced": False,
+            "fps": float(fps),
+            "keyframe_role": "first",
+            "ref_image_size": ref_image_size,
+            "reference_mention_mode": "index",
+            "prompt_optimizer_enabled": False,
+            "prompt_optimizer_provider": "",
+            "prompt_optimizer_scene_guide": "none",
+            "force_offload": False,
+            "low_vram_streamed_attention": False,
+            "reference_text_only": False,
+            **media, **media_types}},
+        "4": {"class_type": H3_NODE_OUTPUT, "inputs": {"h3_context": ["3", 2]}},
+        "5": {"class_type": H3_NODE_ATTENTION_PATCH, "inputs": {"model": ["2", 0]}},
+        "6": {"class_type": H3_NODE_SAMPLER_SELECT, "inputs": {"sampler_name": "euler"}},
+        "7": {"class_type": H3_NODE_SCHEDULER, "inputs": {
+            "model": ["3", 0], "scheduler": "normal", "steps": int(steps), "denoise": 1.0}},
+        "8": {"class_type": H3_NODE_NOISE, "inputs": {"model": ["3", 0], "noise_seed": int(seed)}},
+        "9": {"class_type": H3_NODE_GUIDER, "inputs": {"model": ["3", 0], "conditioning": ["4", 0]}},
+        "10": {"class_type": H3_NODE_SAMPLER, "inputs": {
+            "noise": ["8", 0], "guider": ["9", 0], "sampler": ["6", 0],
+            "sigmas": ["7", 0], "latent_image": ["4", 1]}},
+        "11": {"class_type": H3_NODE_VAE_DECODE, "inputs": {"samples": ["10", 0], "vae": ["4", 2]}},
+        "12": {"class_type": H3_NODE_VAE_DECODE_AUDIO, "inputs": {"samples": ["10", 0], "vae": ["4", 3]}},
+        "13": {"class_type": H3_NODE_VIDEO_COMBINE, "inputs": {
+            "images": ["11", 0], "audio": ["12", 0], "frame_rate": float(fps),
+            "filename_prefix": filename_prefix, "format": "video/h264-mp4",
+            "pingpong": False, "save_output": True, "save_metadata": True,
+            "trim_to_audio": False, "pix_fmt": "yuv420p", "crf": 20}},
+        "14": {"class_type": H3_NODE_PROMPT_PREVIEW, "inputs": {"text": ["4", 5]}},
     }
-    if tail_first:
-        if not tail_frame:
-            raise ValueError("tail_first 需要 tail_frame（上一段真實尾幀）")
-        nodes["939"] = {"class_type": "LoadImage", "inputs": {"image": str(tail_frame)}}
-        nodes["154"]["inputs"]["first_frame"] = ["939", 0]
-    if refs:
-        for position, (slot, value) in enumerate(refs):
-            if slot in (0, 1, 2):
-                nodes[str((137, 142, 143)[slot])] = {"class_type": "LoadImage", "inputs": {"image": value}}
-            else:
-                nodes[str(890 + slot)] = {"class_type": "LoadImage", "inputs": {"image": value}}
-            nodes["154"]["inputs"].setdefault("reference_images", []).append(value)
-    if audio:
-        nodes["880"] = {"class_type": "LoadAudio", "inputs": {"audio": str(audio)}}
-        nodes["154"]["inputs"]["audio"] = ["880", 0]
     if previous_latent:
-        nodes["200"] = {"class_type": "MiniMaxH3MotionContextLoadLatent",
-                        "inputs": {"latent_path": str(previous_latent)}}
-        nodes["201"] = {"class_type": "MiniMaxH3MotionContext", "inputs": {
-            "context_latent": ["200", 0], "context_length": "22",
-            "audio_context_length": H3_REF2VA_AUDIO_CONTEXT_FRAMES,
-            "conditioning": ["154", 0], "latent": ["154", 1]}}
-        nodes["202"] = {"class_type": "MiniMaxH3MotionContextTrim", "inputs": {
-            "trim_frames": ["201", 1], "match_tail": True}}
+        nodes["15"] = {"class_type": "MiniMaxH3MotionContextLoadLatent",
+                       "inputs": {"latent_path": str(previous_latent)}}
+        nodes["16"] = {"class_type": "MiniMaxH3MotionContext", "inputs": {
+            "context_latent": ["15", 0], "clip_index": int(clip_index),
+            "context_length": "22", "audio_context_length": H3_REF2VA_AUDIO_CONTEXT_FRAMES}}
+        nodes["17"] = {"class_type": "MiniMaxH3MotionContextTrim", "inputs": {
+            "trim_frames": ["16", 1], "match_tail": True}}
     return {"prompt": prompt, "task_type": task_type, "nodes": nodes}
 
 
@@ -496,7 +588,9 @@ class MiniMaxH3Ref2VAComfyUIAdapter(ComfyUIVideoEngineAdapter):
 
     def build_workflow(self, manifest: EngineManifest, params: dict[str, Any]) -> dict[str, Any]:
         defaults = dict(manifest.generation_defaults or {})
-        width, _, height = str(defaults.get("resolution", "832x480")).partition("x")
+        resolution, aspect, ref_edge = (str(defaults.get("resolution", "480P")),
+                                        str(defaults.get("aspect_ratio", "16:9")),
+                                        str(defaults.get("ref_image_size", "match")))
         return build_h3_ref2va_workflow(
             prompt=params["prompt"],
             reference_images=params.get("reference_images"),
@@ -504,10 +598,16 @@ class MiniMaxH3Ref2VAComfyUIAdapter(ComfyUIVideoEngineAdapter):
             tail_first=bool(params.get("tail_first", False)),
             tail_frame=params.get("tail_frame"),
             previous_latent=params.get("previous_latent"),
-            width=int(width or 832), height=int(height or 480),
+            width=params.get("width"),
+            height=params.get("height"),
             duration_sec=float(params.get("duration_sec", defaults.get("duration_sec", 6))),
             fps=float(params.get("fps", defaults.get("fps", 24))),
             seed=int(params.get("seed", defaults.get("seed", 1247))),
+            steps=int(params.get("inference_steps", 20)),
+            resolution=resolution,
+            aspect_ratio=aspect,
+            ref_image_size=ref_edge,
+            filename_prefix=str(params.get("filename_prefix", "filmprint/ref2va")),
             save_latent_prefix=str(params.get("save_latent_prefix", "h3_context/filmprint/clip")),
             clip_index=int(params.get("clip_index", 1)),
         )
@@ -518,16 +618,35 @@ class MiniMaxH3Ref2VAComfyUIAdapter(ComfyUIVideoEngineAdapter):
         params = self.prepare_generation_parameters(ctx.manifest, dict(request.parameters))
         client = ComfyUIClient(ctx.runtime.origin(ctx.manifest, ctx.profile))
         await client.system_stats()  # fail-closed：Runtime 不可達即拋錯
+        uploaded: list[str] = []
+        for value in params.get("reference_images") or []:
+            if not re.match(r"^https?://", value):
+                path = Path(value)
+                if path.is_file():
+                    uploaded.append(await client.upload_image(
+                        path.read_bytes(), path.name, subfolder="filmprint-h3"))
+                    continue
+            uploaded.append(value)
+        params = dict(params, reference_images=uploaded)
+        if params.get("tail_frame") and not re.match(r"^https?://", str(params["tail_frame"])):
+            tail = Path(str(params["tail_frame"]))
+            if tail.is_file():
+                params = dict(params, tail_frame=await client.upload_image(
+                    tail.read_bytes(), tail.name, subfolder="filmprint-h3"))
         workflow = self.build_workflow(ctx.manifest, params)
         prompt_id = f"h3-ref2va-{request.operation_id or 'op'}"[:64]
         await client.submit_prompt(workflow["nodes"], prompt_id=prompt_id,
                                    client_id="filmprint-engine-admin")
+        generate_inputs = workflow["nodes"]["3"]["inputs"]
+        media_count = sum(1 for key in generate_inputs if key.startswith("media_")
+                          and not key.startswith("media_type_"))
         return ProviderSubmission(status="queued", provider_task_id=prompt_id,
                                   metadata={"task_type": workflow["task_type"],
-                                            "reference_count": len(workflow["nodes"].get("154", {}).get(
-                                                "inputs", {}).get("reference_images", [])),
-                                            "audio": bool(workflow["nodes"].get("154", {}).get(
-                                                "inputs", {}).get("audio"))})
+                                            "reference_count": len(params.get("reference_images", [])),
+                                            "media_count": media_count,
+                                            "audio": bool(params.get("audio")),
+                                            "resolution": generate_inputs["resolution"],
+                                            "seconds": generate_inputs["seconds"]})
 
     async def get_task_status(self, ctx: EngineContext, provider_task_id: str) -> ProviderResult:
         from app.services.comfyui.client import ComfyUIError, ComfyUIClient
