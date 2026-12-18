@@ -484,6 +484,58 @@ def _build_agent_mcp_server(
             if action == "drama_request_character_turnaround":
                 return await _drama_request_character_turnaround(db, pid, args)
 
+            if action == "longstory_dispatch":
+                from app.services.h3_comfy_executor import H3ComfyExecutor
+                ex = H3ComfyExecutor()
+                return ex.dispatch_segment(
+                    str(args["project_id"]), int(args["episode_no"]), int(args["segment_index"]),
+                    str(args.get("prompt", "")), refs=args.get("refs"),
+                    subject_definitions=args.get("subject_definitions"),
+                    add_source_as_reference=args.get("add_source_as_reference"),
+                )
+            if action == "longstory_status":
+                from app.services.h3_comfy_executor import H3ComfyExecutor
+                ex = H3ComfyExecutor()
+                return ex.get_segment_status(
+                    str(args["project_id"]), int(args["episode_no"]), int(args["segment_index"]),
+                )
+            if action == "longstory_retake":
+                from app.services.h3_comfy_executor import H3ComfyExecutor
+                ex = H3ComfyExecutor()
+                return ex.retake_segment(
+                    str(args["project_id"]), int(args["episode_no"]), int(args["segment_index"]),
+                )
+            if action == "shot_resolve_identity":
+                from app.services.shot_identity_service import ShotIdentityService
+                svc = ShotIdentityService()
+                result = svc.resolve(args.get("project", {}), args.get("shot", {}))
+                return {
+                    "refs": [
+                        {"character_id": r.character_id, "name": r.name, "image_path": r.image_path}
+                        for r in result.refs
+                    ],
+                    "missing_character_ids": result.missing_character_ids,
+                    "bound_subjects": result.bound_subjects,
+                }
+            if action == "evaluate_identity_qc":
+                from app.services.identity_qc_service import IdentityQcService
+                svc = IdentityQcService()
+                result = svc.evaluate_identity(
+                    str(args["reference_image_path"]), str(args["candidate_image_path"]),
+                    face_threshold=float(args.get("face_threshold", 0.72)),
+                    costume_threshold=float(args.get("costume_threshold", 0.68)),
+                )
+                return {
+                    "face_score": result.face_score,
+                    "costume_score": result.costume_score,
+                    "passed": result.passed,
+                    "verdict": result.verdict,
+                }
+            if action == "assembly_render":
+                from app.services.ffmpeg_plan_compiler import render_assembly_plan_with_ffmpeg
+                return render_assembly_plan_with_ffmpeg(
+                    args["plan"], args["output_path"], **args.get("kwargs", {})
+                )
             raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
         except McpPermissionError:
             await db.rollback()

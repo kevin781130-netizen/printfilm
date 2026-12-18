@@ -108,8 +108,9 @@ async def test_all_tools_have_standard_annotations_and_output_schema(tmp_path):
 
     listed = await _rpc(server, auth, 5, "tools/list")
     tools = listed["result"]["tools"]
-    # COMMERCIAL-SPRINT-1：18 既有 + 8 新（Memory/Timeline/Assembly）+ 3 新 Drama (W296) = 29。
-    assert len(tools) == 29 == len(MCP_TOOLS)
+    # COMMERCIAL-SPRINT-1：18 既有 + 8 新（Memory/Timeline/Assembly）+ 3 新 Drama (W296) = 29；
+    # PORT-S3：+ 4 支 longstory 工具（plan/upload_ref/generate/read_context）= 33。
+    assert len(tools) == 33 == len(MCP_TOOLS)
     assert {t["name"] for t in tools} == {spec.name for spec in MCP_TOOLS}
 
     for tool in tools:
@@ -182,6 +183,7 @@ async def test_allow_generate_false_blocks_generation_tools_but_allows_writes(tm
         ("production_targeted_retake", {"project_id": 101, "shot_id": "shot-1", "reason": "phase1-probe"}),
         ("production_cancel_video", {"project_id": 101, "shot_id": "shot-1"}),
         ("drama_request_character_turnaround", {"project_id": 101, "character_name": "Phase1 Hero", "style_prompt": "3D render"}),
+        ("longstory_generate", {"project_id": 101, "content_type": "scene"}),
     ]
     assert {name for name, _ in generate_calls} == set(GENERATE_TOOLS)
     for req_id, (tool_name, arguments) in enumerate(generate_calls, start=20):

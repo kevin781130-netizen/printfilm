@@ -31,6 +31,7 @@ from app.services.audio_driven_timeline import (
 )
 from app.services.studio_assembly import StudioAssemblyService
 from app.services.timeline_v3 import get_timeline_pin
+from app.services.video_gate import get_video_gate_status
 
 router = APIRouter(prefix="/printfilm-studio", tags=["printfilm-studio-production"])
 
@@ -238,6 +239,90 @@ async def production_status(
     if row is None:
         raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
     return production_view(dict(row.document or {}), int(row.document_version))
+
+
+def _gpu_gate_payload() -> dict:
+    """統一 GPU gate 狀態 payload。
+
+    - 前端 LongstoryAndGatePanel 需要的 ``state`` / ``queued`` 欄位；
+    - 既有診斷欄位 ``name`` / ``max_concurrency`` / ``idle`` / ``active_task`` /
+      ``queue_depth`` / ``queued_tasks``（既有測試契約）。
+    ``video_gate.py`` 正由他人同步修復，故整段以 try/except 防禦，失敗時回 standby。
+    """
+    try:
+        raw = get_video_gate_status()
+        status = dict(raw) if isinstance(raw, dict) else {}
+    except Exception:  # pragma: no cover - video_gate 同步修復期間的防禦性降級
+        status = {}
+
+    active_task = status.get("active_task")
+    try:
+        queue_depth = max(0, int(status.get("queue_depth") or 0))
+    except (TypeError, ValueError):
+        queue_depth = 0
+    idle = bool(status.get("idle", active_task is None))
+    if active_task is not None:
+        state = "running"
+    elif queue_depth > 0:
+        state = "queued"
+    elif idle:
+        state = "idle"
+    else:
+        state = "standby"
+    try:
+        max_concurrency = int(status.get("max_concurrency") or 1)
+    except (TypeError, ValueError):
+        max_concurrency = 1
+    queued_tasks = status.get("queued_tasks")
+    if not isinstance(queued_tasks, list):
+        queued_tasks = []
+    return {
+        "name": str(status.get("name") or "video-gate"),
+        "max_concurrency": max_concurrency,
+        "idle": idle,
+        "active_task": active_task,
+        "queue_depth": queue_depth,
+        "queued_tasks": queued_tasks,
+        # 前端契約欄位
+        "state": state,
+        "queued": queue_depth,
+    }
+
+
+@router.get("/gpu-gate/status")
+async def gpu_gate_status_global(user: User = Depends(get_current_user)) -> dict:
+    """全域 GPU gate 狀態（前端 LongstoryAndGatePanel 輪詢；單卡 max_concurrency=1）。
+
+    不依賴 project_id：前端面板在專案尚未開啟時也要能顯示排隊／空閒狀態。
+    """
+    return _gpu_gate_payload()
+
+
+@router.get("/projects/{project_id}/production/shots/{shot_id}/gpu-gate/status")
+async def gpu_gate_status(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Get video gate status for GPU-heavy task coordination.
+    
+    Returns structured JSON with gate state: active_task, queue_depth, idle status,
+    and max_concurrency=1 (single RTX 5090 strict mutex).
+    """
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    
+    # Verify project access
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    
+    return _gpu_gate_payload()
 
 
 class AssembleEpisodeRequest(BaseModel):

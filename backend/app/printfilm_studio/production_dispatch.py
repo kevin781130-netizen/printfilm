@@ -63,6 +63,142 @@ def _from_pipeline(exc: ProductionPipelineError) -> ProductionDispatchError:
     return ProductionDispatchError(exc.code, str(exc).split(": ", 1)[-1], _STATUS_BY_CODE.get(exc.code, 422))
 
 
+# ---------------------------------------------------------------------------
+# 角色參考圖實掛（審計 P0-1：派發丟掉角色參考）
+#
+# prepare_video_generation 每資產只取一張 media_url；此處改由派發層從角色資產的
+# reference_slots 完整提取、去重、上限 9 張，組裝 <Subject N> 綁定後隨派發參數
+# 送出，並於回傳結果回報 attached_reference_images（實掛清單）。
+# 宣告需要角色一致性卻無參考圖、或目標 provider 不支援參考圖時一律 fail-closed
+# 拒發，絕不靜默丟棄參考圖。
+# ---------------------------------------------------------------------------
+
+from app.services.media_ref_limits import MAX_REFERENCE_IMAGES, cap_url_list
+
+
+def _reference_urls_from_slots(slots) -> list[str]:
+    """接受多種 reference_slots 形狀（list[str] / list[{url|media_url|path|image}] / dict），抽出 URL 清單。"""
+    out: list[str] = []
+    if isinstance(slots, dict):
+        for value in slots.values():
+            out.extend(_reference_urls_from_slots(value))
+    elif isinstance(slots, (list, tuple)):
+        for item in slots:
+            if isinstance(item, str) and item.strip():
+                out.append(item.strip())
+            elif isinstance(item, dict):
+                for key in ("url", "media_url", "path", "image", "image_url", "href"):
+                    value = item.get(key)
+                    if isinstance(value, str) and value.strip():
+                        out.append(value.strip())
+                        break
+    return out
+
+
+def shot_requires_character_consistency(shot: dict[str, Any]) -> bool:
+    """鏡頭是否宣告需要角色一致性（多種旗標皆視為需要，缺省不算需要）。"""
+    if not isinstance(shot, dict):
+        return False
+    for key in ("requires_character_consistency", "character_consistency", "require_character_refs"):
+        if shot.get(key) is True:
+            return True
+    characters = shot.get("characters") or shot.get("character_ids")
+    if isinstance(characters, (list, tuple)) and len(characters) > 0:
+        return True
+    return False
+
+
+def extract_character_reference_images(shot: dict[str, Any], assets: dict[str, Any],
+                                       *, limit: int = MAX_REFERENCE_IMAGES) -> list[str]:
+    """從 shot 綁定資產的 reference_slots 完整提取參考圖（去重、上限 limit=9）。
+
+    每個綁定資產依 locked revision 存在即提取；缺 reference_slots 時退回該資產
+    的 media_url（單張）以維持舊行為，但不憑空產生參考圖。
+    """
+    if not isinstance(shot, dict) or not isinstance(assets, dict):
+        return []
+    urls: list[str] = []
+    for aid in (shot.get("asset_revisions") or {}):
+        asset = assets.get(aid)
+        if not isinstance(asset, dict):
+            continue
+        slot_urls = _reference_urls_from_slots(asset.get("reference_slots"))
+        if not slot_urls and isinstance(asset.get("media_url"), str) and asset["media_url"].strip():
+            slot_urls = [asset["media_url"].strip()]
+        urls.extend(slot_urls)
+    return cap_url_list(urls, limit=limit)
+
+
+def build_subject_bindings(shot: dict[str, Any], assets: dict[str, Any]) -> list[dict[str, Any]]:
+    """組裝 <Subject N> 角色綁定資訊（供提示詞與音色綁定）。"""
+    if not isinstance(shot, dict) or not isinstance(assets, dict):
+        return []
+    bindings: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for index, aid in enumerate(sorted((shot.get("asset_revisions") or {}).keys()), start=1):
+        asset = assets.get(aid)
+        if not isinstance(asset, dict):
+            continue
+        character_id = str(asset.get("character_id") or asset.get("kind") or "")
+        key = (character_id, aid)
+        if key in seen:
+            continue
+        seen.add(key)
+        bindings.append({
+            "index": index,
+            "subject": f"<Subject {index}>",
+            "character_id": character_id,
+            "asset_id": aid,
+            "label": str(asset.get("name") or ""),
+        })
+    return bindings
+
+
+def resolve_character_references(document: dict[str, Any], shot: dict[str, Any],
+                                 plan: dict[str, Any], model_id: str) -> dict[str, Any]:
+    """派發層角色參考圖解析：實掛清單＋<Subject N> 綁定；不符條件 fail-closed。
+
+    回傳 {"reference_images": [...], "subject_bindings": [...], "attached_reference_images": [...]}
+    擲出 ProductionDispatchError：
+      * MISSING_CHARACTER_REFERENCE：宣告需要一致性但實際參考圖為空
+      * REFERENCE_IMAGES_UNSUPPORTED：有參考圖但目標 provider 不支援（如 sd.cpp）
+      * INVALID_VIDEO_MODEL：無法取得模型策略
+    """
+    from app.services.media_models import get_strategy
+
+    production = document.get("production") if isinstance(document, dict) else None
+    assets = (production or {}).get("assets") or {}
+    try:
+        strategy = get_strategy(model_id)
+    except Exception as exc:  # noqa: BLE001 - 未知模型一律拒發
+        raise ProductionDispatchError("INVALID_VIDEO_MODEL", f"model {model_id!r} is not a usable video strategy", 422) from exc
+    max_ref = int(getattr(strategy, "max_reference_images", 0) or 0)
+    requires = shot_requires_character_consistency(shot)
+    refs = extract_character_reference_images(shot, assets)
+
+    if requires and not refs:
+        raise ProductionDispatchError(
+            "MISSING_CHARACTER_REFERENCE",
+            f"shot requires character consistency but no reference images are available",
+            422,
+        )
+    if refs and max_ref <= 0:
+        raise ProductionDispatchError(
+            "REFERENCE_IMAGES_UNSUPPORTED",
+            f"video model {model_id!r} does not support reference images; refusing to drop character refs",
+            422,
+        )
+
+    params = plan.get("parameters") if isinstance(plan, dict) else None
+    base = list((params or {}).get("reference_images") or [])
+    merged = cap_url_list(base + refs, limit=max_ref if max_ref > 0 else MAX_REFERENCE_IMAGES)
+    return {
+        "reference_images": merged,
+        "subject_bindings": build_subject_bindings(shot, assets),
+        "attached_reference_images": list(merged),
+    }
+
+
 async def _project_and_owner(
     db: AsyncSession, project_id: int, operator: User, *, lock: bool = True
 ) -> tuple[DramaProject, User]:
@@ -204,6 +340,15 @@ async def dispatch_production_video(
         raise _from_pipeline(exc) from None
     params = plan["parameters"]
 
+    # 審計 P0-1：從角色資產 reference_slots 完整提取參考圖並 <Subject N> 綁定，
+    # 不符條件（缺圖／provider 不支援）一律 fail-closed 拒發，不靜默丟棄。
+    binding = resolve_character_references(document, shot, plan, model_id)
+    params = dict(params)
+    params["reference_images"] = binding["reference_images"]
+    params["subject_bindings"] = binding["subject_bindings"]
+    attached_reference_images = list(binding["attached_reference_images"])
+    subject_bindings = list(binding["subject_bindings"])
+
     production = build_production_payload(
         project_id=project.id, shot_id=sid, previs_sha256=previs_sha, storyboard_revision=int(shot["revision"])
     )
@@ -217,6 +362,8 @@ async def dispatch_production_video(
             params={
                 "model_id": model_id, "duration": str(params["duration"]), "resolution": params["resolution"],
                 "ratio": params["aspect_ratio"], "generate_audio": bool(params.get("generate_audio", False)),
+                "reference_images": params.get("reference_images", []),
+                "subject_bindings": params.get("subject_bindings", []),
                 "production": production,
             },
             files=[previs_file], drama_project_id=project.id,
@@ -267,4 +414,6 @@ async def dispatch_production_video(
         "project_id": project.id, "shot_id": sid, "previs_sha256": previs_sha,
         "storyboard_revision": int(shot["revision"]), "billing_owner_id": int(owner.id),
         "operator_user_id": int(operator.id), "document_version": version + 1, "attempt": attempt, "retry_of": retry_of,
+        "attached_reference_images": attached_reference_images,
+        "subject_bindings": subject_bindings,
     }

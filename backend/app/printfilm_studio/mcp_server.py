@@ -679,6 +679,181 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             },
         },
     ),
+    McpToolSpec(
+        name="longstory_dispatch",
+        description="長篇接力：將單段提交至 ComfyUI H3（單卡閘門互斥），回傳 prompt_id。",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "episode_no", "segment_index"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "episode_no": {"type": "integer"},
+                "segment_index": {"type": "integer"},
+                "prompt": {"type": "string"},
+                "refs": {"type": "array"},
+                "subject_definitions": {"type": "object"},
+                "add_source_as_reference": {"type": "object"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="longstory_status",
+        description="長篇接力：查詢單段提交狀態與 ComfyUI history。",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "episode_no", "segment_index"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "episode_no": {"type": "integer"},
+                "segment_index": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="longstory_retake",
+        description="長篇接力：將指定段重設為待派發，準備重抽。",
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "episode_no", "segment_index"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "episode_no": {"type": "integer"},
+                "segment_index": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="shot_resolve_identity",
+        description="逐鏡主體歸因：依鏡頭文案與角色庫，回傳該鏡該掛載的已鎖定定妝圖與缺圖清單。",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project", "shot"],
+            "properties": {
+                "project": {"type": "object"},
+                "shot": {"type": "object"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="evaluate_identity_qc",
+        description="臉部＋服裝一致度品質控制：回傳 face_score、costume_score 與 PASS／RETRY／BLOCK 燈號。",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["reference_image_path", "candidate_image_path"],
+            "properties": {
+                "reference_image_path": {"type": "string"},
+                "candidate_image_path": {"type": "string"},
+                "face_threshold": {"type": "number"},
+                "costume_threshold": {"type": "number"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="assembly_render",
+        description="開放既有 render_assembly_plan_with_ffmpeg：依 TimeLine Pin 建立並渲染組裝方案。",
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["plan", "output_path"],
+            "properties": {
+                "plan": {"type": "object"},
+                "output_path": {"type": "string"},
+                "kwargs": {"type": "object"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="longstory_plan",
+        description=(
+            "Plan a longstory project: generate a structured plan outline with "
+            "episode breakdown, character arcs, and key plot points for a given "
+            "project scope. Read-only planning tool."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "style": {"type": "string", "enum": ["dramatic", "comedy", "slice_of_life"]},
+                "tone": {"type": "string"},
+                "episode_count": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="longstory_upload_ref",
+        description=(
+            "Upload a reference asset (image, audio, or video) for longstory "
+            "production. The reference must be a plain filename inside the project "
+            "media directory. Requires write permission."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "media_file"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "media_file": {"type": "string"},
+                "ref_type": {"type": "string", "enum": ["image", "audio", "video"]},
+                "caption": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="longstory_generate",
+        description=(
+            "Generate longstory content (text summary, character dialogue, or "
+            "scene description) for a given project. This is a generation tool "
+            "that requires explicit generate scope."
+        ),
+        # PORT-S3：屬 generate 生命週期工具（require generate scope），與其他 GENERATE_TOOLS
+        # 一致標為非唯讀（readOnlyHint=False / writePermitted 隨 generate 閘門）。
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "content_type": {"type": "string", "enum": ["summary", "dialogue", "scene"]},
+                "prompt": {"type": "string"},
+                "style_guidance": {"type": "string"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="longstory_read_context",
+        description=(
+            "Read the current longstory context for a project: character bible "
+            "summary, existing plot points, and story state up to the current episode. "
+            "Read-only context retrieval."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "episode_no": {"type": "integer"},
+                "context_keys": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    ),
 )
 
 _TOOL_RISK_LEVELS = {
@@ -713,6 +888,18 @@ _TOOL_RISK_LEVELS = {
     "drama_get_script": RISK_READ_ONLY,
     "drama_update_script": RISK_EDIT,
     "drama_request_character_turnaround": RISK_GENERATE,
+    # PORT-S2C：Longstory MCP tools（新增 4 支）。
+    "longstory_plan": RISK_READ_ONLY,
+    "longstory_upload_ref": RISK_EDIT,
+    "longstory_generate": RISK_GENERATE,
+    "longstory_read_context": RISK_READ_ONLY,
+    # W449：長篇接力＋身份 QC＋MV 段落（新增 6 支）。
+    "longstory_dispatch": RISK_GENERATE,
+    "longstory_status": RISK_READ_ONLY,
+    "longstory_retake": RISK_GENERATE,
+    "shot_resolve_identity": RISK_READ_ONLY,
+    "evaluate_identity_qc": RISK_READ_ONLY,
+    "assembly_render": RISK_READ_ONLY,
 }
 if set(_TOOL_RISK_LEVELS) != {spec.name for spec in MCP_TOOLS}:
     raise RuntimeError("Every MCP tool must have exactly one risk classification")
@@ -732,6 +919,9 @@ GENERATE_TOOLS = frozenset(
         # FIX-KNIFE07-001：cancel 為 DESTRUCTIVE，與 dispatch/retry 同屬生成生命週期操作，
         # 必須要求 generate scope（僅 write 不足）—risk_level、scope 閘門、annotations 三者一致。
         "production_cancel_video",
+        # PORT-S3：longstory_generate 只產生接力／參考接線圖（真實派發走 production_dispatch_video），
+        # 但同屬生成生命週期操作，必須要求 generate scope，與 risk_level=GENERATE 一致。
+        "longstory_generate",
     }
 )
 
@@ -962,6 +1152,13 @@ _PROJECT_DATA_ACTIONS = {
     "drama_get_script": "drama_get_script",
     "drama_update_script": "drama_update_script",
     "drama_request_character_turnaround": "drama_request_character_turnaround",
+    # W449：長篇接力＋身份 QC＋MV 段落（新增 6 支，由 mcp.py _project_data 處理）。
+    "longstory_dispatch": "longstory_dispatch",
+    "longstory_status": "longstory_status",
+    "longstory_retake": "longstory_retake",
+    "shot_resolve_identity": "shot_resolve_identity",
+    "evaluate_identity_qc": "evaluate_identity_qc",
+    "assembly_render": "assembly_render",
 }
 
 CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
@@ -1316,6 +1513,139 @@ class UniversalDirectorMcpServer:
             )
             version = await canvas.save(updated)
             return {"version": version, "shot": shot}
+
+        if name.startswith("longstory_"):
+            return await self._longstory_call(name, project_id, args, canvas, doc)
+
+        raise ValueError(f"UNHANDLED_TOOL: {name}")
+
+    async def _longstory_call(
+        self,
+        name: str,
+        project_id: int,
+        args: dict[str, Any],
+        canvas: Any,
+        doc: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Longstory 4 支工具實作（對接 app.services.longstory_pipeline 純函式契約）。
+
+        誠實原則：只做規劃／參考掛載／接線圖／上下文讀取；
+        不假裝已派發 GPU（真實派發仍走 production_dispatch_video / video gate）。
+        """
+        from app.services import longstory_pipeline as lsp
+
+        project_key = str(project_id)
+        state = dict(doc.get("longstory") or {})
+        refs = [dict(r) for r in (state.get("refs") or []) if isinstance(r, dict)]
+
+        if name == "longstory_plan":
+            try:
+                episode_count = max(1, min(int(args.get("episode_count") or 1), 99))
+            except (TypeError, ValueError):
+                raise ValueError("INVALID_EPISODE_COUNT: episode_count must be an integer") from None
+            episodes = []
+            for index in range(1, episode_count + 1):
+                mode = lsp.resolve_segment_mode(index=index, has_previous=index > 1, tail_first=False)
+                episodes.append(
+                    {
+                        "episode_no": index,
+                        "mode": mode,
+                        "context_slot": lsp.context_slot(project_key, index),
+                    }
+                )
+            return {
+                "project_id": project_id,
+                "status": "PLANNED",
+                "style": str(args.get("style") or ""),
+                "tone": str(args.get("tone") or ""),
+                "episode_count": episode_count,
+                "episodes": episodes,
+                "segment_modes": list(lsp.segment_modes()),
+                "context_slot_template": lsp.context_slot(project_key, 1),
+                "max_ref_images": lsp.MAX_REF_IMAGES,
+                "max_ref_audios": lsp.MAX_REF_AUDIOS,
+                "note": "僅完成規劃；未產生任何 GPU 內容。",
+            }
+
+        if name == "longstory_upload_ref":
+            media_file = str(args.get("media_file") or "")
+            media_path = self._resolve_media_file(project_id, media_file)
+            suffix = media_path.suffix.lower()
+            if suffix in lsp.IMAGE_EXTENSIONS:
+                kind = "image"
+            elif suffix in lsp.AUDIO_EXTENSIONS:
+                kind = "audio"
+            elif suffix in lsp.VIDEO_EXTENSIONS:
+                kind = "video"
+            else:
+                raise ValueError(f"UNSUPPORTED_MEDIA_TYPE: {suffix or media_path.name}")
+            requested = str(args.get("ref_type") or "").strip().lower()
+            if requested and requested != kind:
+                raise ValueError(f"REF_TYPE_MISMATCH: {media_path.name} is {kind}, not {requested}")
+            slot = sum(1 for item in refs if item.get("kind") == kind)
+            entry = {
+                "kind": kind,
+                "slot": slot,
+                "label": str(args.get("caption") or ""),
+                "name": media_path.name,
+                "path": str(media_path),
+            }
+            refs = [item for item in refs if item.get("path") != entry["path"]]
+            refs.append(entry)
+            updated = dict(doc)
+            updated["longstory"] = {**state, "refs": refs}
+            version = await canvas.save(updated)
+            return {
+                "project_id": project_id,
+                "status": "REGISTERED",
+                "version": version,
+                "ref": entry,
+                "ref_count": len(refs),
+            }
+
+        if name == "longstory_generate":
+            try:
+                index = int(args.get("segment_index") or args.get("index") or 1)
+            except (TypeError, ValueError):
+                raise ValueError("INVALID_SEGMENT_INDEX: segment_index must be an integer") from None
+            if index < 1:
+                raise ValueError("INVALID_SEGMENT_INDEX: segment_index must be >= 1")
+            prompt = str(args.get("prompt") or "")
+            tail_first = bool(args.get("tail_first") or False)
+            mode = lsp.resolve_segment_mode(index=index, has_previous=index > 1, tail_first=tail_first)
+            media_refs = [item for item in refs if item.get("kind") in ("image", "audio")]
+            reference_plan = lsp.plan_reference_inputs(media_refs, prompt=prompt, tail_first=tail_first)
+            graph = lsp.build_chain_graph(project_key, index=index, mode=mode)
+            return {
+                "project_id": project_id,
+                "status": "PLANNED",
+                "dispatched": False,
+                "content_type": str(args.get("content_type") or "scene"),
+                "segment_index": index,
+                "mode": mode,
+                "context_slot": lsp.context_slot(project_key, index),
+                "reference_plan": reference_plan,
+                "graph": graph,
+                "note": "僅產生接力／參考接線圖；尚未提交 GPU 派發（需 production_dispatch_video）。",
+            }
+
+        if name == "longstory_read_context":
+            try:
+                episode_no = int(args.get("episode_no") or 1)
+            except (TypeError, ValueError):
+                raise ValueError("INVALID_EPISODE_NO: episode_no must be an integer") from None
+            if episode_no < 1:
+                raise ValueError("INVALID_EPISODE_NO: episode_no must be >= 1")
+            context_keys = [str(key) for key in (args.get("context_keys") or [])]
+            context = {key: state.get(key) for key in context_keys} if context_keys else dict(state)
+            return {
+                "project_id": project_id,
+                "episode_no": episode_no,
+                "context_slot": lsp.context_slot(project_key, episode_no),
+                "context": context,
+                "refs": refs,
+                "segments": list(state.get("segments") or []),
+            }
 
         raise ValueError(f"UNHANDLED_TOOL: {name}")
 
