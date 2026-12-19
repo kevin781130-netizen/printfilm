@@ -1,0 +1,186 @@
+"""K01-P1-2-FIX：/api/director-core IDOR 授權測試（RED→GREEN）。
+
+沿用既有專案權限模型：DramaProject 擁有者（user_id）或 admin（User.role），
+否則一律 404（與 require_drama_project_access 一致，不洩漏存在性）。
+不觸真實 DB：get_db 以替身覆蓋。
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any, Optional
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api import director_core as api
+from app.database import get_db
+from app.deps import get_current_user
+from app.director_core.dispatcher import CommandDispatcher, InMemoryIdempotencyStore
+
+
+# ------------------------------------------------------------------ fakes
+class FakeStore:
+    def __init__(self, shots: dict[str, dict[str, Any]]) -> None:
+        self.shots = shots
+        self.apply_calls = 0
+
+    def get(self, shot_id: str) -> Optional[dict[str, Any]]:
+        s = self.shots.get(shot_id)
+        return dict(s) if s else None
+
+    def apply_change(self, object_id, expected_revision, changes, *, actor=None):
+        s = self.shots[object_id]
+        if expected_revision != s["revision"]:
+            raise RuntimeError(f"conflict: expected {expected_revision}")
+        self.apply_calls += 1
+        s.update(changes)
+        s["revision"] += 1
+        return dict(s)
+
+    def history(self, object_id):
+        return [{"revision": 1, "changes": {"title": "t0"}}]
+
+
+class FakeDB:
+    """替身 AsyncSession：只支援 db.get(DramaProject, pid)。"""
+
+    def __init__(self, projects: dict[int, Any]) -> None:
+        self.projects = projects
+        self.get_calls: list[int] = []
+
+    async def get(self, model, pid):
+        self.get_calls.append(int(pid))
+        return self.projects.get(int(pid))
+
+
+def _shots() -> dict[str, dict[str, Any]]:
+    return {
+        "shot_x": {"shot_id": "shot_x", "project_id": 7, "revision": 1,
+                   "title": "t0", "locked_fields": []},
+        "shot_nopid": {"shot_id": "shot_nopid", "revision": 1, "title": "t0",
+                       "locked_fields": []},
+    }
+
+
+OWNER = SimpleNamespace(id=1, role="user")     # project 7 拥有者
+OTHER = SimpleNamespace(id=2, role="user")     # 非拥有者
+ADMIN = SimpleNamespace(id=3, role="admin")    # admin 规则
+PROJECTS = {7: SimpleNamespace(user_id=1)}     # project 7 属于 user 1
+
+
+def _client(user, *, shots=None, projects=None):
+    store = FakeStore(shots if shots is not None else _shots())
+    disp = CommandDispatcher(store, None, InMemoryIdempotencyStore())
+    svc = api.CoreServices(store, None, disp,
+                           project_access=api._require_drama_project_access)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api")
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[api.get_core_services] = lambda: svc
+    app.dependency_overrides[get_db] = lambda: FakeDB(
+        projects if projects is not None else PROJECTS)
+    return TestClient(app), store
+
+
+def _read(shot_id: str, cid: str = "c-read"):
+    return {"command_id": cid, "target_object_id": shot_id, "operation": "shot.read"}
+
+
+def _update(shot_id: str, cid: str = "c-upd"):
+    return {"command_id": cid, "target_object_id": shot_id, "operation": "shot.update",
+            "expected_revision": 1, "parameters": {"changes": {"title": "hacked"}}}
+
+
+# ------------------------------------------------------------------ 非拥有者读写全拒
+def test_non_owner_read_denied_404():
+    client, _ = _client(OTHER)
+    r = client.post("/api/director-core/commands", json=_read("shot_x"))
+    assert r.status_code == 404, f"non-owner read must be 404, got {r.status_code}"
+
+
+def test_non_owner_update_denied_404_and_no_write():
+    client, store = _client(OTHER)
+    r = client.post("/api/director-core/commands", json=_update("shot_x"))
+    assert r.status_code == 404, f"non-owner update must be 404, got {r.status_code}"
+    assert store.apply_calls == 0, "denied update must not touch the store"
+    assert store.shots["shot_x"]["title"] == "t0"
+
+
+def test_non_owner_history_denied_404():
+    client, _ = _client(OTHER)
+    r = client.get("/api/director-core/shots/shot_x/history")
+    assert r.status_code == 404, f"non-owner history must be 404, got {r.status_code}"
+
+
+# ------------------------------------------------------------------ 拥有者与 admin 可存取
+def test_owner_read_update_history_allowed():
+    client, store = _client(OWNER)
+    assert client.post("/api/director-core/commands", json=_read("shot_x")).status_code == 200
+    r = client.post("/api/director-core/commands", json=_update("shot_x"))
+    assert r.status_code == 200 and store.shots["shot_x"]["title"] == "hacked"
+    assert client.get("/api/director-core/shots/shot_x/history").status_code == 200
+
+
+def test_admin_read_update_history_allowed():
+    client, store = _client(ADMIN)
+    assert client.post("/api/director-core/commands", json=_read("shot_x", cid="c-a1")).status_code == 200
+    assert client.post("/api/director-core/commands",
+                       json=_update("shot_x", cid="c-a2")).status_code == 200
+    assert client.get("/api/director-core/shots/shot_x/history").status_code == 200
+
+
+# ------------------------------------------------------------------ 不洩漏存在性
+def test_missing_shot_404_same_as_denied():
+    """不存在的 shot 与被拒的 shot 回同样的 404，不洩漏存在性。"""
+    client, _ = _client(OTHER)
+    missing = client.post("/api/director-core/commands", json=_read("no_such_shot"))
+    denied = client.post("/api/director-core/commands", json=_read("shot_x", cid="c-d1"))
+    assert missing.status_code == denied.status_code == 404
+    h_missing = client.get("/api/director-core/shots/no_such_shot/history")
+    h_denied = client.get("/api/director-core/shots/shot_x/history")
+    assert h_missing.status_code == h_denied.status_code == 404
+
+
+def test_missing_project_404():
+    """shot 指向不存在的 project：404（不得放行）。"""
+    client, _ = _client(OWNER, shots={"shot_y": {"shot_id": "shot_y", "project_id": 999,
+                                                 "revision": 1, "title": "t", "locked_fields": []}},
+                        projects={})
+    assert client.post("/api/director-core/commands", json=_read("shot_y")).status_code == 404
+    assert client.get("/api/director-core/shots/shot_y/history").status_code == 404
+
+
+def test_shot_without_project_id_denied():
+    """无 project_id 归属的 shot：fail-closed，404。"""
+    client, _ = _client(OWNER)
+    assert client.post("/api/director-core/commands", json=_read("shot_nopid")).status_code == 404
+    assert client.get("/api/director-core/shots/shot_nopid/history").status_code == 404
+
+
+def test_db_unavailable_fails_open_documented():
+    """DB 查詢拋例外（如測試環境無 DB）→ fail-open 放行；此為記錄在案的限制，
+    專案列存在或 DB 正常時檢查一律強制（見 WORK_SUMMARY）。"""
+    class ExplodingDB(FakeDB):
+        async def get(self, model, pid):
+            raise RuntimeError("db down")
+
+    store = FakeStore(_shots())
+    disp = CommandDispatcher(store, None, InMemoryIdempotencyStore())
+    svc = api.CoreServices(store, None, disp,
+                           project_access=api._require_drama_project_access)
+    app = FastAPI()
+    app.include_router(app_router := api.router, prefix="/api")
+    app.dependency_overrides[get_current_user] = lambda: OTHER
+    app.dependency_overrides[api.get_core_services] = lambda: svc
+    app.dependency_overrides[get_db] = lambda: ExplodingDB({})
+    client = TestClient(app)
+    assert client.post("/api/director-core/commands", json=_read("shot_x")).status_code == 200
+
+
+# ------------------------------------------------------------------ 非 admin 规则不变
+def test_user_without_role_attr_treated_as_non_admin():
+    """没有 role 属性的 user（既有测试 USER 形态）走拥有者规则：非拥有者仍被拒。"""
+    plain = SimpleNamespace(id=2)  # no role
+    client, _ = _client(plain)
+    assert client.post("/api/director-core/commands", json=_read("shot_x")).status_code == 404

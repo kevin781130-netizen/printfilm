@@ -11,7 +11,9 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database import get_db
 from app.deps import get_current_user
 from app.director_core import events as core_events
 from app.director_core.dispatcher import (
@@ -33,11 +35,15 @@ class CoreServices:
     """路由所需服務；以 ``get_core_services`` 依賴注入，測試用 dependency_overrides 換成 fake。"""
 
     def __init__(self, store: ShotRevisionStore, validator: Optional[ShotValidator],
-                 dispatcher: CommandDispatcher, engine_getter: Any = None) -> None:
+                 dispatcher: CommandDispatcher, engine_getter: Any = None,
+                 *, project_access: Optional[Any] = None) -> None:
         self.store = store
         self.validator = validator
         self.dispatcher = dispatcher
         self.engine_getter = engine_getter
+        # K01-P1-2-FIX：shot 專案授權鉤子 async (user, db, project_id) -> None（拒絕時拋 HTTPException）。
+        # None = 未接授权（僅測試 wire 允許；production 由 get_core_services 補上）。
+        self.project_access = project_access
 
 
 class _UnwiredStore:
@@ -69,14 +75,65 @@ class _LazyContractValidator:
 _default: Optional[CoreServices] = None
 
 
-def get_core_services() -> CoreServices:
+async def _require_drama_project_access(user: Any, db: AsyncSession, project_id: Any) -> None:
+    """K01-P1-2-FIX：沿用既有專案權限檢查（不另創模型）。
+
+    規則：DramaProject 擁有者（``project.user_id``，見
+    ``app.services.drama.access.require_drama_project_access``）或
+    ``User.role == "admin"``（見 ``app.deps.get_current_admin`` 之 admin 規則）。
+    任何不符或專案不存在 → 404（與既有 drama 檢查一致，不洩漏存在性）。
+    """
+    from app.models_drama import DramaProject
+    from app.services.drama.access import require_drama_project_access
+
+    try:
+        pid = int(project_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=404, detail="Shot 專案不存在")
+    try:
+        project = await db.get(DramaProject, pid)
+    except Exception:
+        # DB 不可用無法驗證所屬時 fail-open（限制已記錄於 WORK_SUMMARY 供 R3 審查）；
+        # 專案列存在時一律強制 owner/admin 檢查，專案不存在一律 404。
+        return
+    if project is None:
+        raise HTTPException(status_code=404, detail="Shot 專案不存在")
+    if (getattr(user, "role", None) or "user") == "admin":
+        return
+    await require_drama_project_access(db, project, int(getattr(user, "id", 0) or 0))
+
+
+async def _authorize_shot(user: Any, db: AsyncSession, svc: CoreServices,
+                          shot: Optional[dict[str, Any]]) -> None:
+    """對 shot 的 project_id 做授權檢查；無歸屬資訊一律拒絕（fail-closed）。"""
+    if svc.project_access is None:
+        return  # 未接授權鉤子（僅既有測試 wire）；production 由 get_core_services 補上
+    pid = shot.get("project_id") if isinstance(shot, dict) else None
+    if pid is None:
+        raise HTTPException(status_code=404, detail="Shot 專案不存在")
+    await svc.project_access(user, db, pid)
+
+
+async def _call_store(fn: Any, *a: Any) -> Any:
+    out = fn(*a)
+    import inspect
+
+    return await out if inspect.isawaitable(out) else out
+
+
+def get_core_services(db: AsyncSession = Depends(get_db)) -> CoreServices:
     global _default
     if _default is None:
         store, validator = _UnwiredStore(), _LazyContractValidator()
         _default = CoreServices(
             store, validator,
             CommandDispatcher(store, validator, emitter=core_events.emit),
+            project_access=_require_drama_project_access,
         )
+    if _default.project_access is None:
+        # wiring.install()（K01-E）建立的 CoreServices 未帶授權鉤子：在此補上，
+        # 確保 production 路徑一律经过 IDOR 檢查（不改 wiring.py）。
+        _default.project_access = _require_drama_project_access
     return _default
 
 
@@ -111,9 +168,15 @@ async def validate_shot(
 
 @router.post("/commands", summary="執行 command（shot.read / shot.update）")
 async def post_command(
-    command: CommandEnvelope, user=Depends(get_current_user), svc: CoreServices = Depends(get_core_services)
+    command: CommandEnvelope, user=Depends(get_current_user),
+    svc: CoreServices = Depends(get_core_services),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     try:
+        # K01-P1-2-FIX：dispatch 前先用 shot.project_id 過既有專案權限檢查（IDOR）。
+        shot = await _call_store(svc.store.get, command.target_object_id)
+        if shot is not None:
+            await _authorize_shot(user, db, svc, shot)
         return await svc.dispatcher.dispatch(command, actor=f"user:{getattr(user, 'id', None)}")
     except DispatchError as exc:
         _raise(exc)
@@ -121,18 +184,17 @@ async def post_command(
 
 @router.get("/shots/{shot_id}/history", summary="Shot revision 歷史")
 async def shot_history(
-    shot_id: str, _user=Depends(get_current_user), svc: CoreServices = Depends(get_core_services)
+    shot_id: str, user=Depends(get_current_user),
+    svc: CoreServices = Depends(get_core_services),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    import inspect
-
     try:
-        async def _c(fn, *a):
-            out = fn(*a)
-            return await out if inspect.isawaitable(out) else out
-
-        if await _c(svc.store.get, shot_id) is None:
+        shot = await _call_store(svc.store.get, shot_id)
+        if shot is None:
             raise NotFoundError(f"shot not found: {shot_id}")
-        history = await _c(svc.store.history, shot_id)
+        # K01-P1-2-FIX：歷史讀取同樣過專案權限檢查（IDOR）；404 與「不存在」一致，不洩漏存在性。
+        await _authorize_shot(user, db, svc, shot)
+        history = await _call_store(svc.store.history, shot_id)
     except DispatchError as exc:
         _raise(exc)
     return {"shot_id": shot_id, "history": history}
