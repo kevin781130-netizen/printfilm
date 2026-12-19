@@ -78,6 +78,37 @@ PRODUCTION_LOSSY: dict[str, str] = {}  # 雙向無損：無 LOSSY 欄位（測�
 
 DIRECTOR_CORE_KEY = "director_core"  # production shot 內存放 contract-only 欄位的區段（純加法，JSON 無 schema）
 
+# KNIFE 01-E P1-1：ShotContract.model_dump(mode="json") 會補出 30 餘個 None/[] 預設欄位；
+# contract_to_production 只能寫回「非預設值」，否則 B→A→B 往返會把空欄位灌進 director_core。
+_CONTRACT_FIELD_DEFAULTS: Optional[dict[str, Any]] = None
+
+
+def _contract_field_defaults() -> dict[str, Any]:
+    """ShotContract 各欄位預設值（exclude_defaults 語意過濾的依據）。
+
+    惰性載入 K01-A 的 ShotContract；import 失敗時回 {}（過濾失效、退回原行為，
+    保持本模組不強依賴 pydantic 類別）。
+    """
+    global _CONTRACT_FIELD_DEFAULTS
+    if _CONTRACT_FIELD_DEFAULTS is None:
+        defaults: dict[str, Any] = {}
+        try:
+            from pydantic.fields import PydanticUndefined
+
+            from app.director_core.contract import ShotContract
+
+            for name, f in ShotContract.model_fields.items():
+                if f.is_required():
+                    continue
+                if f.default is not PydanticUndefined:
+                    defaults[name] = f.default
+                elif f.default_factory is not None:
+                    defaults[name] = f.default_factory()
+        except Exception:
+            defaults = {}
+        _CONTRACT_FIELD_DEFAULTS = defaults
+    return _CONTRACT_FIELD_DEFAULTS
+
 
 def production_to_contract(shot: dict[str, Any], *, director_mode: Optional[str] = None) -> dict[str, Any]:
     """production shot dict → contract dict（純函式，不改輸入）。"""
@@ -134,7 +165,12 @@ def production_to_contract(shot: dict[str, Any], *, director_mode: Optional[str]
 
 
 def contract_to_production(contract: dict[str, Any]) -> dict[str, Any]:
-    """contract dict → production shot dict。``production_to_contract`` 的反函式（往返完全相同）。"""
+    """contract dict → production shot dict。``production_to_contract`` 的反函式（往返完全相同）。
+
+    KNIFE 01-E P1-1：輸入可能來自 ``ShotContract.model_validate(...).model_dump(mode="json")``，
+    會補出預設欄位（None/[]/"" 等）。本函式採 exclude_defaults 語意：等於欄位預設值的
+    contract 欄位不寫回 production（含 target_duration_sec/approval_status 的 None）。
+    """
     if not isinstance(contract, dict):
         raise AdapterError("contract must be a dict")
     for key in ("shot_id", "project_id", "revision"):
@@ -146,9 +182,9 @@ def contract_to_production(contract: dict[str, Any]) -> dict[str, Any]:
     shot["shot_id"] = c["shot_id"]
     shot["project_id"] = _require_int(c["project_id"], "project_id")
     shot["revision"] = _require_int(c["revision"], "revision")
-    if "duration" in c:
+    if c.get("duration") is not None:
         shot["target_duration_sec"] = c["duration"]
-    if "approval_state" in c:
+    if c.get("approval_state") is not None:
         shot["approval_status"] = c["approval_state"]
 
     core: dict[str, Any] = {}
@@ -166,8 +202,11 @@ def contract_to_production(contract: dict[str, Any]) -> dict[str, Any]:
         core["director_mode"] = c["director_mode"]
     if c.get("contract_version") not in (None, CONTRACT_VERSION):
         core["contract_version"] = c["contract_version"]
+    defaults = _contract_field_defaults()
     for k, v in c.items():
         if k not in _CONTRACT_HANDLED:
+            if k in defaults and v == defaults[k]:
+                continue  # P1-1：model_dump 補出的預設欄位不得寫回 director_core
             core[k] = v
     if core:
         shot[DIRECTOR_CORE_KEY] = core
