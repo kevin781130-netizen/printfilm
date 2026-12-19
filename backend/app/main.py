@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.api import auth, billing, capabilities, creation, longstory_studio, projects, tasks, templates, tools
 from app.api import team_content
+from app.api import director_core
 from app.api.admin import router as admin_router
 from app.api.drama import router as drama_router
 from app.printfilm_studio.canvas.routes import router as printfilm_studio_canvas_router
@@ -215,6 +216,7 @@ from app.api.retired_teams import router as retired_teams_router
 app.include_router(retired_teams_router, prefix="/api")
 app.include_router(team_content.personal_router, prefix="/api")
 app.include_router(admin_router, prefix="/api")
+app.include_router(director_core.router, prefix="/api")
 # Agent MCP（Bearer 服務令牌）：刪除以下兩行即可秒回滾停用，不影響 /api/admin/mcp。
 from app.api.agent.mcp import router as agent_mcp_router
 app.include_router(agent_mcp_router, prefix="/api")
