@@ -112,76 +112,8 @@ def _mock_httpx(monkeypatch: pytest.MonkeyPatch) -> None:
             payload = json or {}
             # Store in module-level mock for history queries
             _mock._history[pid] = {}
-            return self._PostResponse(payload, 200)
-
-        def get(self, url: str, timeout: float = 30.0) -> _GetResponse:
-            """Simulate GET /history/<prompt_id>."""
-            # Extract prompt_id from URL (e.g., /history/42)
-            pid = 0
-            try:
-                parts = url.strip("/").split("/")
-                if parts and parts[-1].isdigit():
-                    pid = int(parts[-1])
-            except Exception:
-                pass
-            return self._GetResponse(_mock._history.get(pid, {}), 200)
-
-    # Replace the httpx reference in the service module's namespace
-    import app.services.character_turnaround_service as svc_mod
-
-    # Store original so we can restore
-    svc_mod._original_httpx = getattr(svc_mod, "httpx", httpx)
-
-    # Assign our mock class; the service code uses `httpx.post(...)` and `httpx.get(...)`
-    # which will now resolve to our mock methods via the class instance.
-    svc_mod.httpx = _MockHttpx()
-
-    yield
-
-    # Restore original httpx after test
-    if hasattr(svc_mod, "_original_httpx"):
-        svc_mod.httpx = svc_mod._original_httpx
-
-    # Restore original slot method
-    video_gate.slot = original_slot  # type: ignore[attr-defined]
-
-    class _MockHttpx:
-        """Minimal mock of httpx with post/get that mimics the real API."""
-
-        class _PostResponse:
-            def __init__(self, json_data: dict, status_code: int = 200):
-                self._json_data = json_data
-                self.status_code = status_code
-
-            def json(self) -> dict:
-                return self._json_data
-
-            def raise_for_status(self) -> None:
-                pass  # always succeed in mock
-
-        class _GetResponse:
-            def __init__(self, json_data: dict = None, status_code: int = 200):
-                self._json_data = json_data or {}
-                self.status_code = status_code
-
-            def json(self) -> dict:
-                return self._json_data
-
-            def raise_for_status(self) -> None:
-                pass  # always succeed in mock
-
-        def __init__(self):
-            self._next_pid = 1
-            self._history_storage: dict[int, dict] = {}
-
-        def post(self, url: str, json: dict = None, timeout: float = 30.0) -> _PostResponse:
-            """Simulate POST /prompt. Return a mock prompt_id."""
-            pid = self._next_pid
-            self._next_pid += 1
-            payload = json or {}
-            # Store in module-level mock for history queries
-            _mock._history[pid] = {}
-            return self._PostResponse(payload, 200)
+            # Real ComfyUI answers POST /prompt with {"prompt_id": ..., ...}
+            return self._PostResponse({"prompt_id": pid, "status": "queued", "echo": payload}, 200)
 
         def get(self, url: str, timeout: float = 30.0) -> _GetResponse:
             """Simulate GET /history/<prompt_id>."""

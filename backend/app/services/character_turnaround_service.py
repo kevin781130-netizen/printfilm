@@ -158,7 +158,7 @@ _LOCK_SUFFIX = ".lock.json"
 def _spec_path(project_id: int, character_id: int) -> Path:
     """Path to per-character turnaround spec JSON."""
     safe_name = f"proj{project_id}_char{character_id}"
-    return _TURNAROUND_DIR / f"{safe_name}{_TURNROUND_SUFFIX}"
+    return _TURNAROUND_DIR / f"{safe_name}{_TURNROUND_SPEC_SUFFIX}"
 
 
 def _lock_path(project_id: int, character_id: int) -> Path:
@@ -211,6 +211,62 @@ def _delete_lock(project_id: int, character_id: int) -> None:
         p.unlink()
 
 
+_COMFY_BASE_URL = "http://127.0.0.1:8188"
+_HEX64 = frozenset("0123456789abcdefABCDEF")
+
+
+def _comfy_post_prompt(prompt_body: dict, client_tag: str) -> str:
+    """POST one prompt to ComfyUI and return its prompt_id (fail-closed)."""
+    payload = {
+        "prompt": prompt_body,
+        "client_id": f"{client_tag}-{int(time.time())}",
+    }
+    resp = httpx.post(f"{_COMFY_BASE_URL}/prompt", json=payload, timeout=30.0)
+    resp.raise_for_status()
+    data = resp.json()
+    prompt_id = str(data.get("prompt_id", ""))
+    if not prompt_id:
+        raise RuntimeError(f"ComfyUI did not return prompt_id: {data}")
+    return prompt_id
+
+
+def _extract_history_images(entry: Any) -> List[str]:
+    """Collect output image names from one ComfyUI /history entry.
+
+    Accepts the real ComfyUI shape (``outputs`` -> node -> ``images`` list of
+    ``{filename, ...}``) and the simplified shape ``output.images`` as a
+    mapping of filename -> metadata.
+    """
+    names: List[str] = []
+    if not isinstance(entry, dict):
+        return names
+    for node_out in (entry.get("outputs") or {}).values():
+        for img in (node_out or {}).get("images", []) or []:
+            if isinstance(img, dict) and img.get("filename"):
+                names.append(str(img["filename"]))
+    images = (entry.get("output") or {}).get("images")
+    if isinstance(images, dict):
+        names.extend(str(k) for k in images)
+    elif isinstance(images, list):
+        for img in images:
+            if isinstance(img, dict) and img.get("filename"):
+                names.append(str(img["filename"]))
+            elif isinstance(img, str):
+                names.append(img)
+    return names
+
+
+def _find_spec_by_task_id(task_id: str) -> Optional[TurnaroundSpec]:
+    for p in sorted(_TURNAROUND_DIR.glob(f"*{_TURNROUND_SPEC_SUFFIX}")):
+        try:
+            spec = TurnaroundSpec.from_dict(json.loads(p.read_text(encoding="utf-8")))
+        except (json.JSONDecodeError, KeyError, TypeError, OSError):
+            continue
+        if spec.task_id == task_id:
+            return spec
+    return None
+
+
 # ---------------------------------------------------------------------------
 # CharacterTurnaroundService
 # ---------------------------------------------------------------------------
@@ -254,40 +310,22 @@ class CharacterTurnaroundService:
             RuntimeError: if ComfyUI submission fails.
         """
 
-        def _comfy_submit(prompt_text: str, view_name: str) -> str:
-            """Post a single-view prompt to ComfyUI and return the prompt_id."""
-            payload = {
-                "prompt": {
-                    "seed": seed if seed is not None else int(time.time()),
-                    "text": prompt,
-                    "view": view_name,  # custom ComfyUI extension field
-                },
-                "client_id": f"turnaround-{int(time.time())}",
-            }
-            # ComfyUI expects POST /prompt with JSON body
-            resp = httpx.post(
-                "http://127.0.0.1:8188/prompt",
-                json=payload,
-                timeout=30.0,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            # ComfyUI returns {"prompt_id": N, ...}
-            prompt_id = str(data.get("prompt_id", ""))
-            if not prompt_id:
-                raise RuntimeError(f"ComfyUI did not return prompt_id: {data}")
-            return prompt_id
+        effective_seed = seed if seed is not None else int(time.time())
 
         # Build per-view prompt IDs (3 views: front, side, back)
         prompt_ids: List[str] = []
         for view in ["front", "side", "back"]:
             try:
-                pid = _comfy_submit(prompt, view)
-                prompt_ids.append(pid)
-            except Exception as e:  # any ComfyUI error → fail-closed
+                prompt_ids.append(
+                    _comfy_post_prompt(
+                        {"seed": effective_seed, "text": prompt, "view": view},
+                        "turnaround",
+                    )
+                )
+            except Exception as e:  # any ComfyUI error -> fail-closed
                 raise RuntimeError(
                     f"ComfyUI submission failed for view '{view}': {e}"
-                )
+                ) from e
 
         # Persist the spec on disk
         spec = TurnaroundSpec(
@@ -298,7 +336,7 @@ class CharacterTurnaroundService:
             views=["front", "side", "back"],
             seed=seed,
             status="queued",
-            task_id=f"turnaround-{int(time.time())}",
+            task_id=f"turnaround-{prompt_ids[0]}",  # unique: ComfyUI prompt ids are unique
             prompt_ids=prompt_ids,
         )
         _write_spec(spec)
@@ -307,4 +345,171 @@ class CharacterTurnaroundService:
             "status": "queued",
             "task_id": spec.task_id,
             "prompt_ids": prompt_ids,
+        }
+
+    # ------------------------------------------------------------------
+    # get_turnaround_status
+    # ------------------------------------------------------------------
+
+    def get_turnaround_status(self, task_id: str) -> dict[str, Any]:
+        """Report progress of a turnaround task by querying ComfyUI history.
+
+        Returns ``{"status", "task_id", "image_paths"}``.  ``status`` is
+        ``"completed"`` once every requested view has produced an image,
+        otherwise ``"pending"`` (also for unknown task ids -- never raises
+        for a missing task, and never claims completion without images).
+        """
+        spec = _find_spec_by_task_id(task_id)
+        if spec is None:
+            return {"status": "pending", "task_id": task_id, "image_paths": []}
+
+        image_paths: List[str] = []
+        error: Optional[str] = None
+        for pid in spec.prompt_ids:
+            try:
+                resp = httpx.get(f"{_COMFY_BASE_URL}/history/{pid}", timeout=30.0)
+                resp.raise_for_status()
+                data = resp.json() or {}
+            except Exception as e:  # ComfyUI unreachable -> stay pending
+                error = str(e)
+                continue
+            entry = data.get(str(pid), data) if isinstance(data, dict) else {}
+            for name in _extract_history_images(entry):
+                if name not in image_paths:
+                    image_paths.append(name)
+
+        done = len(image_paths) >= len(spec.views)
+        result: dict[str, Any] = {
+            "status": "completed" if done else "pending",
+            "task_id": task_id,
+            "image_paths": image_paths,
+        }
+        if error and not done:
+            result["error"] = error
+        return result
+
+    # ------------------------------------------------------------------
+    # approve_and_lock_turnaround
+    # ------------------------------------------------------------------
+
+    def approve_and_lock_turnaround(
+        self,
+        project_id: int,
+        character_id: int,
+        costume_version: str,
+        approved_images: List[dict],
+    ) -> dict[str, Any]:
+        """Record a human approval and write an immutable sha256 lock.
+
+        Raises:
+            ValueError: empty / oversized list, malformed image record or sha256.
+            RuntimeError: no spec for the character, costume mismatch, or the
+                character is already locked (locks are immutable).
+        """
+        if not isinstance(approved_images, list) or not approved_images:
+            raise ValueError("approved_images must be a non-empty list")
+        if len(approved_images) > MAX_REFERENCE_IMAGES:
+            raise ValueError(
+                f"approved_images ({len(approved_images)}) exceeds "
+                f"MAX_REFERENCE_IMAGES ({MAX_REFERENCE_IMAGES})"
+            )
+        now = time.time()
+        records: List[dict] = []
+        for img in approved_images:
+            filename = img.get("filename") if isinstance(img, dict) else None
+            sha = img.get("sha256") if isinstance(img, dict) else None
+            if not filename:
+                raise ValueError("approved image is missing filename")
+            if not (isinstance(sha, str) and len(sha) == 64 and set(sha) <= _HEX64):
+                raise ValueError(f"invalid sha256 for {filename!r}")
+            records.append(
+                {"filename": str(filename), "sha256": sha.lower(), "received_at": now}
+            )
+
+        spec = _read_spec(project_id, character_id)
+        if spec is None:
+            raise RuntimeError(
+                f"character {character_id} has no turnaround spec in project {project_id}"
+            )
+        if spec.costume_version != costume_version:
+            raise RuntimeError(
+                f"costume_version mismatch: spec has {spec.costume_version!r}, "
+                f"got {costume_version!r}"
+            )
+        if spec.status == "locked" or _read_lock(project_id, character_id) is not None:
+            raise RuntimeError(f"character {character_id} is already locked")
+
+        lock = LockRecord(
+            project_id=project_id,
+            character_id=character_id,
+            costume_version=costume_version,
+            approved_images=records,
+            locked_at=now,
+        )
+        lock.lock_hash = lock.compute_lock_hash()
+        _write_lock(lock)
+        spec.status = "locked"
+        spec.updated_at = now
+        _write_spec(spec)
+        return {"status": "locked", "lock_hash": lock.lock_hash}
+
+    # ------------------------------------------------------------------
+    # generate_shot_keyframe (fail-closed)
+    # ------------------------------------------------------------------
+
+    def generate_shot_keyframe(
+        self,
+        project_id: int,
+        shot_id: str,
+        character_ids: List[int],
+        prompt: str,
+    ) -> dict[str, Any]:
+        """Queue a shot keyframe, only if every character is locked with 3 views.
+
+        Raises:
+            RuntimeError: any character lacks a spec, is not locked, or has
+                fewer than 3 approved images; or ComfyUI submission fails.
+            ValueError: ``character_ids`` is empty.
+        """
+        if not character_ids:
+            raise ValueError("character_ids must be a non-empty list")
+
+        reference_images: List[dict] = []
+        for cid in character_ids:
+            spec = _read_spec(project_id, cid)
+            if spec is None:
+                raise RuntimeError(f"character {cid} has no turnaround spec")
+            lock = _read_lock(project_id, cid)
+            if spec.status != "locked" or lock is None:
+                raise RuntimeError(f"character {cid} is not locked")
+            if len(lock.approved_images) < 3:
+                raise RuntimeError(
+                    f"character {cid} has only {len(lock.approved_images)} "
+                    f"approved images; need 3"
+                )
+            reference_images.append(
+                {
+                    "character_id": cid,
+                    "lock_hash": lock.lock_hash,
+                    "images": [i["filename"] for i in lock.approved_images],
+                }
+            )
+
+        try:
+            pid = _comfy_post_prompt(
+                {
+                    "text": prompt,
+                    "shot_id": shot_id,
+                    "references": reference_images,
+                },
+                "keyframe",
+            )
+        except Exception as e:  # fail-closed
+            raise RuntimeError(
+                f"ComfyUI submission failed for shot '{shot_id}': {e}"
+            ) from e
+        return {
+            "status": "queued",
+            "task_id": f"keyframe-{shot_id}-{pid}",
+            "prompt_ids": [pid],
         }
