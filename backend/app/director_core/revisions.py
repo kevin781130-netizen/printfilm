@@ -19,7 +19,9 @@ from typing import Any, Callable, Optional
 SECTION = "director_core"
 MAX_SNAPSHOTS = 50
 LOCKED_FIELDS_KEY = "locked_fields"
-IMMUTABLE_KEYS = ("revision", LOCKED_FIELDS_KEY)  # 只能經 apply_change 以外的專用方法／內部遞增修改
+# 只能經 apply_change 以外的專用方法／內部遞增修改；project_id 為 shot 專案歸屬，
+# K01-P1-2-FIX-3（P3-3）：不可變，防止跨專案注入。
+IMMUTABLE_KEYS = ("revision", LOCKED_FIELDS_KEY, "project_id")
 
 
 # ------------------------------------------------------------------ errors
@@ -255,6 +257,9 @@ class RevisionManager:
             target = deepcopy(snap["state"])
             target[self._id_field] = object_id
             target[LOCKED_FIELDS_KEY] = list(state.get(LOCKED_FIELDS_KEY) or [])
+            if "project_id" in state:
+                # K01-P1-2-FIX-3（P3-3）：專案歸屬不隨 snapshot 還原（restore 不得改 project_id）。
+                target["project_id"] = state["project_id"]
             target["revision"] = state["revision"]  # 比較時忽略 revision
             diff = _diff(state, target)
             if not diff:

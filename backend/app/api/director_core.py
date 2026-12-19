@@ -12,6 +12,14 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
+# K01-P1-2-FIX-3（P2-1）：所有「shot 不可用」情境（不存在／無授權／專案查無／無歸屬）
+# 回完全相同的 404 body；不含 shot_id、專案名或任何可推測資訊（防存在性枚舉）。
+_SHOT_NOT_FOUND_DETAIL: dict[str, Any] = {"code": "NOT_FOUND", "message": "shot not found"}
+
+
+def _raise_shot_not_found() -> None:
+    raise HTTPException(status_code=404, detail=dict(_SHOT_NOT_FOUND_DETAIL))
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,7 +100,8 @@ async def _require_drama_project_access(user: Any, db: AsyncSession, project_id:
     try:
         pid = int(project_id)
     except (TypeError, ValueError):
-        raise HTTPException(status_code=404, detail="Shot 專案不存在")
+        _raise_shot_not_found()
+        return
     try:
         project = await db.get(DramaProject, pid)
     except Exception as exc:
@@ -104,20 +113,31 @@ async def _require_drama_project_access(user: Any, db: AsyncSession, project_id:
         )
         raise HTTPException(status_code=503, detail="服務暫時無法驗證專案權限")
     if project is None:
-        raise HTTPException(status_code=404, detail="Shot 專案不存在")
+        _raise_shot_not_found()
+        return
     if (getattr(user, "role", None) or "user") == "admin":
         return
-    await require_drama_project_access(db, project, int(getattr(user, "id", 0) or 0))
+    try:
+        await require_drama_project_access(db, project, int(getattr(user, "id", 0) or 0))
+    except HTTPException:
+        # 沿用既有檢查的拒絕結果，但 wire 層統一為相同 404 body（P2-1）。
+        _raise_shot_not_found()
 
 
 async def _authorize_shot(user: Any, db: AsyncSession, svc: CoreServices,
                           shot: Optional[dict[str, Any]]) -> None:
-    """對 shot 的 project_id 做授權檢查；無歸屬資訊一律拒絕（fail-closed）。"""
+    """對 shot 的 project_id 做授權檢查；無歸屬資訊或鉤子缺失一律拒絕（fail-closed）。"""
     if svc.project_access is None:
-        return  # 未接授權鉤子（僅既有測試 wire）；production 由 get_core_services 補上
+        # K01-P1-2-FIX-3（P3-2）：鉤子缺失＝無法驗證所屬 → fail-closed（503）＋記錄；
+        # production 路徑由 get_core_services 每請求補上鉤子，測試以 fixture 注入。
+        logger.warning(
+            "director_core authz: project_access hook missing; denying request (fail-closed)"
+        )
+        raise HTTPException(status_code=503, detail="服務暫時無法驗證專案權限")
     pid = shot.get("project_id") if isinstance(shot, dict) else None
     if pid is None:
-        raise HTTPException(status_code=404, detail="Shot 專案不存在")
+        _raise_shot_not_found()
+        return
     await svc.project_access(user, db, pid)
 
 
@@ -181,9 +201,12 @@ async def post_command(
 ) -> dict[str, Any]:
     try:
         # K01-P1-2-FIX：dispatch 前先用 shot.project_id 過既有專案權限檢查（IDOR）。
+        # K01-P1-2-FIX-3（P2-1）：shot 不存在與被拒回完全相同的 404 body。
         shot = await _call_store(svc.store.get, command.target_object_id)
-        if shot is not None:
-            await _authorize_shot(user, db, svc, shot)
+        if shot is None:
+            _raise_shot_not_found()
+            return
+        await _authorize_shot(user, db, svc, shot)
         return await svc.dispatcher.dispatch(command, actor=f"user:{getattr(user, 'id', None)}")
     except DispatchError as exc:
         _raise(exc)
@@ -198,7 +221,9 @@ async def shot_history(
     try:
         shot = await _call_store(svc.store.get, shot_id)
         if shot is None:
-            raise NotFoundError(f"shot not found: {shot_id}")
+            # K01-P1-2-FIX-3（P2-1）：與被拒路徑完全相同的 404 body，不洩漏存在性。
+            _raise_shot_not_found()
+            return
         # K01-P1-2-FIX：歷史讀取同樣過專案權限檢查（IDOR）；404 與「不存在」一致，不洩漏存在性。
         await _authorize_shot(user, db, svc, shot)
         history = await _call_store(svc.store.history, shot_id)

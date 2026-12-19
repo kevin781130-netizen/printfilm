@@ -214,6 +214,13 @@ class CommandDispatcher:
         current = await _call(self._store.get, cmd.target_object_id)
         if current is None:
             raise NotFoundError(f"shot not found: {cmd.target_object_id}")
+        # K01-P1-2-FIX-3（P3-3）：project_id 不可變——任何含 project_id 的變更一律拒絕
+        # （防止已授權 owner 把 shot 改掛到他人專案；與 revisions.IMMUTABLE_KEYS 一致）。
+        if "project_id" in changes:
+            raise ValidationFailed(
+                "project_id is immutable and cannot be changed",
+                code="IMMUTABLE_FIELD", details={"field": "project_id"},
+            )
         if self._validator is not None:  # 先驗證「套用後」的完整 Shot，再交給 C 做 revision/lock 檢查
             await _call(self._validator.validate, {**current, **changes})
         try:

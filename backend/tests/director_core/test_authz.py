@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any, Optional
 
@@ -132,14 +133,40 @@ def test_admin_read_update_history_allowed():
 
 # ------------------------------------------------------------------ 不洩漏存在性
 def test_missing_shot_404_same_as_denied():
-    """不存在的 shot 与被拒的 shot 回同样的 404，不洩漏存在性。"""
-    client, _ = _client(OTHER)
-    missing = client.post("/api/director-core/commands", json=_read("no_such_shot"))
-    denied = client.post("/api/director-core/commands", json=_read("shot_x", cid="c-d1"))
-    assert missing.status_code == denied.status_code == 404
-    h_missing = client.get("/api/director-core/shots/no_such_shot/history")
-    h_denied = client.get("/api/director-core/shots/shot_x/history")
-    assert h_missing.status_code == h_denied.status_code == 404
+    """K01-P1-2-FIX-3（P2-1）：不存在／被拒／專案查無／無歸屬 的 404 必須回
+    「完全相同的 status 與完整 body」，且 body 不得含 shot_id、專案 id 或任何可推測資訊。"""
+    c_other, _ = _client(OTHER)
+    r_missing_cmd = c_other.post("/api/director-core/commands", json=_read("no_such_shot"))
+    r_denied_cmd = c_other.post("/api/director-core/commands", json=_read("shot_x", cid="c-d1"))
+    r_missing_hist = c_other.get("/api/director-core/shots/no_such_shot/history")
+    r_denied_hist = c_other.get("/api/director-core/shots/shot_x/history")
+    for r in (r_missing_cmd, r_denied_cmd, r_missing_hist, r_denied_hist):
+        assert r.status_code == 404
+    bodies = {
+        "missing_cmd": r_missing_cmd.json(),
+        "denied_cmd": r_denied_cmd.json(),
+        "missing_hist": r_missing_hist.json(),
+        "denied_hist": r_denied_hist.json(),
+    }
+    # owner 視角：shot 指向不存在的專案
+    c_owner, _ = _client(OWNER,
+                         shots={"shot_y": {"shot_id": "shot_y", "project_id": 999,
+                                           "revision": 1, "title": "t", "locked_fields": []}},
+                         projects={})
+    r_missing_proj = c_owner.post("/api/director-core/commands", json=_read("shot_y"))
+    bodies["missing_proj_cmd"] = r_missing_proj.json()
+    # owner 視角：shot 無 project_id 歸屬
+    c_owner2, _ = _client(OWNER)
+    r_no_pid = c_owner2.post("/api/director-core/commands", json=_read("shot_nopid"))
+    bodies["no_pid_cmd"] = r_no_pid.json()
+
+    ref = bodies["missing_cmd"]
+    for name, b in bodies.items():
+        assert b == ref, f"{name} body differs from missing-shot body: {b!r} != {ref!r}"
+    joined = json.dumps(ref, ensure_ascii=False)
+    for leak in ("shot_x", "shot_nopid", "shot_y", "no_such_shot", "shot 專案", "專案不存在",
+                 "漫剧", "7", "999"):
+        assert leak not in joined, f"404 body leaks inferable info: {leak!r} in {joined}"
 
 
 def test_missing_project_404():
@@ -202,6 +229,60 @@ def test_db_exception_fail_closed_even_for_owner_and_admin():
         assert client.post("/api/director-core/commands",
                            json=_read("shot_x", cid="c-fc")).status_code in (404, 503)
         assert store.apply_calls == 0
+
+
+# ------------------------------------------------------------------ P3-3：project_id 不可變
+def test_owner_cannot_move_shot_to_other_project():
+    """K01-P1-2-FIX-3（P3-3）：已授權 owner 也不得把 shot 改掛到他人專案；
+    changes 含 project_id → 拒絕且完全未寫入。"""
+    client, store = _client(OWNER)
+    r = client.post("/api/director-core/commands", json={
+        "command_id": "c-move", "target_object_id": "shot_x", "operation": "shot.update",
+        "expected_revision": 1, "parameters": {"changes": {"project_id": 999}}})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "IMMUTABLE_FIELD"
+    assert store.apply_calls == 0, "rejected project_id change must not write"
+    assert store.shots["shot_x"]["project_id"] == 7
+    assert store.shots["shot_x"]["revision"] == 1
+
+
+def test_revision_manager_project_id_immutable_and_restore_keeps():
+    """revisions 層：apply_change 含 project_id → LockedFieldError；
+    restore 不得還原出不同 project_id（保留目前歸屬）。"""
+    from app.director_core.revisions import LockedFieldError, RevisionManager
+
+    rm = RevisionManager()
+    rm.create("s1", {"shot_id": "s1", "project_id": 7, "title": "t0"}, actor="u")
+    snap = rm.snapshot("s1", label="base")
+
+    with pytest.raises(LockedFieldError):
+        rm.apply_change("s1", 1, {"project_id": 999})
+
+    # 模拟现况归属已被（其他合法途径）移到 8，再 restore 回 base snapshot：
+    rm._objects["s1"]["state"]["project_id"] = 8
+    rm.snapshot("s1", label="moved")
+    out = rm.restore("s1", snap["snapshot_id"], rm.get("s1")["revision"], actor="u")
+    assert out["project_id"] == 8, "restore must not bring back a different project_id"
+
+    with pytest.raises(LockedFieldError):
+        rm.apply_change("s1", rm.get("s1")["revision"], {"project_id": 7})
+
+
+# ------------------------------------------------------------------ P3-2：鉤子缺失 fail-closed
+def test_missing_hook_fails_closed():
+    """K01-P1-2-FIX-3（P3-2）：project_access 鉤子為 None 時 fail-closed（503）且未寫入。"""
+    store = FakeStore(_shots())
+    disp = CommandDispatcher(store, None, InMemoryIdempotencyStore())
+    svc = api.CoreServices(store, None, disp)  # 未注入 project_access
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api")
+    app.dependency_overrides[get_current_user] = lambda: OWNER
+    app.dependency_overrides[api.get_core_services] = lambda: svc
+    app.dependency_overrides[get_db] = lambda: FakeDB(PROJECTS)
+    client = TestClient(app)
+    assert client.post("/api/director-core/commands", json=_read("shot_x")).status_code == 503
+    assert client.get("/api/director-core/shots/shot_x/history").status_code == 503
+    assert store.apply_calls == 0
+    assert store.shots["shot_x"]["project_id"] == 7
 
 
 # ------------------------------------------------------------------ 非 admin 规则不变

@@ -92,6 +92,18 @@ class FakeValidator:
 USER = type("U", (), {"id": 42})()
 
 
+async def _test_project_access(user, db, project_id) -> None:
+    """K01-P1-2-FIX-3：測試用 project_access 鉤子（僅 fixture 注入，不改正式碼）。
+
+    正式碼 _authorize_shot 已改為鉤子缺失 fail-closed（503），故本檔測試環境
+    以 fixture 注入此鉤子：只放行測試使用者 USER(id=42)，其餘一律 404。
+    未弱化、未刪除任何既有斷言。"""
+    from fastapi import HTTPException
+
+    if int(getattr(user, "id", -1)) != 42:
+        raise HTTPException(status_code=404, detail="Shot 專案不存在")
+
+
 @pytest.fixture
 def env():
     store, validator = FakeStore(), FakeValidator()
@@ -100,6 +112,8 @@ def env():
     disp = CommandDispatcher(store, validator, InMemoryIdempotencyStore(), emitter=events.emit)
     svc = api.CoreServices(store, validator, disp,
                            engine_getter=lambda: _FakeEngineReg())
+    # K01-P1-2-FIX-3：注入測試用授權鉤子（正式路徑由 get_core_services 補上）。
+    svc.project_access = _test_project_access
     app = FastAPI()
     app.include_router(api.router, prefix="/api")
     app.dependency_overrides[get_current_user] = lambda: USER
