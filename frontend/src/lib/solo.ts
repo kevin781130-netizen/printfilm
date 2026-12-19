@@ -14,10 +14,11 @@ export function isLocalSoloMode(): boolean {
   return import.meta.env.VITE_LOCAL_SOLO_MODE !== 'false'
 }
 
-export function localSoloUser(): { id: number; email: string; nickname: string } {
+export function localSoloUser(): { id: number; email: string; nickname: string; quota_left: number } {
   return {
     id: 1,
     email: 'local@printfilm.solo',
     nickname: '本機擁有者',
+    quota_left: 0, // 本機單人模式不做配額顯示；欄位僅為滿足 User 型別
   }
 }

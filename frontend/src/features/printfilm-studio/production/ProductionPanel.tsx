@@ -4,7 +4,8 @@ import { catalogVideoModels, resolveCatalogModelSelection, useMediaModelsCatalog
 import { resolveToolMediaUrl } from '../../../api/tools'
 import { ProductionController } from './productionController'
 import { productionApi } from './productionClient'
-import { deriveStages, failureText, isVideoWrittenBack, shotApprovalStatus, shotExecutionMode, shotIsDispatchable, shotTargetDurationSec, type ShotDirectorFields, type StageInfo, type ProductionShot } from './productionModel'
+import type { ShotDirectorFields } from './productionApi'
+import { deriveStages, failureText, isVideoWrittenBack, shotApprovalStatus, shotExecutionMode, shotIsDispatchable, shotTargetDurationSec, type StageInfo, type ProductionShot } from './productionModel'
 import './production.css'
 import { ProductionIdentity } from '../../character-identity/CharacterIdentityStatus'
 import { LongstoryAndGatePanel } from '../canvas/LongstoryAndGatePanel'
@@ -55,7 +56,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     if (editApproval !== null) fields.approval_status = editApproval
     setSaving(true)
     try {
-      const result = await productionApi.updateShotDirector(projectId, shot.shot_id, fields)
+      await productionApi.updateShotDirector(projectId, shot.shot_id, fields)
       setSaving(false)
       initEdit()
       await controller.reload()
@@ -72,7 +73,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     if (!dispatchable.length) return
     setSaving(true)
     try {
-      for (const s of dispatchable) {
+      for (const _shot of dispatchable) {
         await controller.generate({ model_id: modelId || models[0]?.id || '' })
         // 等待畫面重載後再處理下一鏡，避免 client_request_id 衝突
         await controller.reload()
@@ -204,7 +205,7 @@ function shotAssetIssues(shot: ProductionShot, assets: Record<string, { status: 
 }
 
 function DirectorFields({
-  shot, canEdit, mode, duration, approval, onModeChange, onDurationChange, onApprovalChange, onInit, onSave, saving,
+  shot, canEdit, mode, duration, approval, onModeChange, onDurationChange, onApprovalChange, onSave, saving,
 }: {
   shot: ProductionShot; canEdit: boolean
   mode: 'image' | 'video' | 'skip' | null; duration: number | null; approval: 'draft' | 'approved' | 'retake_requested' | null

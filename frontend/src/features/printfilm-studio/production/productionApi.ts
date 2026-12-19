@@ -3,7 +3,7 @@
  * 以注入的 request 函式發送請求（正式環境為帶登入 token 的 JSON requester），方便測試。
  * 注意：請求 body 絕不包含 billing_owner_id／operator_user_id——計費歸屬由後端依專案所有權與登入身分推導。
  */
-import type { ProductionView, TaskStatusView, RetryVerdict } from './productionModel.ts'
+import type { ProductionView, ProductionShot, TaskStatusView, RetryVerdict } from './productionModel.ts'
 
 export type Request = <T>(path: string, init?: RequestInit) => Promise<T>
 

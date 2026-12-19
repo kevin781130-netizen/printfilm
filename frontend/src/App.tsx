@@ -53,7 +53,7 @@ export default function App() {
   const { locale } = useI18n()
   useEffect(() => {
     if (isLocalSoloMode() && !localStorage.getItem('token')) {
-      localStorage.setItem(LOCAL_SOLO_TOKEN, LOCAL_SOLO_TOKEN)
+      localStorage.setItem('token', LOCAL_SOLO_TOKEN) // 全站約定 key 為 'token'（api/client.ts、SiteNav 等）
     }
   }, [])
   return (

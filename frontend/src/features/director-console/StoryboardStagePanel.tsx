@@ -1,4 +1,4 @@
-import { Check, Clock3, Image as ImageIcon, Refresh } from 'lucide-react'
+import { Check, Clock3, Image as ImageIcon, RefreshCw } from 'lucide-react'
 import {
   formatDuration,
   totalDuration,
@@ -71,7 +71,7 @@ export default function StoryboardStagePanel({ shots, onToggle, onDuration }: Pr
           </div>
         </dl>
         <p className="dc-hint">
-          <Refresh size={14} aria-hidden /> 角色一致性請在右側「三視圖」步驟鎖定；9 張參考圖上限沿用既有媒體規則。
+          <RefreshCw size={14} aria-hidden /> 角色一致性請在右側「三視圖」步驟鎖定；9 張參考圖上限沿用既有媒體規則。
         </p>
       </div>
     </section>

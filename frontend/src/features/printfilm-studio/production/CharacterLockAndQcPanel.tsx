@@ -67,7 +67,7 @@ export function CharacterLockAndQcPanel({ projectId }: { projectId?: number }) {
     setLoading(true); setError('')
     try {
       const data = await postJson('/api/printfilm-studio/identity/resolve', {
-        project: { character_library: refs.map((r, i) => ({ character_id: r.characterId, name: r.name, image_path: r.imageUrl || '', aliases: [] })) },
+        project: { character_library: refs.map((r) => ({ character_id: r.characterId, name: r.name, image_path: r.imageUrl || '', aliases: [] })) },
         shot: { narration: '', title: '', static_prompt: '', video_prompt: '' },
       })
       setRefs(data.refs.map((r: any) => ({ characterId: r.character_id, name: r.name, imageUrl: r.image_path || null, costumeVersion: 'v1', locked: false })))
