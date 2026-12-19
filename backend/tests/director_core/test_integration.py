@@ -189,3 +189,32 @@ def test_all_six_director_modes_validate(client, mode):
     })
     assert r.status_code == 200
     assert r.json()["valid"] is True
+
+
+# ------------------------------------------------------------------ wiring auto-install (K01-E-FIX)
+def test_import_app_main_installs_wiring_without_manual_import():
+    """只 import app.main（不手動 import wiring）時，接線必須已生效。"""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    backend_dir = Path(__file__).resolve().parents[2]
+    code_lines = [
+        "import sys",
+        "sys.path.insert(0, %r)" % (str(backend_dir),),
+        "import app.main",
+        "from app.api import director_core as api",
+        "assert api._default is not None, 'wiring not installed by import app.main'",
+        "from fastapi import FastAPI",
+        "from fastapi.testclient import TestClient",
+        "from app.deps import get_current_user",
+        "app = FastAPI()",
+        "app.include_router(api.router, prefix='/api')",
+        "app.dependency_overrides[get_current_user] = lambda: type('U', (), {'id': 1})()",
+        "c = TestClient(app)",
+        "r = c.get('/api/director-core/modules')",
+        "assert r.status_code != 503, r.status_code",
+    ]
+    code = "\n".join(code_lines)
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert res.returncode == 0, (res.stdout, res.stderr)

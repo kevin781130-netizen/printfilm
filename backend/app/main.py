@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.api import auth, billing, capabilities, creation, longstory_studio, projects, tasks, templates, tools
 from app.api import team_content
 from app.api import director_core
+from app.director_core import wiring  # noqa: F401  # 匯入即安裝接線（api._default）
 from app.api.admin import router as admin_router
 from app.api.drama import router as drama_router
 from app.printfilm_studio.canvas.routes import router as printfilm_studio_canvas_router
