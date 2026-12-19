@@ -1,0 +1,381 @@
+{
+  "$defs": {
+    "Camera": {
+      "additionalProperties": true,
+      "properties": {},
+      "title": "Camera",
+      "type": "object"
+    },
+    "DirectorMode": {
+      "enum": [
+        "motion_comic",
+        "live_action_drama",
+        "music_video",
+        "social_short",
+        "talking_head",
+        "commercial"
+      ],
+      "title": "DirectorMode",
+      "type": "string"
+    },
+    "Lens": {
+      "additionalProperties": true,
+      "properties": {},
+      "title": "Lens",
+      "type": "object"
+    },
+    "Lighting": {
+      "additionalProperties": true,
+      "properties": {},
+      "title": "Lighting",
+      "type": "object"
+    },
+    "Performance": {
+      "additionalProperties": true,
+      "properties": {},
+      "title": "Performance",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "contract_version": {
+      "default": "1.0",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "shot_id": {
+      "title": "Shot Id",
+      "type": "string"
+    },
+    "project_id": {
+      "title": "Project Id",
+      "type": "integer"
+    },
+    "director_mode": {
+      "$ref": "#/$defs/DirectorMode"
+    },
+    "revision": {
+      "title": "Revision",
+      "type": "integer"
+    },
+    "episode_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Id"
+    },
+    "scene_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Scene Id"
+    },
+    "start_frame": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Start Frame"
+    },
+    "end_frame": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "End Frame"
+    },
+    "duration": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Duration"
+    },
+    "fps": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Fps"
+    },
+    "character_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Character Refs",
+      "type": "array"
+    },
+    "scene_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Scene Ref"
+    },
+    "prop_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Prop Refs",
+      "type": "array"
+    },
+    "costume_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Costume Refs",
+      "type": "array"
+    },
+    "performance": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Performance"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "emotion": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Emotion"
+    },
+    "blocking": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Blocking"
+    },
+    "camera": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Camera"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "lens": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Lens"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "camera_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Camera Path"
+    },
+    "lighting": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Lighting"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "visual_style": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Visual Style"
+    },
+    "start_frame_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Start Frame Ref"
+    },
+    "end_frame_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "End Frame Ref"
+    },
+    "pose_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Pose Refs",
+      "type": "array"
+    },
+    "depth_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Depth Refs",
+      "type": "array"
+    },
+    "audio_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Audio Refs",
+      "type": "array"
+    },
+    "dialogue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dialogue"
+    },
+    "continuity_constraints": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Continuity Constraints"
+    },
+    "locked_fields": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Locked Fields",
+      "type": "array"
+    },
+    "generation_profile": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Generation Profile"
+    },
+    "qa_requirements": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Qa Requirements"
+    },
+    "approval_state": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Approval State"
+    }
+  },
+  "required": [
+    "shot_id",
+    "project_id",
+    "director_mode",
+    "revision"
+  ],
+  "title": "ShotContract",
+  "type": "object"
+}
