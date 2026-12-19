@@ -158,24 +158,50 @@ def test_shot_without_project_id_denied():
     assert client.get("/api/director-core/shots/shot_nopid/history").status_code == 404
 
 
-def test_db_unavailable_fails_open_documented():
-    """DB 查詢拋例外（如測試環境無 DB）→ fail-open 放行；此為記錄在案的限制，
-    專案列存在或 DB 正常時檢查一律強制（見 WORK_SUMMARY）。"""
-    class ExplodingDB(FakeDB):
-        async def get(self, model, pid):
-            raise RuntimeError("db down")
+class ExplodingDB(FakeDB):
+    """任何 db.get 都拋例外（模拟 DB 不可用／查詢錯誤）。"""
 
+    async def get(self, model, pid):
+        raise RuntimeError("db down")
+
+
+def _client_with_db(user, db):
     store = FakeStore(_shots())
     disp = CommandDispatcher(store, None, InMemoryIdempotencyStore())
     svc = api.CoreServices(store, None, disp,
                            project_access=api._require_drama_project_access)
     app = FastAPI()
-    app.include_router(app_router := api.router, prefix="/api")
-    app.dependency_overrides[get_current_user] = lambda: OTHER
+    app.include_router(api.router, prefix="/api")
+    app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[api.get_core_services] = lambda: svc
-    app.dependency_overrides[get_db] = lambda: ExplodingDB({})
-    client = TestClient(app)
-    assert client.post("/api/director-core/commands", json=_read("shot_x")).status_code == 200
+    app.dependency_overrides[get_db] = lambda: db
+    return TestClient(app), store
+
+
+def test_db_exception_fail_closed_commands_and_history():
+    """K01-P1-2-FIX-2：DB 查詢拋例外時必須 fail-closed——
+    POST /commands（read 與 update）與 GET /history 全部被拒（404/503），
+    且絕對未寫入 store；不得因 DB 出錯而放行（否則攻擊者可制造 DB 錯誤繞過 IDOR）。"""
+    client, store = _client_with_db(OTHER, ExplodingDB({}))
+    r_read = client.post("/api/director-core/commands", json=_read("shot_x"))
+    r_upd = client.post("/api/director-core/commands", json=_update("shot_x"))
+    r_hist = client.get("/api/director-core/shots/shot_x/history")
+    for r in (r_read, r_upd, r_hist):
+        assert r.status_code in (404, 503), (
+            f"DB exception must fail closed (404/503), got {r.status_code}"
+        )
+    assert store.apply_calls == 0, "no write may happen when DB check fails"
+    assert store.shots["shot_x"]["title"] == "t0"
+    assert store.shots["shot_x"]["revision"] == 1
+
+
+def test_db_exception_fail_closed_even_for_owner_and_admin():
+    """擁有者／admin 也一樣：DB 例外時無法驗證所屬 → 拒絕（fail-closed）。"""
+    for user in (OWNER, ADMIN):
+        client, store = _client_with_db(user, ExplodingDB({}))
+        assert client.post("/api/director-core/commands",
+                           json=_read("shot_x", cid="c-fc")).status_code in (404, 503)
+        assert store.apply_calls == 0
 
 
 # ------------------------------------------------------------------ 非 admin 规则不变

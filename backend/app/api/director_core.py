@@ -7,7 +7,10 @@
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -92,10 +95,14 @@ async def _require_drama_project_access(user: Any, db: AsyncSession, project_id:
         raise HTTPException(status_code=404, detail="Shot 專案不存在")
     try:
         project = await db.get(DramaProject, pid)
-    except Exception:
-        # DB 不可用無法驗證所屬時 fail-open（限制已記錄於 WORK_SUMMARY 供 R3 審查）；
-        # 專案列存在時一律強制 owner/admin 檢查，專案不存在一律 404。
-        return
+    except Exception as exc:
+        # K01-P1-2-FIX-2：fail-closed——DB 查詢錯誤無法驗證所屬時一律拒絕（503，
+        # 不洩漏專案存在性）並記錄日誌；絕不放行，否則攻擊者可制造 DB 錯誤繞過 IDOR。
+        logger.warning(
+            "director_core authz: drama project lookup failed (project_id=%s): %s",
+            pid, exc,
+        )
+        raise HTTPException(status_code=503, detail="服務暫時無法驗證專案權限")
     if project is None:
         raise HTTPException(status_code=404, detail="Shot 專案不存在")
     if (getattr(user, "role", None) or "user") == "admin":

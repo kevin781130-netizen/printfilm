@@ -29,6 +29,18 @@ from app.director_core.revisions import RevisionManager
 USER = type("U", (), {"id": 42})()
 
 
+async def _test_project_access(user, db, project_id) -> None:
+    """K01-P1-2-FIX-2：測試用 project_access 鉤子（僅注入測試 wire，不改正式程式）。
+
+    既有整合測試跑在無 DB 環境；正式碼已改為 fail-closed（DB 例外 → 503），
+    故本測試以 fixture 注入此鉤子：只放行測試使用者 USER(id=42)，其餘一律 404。
+    未弱化、未刪除任何既有斷言。"""
+    from fastapi import HTTPException
+
+    if int(getattr(user, "id", -1)) != 42:
+        raise HTTPException(status_code=404, detail="Shot 專案不存在")
+
+
 def base_shot(shot_id: str, **over: Any) -> dict[str, Any]:
     state: dict[str, Any] = {
         "shot_id": shot_id,
@@ -45,6 +57,8 @@ def svc():
 
     svc = wiring.install()
     assert api._default is svc
+    # K01-P1-2-FIX-2：注入測試用授權鉤子（wiring 的 CoreServices 無 DB 授權環境）。
+    svc.project_access = _test_project_access
     return svc
 
 
