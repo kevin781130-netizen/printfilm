@@ -356,3 +356,13 @@ def test_requires_authentication():
     app.dependency_overrides[api.get_core_services] = lambda: None
     r = TestClient(app, raise_server_exceptions=False).get("/api/director-core/modules")
     assert r.status_code != 200
+
+
+def test_router_exposes_exactly_the_four_documented_routes():
+    got = sorted((m, r.path) for r in api.router.routes for m in r.methods)
+    assert got == [
+        ("GET", "/director-core/modules"),
+        ("GET", "/director-core/shots/{shot_id}/history"),
+        ("POST", "/director-core/commands"),
+        ("POST", "/director-core/shots/validate"),
+    ]
