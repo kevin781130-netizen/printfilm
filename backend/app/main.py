@@ -1,6 +1,7 @@
 from pathlib import Path
 import logging
 import time
+import os
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -128,6 +129,43 @@ async def log_requests(request: Request, call_next):
     else:
         logger.info(msg)
     return response
+
+def _solo_mode_host_ok(request: Request) -> bool:
+    """Solo 模式下 /api/ 请求必须带安全 Host（127.0.0.1 / localhost / [::1]）。"""
+    host = request.headers.get("host")
+    if host is None:
+        return True
+    if host.startswith("["):
+        close = host.find("]")
+        hostname = host[1:close] if close != -1 else host[1:]
+    else:
+        hostname = host.split(":", 1)[0]
+    return hostname in ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def _solo_mode_origin_ok(request: Request) -> bool:
+    """Solo 模式下 /api/ 请求若带 Origin，必须是 http://127.0.0.1[:port] 或 http://localhost[:port]。"""
+    from urllib.parse import urlparse
+
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    try:
+        parsed = urlparse(origin)
+    except ValueError:
+        return False
+    return parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost")
+
+
+@app.middleware("http")
+async def solo_local_origin_guard(request: Request, call_next):
+    if os.environ.get("FILMPRINT_LOCAL_SOLO_MODE") == "1" and request.url.path.startswith("/api/"):
+        if not _solo_mode_host_ok(request) or not _solo_mode_origin_ok(request):
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(status_code=403, content={"detail": "cross-site request rejected"})
+    return await call_next(request)
+
 
 static_dir = Path(__file__).resolve().parent.parent / "static"
 static_dir.mkdir(parents=True, exist_ok=True)
