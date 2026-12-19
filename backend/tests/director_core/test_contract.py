@@ -52,6 +52,10 @@ ALL_FIELDS = {
     "generation_profile",
     "qa_requirements",
     "approval_state",
+    "extensions",
+    "title",
+    "description",
+    "order",
 }
 
 FULL_DATA = {
@@ -88,6 +92,16 @@ FULL_DATA = {
     "generation_profile": {"model": "gpt"},
     "qa_requirements": {"must": "pass"},
     "approval_state": "approved",
+    "extensions": {
+        "source": "production_shot",
+        "source_keys": ["title"],
+        "production": {"title": "開場", "duration": 6},
+        "director_mode_defaulted": False,
+        "lossy": [],
+    },
+    "title": "開場",
+    "description": "雨夜街口",
+    "order": 2,
 }
 
 
@@ -144,6 +158,10 @@ def test_minimal_contract_defaults():
     assert contract.generation_profile is None
     assert contract.qa_requirements is None
     assert contract.approval_state is None
+    assert contract.extensions == {}
+    assert contract.title is None
+    assert contract.description is None
+    assert contract.order is None
 
 
 def test_missing_required_rejected():
@@ -253,6 +271,10 @@ def test_roundtrip_preserves_fields():
     assert restored.end_frame_ref == "img_b"
     assert restored.dialogue == "hello"
     assert restored.continuity_constraints == "none"
+    assert restored.extensions == FULL_DATA["extensions"]
+    assert restored.title == "開場"
+    assert restored.description == "雨夜街口"
+    assert restored.order == 2
     assert restored.camera is not None
     assert restored.camera.model_dump() == {"lens": "35mm", "extra_key": "keep"}
     assert restored.lens is not None
@@ -261,6 +283,62 @@ def test_roundtrip_preserves_fields():
     assert restored.lighting.model_dump() == {"key": "warm"}
     assert restored.performance is not None
     assert restored.performance.model_dump() == {"speed": "fast", "custom_key": 1}
+
+
+# ------------------------------------------------------------------ extensions / optional fields (W680)
+ADAPTER_OUTPUT = {
+    # 代表性 B 舊資料 adapter（ad.production_to_contract）輸出
+    "contract_version": "1.0",
+    "shot_id": "shot-2",
+    "project_id": 7,
+    "revision": 1,
+    "duration": 3.5,
+    "approval_state": "approved",
+    "generation_profile": {"execution_mode": "image"},
+    "camera": {"legacy_label": "close_up"},
+    "director_mode": "motion_comic",
+    "extensions": {
+        "source": "production_shot",
+        "source_keys": ["title", "duration"],
+        "production": {"title": "開場", "duration": 6},
+        "director_mode_defaulted": True,
+        "lossy": [],
+    },
+}
+
+
+def test_extensions_content_roundtrip():
+    data = base_data(
+        extensions={"lossy": [], "production": {"title": "t"}, "director_mode_defaulted": True},
+        title="t",
+        description="d",
+        order=3,
+    )
+    contract = ShotContract.model_validate(data)
+    assert contract.extensions == {"lossy": [], "production": {"title": "t"}, "director_mode_defaulted": True}
+    dumped = contract.model_dump()
+    restored = ShotContract.model_validate(dumped)
+    assert restored.extensions == contract.extensions
+
+
+def test_adapter_output_validated_by_shotcontract():
+    contract = ShotContract.model_validate(ADAPTER_OUTPUT)
+    assert contract.extensions == ADAPTER_OUTPUT["extensions"]
+    assert contract.duration == 3.5
+    assert contract.camera is not None
+    assert contract.camera.legacy_label == "close_up"
+    assert contract.approval_state == "approved"
+    dumped = contract.model_dump()
+    restored = ShotContract.model_validate(dumped)
+    assert restored.extensions == contract.extensions
+    assert restored.duration == 3.5
+    assert restored.camera is not None
+    assert restored.camera.legacy_label == "close_up"
+
+
+def test_unknown_top_level_keys_still_ignored():
+    contract = ShotContract.model_validate(base_data(unknown_key="x"))
+    assert "unknown_key" not in contract.model_dump()
 
 
 def test_schema_file_matches_export():

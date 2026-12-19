@@ -76,6 +76,10 @@ class ShotContract(BaseModel):
     generation_profile: dict[str, Any] | None = None
     qa_requirements: dict[str, Any] | None = None
     approval_state: str | None = None
+    extensions: dict[str, Any] = {}
+    title: str | None = None
+    description: str | None = None
+    order: int | None = None
 
     @model_validator(mode="after")
     def _validate_frame_duration(self) -> "ShotContract":
