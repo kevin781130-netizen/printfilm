@@ -99,14 +99,6 @@ def _build_mcp_server(db: AsyncSession, user: User) -> UniversalDirectorMcpServe
             if action == "dispatch":
                 result = await dispatch_production_video(db, **common, **binding)
             elif action == "retry":
-                if binding.get("expected_first_frame_sha256"):
-                    # production_lifecycle.retry_production_video 尚不接受首幀綁定（不在 S5 白名單）→ 明確拒絕而非 TypeError。
-                    from app.printfilm_studio.production_dispatch import ProductionDispatchError
-
-                    raise ProductionDispatchError(
-                        "RETRY_FIRST_FRAME_UNSUPPORTED", "retry of a shot with a first frame is not wired yet (production_lifecycle)", 422
-                    )
-                binding = {k: v for k, v in binding.items() if k != "expected_first_frame_sha256"}
                 result = await lifecycle.retry_production_video(
                     db, **common, **binding, retry_of=str(args["retry_of"]) if args.get("retry_of") else None
                 )

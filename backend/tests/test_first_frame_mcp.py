@@ -231,7 +231,7 @@ async def test_ports_pass_trusted_flag_default_false(which, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_admin_service_forwards_first_frame_sha_to_dispatch_and_rejects_retry_clearly(monkeypatch):
+async def test_admin_service_forwards_first_frame_sha_to_dispatch_and_retry(monkeypatch):
     import app.api.admin.mcp as m
     import app.printfilm_studio.production_dispatch as pd
     got = {}
@@ -247,6 +247,15 @@ async def test_admin_service_forwards_first_frame_sha_to_dispatch_and_rejects_re
     got.clear()
     await server._production_service("dispatch", base)
     assert got["expected_first_frame_sha256"] is None                         # 舊呼叫：None
-    with pytest.raises(pd.ProductionDispatchError) as e:
-        await server._production_service("retry", {**base, "expected_first_frame_sha256": SHA})
-    assert e.value.code == "RETRY_FIRST_FRAME_UNSUPPORTED"
+    import app.printfilm_studio.production_lifecycle as lc
+    rgot = {}
+
+    async def fake_retry(db, **kw):
+        rgot.update(kw)
+        return {"task_id": "t2"}
+    monkeypatch.setattr(lc, "retry_production_video", fake_retry)
+    await server._production_service("retry", {**base, "expected_first_frame_sha256": SHA, "retry_of": "task-1"})
+    assert rgot["expected_first_frame_sha256"] == SHA and rgot["retry_of"] == "task-1"
+    rgot.clear()
+    await server._production_service("retry", {**base, "retry_of": "task-1"})
+    assert rgot["expected_first_frame_sha256"] is None                       # 無首幀：舊行為
