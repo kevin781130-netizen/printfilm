@@ -43,6 +43,8 @@ class DispatchVideoRequest(BaseModel):
     model_id: str = Field(min_length=1, max_length=128)
     expected_previs_sha256: str = Field(min_length=64, max_length=64)
     expected_storyboard_revision: int = Field(ge=1)
+    # G3：條件性綁定——鏡頭有首幀時必填（缺→INCOMPLETE_BINDING 422，fail-closed）；無首幀鏡頭可省略。
+    expected_first_frame_sha256: str | None = Field(default=None, min_length=64, max_length=64)
     resolution: str = Field(default="480p", max_length=16)
     aspect_ratio: str = Field(default="16:9", max_length=16)
     generate_audio: bool = False
