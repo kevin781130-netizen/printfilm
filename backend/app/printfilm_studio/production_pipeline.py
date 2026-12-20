@@ -102,8 +102,12 @@ def mark_video_pending(
     task_id: str,
     expected_previs_sha256: str,
     expected_storyboard_revision: int,
+    expected_first_frame_sha256: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """派發前登記影片任務（同一 Shot 同時僅允許一個進行中任務）；相同 task_id 重複登記為冪等。"""
+    """派發前登記影片任務（同一 Shot 同時僅允許一個進行中任務）；相同 task_id 重複登記為冪等。
+
+    當 shot 有 current first_frame 時，expected_first_frame_sha256 必填且必須吻合
+    （缺→FIRST_FRAME_REQUIRED；不符→STALE_FIRST_FRAME）；舊文件（無 first_frame）不受影響。"""
     shot_id = validate_shot_id(shot_id)
     tid = _require_task_id(task_id)
     doc = _ensure_production_state(document, project_id)
@@ -119,6 +123,14 @@ def mark_video_pending(
         raise ProductionPipelineError("STALE_VIDEO_TASK", f"previs of shot {shot_id!r} changed before dispatch")
     if expected_storyboard_revision is None or int(expected_storyboard_revision) != int(shot["revision"]):
         raise ProductionPipelineError("STALE_VIDEO_TASK", f"storyboard revision of shot {shot_id!r} changed before dispatch")
+    first_frame = shot.get("first_frame")
+    if first_frame is not None:
+        if not isinstance(first_frame, dict) or first_frame.get("stale"):
+            raise ProductionPipelineError("STALE_FIRST_FRAME", f"first_frame of shot {shot_id!r} is stale or invalid")
+        if expected_first_frame_sha256 is None:
+            raise ProductionPipelineError("FIRST_FRAME_REQUIRED", f"expected_first_frame_sha256 is required when first_frame of shot {shot_id!r} exists")
+        if expected_first_frame_sha256 != first_frame.get("sha256"):
+            raise ProductionPipelineError("STALE_FIRST_FRAME", f"first_frame of shot {shot_id!r} changed before dispatch")
 
     history = shot.setdefault("video_task_history", [])
     current = shot.get("video_task")
@@ -147,6 +159,8 @@ def mark_video_pending(
         "error_type": "",
         "error_message": "",
     }
+    if first_frame is not None:
+        record["first_frame_sha256"] = expected_first_frame_sha256
     shot["video_task"] = record
     return encode_canvas_document(doc), deepcopy(record)
 
@@ -905,6 +919,14 @@ def record_video_output(
         ):
             raise ProductionPipelineError("STALE_VIDEO_OUTPUT", f"task {tid!r} is bound to a different previs/revision")
 
+    # first_frame 綁定校驗：任務已綁 first_frame_sha256 時，當前 first_frame 必須存在、非 stale 且一致。
+    video_task = shot.get("video_task")
+    bound_ff_sha = video_task.get("first_frame_sha256") if isinstance(video_task, dict) else None
+    if bound_ff_sha is not None:
+        ff = shot.get("first_frame")
+        if not isinstance(ff, dict) or ff.get("stale") or ff.get("sha256") != bound_ff_sha:
+            raise ProductionPipelineError("STALE_FIRST_FRAME", f"first_frame of shot {shot_id!r} is stale or changed")
+
     qc_status = QC_STATUS_NOT_RUN
     qc_summary: dict[str, Any] = {
         "status": QC_STATUS_NOT_RUN,
@@ -982,6 +1004,8 @@ def record_video_output(
         "stale_reason": "",
         "completed_at": time.time(),
     }
+    if bound_ff_sha is not None:
+        video_record["first_frame_sha256"] = bound_ff_sha
     shot["video"] = video_record
     if isinstance(video_task, dict) and video_task.get("task_id") == tid and tid:
         now = time.time()
@@ -1010,6 +1034,117 @@ def record_video_output(
     )
     _ensure_canvas_edge(doc, f"director3d:{shot_id}", video_node_id)
     return encode_canvas_document(doc), deepcopy(video_record)
+
+
+def _require_first_frame_record(shot: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the shot's current first_frame record; reject missing/stale/invalid values."""
+    ff = shot.get("first_frame")
+    if ff is None:
+        return None
+    if not isinstance(ff, dict) or ff.get("stale"):
+        raise ProductionPipelineError("STALE_FIRST_FRAME", "first_frame is stale or invalid")
+    return ff
+
+
+def _require_first_frame_sha(first_frame: dict[str, Any]) -> str:
+    sha = first_frame.get("sha256")
+    if not isinstance(sha, str) or not sha:
+        raise ProductionPipelineError("INVALID_FIRST_FRAME_SHA", "first_frame sha256 is required")
+    return sha
+
+
+def first_frame_is_approved(shot: dict[str, Any]) -> bool:
+    """True only when first_frame exists, is not stale, is approved, and approved_sha256 matches its sha256."""
+    ff = shot.get("first_frame")
+    if not isinstance(ff, dict) or ff.get("stale"):
+        return False
+    if ff.get("approval_state") != "approved":
+        return False
+    return ff.get("approved_sha256") == ff.get("sha256")
+
+
+def set_first_frame(
+    document: dict[str, Any],
+    *,
+    project_id: int,
+    shot_id: str,
+    first_frame: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Set (or replace) the shot's first_frame record.
+
+    Writing a new sha256 atomically resets approval_state to 'pending' and clears
+    approved_sha256/approved_at/approver; changing the sha also marks any active
+    video task stale (first_frame changed).
+    """
+    shot_id = validate_shot_id(shot_id)
+    if not isinstance(first_frame, dict):
+        raise ProductionPipelineError("INVALID_FIRST_FRAME", "first_frame must be a dict")
+    new_sha = _require_first_frame_sha(first_frame)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, shot_id)
+    if shot.get("stale"):
+        raise ProductionPipelineError(
+            "STALE_UPSTREAM_ASSET", f"shot {shot_id!r} is stale ({shot.get('stale_reason')})"
+        )
+    old_ff = _require_first_frame_record(shot)
+    old_sha = old_ff.get("sha256") if old_ff is not None else None
+    if old_ff is None or old_sha != new_sha:
+        _stale_active_video_task(shot, "first_frame changed")
+    ff = deepcopy(old_ff) if old_ff is not None else {}
+    ff.update(first_frame)
+    ff.setdefault("stale", False)
+    ff.setdefault("stale_reason", "")
+    if old_sha is None or old_sha != new_sha:
+        ff["approval_state"] = "pending"
+        ff["approved_sha256"] = None
+        ff["approved_at"] = None
+        ff["approver"] = None
+    shot["first_frame"] = ff
+    shot["updated_at"] = time.time()
+    return encode_canvas_document(doc), deepcopy(ff)
+
+
+def approve_first_frame(
+    document: dict[str, Any],
+    *,
+    project_id: int,
+    shot_id: str,
+    decision: str,
+    expected_first_frame_sha256: str,
+    approver: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Approve or reject the current first_frame; the expected sha must match the current first_frame.sha256."""
+    if decision not in {"approved", "rejected"}:
+        raise ProductionPipelineError(
+            "INVALID_FIRST_FRAME_DECISION", f"decision must be 'approved' or 'rejected', got {decision!r}"
+        )
+    shot_id = validate_shot_id(shot_id)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, shot_id)
+    ff = _require_first_frame_record(shot)
+    if ff is None:
+        raise ProductionPipelineError("FIRST_FRAME_NOT_FOUND", f"shot {shot_id!r} has no first_frame")
+    current_sha = _require_first_frame_sha(ff)
+    if expected_first_frame_sha256 != current_sha:
+        raise ProductionPipelineError(
+            "STALE_FIRST_FRAME", f"expected_first_frame_sha256 does not match first_frame sha256"
+        )
+    if ff.get("approval_state") == decision and ff.get("approved_sha256") == (expected_first_frame_sha256 if decision == "approved" else None):
+        # Idempotent replay of the same decision.
+        return encode_canvas_document(doc), deepcopy(ff)
+    ff = deepcopy(ff)
+    ff["approval_state"] = decision
+    if decision == "approved":
+        ff["approved_sha256"] = expected_first_frame_sha256
+        ff["approved_at"] = time.time()
+        ff["approver"] = approver
+    else:
+        ff["approved_sha256"] = None
+        ff["approved_at"] = None
+        ff["approver"] = approver
+    shot["first_frame"] = ff
+    shot["updated_at"] = time.time()
+    return encode_canvas_document(doc), deepcopy(ff)
 
 
 def regenerate_shot(
