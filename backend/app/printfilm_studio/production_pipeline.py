@@ -1224,3 +1224,13 @@ def resume_production(document: dict[str, Any]) -> dict[str, Any]:
         "complete": not (unconfirmed_assets or stale_shots or needs_previs or needs_video) and bool(completed_shots),
         "qc_complete": not (unconfirmed_assets or stale_shots or needs_previs or needs_video or qc_pending_shots) and bool(qc_passed_shots),
     }
+
+
+# K02-S1：劇本→分鏡來源追蹤（純函式實作於 story_source_tracking.py；此處僅薄層匯出，避免循環匯入故置於檔尾）
+from app.printfilm_studio.story_source_tracking import (  # noqa: E402,F401
+    apply_script_revision,
+    compute_script_sha256,
+    rebind_shot_source,
+    register_script_revision,
+    resolve_storyboard_gate,
+)
