@@ -352,3 +352,150 @@ async def test_mcp_trusted_previs_output_dir_is_honoured_but_foreign_still_rejec
     shot["previs"]["artifact_path"] = str(tmp_path / "elsewhere.png")
     (tmp_path / "elsewhere.png").write_bytes(PNG_1X1)
     await _qc_error(server, auth, "image")
+
+
+# ------------------------------------------------------------------ 5. 修補輪 2：QC 探測與回寫入口（#W823）
+
+
+def _junction(link: Path, target: Path) -> bool:
+    if sys.platform == "win32":
+        return subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True).returncode == 0
+    os.symlink(target, link, target_is_directory=True)
+    return True
+
+
+def _rm_link(link: Path) -> None:
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "rmdir", str(link)], capture_output=True)
+    else:
+        link.unlink()
+
+
+def test_probe_media_file_project_scope_rejects_foreign_and_missing_uniformly(isolated_static):
+    from app.printfilm_studio.continuity_qc import probe_media_file
+    from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE
+
+    foreign = isolated_static / "generated" / "p2" / "sample.png"
+    missing = isolated_static / "generated" / "p1" / "nope.png"
+    own = isolated_static / "generated" / "p1" / "sample.png"
+    r_foreign = probe_media_file(foreign, expected_kind="image", project_id=1)
+    r_missing = probe_media_file(missing, expected_kind="image", project_id=1)
+    assert not r_foreign.valid and not r_missing.valid
+    assert (r_foreign.error_code, r_foreign.error_message) == (r_missing.error_code, r_missing.error_message)
+    assert r_foreign.error_code == "INVALID_PROJECT_FILE" and r_foreign.error_message == PROJECT_FILE_REQUIRED_MESSAGE
+    assert str(foreign) not in r_foreign.error_message and r_foreign.sha256 == "" and r_foreign.size_bytes == 0
+    assert probe_media_file(own, expected_kind="image", project_id=1).valid
+    # 未帶 project_id 時維持舊行為（伺服器自產路徑，如 ark.py 的 dest）
+    assert probe_media_file(foreign, expected_kind="image").valid
+
+
+def test_probe_media_file_project_scope_rejects_junction_and_variants(isolated_static, tmp_path):
+    from app.printfilm_studio.continuity_qc import probe_media_file
+
+    link = isolated_static / "generated" / "p1" / "linked_p2"
+    if not _junction(link, isolated_static / "generated" / "p2"):
+        pytest.skip("cannot create junction")
+    try:
+        assert not probe_media_file(link / "sample.png", expected_kind="image", project_id=1).valid
+    finally:
+        _rm_link(link)
+    for bad in (
+        str(isolated_static / "generated" / "p1" / ".." / "p2" / "sample.png"),
+        str(isolated_static / "generated" / "p10" / "sample.png"),
+        str(isolated_static / "generated" / "P1" / "sample.png"),
+        "file:///C:/Windows/win.ini",
+        "/static/generated/p2/sample.png",
+        "sample.png\x00.png",
+    ):
+        res = probe_media_file(bad, expected_kind="image", project_id=1)
+        assert not res.valid and res.error_code == "INVALID_PROJECT_FILE", bad
+
+
+def test_evaluate_shot_qc_project_scope_rejects_foreign_media(isolated_static):
+    from app.printfilm_studio.continuity_qc import evaluate_shot_qc
+
+    own = isolated_static / "generated" / "p1" / "sample.png"
+    doc, _ = _doc_with_forged_previs(isolated_static, own)
+    report = evaluate_shot_qc(doc, shot_id="S01", media_path=isolated_static / "generated" / "p2" / "sample.png",
+                              expected_kind="image", require_media_probe=True, project_id=1)
+    assert not report.passed and any(i.code == "INVALID_PROJECT_FILE" for i in report.issues)
+    ok = evaluate_shot_qc(doc, shot_id="S01", media_path=own, expected_kind="image", require_media_probe=True, project_id=1)
+    assert not any(i.code == "INVALID_PROJECT_FILE" for i in ok.issues)
+
+
+def test_record_video_output_strict_rejects_foreign_video_media_path(isolated_static):
+    from tests.uni07_support import make_mp4, require_ffmpeg
+
+    require_ffmpeg()
+    own_previs = isolated_static / "generated" / "p1" / "sample.png"
+    doc, sha = _doc_with_forged_previs(isolated_static, own_previs)
+    doc["production"]["shots"]["S01"]["video_task"] = {
+        "task_id": "task-1", "status": "generating", "previs_sha256": sha, "storyboard_revision": 1,
+    }
+    foreign_video = make_mp4(isolated_static / "generated" / "p2" / "v.mp4")  # 合法影片，但屬於他專案
+    with pytest.raises(ProductionPipelineError) as exc:
+        record_video_output(
+            doc, project_id=1, shot_id="S01", task_id="task-1", output_url="/static/generated/p2/v.mp4",
+            model_id="seedance-2.0", media_path=foreign_video, expected_previs_sha256=sha,
+            expected_storyboard_revision=1, strict=True,
+        )
+    from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE as _MSG
+
+    assert exc.value.code == "VIDEO_QC_FAILED" and _MSG in str(exc.value)
+    assert str(foreign_video) not in str(exc.value)
+    assert not doc["production"]["shots"]["S01"].get("video")
+    # 本專案內的同一支影片則可通過
+    own_video = make_mp4(isolated_static / "generated" / "p1" / "v.mp4")
+    _, video = record_video_output(
+        doc, project_id=1, shot_id="S01", task_id="task-1", output_url="/static/generated/p1/v.mp4",
+        model_id="seedance-2.0", media_path=own_video, expected_previs_sha256=sha,
+        expected_storyboard_revision=1, strict=True,
+    )
+    assert video["task_id"] == "task-1"
+
+
+def test_writeback_resolve_artifact_requires_current_project(isolated_static, tmp_path):
+    from app.services.production_writeback import _resolve_artifact
+
+    (isolated_static / "generated" / "p1" / "v.mp4").write_bytes(b"x")
+    (isolated_static / "generated" / "p2" / "v.mp4").write_bytes(b"x")
+    (isolated_static / "shared.mp4").write_bytes(b"x")
+    own = _resolve_artifact("/static/generated/p1/v.mp4", 1)
+    assert own == (isolated_static / "generated" / "p1" / "v.mp4").resolve()
+    for bad in (
+        "/static/generated/p2/v.mp4",            # 他專案
+        "/static/shared.mp4",                    # static 根內但不屬於任何專案
+        "/static/generated/p1/%2e%2e/p2/v.mp4",  # 編碼穿越
+        "/static/generated/p10/v.mp4",
+        "http://127.0.0.1:8000/static/generated/p2/v.mp4",
+        "https://cdn.example.com/other.mp4",     # 外部 URL 不是本機檔
+        "file:///C:/Windows/win.ini",
+        "",
+    ):
+        assert _resolve_artifact(bad, 1) is None, bad
+    link = isolated_static / "generated" / "p1" / "linked_p2"
+    if _junction(link, isolated_static / "generated" / "p2"):
+        try:
+            assert _resolve_artifact("/static/generated/p1/linked_p2/v.mp4", 1) is None
+        finally:
+            _rm_link(link)
+
+
+def test_all_rejection_messages_share_project_path_error_message(isolated_static):
+    from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE
+
+    p2 = isolated_static / "generated" / "p2" / "sample.png"
+    shot = {"previs": {"artifact_path": str(p2), "sha256": _sha(PNG_1X1), "stale": False}}
+    with pytest.raises(ProductionDispatchError) as exc:
+        _verified_previs_file(shot, "S01", project_id=1)
+    assert exc.value.message == PROJECT_FILE_REQUIRED_MESSAGE
+    doc = {"production": {"project_id": 1, "assets": {"c": {"asset_id": "c", "kind": "character", "name": "H",
+           "media_url": "/static/generated/p2/sample.png"}}}}
+    with pytest.raises(ProductionDispatchError) as exc2:
+        resolve_character_references(doc, {"asset_revisions": {"c": 1}, "requires_character_consistency": True},
+                                      {"parameters": {}}, "seedance-2.0", project_id=1)
+    assert exc2.value.message == PROJECT_FILE_REQUIRED_MESSAGE
+    doc2, _ = _doc_with_forged_previs(isolated_static, p2)
+    with pytest.raises(ProductionPipelineError) as exc3:
+        prepare_video_generation(doc2, project_id=1, shot_id="S01", model_id="seedance-2.0")
+    assert PROJECT_FILE_REQUIRED_MESSAGE in str(exc3.value)
