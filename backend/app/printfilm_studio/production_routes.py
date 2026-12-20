@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -136,7 +136,7 @@ async def cancel_shot_video(
 
 
 @router.patch("/projects/{project_id}/production/shots/{shot_id}/director")
-async def update_shot_director_fields(
+async def update_shot_director_fields_route(
     project_id: Annotated[int, Path(gt=0)],
     shot_id: str,
     body: UpdateShotDirectorFieldsRequest,
@@ -481,6 +481,221 @@ async def assemble_episode(
     )
 
 
+# ---------------------------------------------------------------------------
+# G3-S4：首幀生成與核准路由（#W884；設計 G3_DESIGN_V1_1 §3/§5/§7）
+#
+#   POST /projects/{project_id}/production/shots/{shot_id}/first-frame
+#       S1 FirstFrameAdapter.generate（gate/executor/gpu_lock 可注入；測試以
+#       monkeypatch 替換 _new_first_frame_adapter，不碰 GPU/ComfyUI）。
+#       成功後以 S2 set_first_frame 落庫；寫入一律走 S4a
+#       canvas save(trusted_first_frame_write=True)，且只在此路由傳 True。
+#   POST /projects/{project_id}/production/first-frame/approve
+#       S2 approve_first_frame（decision approve/reject 正規化、必帶
+#       expected_first_frame_sha256 防竄改、同決策冪等回放）。
+#   記錄 artifact_path 存 S1 原生絕對 png_path（＝previs 慣例 str(dest)，
+#   production_pipeline.py:681；S3 _verified_first_frame_file 以
+#   resolve_project_file(is_url=False) 解析同一慣例，絕對路徑放行專案內）。
+#   ProductionPipelineError 無 .status：本段自建 code→HTTP 映射（對齊 S3 語彙）。
+# ---------------------------------------------------------------------------
+
+
+class FirstFrameGenerateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    prompt: str = Field(min_length=1, max_length=4000)
+    aspect_ratio: str = Field(default="16:9", min_length=1, max_length=16)
+    seed: int | None = Field(default=None, ge=0)
+    reference_media_urls: list[str] = Field(default_factory=list, max_length=16)
+    client_request_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class FirstFrameApproveRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    shot_id: str = Field(min_length=1, max_length=64)
+    decision: str = Field(min_length=4, max_length=8)  # approve/reject，正規化為 approved/rejected
+    expected_first_frame_sha256: str = Field(min_length=64, max_length=64)
+
+
+_FIRST_FRAME_DECISIONS = {
+    "approve": "approved",
+    "approved": "approved",
+    "reject": "rejected",
+    "rejected": "rejected",
+}
+
+# ProductionPipelineError 無 .status：404 找不到、409 衝突/過期、422 形狀錯（對齊 S3 dispatch）。
+_FIRST_FRAME_PIPELINE_STATUS = {
+    "SHOT_NOT_FOUND": 404,
+    "FIRST_FRAME_NOT_FOUND": 404,
+    "STALE_FIRST_FRAME": 409,
+    "FIRST_FRAME_REQUIRED": 409,
+    "STALE_UPSTREAM_ASSET": 409,
+    "INVALID_SHOT_ID": 422,
+    "INVALID_FIRST_FRAME": 422,
+    "INVALID_FIRST_FRAME_SHA": 422,
+    "INVALID_FIRST_FRAME_DECISION": 422,
+}
+
+
+def _first_frame_http(exc: ProductionPipelineError) -> HTTPException:
+    return HTTPException(
+        _FIRST_FRAME_PIPELINE_STATUS.get(exc.code, 500), {"code": exc.code, "message": str(exc)}
+    )
+
+
+def _new_first_frame_adapter():
+    """生產預設 adapter：video_gate 單例＋本機 Comfy executor＋gpu_mutex；模型三件套未配置即 503 fail-closed。"""
+    from pathlib import Path as FsPath
+
+    from app.services.first_frame_generator import ComfyHttpExecutor, FirstFrameAdapter, GpuMutexLock
+    from app.services.video_gate import video_gate
+
+    return FirstFrameAdapter(
+        gate=video_gate,
+        executor=ComfyHttpExecutor(),
+        gpu_lock=GpuMutexLock(),
+        settings={},
+        static_root=FsPath(storage.STATIC_ROOT),
+    )
+
+
+def _public_first_frame(first_frame: object) -> dict | None:
+    """首幀對外視圖（§7）：不含伺服端 artifact_path／client_request_id 詳情。"""
+    if not isinstance(first_frame, dict):
+        return None
+    generation = first_frame.get("generation") if isinstance(first_frame.get("generation"), dict) else {}
+    return {
+        "sha256": first_frame.get("sha256"),
+        "media_url": first_frame.get("media_url"),
+        "width": first_frame.get("width"),
+        "height": first_frame.get("height"),
+        "approval_state": first_frame.get("approval_state"),
+        "stale": first_frame.get("stale"),
+        "stale_reason": first_frame.get("stale_reason"),
+        "generation": {"status": generation.get("status")},
+    }
+
+
+@router.post("/projects/{project_id}/production/shots/{shot_id}/first-frame")
+async def generate_first_frame(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    body: FirstFrameGenerateRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """生成鏡頭首幀：S1 generate → S2 set_first_frame 落庫（sha 變更重置核准並使影片任務過期）。"""
+    from pathlib import Path as FsPath
+
+    from app.printfilm_studio.canvas.service import save as save_canvas
+    from app.printfilm_studio.production_pipeline import set_first_frame
+    from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE, ProjectPathError, resolve_project_file
+    from app.printfilm_studio.sharing import project_for
+    from app.services.first_frame_generator import FirstFrameError
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    document, version = dict(row.document or {}), int(row.document_version)
+
+    reference_paths: list[str] = []
+    for url in body.reference_media_urls:
+        try:
+            reference_paths.append(str(resolve_project_file(project.id, url, is_url=True)))
+        except ProjectPathError:
+            raise HTTPException(
+                422, {"code": "PATH_OUTSIDE_PROJECT", "message": PROJECT_FILE_REQUIRED_MESSAGE}
+            ) from None
+
+    from fastapi.concurrency import run_in_threadpool
+
+    adapter = _new_first_frame_adapter()
+    try:
+        result = await run_in_threadpool(
+            adapter.generate,
+            project_id=project.id,
+            shot_id=shot_id,
+            prompt=body.prompt,
+            reference_paths=reference_paths,
+            aspect_ratio=body.aspect_ratio,
+            seed=body.seed,
+            client_request_id=body.client_request_id,
+        )
+    except FirstFrameError as exc:
+        await db.rollback()
+        raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from None
+
+    png_path = FsPath(str(result["png_path"]))
+    record = {
+        "sha256": str(result["sha256"]),
+        "media_url": "/static/" + png_path.resolve().relative_to(FsPath(storage.STATIC_ROOT).resolve()).as_posix(),
+        "artifact_path": str(png_path),
+        "width": int(result["width"]),
+        "height": int(result["height"]),
+        "generated_at": float(result["generated_at"]),
+        "client_request_id": str(result["client_request_id"]),
+        "generation": {"client_request_id": str(result["client_request_id"]), "status": "succeeded"},
+        "stale": False,
+        "stale_reason": "",
+    }
+    try:
+        new_doc, ff = set_first_frame(document, project_id=project.id, shot_id=shot_id, first_frame=record)
+    except ProductionPipelineError as exc:
+        raise _first_frame_http(exc) from None
+    await save_canvas(db, project, user, new_doc, version, trusted_first_frame_write=True)  # CAS 409/422 由 service 直出
+    return {"shot_id": shot_id, "document_version": version + 1, "first_frame": _public_first_frame(ff)}
+
+
+@router.post("/projects/{project_id}/production/first-frame/approve")
+async def approve_first_frame_route(
+    project_id: Annotated[int, Path(gt=0)],
+    body: FirstFrameApproveRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """核准／否決鏡頭首幀（冪等）：S2 approve_first_frame；expected sha 與現值不符→409。"""
+    from app.printfilm_studio.canvas.service import save as save_canvas
+    from app.printfilm_studio.production_pipeline import approve_first_frame
+    from app.printfilm_studio.sharing import project_for
+
+    decision = _FIRST_FRAME_DECISIONS.get(body.decision.strip().lower())
+    if decision is None:
+        raise HTTPException(
+            422, {"code": "INVALID_FIRST_FRAME_DECISION", "message": "decision must be 'approve' or 'reject'"}
+        )
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    document, version = dict(row.document or {}), int(row.document_version)
+    try:
+        new_doc, ff = approve_first_frame(
+            document,
+            project_id=project.id,
+            shot_id=body.shot_id,
+            decision=decision,
+            expected_first_frame_sha256=body.expected_first_frame_sha256,
+            approver=(user.email if getattr(user, "email", None) else f"user:{user.id}"),
+        )
+    except ProductionPipelineError as exc:
+        raise _first_frame_http(exc) from None
+    await save_canvas(db, project, user, new_doc, version, trusted_first_frame_write=True)
+    return {
+        "shot_id": body.shot_id,
+        "decision": decision,
+        "document_version": version + 1,
+        "first_frame": _public_first_frame(ff),
+    }
+
+
 def _public_previs(previs: object) -> dict | None:
     """Previs 對外視圖：只含展示與派發綁定所需欄位（不含伺服器檔案路徑）。"""
     if not isinstance(previs, dict):
@@ -512,6 +727,7 @@ def production_view(doc: dict, document_version: int) -> dict:
                                          "execution_mode", "target_duration_sec", "approval_status",
                                          "revision", "stale", "stale_reason", "asset_ids", "asset_revisions")},
             "previs": _public_previs(shot.get("previs")),
+            "first_frame": _public_first_frame(shot.get("first_frame")),
             "video_task": shot.get("video_task"),
             "video": _public_video(shot.get("video")),
         }
