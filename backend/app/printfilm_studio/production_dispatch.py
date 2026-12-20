@@ -39,6 +39,7 @@ from app.printfilm_studio.production_pipeline import (
     first_frame_is_approved,
     mark_video_pending,
     prepare_video_generation,
+    resolve_storyboard_gate,
     validate_shot_id,
 )
 from app.services import storage
@@ -58,6 +59,12 @@ _STATUS_BY_CODE = {
     # G3-S3：首幀綁定（S2 於 production_pipeline 擲出；此處僅補狀態碼映射）
     "STALE_FIRST_FRAME": 409,
     "FIRST_FRAME_REQUIRED": 409,
+    # K02-S2：劇本版本→分鏡來源閘門（S1 於 story_source_tracking 擲出；此處僅補狀態碼映射）
+    "STALE_STORYBOARD": 409,
+    "SHOT_NEEDS_UPDATE": 409,
+    "INCOMPLETE_BINDING": 422,
+    "INVALID_SCRIPT_SHA": 422,
+    "SCRIPT_NOT_FOUND": 422,
 }
 
 
@@ -367,6 +374,8 @@ async def dispatch_production_video(
     client_request_id: str | None = None,
     retry_of: str | None = None,
     expected_first_frame_sha256: str | None = None,
+    expected_script_revision: int | None = None,
+    expected_script_sha256: str | None = None,
 ) -> dict[str, Any]:
     """派發單一 Shot 的影片生成（不提交交易）；成功回傳任務識別與歸屬。
 
@@ -395,6 +404,12 @@ async def dispatch_production_video(
     shot = ((document.get("production") or {}).get("shots") or {}).get(sid)
     if not isinstance(shot, dict):
         raise ProductionDispatchError("SHOT_NOT_FOUND", f"shot {sid!r} does not exist", 404)
+    # K02-S2：分鏡來源閘門（劇本版本）。置於審批閘門之前，使「未核准且受影響」得到明確的
+    # SHOT_NEEDS_UPDATE 409；無 storyboard_source 的舊鏡頭放行（source_tracked=False，行為不變）。
+    try:
+        storyboard_gate = resolve_storyboard_gate(document, shot, expected_script_revision, expected_script_sha256)
+    except ProductionPipelineError as exc:
+        raise _from_pipeline(exc) from None
     # 審批與派發閘門：只允許派發 approval_status == 'approved' 且 execution_mode != 'skip' 的鏡頭。
     if shot.get("approval_status") != "approved":
         raise ProductionDispatchError(
@@ -470,6 +485,12 @@ async def dispatch_production_video(
         project_id=project.id, shot_id=sid, previs_sha256=previs_sha, storyboard_revision=int(shot["revision"])
     )
     production.update({"billing_owner_id": int(owner.id), "operator_user_id": int(operator.id), "attempt": attempt})
+    if storyboard_gate.get("source_tracked"):  # 無追蹤（舊檔）時不改 payload 形狀
+        production["storyboard_source"] = {
+            "script_id": storyboard_gate["script_id"],
+            "script_revision": storyboard_gate["script_revision"],
+            "source_sha256": storyboard_gate["source_sha256"],
+        }
     if first_frame_sha:  # 無首幀時不改 TaskRun.payload.production 的既有形狀（舊路徑不變）
         production["first_frame_sha256"] = first_frame_sha
     if retry_of:
@@ -532,6 +553,8 @@ async def dispatch_production_video(
             "operator_user_id": int(operator.id), "billing_subject": "project_owner",
             "previs_sha256": previs_sha, "storyboard_revision": int(shot["revision"]), "model_id": model_id,
             "attempt": attempt, "retry_of": retry_of, "first_frame_sha256": first_frame_sha,
+            "script_revision": storyboard_gate.get("script_revision"),
+            "script_sha256": storyboard_gate.get("source_sha256"),
         },
     )
     await db.flush()
