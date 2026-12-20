@@ -127,7 +127,7 @@ def test_changed_previs_marks_video_stale_and_resume_requests_regeneration(tmp_p
     doc = _doc_with_shot("shot-1")
     doc, previs_v1 = render_previs_3d(doc, project_id=PROJECT_ID, shot_id="shot-1", output_dir=tmp_path)
     doc, video_v1 = record_video_output(
-        doc, project_id=PROJECT_ID, shot_id="shot-1", task_id="t1",
+        doc, trusted_roots=[tmp_path], project_id=PROJECT_ID, shot_id="shot-1", task_id="t1",
         output_url="http://127.0.0.1:8000/static/v1.mp4", model_id=local_video_model,
         expected_previs_sha256=previs_v1["sha256"],
     )
@@ -157,7 +157,7 @@ def test_changed_previs_marks_video_stale_and_resume_requests_regeneration(tmp_p
 
     # 重新生成：新影片綁定新 Previs，舊影片進入 video_history
     doc, video_v2 = record_video_output(
-        doc, project_id=PROJECT_ID, shot_id="shot-1", task_id="t2",
+        doc, trusted_roots=[tmp_path], project_id=PROJECT_ID, shot_id="shot-1", task_id="t2",
         output_url="http://127.0.0.1:8000/static/v2.mp4", model_id=local_video_model,
         expected_previs_sha256=previs_v2["sha256"],
     )
@@ -171,7 +171,7 @@ def test_identical_previs_rerender_keeps_video_valid(tmp_path, local_video_model
     doc = _doc_with_shot("shot-1")
     doc, _ = render_previs_3d(doc, project_id=PROJECT_ID, shot_id="shot-1", output_dir=tmp_path)
     doc, _ = record_video_output(
-        doc, project_id=PROJECT_ID, shot_id="shot-1", task_id="t1",
+        doc, trusted_roots=[tmp_path], project_id=PROJECT_ID, shot_id="shot-1", task_id="t1",
         output_url="http://127.0.0.1:8000/static/v1.mp4", model_id=local_video_model,
     )
     # 預演畫面逐位元相同（含相同 shot_id 標籤）→ SHA256 不變，影片仍有效
@@ -184,7 +184,7 @@ def test_resume_detects_hash_mismatch_even_without_stale_flag(tmp_path, local_vi
     doc = _doc_with_shot("shot-1")
     doc, _ = render_previs_3d(doc, project_id=PROJECT_ID, shot_id="shot-1", output_dir=tmp_path)
     doc, _ = record_video_output(
-        doc, project_id=PROJECT_ID, shot_id="shot-1", task_id="t1",
+        doc, trusted_roots=[tmp_path], project_id=PROJECT_ID, shot_id="shot-1", task_id="t1",
         output_url="http://127.0.0.1:8000/static/v1.mp4", model_id=local_video_model,
     )
     tampered = json.loads(json.dumps(doc))
@@ -200,7 +200,7 @@ def test_resume_detects_hash_mismatch_even_without_stale_flag(tmp_path, local_vi
 def test_late_video_from_outdated_previs_cannot_overwrite_new_version(tmp_path, local_video_model):
     doc = _doc_with_shot("shot-1")
     doc, previs_v1 = render_previs_3d(doc, project_id=PROJECT_ID, shot_id="shot-1", output_dir=tmp_path)
-    plan_v1 = prepare_video_generation(doc, project_id=PROJECT_ID, shot_id="shot-1", model_id=local_video_model)
+    plan_v1 = prepare_video_generation(doc, trusted_roots=[tmp_path], project_id=PROJECT_ID, shot_id="shot-1", model_id=local_video_model)
     doc, previs_v2 = render_previs_3d(
         doc, project_id=PROJECT_ID, shot_id="shot-1",
         scene_spec={"background": "#552211"}, output_dir=tmp_path,
@@ -208,13 +208,13 @@ def test_late_video_from_outdated_previs_cannot_overwrite_new_version(tmp_path, 
     # 以舊 previs 為基礎的任務晚到，必須被拒絕
     with pytest.raises(ProductionPipelineError, match="STALE_VIDEO_OUTPUT"):
         record_video_output(
-            doc, project_id=PROJECT_ID, shot_id="shot-1", task_id="late",
+            doc, trusted_roots=[tmp_path], project_id=PROJECT_ID, shot_id="shot-1", task_id="late",
             output_url="http://127.0.0.1:8000/static/late.mp4", model_id=local_video_model,
             expected_previs_sha256=plan_v1["previs_sha256"],
         )
     with pytest.raises(ProductionPipelineError, match="STALE_VIDEO_OUTPUT"):
         record_video_output(
-            doc, project_id=PROJECT_ID, shot_id="shot-1", task_id="late",
+            doc, trusted_roots=[tmp_path], project_id=PROJECT_ID, shot_id="shot-1", task_id="late",
             output_url="http://127.0.0.1:8000/static/late.mp4", model_id=local_video_model,
             expected_storyboard_revision=0,
         )
@@ -230,7 +230,7 @@ def test_reopen_resume_and_single_shot_regen_do_not_touch_other_shots(tmp_path, 
     for sid in ("shot-1", "shot-2"):
         doc, _ = render_previs_3d(doc, project_id=PROJECT_ID, shot_id=sid, output_dir=tmp_path)
         doc, _ = record_video_output(
-            doc, project_id=PROJECT_ID, shot_id=sid, task_id=f"t-{sid}",
+            doc, trusted_roots=[tmp_path], project_id=PROJECT_ID, shot_id=sid, task_id=f"t-{sid}",
             output_url=f"http://127.0.0.1:8000/static/{sid}.mp4", model_id=local_video_model,
         )
     reopened = decode_canvas_document(json.loads(json.dumps(encode_canvas_document(doc))))
