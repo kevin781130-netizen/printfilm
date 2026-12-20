@@ -23,6 +23,12 @@ from app.printfilm_studio.production_pipeline import (
     resume_production,
     update_shot_director_fields,
 )
+from app.printfilm_studio.story_source_tracking import (
+    apply_script_revision,
+    rebind_shot_source,
+    register_script_revision,
+    tracking_enabled,
+)
 from app.services import storage
 from app.services.audio_driven_timeline import (
     AudioDrivenBuildOptions,
@@ -45,6 +51,9 @@ class DispatchVideoRequest(BaseModel):
     expected_storyboard_revision: int = Field(ge=1)
     # G3：條件性綁定——鏡頭有首幀時必填（缺→INCOMPLETE_BINDING 422，fail-closed）；無首幀鏡頭可省略。
     expected_first_frame_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    # K02：條件性綁定——鏡頭已追蹤劇本來源（storyboard_source）時兩者皆必填（缺→INCOMPLETE_BINDING 422）；舊鏡頭可省略。
+    expected_script_revision: int | None = Field(default=None, ge=1)
+    expected_script_sha256: str | None = Field(default=None, min_length=64, max_length=64)
     resolution: str = Field(default="480p", max_length=16)
     aspect_ratio: str = Field(default="16:9", max_length=16)
     generate_audio: bool = False
@@ -739,3 +748,139 @@ def production_view(doc: dict, document_version: int) -> dict:
         "assets": assets,
         "shots": shots,
     }
+
+
+# ---------------------------------------------------------------------------
+# K02-S3：劇本版本登錄／受影響標記／人工重綁（使用者範圍；沿用專案權限檢查與 document_version CAS）。
+# 寫入走本檔直接 UPDATE（不經 PUT /canvas），因此不受 canvas.save() 的來源欄位保護影響——
+# 這些路由是 scripts／storyboard_source／needs_update 唯一的合法寫入者（連同純函式）。
+# ---------------------------------------------------------------------------
+class RegisterScriptRequest(BaseModel):
+    """登錄劇本版本；文件只存正規化 sha256（不存全文）。affected_shot_ids 由呼叫端指定（伺服端不自動比對劇本內容）。"""
+
+    model_config = {"extra": "forbid"}
+
+    script_id: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=200)
+    text: str = Field(max_length=2_000_000)
+    affected_shot_ids: list[str] = Field(default_factory=list, max_length=500)
+    expected_document_version: int | None = Field(default=None, ge=1)
+
+
+class RebindSourceRequest(BaseModel):
+    """人工重綁分鏡來源：必須帶劇本現行 revision 與 sha（過期→409 STALE_STORYBOARD）。reapprove=True 才會把鏡頭設為 approved。"""
+
+    model_config = {"extra": "forbid"}
+
+    script_id: str = Field(min_length=1, max_length=64)
+    expected_script_revision: int = Field(ge=1)
+    expected_script_sha256: str = Field(min_length=64, max_length=64)
+    reapprove: bool = False
+    expected_document_version: int | None = Field(default=None, ge=1)
+
+
+def _pipeline_http(exc: ProductionPipelineError) -> HTTPException:
+    status = int((exc.details or {}).get("http_status", 422))
+    return HTTPException(status, {"code": exc.code, "message": str(exc).split(": ", 1)[-1]})
+
+
+def _version_conflict(version: int) -> HTTPException:
+    return HTTPException(409, {"code": "CANVAS_VERSION_CONFLICT", "message": "canvas changed concurrently; retry",
+                               "version": version})
+
+
+async def _locked_canvas(db: AsyncSession, project_id: int, user: User, expected_version: int | None):
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument)
+        .where(PrintfilmStudioCanvasDocument.project_id == project.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    version = int(row.document_version)
+    if expected_version is not None and int(expected_version) != version:
+        raise _version_conflict(version)
+    return project, row, dict(row.document or {}), version
+
+
+async def _cas_write(db: AsyncSession, row, user: User, new_doc: dict, version: int) -> int:
+    saved = await db.scalar(
+        update(PrintfilmStudioCanvasDocument)
+        .where(PrintfilmStudioCanvasDocument.id == row.id, PrintfilmStudioCanvasDocument.document_version == version)
+        .values(document=new_doc, document_version=version + 1, updated_by=user.id)
+        .returning(PrintfilmStudioCanvasDocument.id)
+        .execution_options(synchronize_session=False)
+    )
+    if saved is None:
+        await db.rollback()
+        raise _version_conflict(version)
+    await db.commit()
+    return version + 1
+
+
+@router.post("/projects/{project_id}/production/scripts")
+async def register_script_route(
+    project_id: Annotated[int, Path(gt=0)],
+    body: RegisterScriptRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """登錄劇本修訂；若內容（正規化後）有變且指定了 affected_shot_ids，同一次寫入批次標記受影響鏡頭。
+
+    - 文字不變（含僅換行差異）→ revision 不遞增、不標記（changed=false，不寫庫）。
+    - 未核准受影響鏡頭 → stale＋needs_update；已核准 → 只標 needs_update，approval_status／previs／video／first_frame 不動。
+    - features.story_source_tracking=false → 不寫入（enabled=false）。
+    """
+    try:
+        body.text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise HTTPException(422, {"code": "INVALID_SCRIPT_ENCODING", "message": "script text is not valid UTF-8"}) from None
+    project, row, document, version = await _locked_canvas(db, project_id, user, body.expected_document_version)
+    try:
+        new_doc, info = register_script_revision(document, body.script_id, body.title, body.text, f"user:{user.id}")
+        summary = None
+        if info["enabled"] and info["changed"] and body.affected_shot_ids:
+            new_doc, summary = apply_script_revision(new_doc, body.script_id, body.affected_shot_ids)
+    except ProductionPipelineError as exc:
+        await db.rollback()
+        raise _pipeline_http(exc) from None
+    new_version = version
+    if info["enabled"] and info["changed"]:
+        new_version = await _cas_write(db, row, user, new_doc, version)
+    else:
+        await db.rollback()  # 沒有寫入：釋放列鎖
+    return {"script": info["script"], "enabled": info["enabled"], "changed": info["changed"],
+            "previous_revision": info.get("previous_revision"), "summary": summary, "document_version": new_version}
+
+
+@router.post("/projects/{project_id}/production/shots/{shot_id}/rebind-source")
+async def rebind_shot_source_route(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    body: RebindSourceRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """人工重綁分鏡來源到劇本現行版本；成功清除 needs_update。reapprove=True 才改為 approved（與導演欄位 PATCH 同權限層級）。"""
+    project, row, document, version = await _locked_canvas(db, project_id, user, body.expected_document_version)
+    try:
+        new_doc = rebind_shot_source(
+            document, shot_id, body.script_id, body.expected_script_revision, body.expected_script_sha256,
+            reapprove=body.reapprove,
+        )
+    except ProductionPipelineError as exc:
+        await db.rollback()
+        raise _pipeline_http(exc) from None
+    if not tracking_enabled(document):  # 功能開關關閉：no-op，不寫庫
+        await db.rollback()
+        return {"shot_id": shot_id, "enabled": False, "storyboard_source": None, "document_version": version}
+    new_version = await _cas_write(db, row, user, new_doc, version)
+    shot = new_doc["production"]["shots"][shot_id]
+    return {"shot_id": shot_id, "enabled": True, "storyboard_source": shot["storyboard_source"],
+            "needs_update": shot["needs_update"], "approval_status": shot.get("approval_status"),
+            "document_version": new_version}

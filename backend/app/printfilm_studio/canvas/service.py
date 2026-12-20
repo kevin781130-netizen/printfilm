@@ -50,6 +50,66 @@ def protect_first_frame_fields(stored: object, incoming: dict) -> dict:
     return out
 
 
+# K02：劇本→分鏡來源追蹤欄位同樣只允許經專屬路由／純函式（register/apply/rebind）修改。
+_STORY_SHOT_KEYS = ("storyboard_source", "needs_update")
+_STORY_FLAG = "story_source_tracking"
+
+
+def protect_story_source_fields(stored: object, incoming: dict) -> dict:
+    """回傳 incoming 的副本：``production.scripts``、各鏡頭 ``storyboard_source``／``needs_update``，
+    以及功能開關 ``features.story_source_tracking``（文件頂層與 production 內），一律以伺服端現存值為準。
+
+    - 伺服端有 → 還原（客戶端刪除或改值皆無效）；伺服端沒有 → 客戶端憑空新增者移除；
+    - 只處理客戶端仍送來的 ``production``／鏡頭；整個移除 production 或鏡頭屬刪除，沿用既有行為（與 first_frame 保護相同）；
+    - 伺服端沒有任何這些欄位的舊文件 → 原樣通過。
+    """
+    production = incoming.get("production") if isinstance(incoming, dict) else None
+    if not isinstance(production, dict):
+        return incoming
+    stored = stored if isinstance(stored, dict) else {}
+    stored_prod = stored.get("production") if isinstance(stored.get("production"), dict) else {}
+    out = deepcopy(incoming)
+    prod = out["production"]
+    if "scripts" in stored_prod:
+        prod["scripts"] = deepcopy(stored_prod["scripts"])
+    else:
+        prod.pop("scripts", None)
+
+    def _flag(container_out: object, container_old: object) -> None:
+        if not isinstance(container_out, dict):
+            return
+        old_features = container_old.get("features") if isinstance(container_old, dict) else None
+        old_has = isinstance(old_features, dict) and _STORY_FLAG in old_features
+        features = container_out.get("features")
+        if old_has:
+            if not isinstance(features, dict):
+                features = {}
+                container_out["features"] = features
+            features[_STORY_FLAG] = deepcopy(old_features[_STORY_FLAG])
+        elif isinstance(features, dict):
+            features.pop(_STORY_FLAG, None)
+            if not features:
+                container_out.pop("features", None)
+
+    _flag(out, stored)
+    _flag(prod, stored_prod)
+
+    stored_shots = stored_prod.get("shots") if isinstance(stored_prod.get("shots"), dict) else {}
+    shots = prod.get("shots")
+    if isinstance(shots, dict):
+        for sid, shot in shots.items():
+            if not isinstance(shot, dict):
+                continue
+            old = stored_shots.get(sid)
+            old = old if isinstance(old, dict) else {}
+            for key in _STORY_SHOT_KEYS:
+                if key in old:
+                    shot[key] = deepcopy(old[key])
+                else:
+                    shot.pop(key, None)
+    return out
+
+
 async def get_project(db: AsyncSession, project_id: int, user: User) -> DramaProject:
     project = await db.get(DramaProject, project_id, populate_existing=True)
     if not project:
@@ -77,7 +137,7 @@ async def get_or_create(db: AsyncSession, project: DramaProject, user: User) -> 
 
 async def save(db: AsyncSession, project: DramaProject, user: User, document: dict, expected_version: int,
                *, trusted_first_frame_write: bool = False) -> PrintfilmStudioCanvasDocument:
-    """trusted_first_frame_write 僅供 pipeline 純函式產出的文件使用（預設 False＝首幀欄位受保護）。"""
+    """trusted_first_frame_write 僅供 pipeline 純函式產出的文件使用（預設 False＝首幀與 K02 劇本來源欄位皆受保護）。"""
     from app.printfilm_studio.sharing import project_for
     await project_for(db, project.id, user, lock=True)
     # 项目成员权限与文档版本分别防止越权和并发覆盖。
@@ -101,6 +161,7 @@ async def save(db: AsyncSession, project: DramaProject, user: User, document: di
     if not trusted_first_frame_write:
         # 基準取自同一列；下方 CAS 保證 expected_version 仍是該基準版本，否則 409。
         normalized = protect_first_frame_fields(row.document, normalized)
+        normalized = protect_story_source_fields(row.document, normalized)
     # Compare and increment inside the same SQL statement; an ORM check followed
     # by a normal UPDATE permits concurrent clients to overwrite each other.
     saved_id = await db.scalar(update(PrintfilmStudioCanvasDocument).where(
