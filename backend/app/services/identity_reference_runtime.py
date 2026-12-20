@@ -237,8 +237,23 @@ def _missing(refs: list[dict]) -> IdentityReferenceError:
                                   f"角色「{'、'.join(r['name'] for r in refs)}」的母版没有进入生成请求（{why}），已在发送前停止", refs)
 
 
-def inspect_submission(method: str, endpoint: str, kwargs: dict) -> list[dict]:
+def verify_reference_bundle(bundle: dict[str, Any] | None, *, max_reference_images: int | None = None) -> dict[str, Any] | None:
+    """發送前可選的 `h3.reference_bundle.v1` 驗證掛勾；未傳 bundle 時直接放行，不影響既有流程。"""
+    if bundle is None:
+        return None
+    from app.services.reference_bundle import MAX_REFERENCE_IMAGES, ReferenceBundleError, validate_reference_bundle
+
+    limit = MAX_REFERENCE_IMAGES if max_reference_images is None else int(max_reference_images)
+    try:
+        return validate_reference_bundle(bundle, max_reference_images=limit)
+    except ReferenceBundleError as exc:
+        raise IdentityReferenceError(exc.code, str(exc), []) from exc
+
+
+def inspect_submission(method: str, endpoint: str, kwargs: dict, *, bundle: dict[str, Any] | None = None) -> list[dict]:
     """在 HTTP 发出前核对真实请求体；缺少母版、摘要不符或被放进首尾帧都不发送。"""
+    if bundle is not None:
+        verify_reference_bundle(bundle)
     refs = _expected.get()
     if not refs or method != "POST" or not _SUBMIT.search(urlsplit(endpoint).path):
         return []
