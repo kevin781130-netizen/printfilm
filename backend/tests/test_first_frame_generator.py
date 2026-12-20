@@ -72,8 +72,8 @@ class FakeGate:
 
 
 class FakeLock:
-    def __init__(self): self.events = []
-    def acquire(self, task, ttl): self.events.append(("acquire", task))
+    def __init__(self): self.events = []; self.ttls = []
+    def acquire(self, task, ttl): self.events.append(("acquire", task)); self.ttls.append(ttl)
     def release(self, task): self.events.append(("release", task))
 
 
@@ -253,3 +253,52 @@ def test_lock_release_failure_surfaces_when_otherwise_ok(env):
     with pytest.raises(FirstFrameError) as e:
         gen(make(tmp, lock=BadRelease()), ref)
     assert e.value.code == "GPU_LOCK_RELEASE_FAILED"
+
+
+class MutexModel:
+    """模擬 gpu_mutex 語意：單鎖；同 task 重入＝續約；他 task 持有＝GPU_LOCK_BUSY；release 須 task 相符。"""
+    def __init__(self): self.holder = None; self.events = []; self.renewals = 0
+    def acquire(self, task, ttl):
+        if self.holder is not None and self.holder != task:
+            raise FirstFrameError("GPU_LOCK_BUSY", "held")
+        if self.holder == task:
+            self.renewals += 1
+        self.holder = task; self.events.append(("acquire", task))
+    def release(self, task):
+        if self.holder != task:
+            raise FirstFrameError("GPU_LOCK_RELEASE_FAILED", "not holder")
+        self.holder = None; self.events.append(("release", task))
+
+
+def test_task_label_includes_client_request_id_and_ttl_is_deadline_plus_60(env):
+    tmp, ref = env
+    lock = FakeLock()
+    gen(make(tmp, lock=lock), ref, client_request_id="reqA", deadline_seconds=123)
+    assert lock.events[0] == ("acquire", "first-frame:s1:reqA")
+    assert lock.events[1] == ("release", "first-frame:s1:reqA")
+    assert lock.ttls == [183]
+
+
+def test_different_request_ids_same_shot_do_not_renew_each_other_and_release_only_own(env):
+    tmp, ref = env
+    mutex = MutexModel()
+    gate = FakeGate()
+    inner = {}
+
+    class ReentrantExec(FakeExecutor):
+        def submit_prompt(self, graph, client_id):
+            # request A 執行中，同 shot 另一 request B 進場（gate 為非阻塞假物件，模擬多 worker）
+            if "err" not in inner and "done" not in inner:
+                inner["done"] = True
+                try:
+                    gen(make(tmp, FakeExecutor(), gate, mutex), ref, client_request_id="reqB")
+                except FirstFrameError as e:
+                    inner["err"] = e.code
+            return super().submit_prompt(graph, client_id)
+
+    gen(make(tmp, ReentrantExec(), gate, mutex), ref, client_request_id="reqA")
+    assert inner["err"] == "GPU_LOCK_BUSY"          # B 不可重入/續約 A 的鎖
+    assert mutex.renewals == 0
+    assert mutex.events == [("acquire", "first-frame:s1:reqA"), ("release", "first-frame:s1:reqA")]
+    assert mutex.holder is None                     # A 釋放自己的鎖；B 失敗未釋放任何鎖
+    assert not (tmp / "static" / "generated" / "p7" / "first_frames" / "s1" / "reqB.png").exists()

@@ -354,7 +354,7 @@ class FirstFrameAdapter:
             raise FirstFrameError("FIRST_FRAME_MODEL_NOT_READY",
                                   "Qwen 模型三件套未配置齊全（image_edit_model/encoder/vae）；參考圖已保留")
 
-        task = f"first-frame:{shot_id}"
+        task = f"first-frame:{shot_id}:{client_request_id}"  # M7：含 client_request_id，避免同 shot 跨請求同 owner+task 重入續約
         staging = Path(tempfile.mkdtemp(prefix="ff_refs_"))
         try:
             staged = []
