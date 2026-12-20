@@ -369,6 +369,30 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
         },
     ),
     McpToolSpec(
+        name="production_compose_video",
+        description=(
+            "Stage 4 (write): concatenate ordered video segments of the current project into one final MP4 "
+            "(frame-clock concat, one continuous AAC encode, writes <output>.timeline.json). segments and output are "
+            "paths inside the project media directory (relative path, absolute path inside it, or /static/generated/p{id}/ URL); "
+            "parent-directory jumps, symlinks/junctions, missing segments, fewer than 2 segments, existing output and "
+            "mismatching width/height/fps/audio are rejected (fail-closed). seam_ms (1-120, default 3) is the click-repair "
+            "window; the 120ms context cross-fade only applies when model overlap audio exists, which this tool does not supply. "
+            "Returns output path, timeline path and an ffprobe verification summary. Requires numpy and system ffmpeg/ffprobe."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "segments", "output"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "segments": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 64},
+                "output": {"type": "string"},
+                "seam_ms": {"type": "integer", "minimum": 1, "maximum": 120},
+            },
+        },
+    ),
+    McpToolSpec(
         name="production_targeted_retake",
         description="Execute a bounded targeted retake for one shot while preserving prior outputs.",
         mutating=True,
@@ -431,6 +455,34 @@ class UniversalDirectorMcpServer:
         if path.parent != root or not path.is_file():
             raise ValueError("INVALID_MEDIA_FILE: media_file does not exist inside the project media directory")
         return path
+
+    async def _compose_video(self, project_id: int, args: dict[str, Any]) -> dict[str, Any]:
+        """成片合成：路徑歸屬、規格一致性與輸出驗證全在 compose.project_compose（fail-closed）。"""
+        import asyncio
+        import shutil
+
+        from app.config import get_settings
+        from app.printfilm_studio.compose.project_compose import ComposeError, compose_project_video
+
+        settings = get_settings()
+        ffmpeg = shutil.which(settings.ffmpeg_path) or shutil.which("ffmpeg")
+        ffprobe = shutil.which(settings.ffprobe_path) or shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            raise ValueError("COMPOSE_TOOL_UNAVAILABLE: ffmpeg/ffprobe not found")
+        seam = args.get("seam_ms")
+        try:
+            result = await asyncio.to_thread(
+                compose_project_video,
+                root=self._media_root(project_id), project_id=project_id,
+                segments=args.get("segments"), output=str(args.get("output") or ""),
+                seam_ms=seam, ffmpeg=ffmpeg, ffprobe=ffprobe,
+            )
+        except ComposeError as exc:
+            raise ValueError(str(exc)) from None
+        if self._previs_output_dir is None:
+            rel = Path(result["output_path"]).relative_to(storage.STATIC_ROOT).as_posix()
+            result["output_url"] = storage.to_public_url(f"/static/{rel}")
+        return {"project_id": project_id, **result}
 
     def list_tools(self, auth: McpAuthContext) -> list[dict[str, Any]]:
         result = []
@@ -539,6 +591,8 @@ class UniversalDirectorMcpServer:
         project_id = int(args["project_id"])
         if name in _PRODUCTION_SERVICE_ACTIONS:
             return await self._production_call(_PRODUCTION_SERVICE_ACTIONS[name], project_id, args)
+        if name == "production_compose_video":
+            return await self._compose_video(project_id, args)
         canvas = await self._canvas_resolver(project_id)
         doc, _ = await canvas.load()
 

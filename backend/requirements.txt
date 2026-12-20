@@ -24,3 +24,5 @@ Pillow==11.3.0
 # API 文件（Swagger／ReDoc）簡→繁（台灣用語）顯示轉換，純 Python；缺少時文件維持簡體。
 opencc-python-reimplemented==0.1.7
 # Optional: pip install "volcengine-python-sdk[ark]" if you prefer official SDK
+# FP-G2 成片合成（compose/story_audio_overlap.py）：音訊接縫運算
+numpy>=1.26
