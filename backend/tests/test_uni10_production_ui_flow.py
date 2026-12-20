@@ -66,7 +66,8 @@ async def _login(d: D, user_id: int) -> dict[str, str]:
 async def _add_shot(d: D, shot_id: str, order: int) -> None:
     doc, _ = await d.load()
     doc, _ = create_storyboard_shot(doc, project_id=d.pid, shot_id=shot_id, order=order, title=f"镜头{order}",
-                                    prompt="第二镜", asset_ids=["char-hero"], duration=5)
+                                    prompt="第二镜", asset_ids=["char-hero"], duration=5,
+                                    approval_status="approved")
     doc, _ = render_previs_3d(doc, project_id=d.pid, shot_id=shot_id, output_dir=d.static / "generated" / f"p{d.pid}" / "previs")
     await d.store(doc)
 
