@@ -186,6 +186,11 @@ EXECUTION_POLICY: dict[str, Any] = {
     "auto_retry": False,
     "auto_retry_note": "classify_failure always returns auto_retry=False; retry is a new, separately billed task requiring an eligible terminal failure",
     "binding_required_for_dispatch": ["expected_previs_sha256", "expected_storyboard_revision"],
+    # 靜態清單只列「無條件」欄位；首幀綁定為條件性（shot.first_frame 存在才要求），
+    # 以 production_prepare_video 回傳的 binding.first_frame_required / expected_first_frame_sha256 為準。
+    "conditional_binding": {
+        "expected_first_frame_sha256": "required only when the shot has a first_frame (see production_prepare_video.binding)"
+    },
     "writeback": "terminal tasks are auto-QC'd and written back to the canvas by the runtime scheduler",
     "late_output_policy": "superseded or stale outputs are rejected and preserved in history; they never overwrite the selected version",
     "scopes": {

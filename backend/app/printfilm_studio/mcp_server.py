@@ -37,8 +37,10 @@ from app.printfilm_studio.continuity_qc import (
 from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE, ProjectPathError, ensure_project_dir_not_redirected, resolve_project_file
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
+    approve_first_frame,
     confirm_asset,
     create_storyboard_shot,
+    first_frame_is_approved,
     prepare_video_generation,
     record_video_output,
     render_previs_3d,
@@ -73,7 +75,7 @@ SERVER_INSTRUCTIONS = """FILMPRINT AI FILM DIRECTOR & PRODUCTION ORCHESTRATOR �
 本伺服器是 FILMPRINT 的正式生產管線，所有事實以工具回傳為準。
 
 1. 不虛構：不得捏造模型、參數、狀態或未驗證的功能。模型以 discover_models 為準；未知模型回 ADAPTER_REQUIRED 時停工並回報，不得猜測替代。
-2. 必走 Preflight：dispatch／record 前先呼叫 production_prepare_video，保存 previs_sha256 與 storyboard_revision 並原樣回傳；版本過期立即重新 Preflight，不得強送。
+2. 必走 Preflight：dispatch／record 前先呼叫 production_prepare_video，保存 previs_sha256 與 storyboard_revision 並原樣回傳；版本過期立即重新 Preflight，不得強送。若 binding.first_frame_required=true，另須原樣帶回 binding.expected_first_frame_sha256（首幀須由用戶核准，Bot 不得代核准）。
 3. 唯一權威：任務狀態看 TaskRun／Scheduler，GPU 佔用看 GPU Lease。畫布與對話記憶不是權威，不得自行宣稱完成。
 4. 提交 ≠ 成功：dispatch／retry 回傳僅代表受理；必須以 production_get_task_status 與最終 QC 確認後才可回報完成。
 5. 檔案存在 ≠ 合格：品質以 evaluate_shot_qc／audit_continuity 正式判定為準；NOT_RUN 絕不等於 PASS。
@@ -82,6 +84,47 @@ SERVER_INSTRUCTIONS = """FILMPRINT AI FILM DIRECTOR & PRODUCTION ORCHESTRATOR �
 8. 不擅自付費：生成類工具（dispatch、retry、render_previs、targeted_retake）會產生費用與 GPU 佔用，未獲授權不得呼叫；-32003 權限錯誤不得繞過。
 
 流程：四階段 Asset → Storyboard → Previs → Video 逐步推進，每步核對專案範圍與版本鎖；回報如實引用狀態碼與 QC 結果，不得美化失敗。"""
+
+
+def _public_first_frame_card(first_frame: dict[str, Any]) -> dict[str, Any]:
+    """核准卡／binding 用的首幀公開視圖：不含伺服器路徑與 approver 內部資訊。"""
+    keys = ("sha256", "media_url", "width", "height", "approval_state", "stale", "stale_reason", "generated_at")
+    return {k: first_frame.get(k) for k in keys}
+
+
+def first_frame_binding_status(shot: dict[str, Any]) -> dict[str, Any]:
+    """production_prepare_video 的 binding／blockers（條件性：首幀存在才要求 expected_first_frame_sha256）。
+
+    與 S3 派發閘門同序：stale → 未核准；無首幀＝舊行為（first_frame_required=False）。
+    """
+    previs = shot.get("previs") if isinstance(shot.get("previs"), dict) else {}
+    ff = shot.get("first_frame")
+    out: dict[str, Any] = {
+        "expected_previs_sha256": previs.get("sha256"),
+        "expected_storyboard_revision": shot.get("revision"),
+        "expected_first_frame_sha256": None,
+        "first_frame_required": False,
+        "first_frame_ready": True,
+        "blockers": [],
+        "note": (
+            "binding_required_for_dispatch (static) lists the unconditional fields; "
+            "expected_first_frame_sha256 is required only when first_frame_required is true."
+        ),
+    }
+    if ff is None:
+        return out
+    out["first_frame_required"] = True
+    out["first_frame_ready"] = False
+    if not isinstance(ff, dict) or ff.get("stale"):
+        out["blockers"].append("STALE_FIRST_FRAME")
+        return out
+    out["expected_first_frame_sha256"] = ff.get("sha256")
+    out["first_frame"] = _public_first_frame_card(ff)
+    if not first_frame_is_approved(shot):
+        out["blockers"].append("FIRST_FRAME_NOT_APPROVED")
+        return out
+    out["first_frame_ready"] = True
+    return out
 
 
 class McpPermissionError(PermissionError):
@@ -301,6 +344,27 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
         },
     ),
     McpToolSpec(
+        name="production_request_first_frame_approval",
+        description=(
+            "G3 (write, no generation): return the user-facing approval card data for the shot's current first frame "
+            "(sha256 / media_url / size / approval_state). expected_first_frame_sha256 is required and must equal the "
+            "current first frame sha256 (else STALE_FIRST_FRAME). This tool can NEVER approve: the user approves through "
+            "the product UI/REST endpoint; decision='approved' is refused. decision='rejected' is allowed (safe direction)."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "shot_id", "expected_first_frame_sha256"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "shot_id": {"type": "string"},
+                "expected_first_frame_sha256": {"type": "string"},
+                "decision": {"type": "string", "enum": ["rejected"]},
+            },
+        },
+    ),
+    McpToolSpec(
         name="production_dispatch_video",
         description=(
             "Stage 4 (write): formally dispatch video generation for one shot through the same service as the REST "
@@ -319,6 +383,7 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
                 "model_id": {"type": "string"},
                 "expected_previs_sha256": {"type": "string"},
                 "expected_storyboard_revision": {"type": "integer"},
+                "expected_first_frame_sha256": {"type": "string"},
                 "resolution": {"type": "string"},
                 "aspect_ratio": {"type": "string"},
                 "generate_audio": {"type": "boolean"},
@@ -360,6 +425,7 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
                 "model_id": {"type": "string"},
                 "expected_previs_sha256": {"type": "string"},
                 "expected_storyboard_revision": {"type": "integer"},
+                "expected_first_frame_sha256": {"type": "string"},
                 "retry_of": {"type": "string"},
                 "client_request_id": {"type": "string"},
                 "resolution": {"type": "string"},
@@ -409,6 +475,7 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
                 "media_file": {"type": "string"},
                 "expected_previs_sha256": {"type": "string"},
                 "expected_storyboard_revision": {"type": "integer"},
+                "expected_first_frame_sha256": {"type": "string"},
             },
         },
     ),
@@ -907,6 +974,7 @@ _TOOL_RISK_LEVELS = {
     "audit_continuity": RISK_READ_ONLY,
     "evaluate_shot_qc": RISK_READ_ONLY,
     "production_prepare_video": RISK_READ_ONLY,
+    "production_request_first_frame_approval": RISK_EDIT,
     "production_get_task_status": RISK_READ_ONLY,
     "production_upsert_asset": RISK_EDIT,
     "production_confirm_asset": RISK_EDIT,
@@ -1084,8 +1152,10 @@ _TOOL_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "previs_sha256": {"type": "string"},
             "storyboard_revision": {"type": "integer"},
+            "binding": {"type": "object"},
         },
     },
+    "production_request_first_frame_approval": {"type": "object"},
     "production_dispatch_video": {"type": "object"},
     "production_cancel_video": {"type": "object"},
     "production_retry_video": {"type": "object"},
@@ -1585,7 +1655,7 @@ class UniversalDirectorMcpServer:
             return {"version": version, "previs": previs}
 
         if name == "production_prepare_video":
-            return prepare_video_generation(
+            plan = prepare_video_generation(
                 doc,
                 project_id=project_id,
                 shot_id=str(args["shot_id"]),
@@ -1595,8 +1665,52 @@ class UniversalDirectorMcpServer:
                 generate_audio=bool(args.get("generate_audio") or False),
                 trusted_roots=self._trusted_roots(),
             )
+            shot = ((doc.get("production") or {}).get("shots") or {}).get(str(args["shot_id"])) or {}
+            return {**plan, "binding": first_frame_binding_status(shot)}
+
+        if name == "production_request_first_frame_approval":
+            shot_id = str(args["shot_id"])
+            shot = ((doc.get("production") or {}).get("shots") or {}).get(shot_id)
+            if not isinstance(shot, dict):
+                raise ValueError(f"SHOT_NOT_FOUND: shot {shot_id!r} does not exist")
+            ff = shot.get("first_frame")
+            if not isinstance(ff, dict):
+                raise ValueError(f"FIRST_FRAME_NOT_FOUND: shot {shot_id!r} has no first_frame")
+            expected = args.get("expected_first_frame_sha256")
+            if not isinstance(expected, str) or not expected:
+                raise ValueError("MISSING_REQUIRED_ARGUMENT: expected_first_frame_sha256 is required")
+            if ff.get("stale") or expected != ff.get("sha256"):
+                raise ValueError(f"STALE_FIRST_FRAME: first_frame of shot {shot_id!r} is stale or changed")
+            decision = args.get("decision")
+            if decision == "approved" or (decision is not None and decision != "rejected"):
+                # 硬邊界：Bot 不得代用戶核准；核准只經用戶操作的產品 UI／REST 端點。
+                raise ValueError(
+                    "FIRST_FRAME_APPROVAL_REQUIRES_USER: approval must be given by the user in the product UI; "
+                    "this tool only returns the approval card (or records decision='rejected')"
+                )
+            if decision == "rejected":
+                updated, _ = approve_first_frame(
+                    doc, project_id=project_id, shot_id=shot_id, decision="rejected",
+                    expected_first_frame_sha256=expected, approver=f"mcp:{auth.principal_id}",
+                )
+                # 唯一允許 trusted 首幀寫入的 MCP 路徑：經 S2 純函式寫入首幀。
+                version = await canvas.save(updated, trusted_first_frame_write=True)
+                ff = (((updated.get("production") or {}).get("shots") or {}).get(shot_id) or {}).get("first_frame") or ff
+            return {
+                "project_id": project_id, "shot_id": shot_id, "version": version if decision == "rejected" else None,
+                "approval_card": _public_first_frame_card(ff),
+                "ready_for_dispatch": first_frame_is_approved({"first_frame": ff}),
+                "approve_via": "the user approves in the product UI (REST first-frame approve endpoint); bots cannot approve",
+            }
 
         if name == "production_record_video":
+            expected_ff = args.get("expected_first_frame_sha256")
+            if expected_ff:
+                rec_shot = ((doc.get("production") or {}).get("shots") or {}).get(str(args["shot_id"])) or {}
+                bound = (rec_shot.get("video_task") or {}).get("first_frame_sha256") if isinstance(rec_shot.get("video_task"), dict) else None
+                current_ff = (rec_shot.get("first_frame") or {}).get("sha256") if isinstance(rec_shot.get("first_frame"), dict) else None
+                if (bound or current_ff) and expected_ff not in (bound, current_ff):
+                    raise ValueError(f"STALE_FIRST_FRAME: expected_first_frame_sha256 does not match the shot's first frame binding")
             media_path = self._resolve_media_file(project_id, str(args["media_file"]))
             updated, video = record_video_output(
                 doc,
