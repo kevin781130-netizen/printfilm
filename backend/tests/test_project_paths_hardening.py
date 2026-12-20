@@ -42,6 +42,7 @@ def isolated_static(tmp_path, monkeypatch):
         d.mkdir(parents=True, exist_ok=True)
         (d / "sample.png").write_bytes(PNG_1X1)
     monkeypatch.setattr(storage, "STATIC_ROOT", static_root)
+    monkeypatch.setattr(storage, "GENERATED_ROOT", static_root / "generated")
     return static_root
 
 
@@ -163,7 +164,7 @@ def test_verified_previs_file_rejects_cross_project_path(isolated_static):
     with pytest.raises(ProductionDispatchError) as exc_info:
         _verified_previs_file(shot, "S01", project_id=1)
     assert exc_info.value.code == "MISSING_LOCKFACE_IMAGE"
-    assert exc_info.value.status_code == 422
+    assert exc_info.value.status == 422
 
 
 @pytest.mark.parametrize(
@@ -189,7 +190,7 @@ def test_resolve_character_references_rejects_cross_project_local_url(isolated_s
             },
         }
     }
-    shot = {"asset_ids": ["char_1"], "requires_character_consistency": True}
+    shot = {"asset_revisions": {"char_1": 1}, "requires_character_consistency": True}
     with pytest.raises(ProductionDispatchError) as exc_info:
         resolve_character_references(doc, shot, {"parameters": {}}, "seedance-2.0", project_id=1)
     assert exc_info.value.code == "MISSING_LOCKFACE_IMAGE"
@@ -209,7 +210,9 @@ def _doc_with_forged_previs(isolated_static, target_path: Path) -> tuple[dict, s
         doc, project_id=1, shot_id="S01", order=1, title="Shot 1",
         prompt="Hero walks in Taipei", asset_ids=["char_1"],
     )
-    doc, previs = render_previs_3d(doc, project_id=1, shot_id="S01")
+    doc, previs = render_previs_3d(
+        doc, project_id=1, shot_id="S01", output_dir=isolated_static / "generated" / "p1"
+    )
     # 模擬 Canvas PUT 竄改 previs.artifact_path 指向他專案檔案
     forged_sha = _sha(target_path.read_bytes())
     doc["production"]["shots"]["S01"]["previs"]["artifact_path"] = str(target_path)
