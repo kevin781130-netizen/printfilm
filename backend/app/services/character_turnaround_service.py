@@ -513,3 +513,130 @@ class CharacterTurnaroundService:
             "task_id": f"keyframe-{shot_id}-{pid}",
             "prompt_ids": [pid],
         }
+
+
+# ---------------------------------------------------------------------------
+# K03-B：槽位匯出／digest 輔助（純函式、唯讀；既有 3 視圖行為與 persist 格式 100% 不變）
+#
+# 血緣：槽位/digest 設計 adapted 自 FILMPRINT ShuZhidaoyan character_workshop.py
+# （SLOT_SPECS／compute_asset_set_digest；详见 character_slot_model.py 檔頭）。
+# 以下函式僅「讀」既有 spec/lock JSON 並計算 digest——不寫任何狀態、不改既有格式。
+# ---------------------------------------------------------------------------
+
+_VIEW_ALIASES: Dict[str, str] = {
+    "front": "front",
+    "side": "side",
+    "back": "back",
+    "three_quarter": "three_quarter",
+    "45": "three_quarter",
+    "45°": "three_quarter",
+    "full": "full_body",
+    "full_body": "full_body",
+    "half": "half_body",
+    "half_body": "half_body",
+    "face": "face_closeup",
+    "closeup": "face_closeup",
+    "face_closeup": "face_closeup",
+    "expression": "expression",
+    "pose": "pose",
+}
+
+
+def slot_keys_for_views(views: List[str]) -> List[str]:
+    """把 turnaround 視圖名映射到 K03 槽位鍵。
+
+    front/side/back 為必填身份槽（相容既有 3 視圖）；已知別名一併映射；
+    未知名以 strip+lowercase 原樣通過（不拒絕——擴充槽由呼叫端自理，模型層只認 SLOT_KEYS）。
+    """
+    out: List[str] = []
+    for view in views or []:
+        v = str(view or "").strip()
+        mapped = _VIEW_ALIASES.get(v.lower(), v.lower())
+        if mapped not in out:
+            out.append(mapped)
+    return out
+
+
+def build_turnaround_slot_entries(
+    approved_images: List[dict],
+    views: Optional[List[str]] = None,
+) -> Dict[str, Dict[str, str]]:
+    """把既有 LockRecord.approved_images 轉成槽位 entries（``{asset_id, digest}``）。
+
+    配對規則：檔名（小寫）含視圖名／別名→該槽；否則依 ``views``（預設 front/side/back）
+    **順序**對位（既有 lock 只保證 ≥3 張已批圖，無顯式視圖標籤——順序對位是文件化假設，
+    名稱匹配優先）。缺 sha256 的圖略過（digest 必要）。多於視圖數的圖略過。
+    """
+    slot_keys = slot_keys_for_views(views or ["front", "side", "back"])
+    images = [img for img in (approved_images or []) if isinstance(img, dict)]
+    entries: Dict[str, Dict[str, str]] = {}
+    used: set[int] = set()
+    for slot_key in slot_keys:
+        match: Optional[int] = None
+        for idx, img in enumerate(images):
+            if idx in used:
+                continue
+            fname = str(img.get("filename") or "").lower()
+            aliases = [k for k, v in _VIEW_ALIASES.items() if v == slot_key]
+            if any(a in fname for a in aliases):
+                match = idx
+                break
+        if match is None:
+            for idx, img in enumerate(images):
+                if idx not in used:
+                    match = idx
+                    break
+        if match is None:
+            continue
+        img = images[match]
+        sha = img.get("sha256")
+        if not (isinstance(sha, str) and len(sha) == 64):
+            continue
+        used.add(match)
+        entries[slot_key] = {"asset_id": str(img.get("filename") or ""), "digest": sha.lower()}
+    return entries
+
+
+def compute_turnaround_digests(
+    project_id: int,
+    character_id: int,
+    identity_fields: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """唯讀計算角色的身份／造型／asset_set digest（不寫任何狀態）。
+
+    - ``identity_digest``：核心身份欄位（face/hair/body/skin/age/voice）——turnaround 本身不存
+      身份欄位，由呼叫端傳入 ``identity_fields``（未傳＝空身份 digest＝確定性值；換裝不影響）。
+    - ``costume_digest``：以 ``spec.costume_version`` 作 costume 欄位——costume_version 變→此 digest 變。
+    - ``asset_set_digest``：已批圖槽位 entries＋上 두 digest（固定槽序、規範化 JSON）。
+    - 無 spec→RuntimeError（與服务既有惯例一致）；無 lock→locked=False、entries 空、digest 仍確定。
+    """
+    from app.services.character_slot_model import (
+        compute_asset_set_digest,
+        compute_costume_digest,
+        compute_identity_digest,
+    )
+
+    spec = _read_spec(project_id, character_id)
+    if spec is None:
+        raise RuntimeError(
+            f"character {character_id} has no turnaround spec in project {project_id}"
+        )
+    lock = _read_lock(project_id, character_id)
+    entries = build_turnaround_slot_entries(lock.approved_images if lock else [], spec.views)
+    identity_digest = compute_identity_digest(identity_fields)
+    costume_digest = compute_costume_digest({"costume": spec.costume_version})
+    asset_set_digest = compute_asset_set_digest(
+        entries, identity_digest=identity_digest, costume_digest=costume_digest
+    )
+    return {
+        "project_id": project_id,
+        "character_id": character_id,
+        "locked": lock is not None,
+        "status": spec.status,
+        "views": list(spec.views),
+        "costume_version": spec.costume_version,
+        "identity_digest": identity_digest,
+        "costume_digest": costume_digest,
+        "asset_set_digest": asset_set_digest,
+        "slot_entries": entries,
+    }
