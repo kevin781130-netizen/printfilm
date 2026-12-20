@@ -12,12 +12,14 @@ import subprocess
 import time
 from copy import deepcopy
 from dataclasses import dataclass, field
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, UnidentifiedImageError
 
 from app.printfilm_studio.canvas.codec import decode_canvas_document, encode_canvas_document
+from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE, ProjectPathError, resolve_project_file
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     regenerate_shot,
@@ -260,8 +262,24 @@ def probe_media_file(
     expected_kind: str,
     require_png_signature: bool = False,
     verify_frame_decode: bool = True,
+    project_id: int | None = None,
+    trusted_roots: Sequence[Path | str] = (),
 ) -> MediaProbeResult:
-    """Verify output bytes, real media container/image headers, frame decode, and reject wrong media."""
+    """Verify output bytes, real media container/image headers, frame decode, and reject wrong media.
+
+    ``project_id`` 有值時（來源為可被使用者寫入的文件欄位），路徑必須先通過 project_paths 的專案歸屬檢查
+    （目前專案目錄、逐層 lstat 拒絕符號連結／junction）；不合法與不存在回傳相同的無效結果，不洩漏存在性，
+    且不會對該路徑做任何讀取／解碼／ffprobe。``None`` 維持舊行為（伺服器自行產生的路徑）。
+    """
+    if project_id is not None:
+        try:
+            path = resolve_project_file(project_id, str(path), extra_roots=trusted_roots)
+        except ProjectPathError:
+            return MediaProbeResult(
+                valid=False, kind="unknown", mime_type="", size_bytes=0, sha256="",
+                qc_status=QC_STATUS_FAIL,
+                error_code="INVALID_PROJECT_FILE", error_message=PROJECT_FILE_REQUIRED_MESSAGE,
+            )
     file_path = Path(path)
     if not file_path.is_file():
         return MediaProbeResult(
@@ -462,6 +480,8 @@ def evaluate_shot_qc(
     media_path: Path | str | None = None,
     expected_kind: str = "video",
     require_media_probe: bool = True,
+    project_id: int | None = None,
+    trusted_roots: Sequence[Path | str] = (),
 ) -> QcReport:
     """Run continuity + media probe QC for a single shot with explicit PASS/FAIL/NOT_RUN/EXTERNAL_BLOCKED status."""
     doc = decode_canvas_document(document)
@@ -472,7 +492,9 @@ def evaluate_shot_qc(
     all_issues = [item for item in audit_project_continuity(doc) if item.shot_id == shot_id]
     probe: MediaProbeResult | None = None
     if media_path is not None:
-        probe = probe_media_file(media_path, expected_kind=expected_kind)
+        probe = probe_media_file(
+            media_path, expected_kind=expected_kind, project_id=project_id, trusted_roots=trusted_roots
+        )
         if not probe.valid:
             all_issues.append(
                 QcIssue(

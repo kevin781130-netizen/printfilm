@@ -34,6 +34,7 @@ from app.printfilm_studio.continuity_qc import (
     evaluate_shot_qc,
     execute_targeted_retake,
 )
+from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE, ProjectPathError, resolve_project_file
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     confirm_asset,
@@ -1213,6 +1214,20 @@ class UniversalDirectorMcpServer:
         """專案媒體根目錄：測試可注入固定目錄，正式環境為各專案獨立的 generated/p{id}。"""
         return Path(self._previs_output_dir) if self._previs_output_dir is not None else storage.project_dir(project_id)
 
+    def _trusted_roots(self) -> tuple[Path, ...]:
+        """伺服器設定的額外媒體根目錄（非文件來源）；供專案路徑歸屬檢查使用。"""
+        return (Path(self._previs_output_dir),) if self._previs_output_dir is not None else ()
+
+    def _document_media_file(self, project_id: int, value: str) -> str:
+        """文件內的檔案路徑（previs.artifact_path／video.media_path）送 QC 探測前，必須屬於目前專案。
+
+        不合法與不存在回傳同一錯誤，不透露他專案檔案是否存在（FP-HARDEN-PATHS）。
+        """
+        try:
+            return str(resolve_project_file(project_id, value, extra_roots=self._trusted_roots()))
+        except ProjectPathError:
+            raise ValueError(f"INVALID_PROJECT_FILE: {PROJECT_FILE_REQUIRED_MESSAGE}") from None
+
     def _resolve_media_file(self, project_id: int, media_file: str) -> Path:
         """把純檔名解析為專案媒體目錄內的檔案；任何路徑分隔符、上層參照或目錄外結果皆拒絕。"""
         name = (media_file or "").strip()
@@ -1417,12 +1432,16 @@ class UniversalDirectorMcpServer:
                 media_path = str(shot["video"].get("media_path") or "").strip() or None
             elif expected_kind == "image" and isinstance(shot.get("previs"), dict):
                 media_path = str(shot["previs"].get("artifact_path") or "").strip() or None
+            if media_path is not None:
+                media_path = self._document_media_file(project_id, media_path)
             report = evaluate_shot_qc(
                 doc,
                 shot_id=shot_id,
                 media_path=media_path,
                 expected_kind=expected_kind,
                 require_media_probe=True,
+                project_id=project_id,
+                trusted_roots=self._trusted_roots(),
             )
             return {
                 "project_id": project_id,
@@ -1512,6 +1531,7 @@ class UniversalDirectorMcpServer:
                 resolution=str(args.get("resolution") or "480p"),
                 aspect_ratio=str(args.get("aspect_ratio") or "16:9"),
                 generate_audio=bool(args.get("generate_audio") or False),
+                trusted_roots=self._trusted_roots(),
             )
 
         if name == "production_record_video":
@@ -1528,6 +1548,7 @@ class UniversalDirectorMcpServer:
                 media_path=media_path,
                 expected_previs_sha256=str(args["expected_previs_sha256"]),
                 expected_storyboard_revision=int(args["expected_storyboard_revision"]),
+                trusted_roots=self._trusted_roots(),
             )
             version = await canvas.save(updated)
             return {"version": version, "video": video}

@@ -26,6 +26,12 @@ from app.models import User
 from app.models_drama import DramaProject
 from app.models_printfilm_studio import PrintfilmStudioCanvasDocument
 from app.models_tasks import TaskRun
+from app.printfilm_studio.project_paths import (
+    PROJECT_FILE_REQUIRED_MESSAGE,
+    ProjectPathError,
+    resolve_project_file,
+    resolve_project_reference,
+)
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     VIDEO_TASK_ACTIVE,
@@ -154,8 +160,27 @@ def build_subject_bindings(shot: dict[str, Any], assets: dict[str, Any]) -> list
     return bindings
 
 
+def _assert_references_belong_to_project(urls: list[str], project_id: Any) -> None:
+    """下游（ark／adapters）會把本機 URL 映射成檔案讀取並轉送外部供應商：每一張都必須屬於目前專案。
+
+    真正的外部 http(s) URL（下游不讀本機檔）維持原行為；其餘一律 fail-closed，訊息一致。
+    """
+    try:
+        pid = int(project_id)
+    except (TypeError, ValueError):
+        pid = -1  # 無法判定專案：本機參考一律不屬於任何專案（fail-closed），外部 URL 維持原行為
+    for url in urls:
+        try:
+            resolve_project_reference(pid, url)
+        except ProjectPathError:
+            raise ProductionDispatchError(
+                "MISSING_LOCKFACE_IMAGE", PROJECT_FILE_REQUIRED_MESSAGE, 422
+            ) from None
+
+
 def resolve_character_references(document: dict[str, Any], shot: dict[str, Any],
-                                 plan: dict[str, Any], model_id: str) -> dict[str, Any]:
+                                 plan: dict[str, Any], model_id: str,
+                                 *, project_id: int | None = None) -> dict[str, Any]:
     """派發層角色參考圖解析：實掛清單＋<Subject N> 綁定；不符條件 fail-closed。
 
     回傳 {"reference_images": [...], "subject_bindings": [...], "attached_reference_images": [...]}
@@ -163,6 +188,8 @@ def resolve_character_references(document: dict[str, Any], shot: dict[str, Any],
       * MISSING_CHARACTER_REFERENCE：宣告需要一致性但實際參考圖為空
       * REFERENCE_IMAGES_UNSUPPORTED：有參考圖但目標 provider 不支援（如 sd.cpp）
       * INVALID_VIDEO_MODEL：無法取得模型策略
+      * MISSING_LOCKFACE_IMAGE：參考圖指向本機檔案但不屬於目前專案（他專案、路徑跳轉、符號連結、缺檔、file:// 等）
+        project_id 未提供時取 document.production.project_id；仍無法判定即 fail-closed 拒發。
     """
     from app.services.media_models import get_strategy
 
@@ -192,6 +219,7 @@ def resolve_character_references(document: dict[str, Any], shot: dict[str, Any],
     params = plan.get("parameters") if isinstance(plan, dict) else None
     base = list((params or {}).get("reference_images") or [])
     merged = cap_url_list(base + refs, limit=max_ref if max_ref > 0 else MAX_REFERENCE_IMAGES)
+    _assert_references_belong_to_project(merged, project_id if project_id is not None else (production or {}).get("project_id"))
     return {
         "reference_images": merged,
         "subject_bindings": build_subject_bindings(shot, assets),
@@ -223,20 +251,26 @@ async def _project_and_owner(
     return project, owner
 
 
-def _verified_previs_file(shot: dict[str, Any], shot_id: str) -> Path:
-    """Previs 必須存在、未過期、檔案雜湊與登記一致，且位於可發布的 static 目錄內。"""
+def _verified_previs_file(shot: dict[str, Any], shot_id: str, project_id: int) -> Path:
+    """Previs 必須存在、未過期、位於「目前專案」媒體目錄（非他專案／符號連結），且檔案雜湊與登記一致。
+
+    路徑歸屬由 project_paths 先行判定；路徑不合法與檔案不存在回傳同一錯誤，不透露他專案檔案是否存在。
+    """
     previs = shot.get("previs")
     if not isinstance(previs, dict) or not previs.get("sha256") or previs.get("stale"):
         raise ProductionDispatchError("PREVIS_REQUIRED", f"shot {shot_id!r} requires a current previs before video generation", 422)
-    path = Path(str(previs.get("artifact_path") or ""))
     try:
-        resolved, root = path.resolve(), storage.STATIC_ROOT.resolve()
+        resolved = resolve_project_file(project_id, str(previs.get("artifact_path") or ""))
+    except ProjectPathError:
+        raise ProductionDispatchError(
+            "MISSING_LOCKFACE_IMAGE", PROJECT_FILE_REQUIRED_MESSAGE, 422
+        ) from None
+    try:
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
     except OSError:
-        raise ProductionDispatchError("PREVIS_ARTIFACT_MISMATCH", "previs artifact path is invalid", 422) from None
-    if not resolved.is_file() or hashlib.sha256(resolved.read_bytes()).hexdigest() != previs["sha256"]:
+        digest = ""
+    if digest != previs["sha256"]:
         raise ProductionDispatchError("PREVIS_ARTIFACT_MISMATCH", f"previs artifact of shot {shot_id!r} is missing or altered", 409)
-    if root not in resolved.parents:
-        raise ProductionDispatchError("PREVIS_ARTIFACT_MISMATCH", "previs artifact is outside the publishable static root", 422)
     return resolved
 
 
@@ -324,7 +358,7 @@ async def dispatch_production_video(
         raise ProductionDispatchError(
             "SHOT_TASK_IN_FLIGHT", f"shot {sid!r} already has an active video task {current.get('task_id')!r}", 409
         )
-    previs_file = _verified_previs_file(shot, sid)
+    previs_file = _verified_previs_file(shot, sid, project.id)
     previs_sha = shot["previs"]["sha256"]
     if expected_previs_sha256 != previs_sha:
         raise ProductionDispatchError("STALE_VIDEO_TASK", f"previs of shot {sid!r} changed (stale expected SHA256)", 409)
@@ -342,7 +376,7 @@ async def dispatch_production_video(
 
     # 審計 P0-1：從角色資產 reference_slots 完整提取參考圖並 <Subject N> 綁定，
     # 不符條件（缺圖／provider 不支援）一律 fail-closed 拒發，不靜默丟棄。
-    binding = resolve_character_references(document, shot, plan, model_id)
+    binding = resolve_character_references(document, shot, plan, model_id, project_id=project.id)
     params = dict(params)
     params["reference_images"] = binding["reference_images"]
     params["subject_bindings"] = binding["subject_bindings"]
