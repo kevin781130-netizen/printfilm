@@ -34,7 +34,7 @@ from app.printfilm_studio.continuity_qc import (
     evaluate_shot_qc,
     execute_targeted_retake,
 )
-from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE, ProjectPathError, resolve_project_file
+from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE, ProjectPathError, ensure_project_dir_not_redirected, resolve_project_file
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     confirm_asset,
@@ -409,6 +409,30 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
                 "media_file": {"type": "string"},
                 "expected_previs_sha256": {"type": "string"},
                 "expected_storyboard_revision": {"type": "integer"},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="production_compose_video",
+        description=(
+            "Stage 4 (write): concatenate ordered video segments of the current project into one final MP4 "
+            "(frame-clock concat, one continuous AAC encode, writes <output>.timeline.json). segments and output are "
+            "paths inside the project media directory (relative path, absolute path inside it, or /static/generated/p{id}/ URL); "
+            "parent-directory jumps, symlinks/junctions, missing segments, fewer than 2 segments, existing output and "
+            "mismatching width/height/fps/audio are rejected (fail-closed). seam_ms (1-120, default 3) is the click-repair "
+            "window; the 120ms context cross-fade only applies when model overlap audio exists, which this tool does not supply. "
+            "Returns output path, timeline path and an ffprobe verification summary. Requires numpy and system ffmpeg/ffprobe."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "segments", "output"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "segments": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 64},
+                "output": {"type": "string"},
+                "seam_ms": {"type": "integer", "minimum": 1, "maximum": 120},
             },
         },
     ),
@@ -888,6 +912,8 @@ _TOOL_RISK_LEVELS = {
     "production_confirm_asset": RISK_EDIT,
     "production_create_shot": RISK_EDIT,
     "production_record_video": RISK_EDIT,
+    # G2：成片合成只在專案目錄內寫一支 MP4＋timeline.json（不生成、無 GPU／費用）→ write scope；拒絕覆寫故不標冪等。
+    "production_compose_video": RISK_EDIT,
     "export_preview_board": RISK_EDIT,
     "production_render_previs_3d": RISK_GENERATE,
     "production_dispatch_video": RISK_GENERATE,
@@ -1239,6 +1265,40 @@ class UniversalDirectorMcpServer:
             raise ValueError("INVALID_MEDIA_FILE: media_file does not exist inside the project media directory")
         return path
 
+    async def _compose_video(self, project_id: int, args: dict[str, Any]) -> dict[str, Any]:
+        """成片合成：路徑歸屬、規格一致性與輸出驗證全在 compose.project_compose（fail-closed）。"""
+        import asyncio
+        import shutil
+
+        from app.config import get_settings
+        from app.printfilm_studio.compose.project_compose import ComposeError, compose_project_video
+
+        settings = get_settings()
+        ffmpeg = shutil.which(settings.ffmpeg_path) or shutil.which("ffmpeg")
+        ffprobe = shutil.which(settings.ffprobe_path) or shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            raise ValueError("COMPOSE_TOOL_UNAVAILABLE: ffmpeg/ffprobe not found")
+        if self._previs_output_dir is None:
+            # 與 harden-paths 同一規則：專案根目錄（generated／p{id}）本身不得是 junction／symlink。
+            try:
+                ensure_project_dir_not_redirected(project_id)
+            except ProjectPathError:
+                raise ValueError("INVALID_PROJECT_PATH: path must be inside the current project media directory") from None
+        seam = args.get("seam_ms")
+        try:
+            result = await asyncio.to_thread(
+                compose_project_video,
+                root=self._media_root(project_id), project_id=project_id,
+                segments=args.get("segments"), output=str(args.get("output") or ""),
+                seam_ms=seam, ffmpeg=ffmpeg, ffprobe=ffprobe,
+            )
+        except ComposeError as exc:
+            raise ValueError(str(exc)) from None
+        if self._previs_output_dir is None:
+            rel = Path(result["output_path"]).relative_to(storage.STATIC_ROOT).as_posix()
+            result["output_url"] = storage.to_public_url(f"/static/{rel}")
+        return {"project_id": project_id, **result}
+
     def list_tools(self, auth: McpAuthContext) -> list[dict[str, Any]]:
         result = []
         for spec in MCP_TOOLS:
@@ -1396,6 +1456,8 @@ class UniversalDirectorMcpServer:
         if name in _PROJECT_DATA_ACTIONS:
             # Memory/Timeline/Assembly 不經 Canvas 文件，委派宿主共用 DB 服務。
             return await self._project_data_call(_PROJECT_DATA_ACTIONS[name], project_id, args)
+        if name == "production_compose_video":
+            return await self._compose_video(project_id, args)
         canvas = await self._canvas_resolver(project_id)
         doc, _ = await canvas.load()
 

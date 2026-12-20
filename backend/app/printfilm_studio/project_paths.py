@@ -111,6 +111,32 @@ def resolve_project_file(
         raise ProjectPathError() from None
 
 
+def ensure_project_dir_not_redirected(project_id: int) -> None:
+    """正式佈局下，``static/generated`` 與 ``static/generated/p{id}`` 不得是符號連結／junction。
+
+    與 :func:`resolve_project_file` 同一規則（從 STATIC_ROOT 逐層 lstat）；供「從專案目錄起算」的寫入型工具
+    （例如 production_compose_video）在動工前先確認專案根目錄本身沒有被重導。層不存在則放行（尚未建立）。
+    """
+    from app.services import storage
+
+    candidate = Path(storage.STATIC_ROOT).resolve()
+    try:
+        for part in ("generated", f"p{int(project_id)}"):
+            candidate = candidate / part
+            try:
+                info = candidate.lstat()
+            except FileNotFoundError:
+                return
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(
+                stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400
+            ):
+                raise ValueError("redirected project directory")
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("project directory is not a directory")
+    except (OSError, RuntimeError, ValueError, TypeError):
+        raise ProjectPathError() from None
+
+
 def resolve_project_reference(
     project_id: int,
     value: str,

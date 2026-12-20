@@ -103,7 +103,7 @@ async def client_data(env):
 @pytest.mark.asyncio
 async def test_new_tools_registered_in_mcp_server():
     """Verify the 4 new longstory tools are registered in MCP_TOOLS."""
-    assert len(MCP_TOOLS) == 40, f"Expected 40 tools, got {len(MCP_TOOLS)}"
+    assert len(MCP_TOOLS) == 41, f"Expected 41 tools, got {len(MCP_TOOLS)}"  # 40 + G2 production_compose_video
     new_tool_names = {spec.name for spec in MCP_TOOLS}
     for name in NEW_TOOL_NAMES:
         assert name in new_tool_names, f"New tool {name} not in MCP_TOOLS"
