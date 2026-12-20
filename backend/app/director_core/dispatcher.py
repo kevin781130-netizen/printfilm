@@ -16,6 +16,7 @@ import hashlib
 import inspect
 import json
 import re
+import time
 from typing import Any, Awaitable, Callable, Literal, Optional, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -93,14 +94,36 @@ class IdempotencyStore(Protocol):
 
 
 class InMemoryIdempotencyStore:
-    def __init__(self) -> None:
+    """預設記憶體實作。``ttl_seconds=None``（預設）＝永不過期，行為與舊版相同；可選 TTL 供測試與短期部署。"""
+
+    def __init__(self, *, ttl_seconds: Optional[float] = None, clock: Callable[[], float] = time.time) -> None:
+        if ttl_seconds is not None and ttl_seconds <= 0:
+            raise ValueError("ttl_seconds must be positive or None")
         self._d: dict[str, dict[str, Any]] = {}
+        self._exp: dict[str, float] = {}
+        self._ttl = ttl_seconds
+        self._clock = clock
 
     def get(self, command_id: str) -> Optional[dict[str, Any]]:
+        exp = self._exp.get(command_id)
+        if exp is not None and exp <= self._clock():
+            self._d.pop(command_id, None)
+            self._exp.pop(command_id, None)
+            return None
         return self._d.get(command_id)
 
     def put(self, command_id: str, record: dict[str, Any]) -> None:
         self._d[command_id] = record
+        if self._ttl is not None:
+            self._exp[command_id] = self._clock() + self._ttl
+
+    def purge_expired(self) -> int:
+        now = self._clock()
+        gone = [k for k, e in self._exp.items() if e <= now]
+        for k in gone:
+            self._d.pop(k, None)
+            self._exp.pop(k, None)
+        return len(gone)
 
 
 # ---------------------------------------------------------------- envelope
@@ -174,7 +197,12 @@ class CommandDispatcher:
             )
         fp = _fingerprint(cmd)
         async with self._lock:  # 同 command_id 並發只會執行一次
-            prior = self._idem.get(cmd.command_id)
+            # K01-P1-3：idempotency 鍵以目標 Shot 的 project_id 為範圍（不同專案互相隔離、不洩漏他專案的鍵）；
+            # 找不到 Shot 時用 "_"，該指令必然以 NotFound 失敗且失敗不記錄。
+            target = await _call(self._store.get, cmd.target_object_id)
+            pid = target.get("project_id") if isinstance(target, dict) else None
+            key = f"{'_' if pid is None else str(pid).replace(':', '_')}:{cmd.command_id}"
+            prior = self._idem.get(key)
             if prior is not None:
                 if prior["fingerprint"] != fp:
                     raise ConflictError("command_id already used with different content",
@@ -187,7 +215,7 @@ class CommandDispatcher:
                 "expected_revision": cmd.expected_revision,
                 "execution_status": "succeeded", "replayed": False, "result": result,
             }
-            self._idem.put(cmd.command_id, {"fingerprint": fp, "response": response})
+            self._idem.put(key, {"fingerprint": fp, "response": response})
         await self._emit(cmd, result)
         return response
 

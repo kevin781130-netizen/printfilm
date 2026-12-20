@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from app.api import director_core as api
@@ -32,10 +33,33 @@ class _ContractValidator:
             ) from exc
 
 
+STORE_ENV = "DIRECTOR_CORE_STORE"            # memory（預設）| sqlite
+DB_PATH_ENV = "DIRECTOR_CORE_DB_PATH"        # sqlite 時必填；缺少 → fail-closed（不退回記憶體）
+IDEM_TTL_ENV = "DIRECTOR_CORE_IDEMPOTENCY_TTL_SECONDS"  # sqlite 冪等鍵 TTL（秒），預設 86400
+
+
 def build_core_services() -> api.CoreServices:
-    store = RevisionManager()
+    mode = (os.environ.get(STORE_ENV) or "memory").strip().lower()
+    idem = None
+    if mode == "memory":
+        store = RevisionManager()
+    elif mode == "sqlite":
+        from app.director_core.persistence import DEFAULT_IDEMPOTENCY_TTL_SECONDS, SqliteIdempotencyStore, SqliteRevisionManager
+
+        path = (os.environ.get(DB_PATH_ENV) or "").strip()
+        if not path:
+            raise RuntimeError(f"{DB_PATH_ENV} is required when {STORE_ENV}=sqlite (refusing to fall back to memory)")
+        raw_ttl = (os.environ.get(IDEM_TTL_ENV) or "").strip()
+        try:
+            ttl = float(raw_ttl) if raw_ttl else DEFAULT_IDEMPOTENCY_TTL_SECONDS
+        except ValueError:
+            raise RuntimeError(f"{IDEM_TTL_ENV} must be a positive number") from None
+        store = SqliteRevisionManager(path)
+        idem = SqliteIdempotencyStore(path, ttl_seconds=ttl)
+    else:
+        raise RuntimeError(f"{STORE_ENV} must be 'memory' or 'sqlite', got {mode!r}")
     validator = _ContractValidator()
-    dispatcher = CommandDispatcher(store, validator, emitter=core_events.emit)
+    dispatcher = CommandDispatcher(store, validator, idem, emitter=core_events.emit)
     return api.CoreServices(store, validator, dispatcher)
 
 
