@@ -275,34 +275,80 @@ class _InMemoryCanvasStore:
     async def load(self) -> tuple[dict, int]:
         return self.doc, self.version
 
-    async def save(self, doc: dict) -> int:
-        self.doc = doc
+    async def save(self, document: dict) -> int:
+        self.doc = document
         self.version += 1
         return self.version
 
 
-def test_mcp_evaluate_shot_qc_and_prepare_reject_cross_project_paths(isolated_static):
+def _mcp(doc: dict):
+    store = _InMemoryCanvasStore(doc)
+
+    async def resolver(project_id: int):
+        return store
+
+    server = UniversalDirectorMcpServer(resolver)
+    auth = McpAuthContext(principal_id="test-agent", allowed_project_ids=frozenset({1}), allow_write=True)
+    return server, auth
+
+
+async def _qc_error(server, auth, kind: str) -> str:
+    with pytest.raises(ValueError, match="INVALID_PROJECT_FILE") as exc:
+        await server.call_tool(auth, "evaluate_shot_qc", {"project_id": 1, "shot_id": "S01", "expected_kind": kind})
+    return str(exc.value)
+
+
+async def test_mcp_evaluate_shot_qc_rejects_cross_project_and_missing_uniformly(isolated_static):
     p2_file = isolated_static / "generated" / "p2" / "sample.png"
     doc, _ = _doc_with_forged_previs(isolated_static, p2_file)
-    doc["production"]["shots"]["S01"]["video"] = {
-        "task_id": "t1",
-        "media_path": str(p2_file),
-        "output_url": "/static/generated/p2/sample.png",
-    }
+    shot = doc["production"]["shots"]["S01"]
+    shot["video"] = {"task_id": "t1", "media_path": str(p2_file), "output_url": "/static/generated/p2/sample.png"}
+    server, auth = _mcp(doc)
 
-    store = _InMemoryCanvasStore(doc)
-    server = UniversalDirectorMcpServer(canvas_loader=lambda pid: store)
-    auth = McpAuthContext(actor="test-agent", allowed_project_ids={1}, allow_write=True)
+    foreign_image = await _qc_error(server, auth, "image")  # previs.artifact_path -> 他專案
+    foreign_video = await _qc_error(server, auth, "video")  # video.media_path -> 他專案
 
-    # evaluate_shot_qc (image -> previs.artifact_path) 不得探測他專案檔案
-    with pytest.raises(ValueError, match="INVALID_PROJECT_FILE"):
-        asyncio.run(server.call_tool(auth, "evaluate_shot_qc", {"project_id": 1, "shot_id": "S01", "expected_kind": "image"}))
+    shot["previs"]["artifact_path"] = str(isolated_static / "generated" / "p1" / "missing.png")
+    shot["video"]["media_path"] = str(isolated_static / "generated" / "p1" / "missing.mp4")
+    missing_image = await _qc_error(server, auth, "image")
+    missing_video = await _qc_error(server, auth, "video")
+    assert foreign_image == foreign_video == missing_image == missing_video
 
-    # evaluate_shot_qc (video -> video.media_path) 不得探測他專案檔案
-    with pytest.raises(ValueError, match="INVALID_PROJECT_FILE"):
-        asyncio.run(server.call_tool(auth, "evaluate_shot_qc", {"project_id": 1, "shot_id": "S01", "expected_kind": "video"}))
 
-    # production_prepare_video 亦必須拒絕他專案 previs
+async def test_mcp_evaluate_shot_qc_accepts_current_project_previs(isolated_static):
+    own = isolated_static / "generated" / "p1" / "sample.png"
+    doc, _ = _doc_with_forged_previs(isolated_static, own)
+    server, auth = _mcp(doc)
+    result = await server.call_tool(auth, "evaluate_shot_qc", {"project_id": 1, "shot_id": "S01", "expected_kind": "image"})
+    assert result["shot_id"] == "S01"  # 通過路徑歸屬檢查後才進入 QC 探測
+
+
+async def test_mcp_production_prepare_video_rejects_cross_project_previs(isolated_static):
+    p2_file = isolated_static / "generated" / "p2" / "sample.png"
+    doc, _ = _doc_with_forged_previs(isolated_static, p2_file)
+    server, auth = _mcp(doc)
     with pytest.raises(ProductionPipelineError) as exc_prep:
-        asyncio.run(server.call_tool(auth, "production_prepare_video", {"project_id": 1, "shot_id": "S01", "model_id": "seedance-2.0"}))
+        await server.call_tool(auth, "production_prepare_video", {"project_id": 1, "shot_id": "S01", "model_id": "seedance-2.0"})
     assert exc_prep.value.code == "MISSING_PREVIS_ARTIFACT"
+
+
+async def test_mcp_trusted_previs_output_dir_is_honoured_but_foreign_still_rejected(isolated_static, tmp_path):
+    """伺服器設定的 previs_output_dir 是明示信任根；文件內容指向它之外仍被拒。"""
+    out = tmp_path / "configured_previs"
+    out.mkdir()
+    (out / "ok.png").write_bytes(PNG_1X1)
+    doc, _ = _doc_with_forged_previs(isolated_static, isolated_static / "generated" / "p1" / "sample.png")
+    shot = doc["production"]["shots"]["S01"]
+    store = _InMemoryCanvasStore(doc)
+
+    async def resolver(project_id: int):
+        return store
+
+    server = UniversalDirectorMcpServer(resolver, previs_output_dir=out)
+    auth = McpAuthContext(principal_id="t", allowed_project_ids=frozenset({1}), allow_write=True)
+    shot["previs"]["artifact_path"] = str(out / "ok.png")
+    result = await server.call_tool(auth, "evaluate_shot_qc", {"project_id": 1, "shot_id": "S01", "expected_kind": "image"})
+    assert result["shot_id"] == "S01"
+    shot["previs"]["artifact_path"] = str(tmp_path / "elsewhere.png")
+    (tmp_path / "elsewhere.png").write_bytes(PNG_1X1)
+    await _qc_error(server, auth, "image")
