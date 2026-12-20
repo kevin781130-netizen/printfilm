@@ -166,7 +166,7 @@ async def test_export_preview_board_tool_requires_write_then_returns_summary(tmp
     listed = await _rpc(server, McpAuthContext(principal_id="p", allowed_project_ids=frozenset({101})), 1, "tools/list")
     names = {t["name"] for t in listed["result"]["tools"]}
     assert "export_preview_board" in names
-    assert len(names) == len(MCP_TOOLS) == 41  # 40 + G2 production_compose_video
+    assert len(names) == len(MCP_TOOLS) == 42  # 40 + G2 production_compose_video + G3 production_request_first_frame_approval
     assert "export_preview_board" not in GENERATE_TOOLS
 
     read_auth = McpAuthContext(principal_id="p", allowed_project_ids=frozenset({101}), allow_write=False)
