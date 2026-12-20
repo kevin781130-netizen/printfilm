@@ -26,7 +26,12 @@ from app.models import User
 from app.models_drama import DramaProject
 from app.models_printfilm_studio import PrintfilmStudioCanvasDocument
 from app.models_tasks import TaskRun
-from app.printfilm_studio.project_paths import ProjectPathError, resolve_project_file, resolve_project_reference
+from app.printfilm_studio.project_paths import (
+    PROJECT_FILE_REQUIRED_MESSAGE,
+    ProjectPathError,
+    resolve_project_file,
+    resolve_project_reference,
+)
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     VIDEO_TASK_ACTIVE,
@@ -169,7 +174,7 @@ def _assert_references_belong_to_project(urls: list[str], project_id: Any) -> No
             resolve_project_reference(pid, url)
         except ProjectPathError:
             raise ProductionDispatchError(
-                "MISSING_LOCKFACE_IMAGE", "An existing image in the current project is required", 422
+                "MISSING_LOCKFACE_IMAGE", PROJECT_FILE_REQUIRED_MESSAGE, 422
             ) from None
 
 
@@ -258,7 +263,7 @@ def _verified_previs_file(shot: dict[str, Any], shot_id: str, project_id: int) -
         resolved = resolve_project_file(project_id, str(previs.get("artifact_path") or ""))
     except ProjectPathError:
         raise ProductionDispatchError(
-            "MISSING_LOCKFACE_IMAGE", "An existing image in the current project is required", 422
+            "MISSING_LOCKFACE_IMAGE", PROJECT_FILE_REQUIRED_MESSAGE, 422
         ) from None
     try:
         digest = hashlib.sha256(resolved.read_bytes()).hexdigest()

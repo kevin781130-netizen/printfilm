@@ -137,7 +137,17 @@ def resolve_project_reference(
                 return None
             return resolve_project_file(project_id, str(local), extra_roots=extra_roots)
         if text.startswith("/static/"):
-            return resolve_project_file(project_id, text, is_url=True)
+            try:
+                return resolve_project_file(project_id, text, is_url=True)
+            except ProjectPathError:
+                if not extra_roots:
+                    raise
+                # 伺服器明示信任的額外根（例如該任務擁有者的生成輸出目錄）：以下游同一個映射函式取得本機路徑後，
+                # 仍須位於信任根之下並通過逐層 lstat 檢查。
+                local = storage.local_path_from_url(text)
+                if local is None:
+                    raise
+                return resolve_project_file(project_id, str(local), extra_roots=extra_roots)
         # 其餘（含 file://、磁碟機路徑、相對路徑）一律走檔案系統路徑模式：只有位於專案目錄內的絕對路徑可過。
         return resolve_project_file(project_id, text, extra_roots=extra_roots)
     except ProjectPathError:

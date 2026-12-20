@@ -25,7 +25,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from app.printfilm_studio.canvas.codec import decode_canvas_document, encode_canvas_document
-from app.printfilm_studio.project_paths import ProjectPathError, resolve_project_file
+from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE, ProjectPathError, resolve_project_file
 from app.services import storage
 from app.services.media_models import MediaValidationError, get_strategy
 
@@ -754,7 +754,7 @@ def prepare_video_generation(
         empty = True
     if empty:
         # 他專案／越界／符號連結／缺檔／空檔一律同一錯誤，不透露檔案是否存在。
-        raise ProductionPipelineError("MISSING_PREVIS_ARTIFACT", "3D previs artifact file does not exist on disk")
+        raise ProductionPipelineError("MISSING_PREVIS_ARTIFACT", PROJECT_FILE_REQUIRED_MESSAGE)
 
     assets = doc["production"]["assets"]
     ref_images: list[str] = []
@@ -889,7 +889,8 @@ def record_video_output(
             previs_file = resolve_project_file(project_id, str(previs.get("artifact_path") or ""), extra_roots=trusted_roots)
             previs_ok = hashlib.sha256(previs_file.read_bytes()).hexdigest() == previs["sha256"]
         except (ProjectPathError, OSError):
-            previs_ok = False
+            # 路徑不屬於本專案／不存在／無法讀取：與 ProjectPathError 同一訊息，不透露他專案檔案是否存在。
+            raise ProductionPipelineError("PREVIS_ARTIFACT_MISMATCH", PROJECT_FILE_REQUIRED_MESSAGE) from None
         if not previs_ok:
             raise ProductionPipelineError("PREVIS_ARTIFACT_MISMATCH", f"previs artifact of shot {shot_id!r} is missing or altered")
         if not isinstance(video_task, dict) or video_task.get("task_id") != tid:
@@ -919,6 +920,8 @@ def record_video_output(
             media_path=media_path,
             expected_kind="video",
             require_media_probe=True,
+            project_id=project_id,
+            trusted_roots=trusted_roots,
         )
         qc_status = report.status
         qc_summary = {

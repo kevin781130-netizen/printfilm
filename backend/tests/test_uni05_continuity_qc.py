@@ -256,7 +256,7 @@ def test_f3_formal_pipeline_qc_wiring_defaults_and_rejection(tmp_path):
     with pytest.raises(ProductionPipelineError, match="VIDEO_QC_FAILED"):
         record_video_output(
             doc, project_id=21, shot_id="shot-1", task_id="t-bad",
-            output_url="http://x/bad.mp4", model_id="wan2.1", media_path=corrupt,
+            output_url="http://x/bad.mp4", model_id="wan2.1", media_path=corrupt, trusted_roots=[tmp_path],
         )
     assert doc["production"]["shots"]["shot-1"]["video"]["task_id"] == "t0"
 
@@ -265,7 +265,7 @@ def test_f3_formal_pipeline_qc_wiring_defaults_and_rejection(tmp_path):
     if _make_real_mp4(real_mp4):
         doc, rec_pass = record_video_output(
             doc, project_id=21, shot_id="shot-1", task_id="t-good",
-            output_url="http://x/good.mp4", model_id="wan2.1", media_path=real_mp4,
+            output_url="http://x/good.mp4", model_id="wan2.1", media_path=real_mp4, trusted_roots=[tmp_path],
         )
         assert rec_pass["qc_status"] == "PASS"
         assert rec_pass["probe"]["frame_count"] is not None and rec_pass["probe"]["frame_count"] >= 1

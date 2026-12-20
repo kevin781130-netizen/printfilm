@@ -371,13 +371,20 @@ def _rm_link(link: Path) -> None:
         link.unlink()
 
 
+def _real_png(path: Path) -> Path:
+    from PIL import Image
+
+    Image.new("RGB", (8, 8), (10, 200, 30)).save(path, "PNG")
+    return path
+
+
 def test_probe_media_file_project_scope_rejects_foreign_and_missing_uniformly(isolated_static):
     from app.printfilm_studio.continuity_qc import probe_media_file
     from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE
 
-    foreign = isolated_static / "generated" / "p2" / "sample.png"
+    foreign = _real_png(isolated_static / "generated" / "p2" / "real.png")
+    own = _real_png(isolated_static / "generated" / "p1" / "real.png")
     missing = isolated_static / "generated" / "p1" / "nope.png"
-    own = isolated_static / "generated" / "p1" / "sample.png"
     r_foreign = probe_media_file(foreign, expected_kind="image", project_id=1)
     r_missing = probe_media_file(missing, expected_kind="image", project_id=1)
     assert not r_foreign.valid and not r_missing.valid
@@ -499,3 +506,26 @@ def test_all_rejection_messages_share_project_path_error_message(isolated_static
     with pytest.raises(ProductionPipelineError) as exc3:
         prepare_video_generation(doc2, project_id=1, shot_id="S01", model_id="seedance-2.0")
     assert PROJECT_FILE_REQUIRED_MESSAGE in str(exc3.value)
+
+
+def test_writeback_resolve_artifact_accepts_only_owner_output_dir(isolated_static):
+    """真實生成輸出在 generated/p0/tools/u{owner}；只信任任務擁有者自己的目錄，不信任他人的。"""
+    from app.services.production_writeback import _resolve_artifact
+
+    mine = isolated_static / "generated" / "p0" / "tools" / "u7"
+    theirs = isolated_static / "generated" / "p0" / "tools" / "u8"
+    for d in (mine, theirs):
+        d.mkdir(parents=True)
+        (d / "v.mp4").write_bytes(b"x")
+    assert _resolve_artifact("/static/generated/p0/tools/u7/v.mp4", 1, 7) == (mine / "v.mp4").resolve()
+    assert _resolve_artifact("/static/generated/p0/tools/u8/v.mp4", 1, 7) is None  # 他人的輸出目錄
+    assert _resolve_artifact("/static/generated/p0/tools/u7/v.mp4", 1, None) is None  # 未知擁有者 → 不信任
+    assert _resolve_artifact("/static/generated/p0/tools/u7/../u8/v.mp4", 1, 7) is None
+    assert _resolve_artifact("/static/generated/p0/tools/u7/%2e%2e/u8/v.mp4", 1, 7) is None
+    assert _resolve_artifact("/static/generated/p2/v.mp4", 1, 7) is None
+    link = mine / "linked"
+    if _junction(link, theirs):
+        try:
+            assert _resolve_artifact("/static/generated/p0/tools/u7/linked/v.mp4", 1, 7) is None
+        finally:
+            _rm_link(link)

@@ -197,7 +197,7 @@ async def test_missing_or_escaping_artifact_is_qc_failed(env):
     assert shot["video_task"]["error_type"] == "ARTIFACT_MISSING" and not shot.get("video")
     outside = env.tmp / "outside.mp4"
     shutil.copyfile(env.valid, outside)
-    assert pw._resolve_artifact(f"/static/../{outside.name}") is None
+    assert pw._resolve_artifact(f"/static/../{outside.name}", env.pid) is None
 
 
 # 3. 同一 task_id 事件重複送達
