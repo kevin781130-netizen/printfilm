@@ -36,6 +36,7 @@ from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     VIDEO_TASK_ACTIVE,
     get_dispatchable_shots,
+    first_frame_is_approved,
     mark_video_pending,
     prepare_video_generation,
     validate_shot_id,
@@ -54,6 +55,9 @@ _STATUS_BY_CODE = {
     "STALE_PREVIS": 409,
     "SHOT_TASK_IN_FLIGHT": 409,
     "ASSET_REVISION_MISMATCH": 409,
+    # G3-S3：首幀綁定（S2 於 production_pipeline 擲出；此處僅補狀態碼映射）
+    "STALE_FIRST_FRAME": 409,
+    "FIRST_FRAME_REQUIRED": 409,
 }
 
 
@@ -274,6 +278,80 @@ def _verified_previs_file(shot: dict[str, Any], shot_id: str, project_id: int) -
     return resolved
 
 
+# ---------------------------------------------------------------------------
+# G3-S3：首幀閘門與注入（設計 G3_DESIGN_V1_1 §1/§2）
+#
+# shot.first_frame 存在（S2 約定：存在即強制綁定；舊文件無此欄，行為完全不變）時：
+#   stale → STALE_FIRST_FRAME 409
+#   expected_first_frame_sha256 缺 → INCOMPLETE_BINDING 422
+#   未核准（first_frame_is_approved：approved 且 approved_sha256==sha256）→ FIRST_FRAME_NOT_APPROVED 409
+#   expected 與目前 sha256 不符 → STALE_FIRST_FRAME 409
+#   檔案缺失/路徑不屬本專案 → MISSING_FIRST_FRAME_ASSET 422；雜湊與登記不符 → FIRST_FRAME_ARTIFACT_MISMATCH 409
+# 全部在 enqueue_generation 之前完成；通過後 files=[first_frame_file] 取代 [previs_file]
+# （previs 仍須通過驗證，因其 sha 是 video_task／record 的綁定錨）。
+# first_frame.artifact_path：專案相對路徑（與 previs.artifact_path 同慣例；假設見 G3_S3_REPORT）。
+# ---------------------------------------------------------------------------
+
+
+def _verified_first_frame_file(first_frame: dict[str, Any], shot_id: str, project_id: int) -> Path:
+    """首幀檔必須存在、位於「目前專案」媒體目錄，且雜湊與登記 sha256 一致（仿 _verified_previs_file）。
+
+    路徑不合法與檔案不存在回傳同一錯誤，不透露他專案檔案是否存在。
+    """
+    try:
+        resolved = resolve_project_file(project_id, str(first_frame.get("artifact_path") or ""))
+    except ProjectPathError:
+        raise ProductionDispatchError(
+            "MISSING_FIRST_FRAME_ASSET", f"first frame file of shot {shot_id!r} is missing", 422
+        ) from None
+    try:
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+    except OSError:
+        raise ProductionDispatchError(
+            "MISSING_FIRST_FRAME_ASSET", f"first frame file of shot {shot_id!r} is missing", 422
+        ) from None
+    if digest != first_frame.get("sha256"):
+        raise ProductionDispatchError(
+            "FIRST_FRAME_ARTIFACT_MISMATCH", f"first frame artifact of shot {shot_id!r} is altered", 409
+        )
+    return resolved
+
+
+def _reverify_first_frame_file(path: Path, expected_sha256: str, shot_id: str) -> None:
+    """TOCTOU：驗檔後、enqueue 前（及 enqueue 後）再算一次雜湊；不符即拒（呼叫端交易回滾）。"""
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        digest = ""
+    if digest != expected_sha256:
+        raise ProductionDispatchError(
+            "FIRST_FRAME_ARTIFACT_MISMATCH", f"first frame artifact of shot {shot_id!r} changed during dispatch", 409
+        )
+
+
+def resolve_first_frame_gate(
+    shot: dict[str, Any], shot_id: str, project_id: int, expected_first_frame_sha256: str | None
+) -> dict[str, Any] | None:
+    """依序執行首幀閘門。無首幀回 None（舊路徑不變）；通過回 {"path": Path, "sha256": str}。"""
+    first_frame = shot.get("first_frame")
+    if first_frame is None:
+        return None
+    if not isinstance(first_frame, dict) or first_frame.get("stale"):
+        raise ProductionDispatchError("STALE_FIRST_FRAME", f"first frame of shot {shot_id!r} is stale or invalid", 409)
+    if not expected_first_frame_sha256:
+        raise ProductionDispatchError(
+            "INCOMPLETE_BINDING", "expected_first_frame_sha256 is required when the shot has a first frame", 422
+        )
+    if not first_frame_is_approved(shot):
+        raise ProductionDispatchError(
+            "FIRST_FRAME_NOT_APPROVED", f"first frame of shot {shot_id!r} is not approved for this sha256", 409
+        )
+    current = first_frame.get("sha256")
+    if not current or expected_first_frame_sha256 != current:
+        raise ProductionDispatchError("STALE_FIRST_FRAME", f"first frame of shot {shot_id!r} changed (stale expected SHA256)", 409)
+    return {"path": _verified_first_frame_file(first_frame, shot_id, project_id), "sha256": current}
+
+
 async def dispatch_production_video(
     db: AsyncSession,
     *,
@@ -288,6 +366,7 @@ async def dispatch_production_video(
     generate_audio: bool = False,
     client_request_id: str | None = None,
     retry_of: str | None = None,
+    expected_first_frame_sha256: str | None = None,
 ) -> dict[str, Any]:
     """派發單一 Shot 的影片生成（不提交交易）；成功回傳任務識別與歸屬。
 
@@ -346,6 +425,7 @@ async def dispatch_production_video(
                 "project_id": project.id, "shot_id": sid, "previs_sha256": prod.get("previs_sha256"),
                 "storyboard_revision": prod.get("storyboard_revision"), "billing_owner_id": prod.get("billing_owner_id"),
                 "operator_user_id": prod.get("operator_user_id"), "document_version": version,
+                "first_frame_sha256": prod.get("first_frame_sha256"),
             }
     attempt = 1
     if retry_of:
@@ -364,6 +444,9 @@ async def dispatch_production_video(
         raise ProductionDispatchError("STALE_VIDEO_TASK", f"previs of shot {sid!r} changed (stale expected SHA256)", 409)
     if int(expected_storyboard_revision) != int(shot["revision"]):
         raise ProductionDispatchError("STALE_VIDEO_TASK", f"storyboard revision of shot {sid!r} changed", 409)
+    # G3-S3：首幀閘門（全部在 enqueue_generation 之前）；無 first_frame 的舊鏡頭回 None、行為不變。
+    first_frame_gate = resolve_first_frame_gate(shot, sid, project.id, expected_first_frame_sha256)
+    first_frame_sha = first_frame_gate["sha256"] if first_frame_gate else None
 
     try:
         plan = prepare_video_generation(
@@ -387,10 +470,16 @@ async def dispatch_production_video(
         project_id=project.id, shot_id=sid, previs_sha256=previs_sha, storyboard_revision=int(shot["revision"])
     )
     production.update({"billing_owner_id": int(owner.id), "operator_user_id": int(operator.id), "attempt": attempt})
+    if first_frame_sha:  # 無首幀時不改 TaskRun.payload.production 的既有形狀（舊路徑不變）
+        production["first_frame_sha256"] = first_frame_sha
     if retry_of:
         production["retry_of"] = retry_of
+    # 有已核准首幀：以首幀取代 previs 作為 I2V 首幀（reference_images／<Subject N> 不變）。
+    if first_frame_gate is not None:
+        _reverify_first_frame_file(first_frame_gate["path"], first_frame_sha, sid)  # TOCTOU：enqueue 前重驗
+    dispatch_files = [first_frame_gate["path"]] if first_frame_gate is not None else [previs_file]
     try:
-        # 既有 Studio 生成入口（I2V：Previs 作為首幀）；以 Project Owner 作為既有個人錢包流程的主體。
+        # 既有 Studio 生成入口（I2V：Previs 作為首幀；有已核准首幀時改以首幀）；以 Project Owner 作為既有個人錢包流程的主體。
         queued = await enqueue_generation(
             db, owner, tool_id="v2v", prompt=str(params["prompt"]),
             params={
@@ -400,7 +489,7 @@ async def dispatch_production_video(
                 "subject_bindings": params.get("subject_bindings", []),
                 "production": production,
             },
-            files=[previs_file], drama_project_id=project.id,
+            files=dispatch_files, drama_project_id=project.id,
         )
     except ValueError as exc:
         message = str(exc)
@@ -409,6 +498,8 @@ async def dispatch_production_video(
             402 if "余额" in message else 422
         ) from None
 
+    if first_frame_gate is not None:
+        _reverify_first_frame_file(first_frame_gate["path"], first_frame_sha, sid)  # enqueue 後再驗：不符→呼叫端回滾
     task = await db.get(TaskRun, int(queued["platform_task_id"]))
     tid = production_task_id(task.id)
     production["task_id"] = tid
@@ -420,6 +511,7 @@ async def dispatch_production_video(
         new_doc, record = mark_video_pending(
             document, project_id=project.id, shot_id=sid, task_id=tid,
             expected_previs_sha256=previs_sha, expected_storyboard_revision=int(shot["revision"]),
+            expected_first_frame_sha256=expected_first_frame_sha256 if first_frame_gate is not None else None,
         )
     except ProductionPipelineError as exc:
         raise _from_pipeline(exc) from None
@@ -439,7 +531,7 @@ async def dispatch_production_video(
             "project_id": project.id, "shot_id": sid, "task_id": tid, "billing_owner_id": int(owner.id),
             "operator_user_id": int(operator.id), "billing_subject": "project_owner",
             "previs_sha256": previs_sha, "storyboard_revision": int(shot["revision"]), "model_id": model_id,
-            "attempt": attempt, "retry_of": retry_of,
+            "attempt": attempt, "retry_of": retry_of, "first_frame_sha256": first_frame_sha,
         },
     )
     await db.flush()
@@ -450,4 +542,5 @@ async def dispatch_production_video(
         "operator_user_id": int(operator.id), "document_version": version + 1, "attempt": attempt, "retry_of": retry_of,
         "attached_reference_images": attached_reference_images,
         "subject_bindings": subject_bindings,
+        "first_frame_sha256": first_frame_sha, "first_frame_used": first_frame_gate is not None,
     }
