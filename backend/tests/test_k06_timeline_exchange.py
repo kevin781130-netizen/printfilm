@@ -1,0 +1,209 @@
+"""K06-C 時間軸交換層測試（純 CPU、零第三方；工單 FILMPRINT-K06-C-EDL-EXCHANGE-R3）。
+
+覆蓋：CMX 3600 EDL 匯出格式/解析/往返（事件編號、reel、軌道欄、transition、SMPTE TC↔frame
+精確、clip name 注释、FCM 必要、drop-frame 拒止、EDL 無 fps→parse 須提供 timebase）；
+OTIO-flavored JSON 匯出結構（Timeline.1/Stack.1/Track.1/Clip.2/RationalTime.1）/解析/往返
+（name/timebase/tracks/clips/locked）；誠實相容報告必列不可保留原生效果
+（volume automation/auto-ducking/非標準轉場/color grading/locked）且 lossless_interop_claimed=False。
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.services.timeline_exchange import (
+    ExchangeError,
+    build_exchange_compatibility_report,
+    export_cmx3600_edl,
+    export_edl_from_events,
+    export_otio_json,
+    frames_to_smpte,
+    parse_cmx3600_edl,
+    parse_otio_json,
+    smpte_to_frames,
+)
+
+
+def _timeline():
+    return {
+        "name": "草地見面_EP01",
+        "timebase": {"fps_num": 24, "fps_den": 1},
+        "tracks": [
+            {"track_id": "v1", "kind": "video", "name": "主畫面", "locked": False,
+             "clips": [
+                 {"clip_id": "c1", "source": "REEL_A", "name": "shot_01",
+                  "start_frame": 0, "duration_frames": 48,
+                  "source_in_frame": 96, "source_out_frame": 144},
+                 {"clip_id": "c2", "source": "REEL_A", "name": "shot_02",
+                  "start_frame": 48, "duration_frames": 24,
+                  "source_in_frame": 0, "source_out_frame": None},
+             ]},
+            {"track_id": "a1", "kind": "audio", "name": "對白", "locked": True,
+             "clips": [
+                 {"clip_id": "a1", "source": "REEL_D", "name": "dialog_01",
+                  "start_frame": 0, "duration_frames": 72,
+                  "source_in_frame": 0, "source_out_frame": None},
+             ]},
+        ],
+    }
+
+
+# ============================================================ SMPTE TC
+
+def test_smpte_timecode_conversion_and_roundtrip():
+    assert frames_to_smpte(25, 24) == "00:00:01:01"
+    assert frames_to_smpte(24, 24) == "00:00:01:00"
+    assert frames_to_smpte(3600, 24) == "00:02:30:00"
+    assert frames_to_smpte(24, 25) == "00:00:00:24"
+    for f in (0, 1, 23, 24, 1439, 1440, 99999):
+        assert smpte_to_frames(frames_to_smpte(f, 24), 24) == f
+    # 23.976：nominal 24（FF 欄 0..23）
+    assert frames_to_smpte(24, 24000, 1001) == "00:00:01:00"
+    assert smpte_to_frames("00:00:01:00", 24000, 1001) == 24
+    with pytest.raises(ExchangeError):
+        frames_to_smpte(-1, 24)
+    with pytest.raises(ExchangeError):
+        smpte_to_frames("00:00:60:00", 24)
+    with pytest.raises(ExchangeError):
+        smpte_to_frames("bad", 24)
+
+
+# ============================================================ CMX 3600 EDL
+
+def test_edl_export_format():
+    text = export_cmx3600_edl(_timeline())
+    lines = text.split("\n")
+    assert lines[0] == "TITLE: 草地見面_EP01"
+    assert lines[1] == "FCM: NON-DROP FRAME"
+    event_lines = [ln for ln in lines if ln[:3].isdigit()]
+    assert len(event_lines) == 3
+    assert event_lines[0].startswith("001  REEL_A  V  C  ")
+    assert "00:00:04:00 00:00:06:00" in event_lines[0]  # src 96..144 @24fps = 4s..6s
+    assert "* FROM CLIP NAME: shot_01" in lines
+    assert "002  REEL_A  V  C  " in text
+    assert "003  REEL_D  A1  C  " in text
+
+
+def test_edl_roundtrip_frame_accurate():
+    tl = _timeline()
+    text = export_cmx3600_edl(tl)
+    parsed = parse_cmx3600_edl(text, fps_num=24)
+    assert parsed["title"] == "草地見面_EP01"
+    assert parsed["drop_frame"] is False
+    events = parsed["events"]
+    assert [e["event"] for e in events] == [1, 2, 3]
+    assert [e["reel"] for e in events] == ["REEL_A", "REEL_A", "REEL_D"]
+    assert [e["track"] for e in events] == ["V", "V", "A1"]
+    assert all(e["transition"] == "C" for e in events)
+    assert [e["clip_name"] for e in events] == ["shot_01", "shot_02", "dialog_01"]
+    # frame 精確往返
+    assert events[0]["source_in_frames"] == 96 and events[0]["source_out_frames"] == 144
+    assert events[0]["record_in_frames"] == 0 and events[0]["record_out_frames"] == 48
+    assert events[1]["source_in_frames"] == 0 and events[1]["source_out_frames"] == 24
+    assert events[1]["record_in_frames"] == 48 and events[1]["record_out_frames"] == 72
+    assert events[2]["record_out_frames"] == 72
+    # 事件区往返稳定（re-export→parse 恒等）
+    re_export = export_edl_from_events(events)
+    reparsed = parse_cmx3600_edl(re_export, fps_num=24)
+    assert reparsed["events"] == events
+
+
+def test_edl_rejects_invalid():
+    with pytest.raises(ExchangeError) as exc:
+        parse_cmx3600_edl("TITLE: x\n\n")
+    assert exc.value.code == "EDL_INVALID"  # 缺 FCM 行
+    with pytest.raises(ExchangeError) as exc:
+        parse_cmx3600_edl("not an edl\n")
+    assert exc.value.code == "EDL_INVALID_EVENT"  # 非法事件行（先於 FCM 檢查擊發，如實）
+    with pytest.raises(ExchangeError):
+        parse_cmx3600_edl("FCM: NON-DROP FRAME\n\nxxx bad event line\n")
+    with pytest.raises(ExchangeError):
+        parse_cmx3600_edl("FCM: DROP FRAME\n\n001  A  V  C  00:00:00:00 00:00:01:00 00:00:00:00 00:00:01:00\n")
+    with pytest.raises(ExchangeError):
+        parse_cmx3600_edl("FCM: NON-DROP FRAME\n\n001  A  V  C  00:00:01:00 00:00:00:00 00:00:00:00 00:00:01:00\n")
+
+
+def test_edl_export_validation_fail_closed():
+    bad = _timeline()
+    bad["tracks"][0]["clips"][0]["duration_frames"] = 0
+    with pytest.raises(ExchangeError):
+        export_cmx3600_edl(bad)
+    with pytest.raises(ExchangeError):
+        export_cmx3600_edl({"name": "x", "timebase": {"fps_num": 0}, "tracks": []})
+
+
+# ============================================================ OTIO JSON
+
+def test_otio_export_structure():
+    text = export_otio_json(_timeline())
+    payload = json.loads(text)
+    assert payload["timeline"]["schema"] == "Timeline.1"
+    stack = payload["timeline"]["stacks"][0]
+    assert stack["schema"] == "Stack.1"
+    track = stack["tracks"][0]
+    assert track["schema"] == "Track.1" and track["kind"] == "Video" and track["locked"] is False
+    clip = track["clips"][0]
+    assert clip["schema"] == "Clip.2"
+    assert clip["source_range"]["start_time"]["schema"] == "RationalTime.1"
+    assert clip["source_range"]["start_time"]["value"] == 96.0
+    assert clip["source_range"]["start_time"]["rate"] == 24.0
+    assert stack["tracks"][1]["locked"] is True, "locked 状态在 OTIO-flavored JSON 保留"
+
+
+def test_otio_roundtrip():
+    tl = _timeline()
+    text = export_otio_json(tl)
+    back = parse_otio_json(text)
+    assert back["name"] == tl["name"]
+    assert back["timebase"] == tl["timebase"]
+    assert len(back["tracks"]) == 2
+    assert back["tracks"][0]["track_id"] == "v1" and back["tracks"][0]["name"] == "主畫面"
+    assert back["tracks"][1]["locked"] is True
+    clips = back["tracks"][0]["clips"]
+    assert [c["clip_id"] for c in clips] == ["c1", "c2"]
+    assert clips[0]["source_in_frame"] == 96 and clips[0]["duration_frames"] == 48
+    assert clips[0]["start_frame"] == 0 and clips[0]["source"] == "REEL_A" and clips[0]["name"] == "shot_01"
+    # 二次往返稳定
+    assert parse_otio_json(export_otio_json(back)) == back
+
+
+def test_otio_parse_rejects_invalid():
+    with pytest.raises(ExchangeError):
+        parse_otio_json("{not json")
+    with pytest.raises(ExchangeError):
+        parse_otio_json(json.dumps({"timeline": {"schema": "WRONG"}}))
+    with pytest.raises(ExchangeError):
+        parse_otio_json(json.dumps({"timeline": {"schema": "Timeline.1", "name": "x",
+                                                 "global_start_time": {"schema": "RationalTime.1", "value": 0, "rate": 24},
+                                                 "stacks": []}}))
+
+
+def test_otio_pull_down_rate_roundtrip():
+    tl = _timeline()
+    tl["timebase"] = {"fps_num": 24000, "fps_den": 1001}
+    back = parse_otio_json(export_otio_json(tl))
+    assert back["timebase"] == {"fps_num": 24000, "fps_den": 1001}, "23.976 pull-down rate 还原"
+
+
+# ============================================================ 誠實相容報告
+
+def test_compatibility_report_honest():
+    report = build_exchange_compatibility_report(_timeline())
+    assert report["lossless_interop_claimed"] is False, "嚴禁宣稱無損互通"
+    cannot = " ".join(report["cannot_preserve_native_effects"])
+    for required in ("volume automation", "auto-ducking", "非標準轉場", "color grading", "locked"):
+        assert required in cannot, f"必列不可保留项缺：{required}"
+    can = " ".join(report["can_preserve"])
+    for required in ("clips", "in/out frames", "timebase", "track name"):
+        assert required in can, f"可保留项缺：{required}"
+    unverified = " ".join(report["unverified"])
+    assert "opentimelineio" in unverified and "NLE" in unverified
+    assert report["per_format"]["cmx3600_edl"]["lost"], "EDL lost 清单非空"
+    assert report["generated_for"] == "草地見面_EP01"
+
+
+def test_compatibility_report_invalid_timeline_still_honest():
+    report = build_exchange_compatibility_report({"name": ""})  # 非法 timeline
+    assert report["lossless_interop_claimed"] is False
+    assert report["generated_for"] is None
