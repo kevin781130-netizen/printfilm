@@ -56,6 +56,7 @@ class Task:
     approved: bool = False
     approver_id: str = ""
     approval_command_id: str = ""      # K09-CLAUDE-FIX：核准綁定 command_id（換命令即失效）
+    approval_fingerprint: str = ""     # K09-FINAL-3FIX 條件 1（S1）：核准綁定完整命令指紋（防核准 A 刪 B）
     error_code: str = ""
 
 
@@ -259,12 +260,13 @@ class WorkflowEngine:
 
     # ---- 人工核准硬邊界（Bot 不可代核准）----
     def approve_task(self, task_id: str, *, approver_role: str, approver_id: str,
-                     command_id: str = "") -> Task:
+                     command_id: str = "", approval_fingerprint: str = "") -> Task:
         with self._lock:                                    # 條件 2
-            return self._approve_task_inner(task_id, approver_role, approver_id, command_id)
+            return self._approve_task_inner(task_id, approver_role, approver_id,
+                                            command_id, approval_fingerprint)
 
     def _approve_task_inner(self, task_id: str, approver_role: str, approver_id: str,
-                            command_id: str) -> Task:
+                            command_id: str, approval_fingerprint: str) -> Task:
         task = self._require(task_id)
         role = str(approver_role or "").strip().lower()
         if role != "human":
@@ -281,6 +283,13 @@ class WorkflowEngine:
         task.approver_id = aid
         # K09-CLAUDE-FIX 條件 1（C2）：核准綁定 command_id——換命令即失效。
         task.approval_command_id = str(command_id or "").strip()
+        # K09-FINAL-3FIX 條件 1（S1）：核准綁定完整命令指紋（64-hex 或空；非法一律拒）。
+        fp = str(approval_fingerprint or "").strip()
+        if fp and not (len(fp) == 64
+                       and all(c in "0123456789abcdef" for c in fp)):
+            raise WorkflowError("INVALID_APPROVAL_RECORD",
+                                "approval_fingerprint 必為 64-hex 命令指紋（或空）")
+        task.approval_fingerprint = fp
         self._transition(task, task.state, error_code="APPROVED")   # 状态不变、日誌可稽核
         return task
 
@@ -294,6 +303,7 @@ class WorkflowEngine:
                            "lease_until": t.lease_until, "retry_count": t.retry_count,
                            "approved": t.approved, "approver_id": t.approver_id,
                            "approval_command_id": t.approval_command_id,
+                           "approval_fingerprint": t.approval_fingerprint,
                            "error_code": t.error_code}
                           for t in self._tasks.values()],
                 "log": [dict(e) for e in self._log]}
@@ -353,6 +363,7 @@ class WorkflowEngine:
                         approved=bool(d.get("approved", False)),
                         approver_id=str(d.get("approver_id", "")),
                         approval_command_id=str(d.get("approval_command_id", "")),
+                        approval_fingerprint=str(d.get("approval_fingerprint", "")),
                         error_code=str(d.get("error_code", "")))
             engine._tasks[task.task_id] = task
         raw_log = data.get("log", [])

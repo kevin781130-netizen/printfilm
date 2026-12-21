@@ -61,13 +61,20 @@ class AgentCommandRunner:
             destructive = command.required_permission in DESTRUCTIVE_PERMISSIONS
             needs_approval = destructive or (task is not None and task.requires_human_approval)
             if needs_approval:
+                # K09-FINAL-3FIX 條件 1（S1）：核准須綁 command_id **＋完整命令指紋**——
+                # 核准 A 改刪 B（換 target／revision／parameters）即指紋不符，停在
+                # pending_approval（fail-closed、零副作用）。
                 approved_bound = (task is not None and task.approved
-                                  and task.approval_command_id == str(command.command_id).strip())
+                                  and task.approval_command_id == str(command.command_id).strip()
+                                  and task.approval_fingerprint == command.approval_fingerprint
+                                  and task.approval_fingerprint != "")
                 if not approved_bound:
                     self._journal_event("awaiting_approval", task_id=task_id, worker_id=worker_id,
                                         fencing_token=token, command_id=command.command_id)
                     return {"status": "pending_approval", "replayed": False, "fencing_token": token}
-            result = self._gateway.submit(command)                         # 安全閘門派發
+            # K09-FINAL-3FIX 條件 2（S2）：actor_id 由受信任呼叫端（runner）明確傳入 worker_id，
+            # gateway 絕不採信命令內自填 actor_id。
+            result = self._gateway.submit(command, actor_id=worker_id)     # 安全閘門派發
         except BaseException:
             # 條件 6（C8）：任何例外→fail_task 收斂（絕不卡 running），再重新抛出。
             try:

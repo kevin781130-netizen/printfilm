@@ -20,7 +20,8 @@ from app.services.mcp_command import (
 def _cmd(operation="production_get_task_status", target="shot_001", revision=0,
          command_id="cmd_1", task_id="task_1", parameters=None,
          execution_status="pending", **auth):
-    # K09-CLAUDE-FIX 條件 3：authorization 含 actor_id（gateway 以受信任 actor_permissions 定 granted 等级）。
+    # K09-FINAL-3FIX 條件 2：命令内 actor_id 仅為诱饵（gateway 绝不採信）；
+    # 受信任 actor 由 submit(actor_id=...) 参数传入。
     authorization = {"level": "READ", "actor_id": "w1"}
     authorization.update(auth)
     return DirectorCommand(
@@ -136,16 +137,20 @@ def test_invalid_permission_level_rejected():
 # ============================================================ 破壞性操作核准（DELETE/ADMIN）
 
 def test_destructive_without_token_rejected():
-    for op in ("production_cancel_video", "admin_reset_project"):
-        with pytest.raises(CommandSecurityError) as exc:
-            _cmd(operation=op, level="DELETE" if op == "production_cancel_video" else "ADMIN")
-        assert exc.value.code == "DESTRUCTIVE_APPROVAL_REQUIRED" and exc.value.http_status == 403
+    # K09-FINAL-3FIX 瘦身：契約層不再要求 human_approval_token；伺服器簽發憑證為唯一權威——
+    # 破壞性操作缺 approval_token→gateway APPROVAL_TOKEN_INVALID（仍 fail-closed）。
+    for op, lvl in (("production_cancel_video", "DELETE"), ("admin_reset_project", "ADMIN")):
+        gw = CommandSecurityGateway(actor_permissions={"w1": lvl})
+        gw.set_revision("shot_001", 0)
+        r = gw.submit(_cmd(operation=op, level=lvl), actor_id="w1")
+        assert r["ok"] is False and r["code"] == "APPROVAL_TOKEN_INVALID" and r["http_status"] == 403
 
 
-def test_destructive_with_token_passes():
-    c = _cmd(operation="production_cancel_video", level="DELETE", human_approval_token="tok-1")
+def test_destructive_contract_no_longer_requires_human_token():
+    # 瘦身正向：DELETE/ADMIN 命令construction 不再需要 human_approval_token。
+    c = _cmd(operation="production_cancel_video", level="DELETE")
     assert c.required_permission == "DELETE"
-    c2 = _cmd(operation="admin_reset_project", level="ADMIN", human_approval_token="tok-2")
+    c2 = _cmd(operation="admin_reset_project", level="ADMIN")
     assert c2.required_permission == "ADMIN"
 
 
@@ -192,9 +197,12 @@ def _write_gw(**kw):
 def test_idempotent_replay_no_side_effects():
     gw = _write_gw()
     gw.set_revision("shot_001", 3)
-    r1 = gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=3))
+    # K09-FINAL-3FIX 條件 2：actor 由受信任呼叫端參數傳入（不再讀命令內 actor_id）。
+    r1 = gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=3),
+                   actor_id="w1")
     assert r1["ok"] is True and r1["replayed"] is False and r1["new_revision"] == 4
-    r2 = gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=3))
+    r2 = gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=3),
+                   actor_id="w1")
     assert r2["ok"] is True and r2["replayed"] is True          # 同 task+command 同 payload→replay
     assert r2["new_revision"] == 4                              # 無副作用（未再 +1）
 
@@ -202,18 +210,20 @@ def test_idempotent_replay_no_side_effects():
 def test_same_id_different_payload_409():
     gw = _write_gw()
     gw.set_revision("shot_001", 1)
-    assert gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=1))["ok"] is True
+    assert gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=1),
+                     actor_id="w1")["ok"] is True
     r = gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=1,
-                       parameters={"note": "different"}))
+                       parameters={"note": "different"}), actor_id="w1")
     assert r["ok"] is False and r["code"] == "IDEMPOTENCY_KEY_REUSED" and r["http_status"] == 409
 
 
 def test_failed_command_not_cached():
     gw = _write_gw()
     gw.set_revision("shot_001", 0)
-    bad = gw.submit(_cmd(command_id="cmd_x", parameters={"file_path": "../x.png"}))
+    bad = gw.submit(_cmd(command_id="cmd_x", parameters={"file_path": "../x.png"}),
+                    actor_id="w1")
     assert bad["ok"] is False                                    # 路徑拒止→失敗
-    fixed = gw.submit(_cmd(command_id="cmd_x", parameters={"note": "ok"}))
+    fixed = gw.submit(_cmd(command_id="cmd_x", parameters={"note": "ok"}), actor_id="w1")
     assert fixed["ok"] is True and fixed["replayed"] is False    # 同 id 修正版→正常接受（非 replay）
 
 
@@ -222,10 +232,11 @@ def test_failed_command_not_cached():
 def test_revision_conflict_and_advance():
     gw = _write_gw()
     gw.set_revision("shot_001", 5)
-    r = gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=4))
+    r = gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=4),
+                  actor_id="w1")
     assert r["ok"] is False and r["code"] == "REVISION_CONFLICT" and r["http_status"] == 409
     r2 = gw.submit(_cmd(operation="production_upsert_asset", level="WRITE", revision=5,
-                        command_id="cmd_rev"))
+                        command_id="cmd_rev"), actor_id="w1")
     assert r2["ok"] is True and r2["new_revision"] == 6
 
 
@@ -272,22 +283,36 @@ def test_project_scope_violation_and_pass():
 # ============================================================ K09-CLAUDE-FIX 條件 2–6 負向測試
 
 def test_server_side_permissions_not_self_declared():
-    # 條件 3（C4）：请求方自报 ADMIN 但伺服器僅授予 READ→PERMISSION_DENIED。
+    # 條件 3（C4）：请求方自报 ADMIN 但受信任 actor 僅授予 READ→PERMISSION_DENIED。
     gw = CommandSecurityGateway(actor_permissions={"w1": "READ"})
     gw.set_revision("shot_001", 0)
-    r = gw.submit(_cmd(operation="admin_reset_project", level="ADMIN",
-                       human_approval_token="tok", command_id="cmd_adm"))
+    r = gw.submit(_cmd(operation="admin_reset_project", level="ADMIN", command_id="cmd_adm"),
+                  actor_id="w1")
     assert r["ok"] is False and r["code"] == "PERMISSION_DENIED" and r["http_status"] == 403
     # 未設定 actor_permissions→預設僅 READ（WRITE 操作拒止）。
     gw2 = CommandSecurityGateway()
     gw2.set_revision("shot_001", 0)
     r2 = gw2.submit(_cmd(operation="production_upsert_asset", level="WRITE", command_id="cmd_w"))
     assert r2["ok"] is False and r2["code"] == "PERMISSION_DENIED"
-    # 授予 WRITE→通过（条件 3 正向）。
+    # 授予 WRITE＋受信任 actor_id 參數→通过（条件 3 正向）。
     gw3 = CommandSecurityGateway(actor_permissions={"w1": "WRITE"})
     gw3.set_revision("shot_001", 0)
     assert gw3.submit(_cmd(operation="production_upsert_asset", level="WRITE",
-                           command_id="cmd_w3"))["ok"] is True
+                           command_id="cmd_w3"), actor_id="w1")["ok"] is True
+
+
+def test_self_declared_actor_id_not_trusted():
+    # K09-FINAL-3FIX 條件 2（S2）：命令内自填 actor_id="boss-bot" 绝不採信；
+    # 查表身分只取受信任呼叫端參數（未傳→匿名預設僅 READ）。
+    gw = CommandSecurityGateway(actor_permissions={"w1": "READ", "boss": "WRITE"})
+    gw.set_revision("shot_001", 0)
+    cmd = _cmd(operation="production_upsert_asset", level="WRITE", actor_id="boss-bot")
+    r = gw.submit(cmd, actor_id="w1")                    # 受信任参数仍是 READ
+    assert r["ok"] is False and r["code"] == "PERMISSION_DENIED" and r["http_status"] == 403
+    r2 = gw.submit(cmd)                                  # 未傳→匿名 READ
+    assert r2["ok"] is False and r2["code"] == "PERMISSION_DENIED"
+    # 正向：受信任参数授予 WRITE→通过（命令内 actor_id 不影响）。
+    assert gw.submit(cmd, actor_id="boss")["ok"] is True
 
 
 def test_optimistic_lock_unknown_object_fail_closed():
@@ -298,36 +323,57 @@ def test_optimistic_lock_unknown_object_fail_closed():
     # 建立类操作（production_create_shot，WRITE 授予）＋expected_revision=0→放行（new_revision=1）。
     gw2 = CommandSecurityGateway(actor_permissions={"w1": "WRITE"})
     r2 = gw2.submit(_cmd(operation="production_create_shot", level="WRITE", revision=0,
-                         command_id="cmd_create"))
+                         command_id="cmd_create"), actor_id="w1")
     assert r2["ok"] is True and r2["new_revision"] == 1
     # 建立类操作但物件已登記且 expected_revision 不符→REVISION_CONFLICT。
     gw2.set_revision("shot_002", 0)
     r3 = gw2.submit(_cmd(operation="production_create_shot", target="shot_002", level="WRITE",
-                         revision=5, command_id="cmd_c2"))
+                         revision=5, command_id="cmd_c2"), actor_id="w1")
     assert r3["ok"] is False and r3["code"] == "REVISION_CONFLICT"
 
 
 def test_destructive_requires_server_issued_token():
-    # 條件 3（F-01／H13）：任意字串 token→APPROVAL_TOKEN_INVALID；伺服器簽發绑定→通过。
+    # 條件 3（F-01／H13）＋K09-FINAL-3FIX 條件 1（S1）：任意字串→APPROVAL_TOKEN_INVALID；
+    # 伺服器簽發綁 (task+command+operation+完整指紋)→通过；**核准 A 改刪 B 必拒**。
     gw = CommandSecurityGateway(actor_permissions={"w1": "DELETE"})
-    gw.set_revision("shot_001", 0)
-    r = gw.submit(_cmd(operation="production_cancel_video", level="DELETE",
-                       human_approval_token="tok", approval_token="anything",
-                       command_id="cmd_del"))
+    gw.set_revision("asset_1", 0)
+    cmd_a = _cmd(operation="production_cancel_video", level="DELETE", target="asset_1",
+                 command_id="cmd_del")
+    r = gw.submit(_cmd(operation="production_cancel_video", level="DELETE", target="asset_1",
+                       approval_token="anything", command_id="cmd_del"), actor_id="w1")
     assert r["ok"] is False and r["code"] == "APPROVAL_TOKEN_INVALID" and r["http_status"] == 403
-    # 簽發绑定 (task, command, operation)——绑定不符→拒。
-    token = gw.issue_approval_token("task_other", "cmd_del", "production_cancel_video", "boss", "human")
-    r2 = gw.submit(_cmd(operation="production_cancel_video", level="DELETE",
-                        human_approval_token="tok", approval_token=token, command_id="cmd_del"))
+    # 綁定不符（不同 task）→拒。
+    token = gw.issue_approval_token(task_id="task_other", command_id="cmd_del",
+                                    operation="production_cancel_video",
+                                    approval_fingerprint=cmd_a.approval_fingerprint,
+                                    approver_id="boss", approver_role="human")
+    r2 = gw.submit(_cmd(operation="production_cancel_video", level="DELETE", target="asset_1",
+                        approval_token=token, command_id="cmd_del"), actor_id="w1")
     assert r2["ok"] is False and r2["code"] == "APPROVAL_TOKEN_INVALID"
+    # S1 核心：核准的是「刪 asset_1」，改送「刪 asset_precious」（同 task/command id）→拒。
+    good = gw.issue_approval_token(task_id="task_1", command_id="cmd_del",
+                                   operation="production_cancel_video",
+                                   approval_fingerprint=cmd_a.approval_fingerprint,
+                                   approver_id="boss", approver_role="human")
+    gw.set_revision("asset_precious", 0)
+    cmd_b = _cmd(operation="production_cancel_video", level="DELETE", target="asset_precious",
+                 approval_token=good, command_id="cmd_del")
+    r3 = gw.submit(cmd_b, actor_id="w1")
+    assert r3["ok"] is False and r3["code"] == "APPROVAL_TOKEN_INVALID"
+    assert gw._revisions.get("asset_precious") == 0               # 零副作用
+    # S1 变体：同 target 但改 expected_revision→指紋变→拒。
+    cmd_rev = _cmd(operation="production_cancel_video", level="DELETE", target="asset_1",
+                   revision=9, approval_token=good, command_id="cmd_del")
+    assert gw.submit(cmd_rev, actor_id="w1")["code"] == "APPROVAL_TOKEN_INVALID"
     # 正確綁定→通过。
-    good = gw.issue_approval_token("task_1", "cmd_del", "production_cancel_video", "boss", "human")
-    assert gw.submit(_cmd(operation="production_cancel_video", level="DELETE",
-                          human_approval_token="tok", approval_token=good,
-                          command_id="cmd_del"))["ok"] is True
+    cmd_ok = _cmd(operation="production_cancel_video", level="DELETE", target="asset_1",
+                  approval_token=good, command_id="cmd_del")
+    assert gw.submit(cmd_ok, actor_id="w1")["ok"] is True
     # bot 角色簽發→BOT_APPROVAL_FORBIDDEN。
     with pytest.raises(CommandSecurityError) as exc:
-        gw.issue_approval_token("task_1", "cmd_x", "delete_asset", "bot", "bot")
+        gw.issue_approval_token(task_id="task_1", command_id="cmd_x", operation="delete_asset",
+                                approval_fingerprint="0" * 64, approver_id="bot",
+                                approver_role="bot")
     assert exc.value.code == "BOT_APPROVAL_FORBIDDEN"
 
 
@@ -372,11 +418,13 @@ def test_ledger_bound_to_task_command():
     gw = _write_gw()
     gw.set_revision("shot_001", 0)
     r1 = gw.submit(_cmd(command_id="cmd_same", task_id="task_a",
-                        operation="production_upsert_asset", level="WRITE", revision=0))
+                        operation="production_upsert_asset", level="WRITE", revision=0),
+                   actor_id="w1")
     assert r1["ok"] is True
     # r1 成功後 revision 已 +1——r2 带当前 revision（不同 task→不同鍵→非 replay）。
     r2 = gw.submit(_cmd(command_id="cmd_same", task_id="task_b",
-                        operation="production_upsert_asset", level="WRITE", revision=1))
+                        operation="production_upsert_asset", level="WRITE", revision=1),
+                   actor_id="w1")
     assert r2["ok"] is True and r2["replayed"] is False    # 不同 task→非 replay
 
 
@@ -392,6 +440,41 @@ def test_path_keys_coverage_and_nested():
     r2 = gw.submit(_cmd(command_id="c_nested", revision=0,
                         parameters={"meta": {"path": "a/x.exe"}}))
     assert r2["code"] == "PATH_NOT_ALLOWED"
+
+
+def test_nested_path_values_all_checked():
+    # K09-FINAL-3FIX 條件 3（S3）：路徑鍵下 list／巢狀 dict 的每一个字串值都過闸；
+    # 鍵名涵蓋 paths／*_path／*_paths（image_path／media_paths）。
+    gw = CommandSecurityGateway()
+    gw.set_revision("shot_001", 0)
+    for i, params in enumerate([
+        {"path": ["../a.png"]},
+        {"paths": ["../a.png"]},
+        {"image_path": "../a.png"},
+        {"output_path": {"v": "../x.png"}},
+        {"media_paths": ["ok/one.png", "../two.png"]},
+        {"dir": ["a", {"nested": "../../deep.png"}]},
+    ]):
+        r = gw.submit(_cmd(command_id=f"c_np{i}", parameters=params))
+        assert r["ok"] is False and r["code"] == "PATH_NOT_ALLOWED", f"params={params}"
+    # note 等普通键不误挡（维持 C6 语义）。
+    assert gw.submit(_cmd(command_id="c_np_ok",
+                          parameters={"note": "Shot 1: wide angle"}))["ok"] is True
+
+
+def test_command_fingerprint_deterministic_and_binds():
+    # K09-FINAL-3FIX 條件 1（S1）：指紋確定性——canonicalized（鍵序无关）；
+    # 改 target／revision／parameters／command_id 任一→指紋必变。
+    c1 = _cmd(command_id="cmd_f", target="asset_1", parameters={"a": 1, "b": [1, 2]})
+    c2 = _cmd(command_id="cmd_f", target="asset_1", parameters={"b": [1, 2], "a": 1})
+    c3 = _cmd(command_id="cmd_f", target="asset_precious", parameters={"a": 1, "b": [1, 2]})
+    c4 = _cmd(command_id="cmd_f", target="asset_1", revision=1, parameters={"a": 1, "b": [1, 2]})
+    c5 = _cmd(command_id="cmd_f", target="asset_1", parameters={"a": 1, "b": [1, 3]})
+    assert c1.approval_fingerprint == c2.approval_fingerprint        # 鍵序正規化
+    assert len(c1.approval_fingerprint) == 64
+    assert c1.approval_fingerprint != c3.approval_fingerprint        # target 变
+    assert c1.approval_fingerprint != c4.approval_fingerprint        # revision 变
+    assert c1.approval_fingerprint != c5.approval_fingerprint        # parameters 变
 
 
 def test_error_message_credentials_redacted():
@@ -413,8 +496,22 @@ def test_url_param_variants_redacted():
 def test_issue_token_unknown_operation():
     gw = CommandSecurityGateway()
     with pytest.raises(CommandSecurityError) as exc:
-        gw.issue_approval_token("t1", "c1", "no_such_op", "boss", "human")
+        gw.issue_approval_token(task_id="t1", command_id="c1", operation="no_such_op",
+                                approval_fingerprint="0" * 64, approver_id="boss",
+                                approver_role="human")
     assert exc.value.code == "UNKNOWN_OPERATION" and exc.value.jsonrpc_code == -32602
+
+
+def test_issue_token_requires_valid_fingerprint():
+    # K09-FINAL-3FIX 條件 1：簽發憑證必帶 64-hex 命令指紋（短 SHA／空白／非法→拒）。
+    gw = CommandSecurityGateway()
+    for bad_fp in ("", "abc123", "z" * 64, None):
+        with pytest.raises(CommandSecurityError) as exc:
+            gw.issue_approval_token(task_id="t1", command_id="c1",
+                                    operation="production_cancel_video",
+                                    approval_fingerprint=bad_fp, approver_id="boss",
+                                    approver_role="human")
+        assert exc.value.code == "INVALID_APPROVAL_RECORD", f"bad_fp={bad_fp!r}"
 
 
 def test_threaded_gateway_ledger_atomicity():
@@ -428,7 +525,7 @@ def test_threaded_gateway_ledger_atomicity():
     def worker(i):
         barrier.wait()
         results.append(gw.submit(_cmd(operation="production_upsert_asset", level="WRITE",
-                                      revision=0, command_id="cmd_t")))
+                                      revision=0, command_id="cmd_t"), actor_id="w1"))
 
     threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
     for t in threads:

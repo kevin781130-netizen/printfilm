@@ -119,6 +119,21 @@ class CommandSecurityError(ValueError):
         super().__init__(f"{code}: {message}")
 
 
+def command_fingerprint(command: "DirectorCommand") -> str:
+    """K09-FINAL-3FIX 條件 1（S1）：確定性命令指紋——涵蓋 task_id／command_id／operation／
+    target_object_id／expected_revision／canonicalized parameters（sort_keys＋default=str，
+    不含 authorization 凭證欄位本身）之 SHA-256。改換任何一项→指紋必变。"""
+    body = json.dumps({
+        "task_id": str(command.task_id).strip(),
+        "command_id": str(command.command_id).strip(),
+        "operation": command.operation,
+        "target_object_id": command.target_object_id,
+        "expected_revision": command.expected_revision,
+        "parameters": command.parameters,
+    }, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True)
 class DirectorCommand:
     """9 必備欄契約（嚴格驗證；frozen）。"""
@@ -171,18 +186,18 @@ class DirectorCommand:
                 "PERMISSION_DENIED",
                 f"operation {self.operation!r} 需要 {required}，實際 {level}（權限階層 {'<'.join(PERMISSION_LEVELS)}）",
                 http_status=403)
-        # 破壞性操作獨立核准 token（客户端契約层；伺服器簽發验证由 gateway 强制——條件 3）
-        if required in DESTRUCTIVE_PERMISSIONS:
-            token = str((self.authorization or {}).get("human_approval_token") or "").strip()
-            if not token:
-                raise CommandSecurityError(
-                    "DESTRUCTIVE_APPROVAL_REQUIRED",
-                    f"operation {self.operation!r}（{required} 級破壞性操作）必須带獨立 human_approval_token",
-                    http_status=403)
+        # K09-FINAL-3FIX 瘦身：旧 human_approval_token 冗餘邏輯删除——伺服器簽發並綁定指紋的
+        # approval_token 為唯一權威（缺漏／無效仍由 gateway 拒止 APPROVAL_TOKEN_INVALID）。
 
     @property
     def required_permission(self) -> str:
         return OPERATION_PERMISSIONS[self.operation]
+
+    @property
+    def approval_fingerprint(self) -> str:
+        """K09-FINAL-3FIX 條件 1：確定性命令指紋（task/command/operation/target/revision/
+        canonicalized parameters 之 SHA-256）——核准與憑證綁定此指紋，防「核准 A 刪 B」。"""
+        return command_fingerprint(self)
 
     @property
     def effective_level(self) -> str:
@@ -246,14 +261,29 @@ def validate_parameter_paths(parameters: Mapping[str, Any], *,
         if m and m.group(0).lower() not in ext_whitelist:
             raise CommandSecurityError("PATH_NOT_ALLOWED", f"副檔名不在白名单：{safe!r}")
 
+    def _is_path_key(k: Any) -> bool:
+        """K09-FINAL-3FIX 條件 3（S3）：鍵名正規化（去 _/-/空白、小寫）後命中 PATH_PARAM_KEYS
+        或 paths／*_path／*_paths／*_file／*_dir（如 image_path／paths／media_paths）。"""
+        kn = _norm_key(k)
+        return (kn in PATH_PARAM_KEYS or kn == "paths"
+                or kn.endswith(("path", "paths", "file", "dir")))
+
+    def _check_strings(v: Any) -> None:
+        """路徑鍵值下**每一個字串值**都過闸：支援 str／list／tuple／巢狀 dict（S3 全覆盖）。"""
+        if isinstance(v, str):
+            _check(v)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                _check_strings(x)
+        elif isinstance(v, Mapping):
+            for x in v.values():
+                _check_strings(x)
+
     def _walk(v: Any) -> None:
         if isinstance(v, Mapping):
             for k, x in v.items():
-                if str(k).strip().lower() in PATH_PARAM_KEYS:
-                    if isinstance(x, str):
-                        _check(x)
-                    else:
-                        _walk(x)                       # 巢狀路徑键继续找
+                if _is_path_key(k):
+                    _check_strings(x)                  # S3：巢狀 list/dict 字串全检
                 else:
                     _walk(x)                           # 普通键不当路徑，只找巢狀路徑键
         elif isinstance(v, (list, tuple)):
@@ -288,10 +318,12 @@ class CommandSecurityGateway:
         with self._lock:
             self._revisions[str(object_id)] = int(revision)
 
-    def issue_approval_token(self, task_id: str, command_id: str, operation: str,
-                             approver_id: str, approver_role: str) -> str:
-        """伺服器簽發核准憑證（條件 3／F-01）：綁 (task_id, command_id, operation)；
-        approver_role 必為 human（bot 代簽 fail-closed）。"""
+    def issue_approval_token(self, *, task_id: str, command_id: str, operation: str,
+                             approval_fingerprint: str, approver_id: str,
+                             approver_role: str) -> str:
+        """伺服器簽發核准憑證（條件 3／F-01；K09-FINAL-3FIX 條件 1 加固）：綁
+        (task_id, command_id, operation, **完整命令指紋**)——改換 target/revision/parameters
+        即與指紋不符 fail-closed；approver_role 必為 human（bot 代簽 fail-closed）。"""
         with self._lock:
             if str(approver_role or "").strip().lower() != "human":
                 raise CommandSecurityError("BOT_APPROVAL_FORBIDDEN",
@@ -300,44 +332,51 @@ class CommandSecurityGateway:
                     or not str(approver_id or "").strip():
                 raise CommandSecurityError("INVALID_APPROVAL_RECORD",
                                            "task_id／command_id／approver_id 必填", http_status=400)
+            if not re.fullmatch(r"[0-9a-f]{64}", str(approval_fingerprint or "")):
+                raise CommandSecurityError("INVALID_APPROVAL_RECORD",
+                                           "approval_fingerprint 必為 64-hex 命令指紋", http_status=400)
             if operation not in OPERATION_PERMISSIONS:
                 raise CommandSecurityError("UNKNOWN_OPERATION", f"未知 operation：{operation!r}",
                                            http_status=400, jsonrpc_code=-32602)
             self._token_counter += 1
             token = hashlib.sha256(
-                f"{task_id}|{command_id}|{operation}|{approver_id}|{approver_role}|{self._token_counter}"
-                .encode("utf-8")).hexdigest()[:32]
+                f"{task_id}|{command_id}|{operation}|{approval_fingerprint}|{approver_id}"
+                f"|{approver_role}|{self._token_counter}".encode("utf-8")).hexdigest()[:32]
             self._approval_tokens[token] = {
                 "task_id": str(task_id).strip(), "command_id": str(command_id).strip(),
-                "operation": operation, "approver_id": str(approver_id).strip(),
-                "approver_role": "human"}
+                "operation": operation, "approval_fingerprint": str(approval_fingerprint),
+                "approver_id": str(approver_id).strip(), "approver_role": "human"}
             return token
 
     def _reject(self, command: DirectorCommand, code: str, message: str, http_status: int) -> Dict[str, Any]:
         return {"ok": False, "code": code, "http_status": http_status, "replayed": False,
                 "message": _redact_string(message), "audit": command.redacted_audit()}
 
-    def submit(self, command: DirectorCommand) -> Dict[str, Any]:
+    def submit(self, command: DirectorCommand, *, actor_id: Optional[str] = None) -> Dict[str, Any]:
         with self._lock:                                     # 條件 2：原子化
             auth = command.authorization or {}
-            # 條件 3：伺服器側 granted 等级（預設 READ）；请求方自报 level 不採信（只能更低）。
-            actor = str(auth.get("actor_id") or "").strip().lower()
+            # K09-FINAL-3FIX 條件 2（S2）：actor **只採信受信任呼叫端參數**（未傳→匿名預設僅
+            # READ）；絕不讀 command.authorization["actor_id"]（請求方自填身分不採信）。
+            actor = str(actor_id or "").strip().lower()
             granted = self._actor_permissions.get(actor, "READ")
             required = command.required_permission
             if _LEVEL_ORDER.get(granted, 0) < _LEVEL_ORDER.get(required, 99):
                 return self._reject(command, "PERMISSION_DENIED",
                                     f"伺服器側授予 {granted} < 所需 {required}（请求方自报 level 不採信）", 403)
-            # 條件 3（F-01）：破壞性操作需伺服器簽發之核准憑證（綁 task+command+operation）。
+            # 條件 3（F-01）＋K09-FINAL-3FIX 條件 1（S1）：破壞性操作需伺服器簽發核准憑證，
+            # 綁 task＋command＋operation＋**完整命令指紋**——核准 A 改刪 B 必拒。
             if required in DESTRUCTIVE_PERMISSIONS:
                 token = str(auth.get("approval_token") or "").strip()
                 rec = self._approval_tokens.get(token)
                 if (rec is None
                         or rec["task_id"] != str(command.task_id).strip()
                         or rec["command_id"] != str(command.command_id).strip()
-                        or rec["operation"] != command.operation):
+                        or rec["operation"] != command.operation
+                        or rec.get("approval_fingerprint") != command.approval_fingerprint):
                     return self._reject(
                         command, "APPROVAL_TOKEN_INVALID",
-                        "破壞性操作需伺服器簽發核准憑證（綁定 task_id＋command_id＋operation；任意字串拒止）", 403)
+                        "破壞性操作需伺服器簽發核准憑證（綁定 task＋command＋operation＋命令指紋；"
+                        "改換 target／revision／parameters 或任意字串一律拒止）", 403)
             # 條件 3（C4）：project_id 設定時 scope_project 必填且须相符。
             scope = str(auth.get("scope_project") or "").strip()
             if self._project_id:
@@ -392,5 +431,5 @@ __all__ = ["PERMISSION_LEVELS", "RISK_LEVEL_MAPPING", "OPERATION_PERMISSIONS",
            "DESTRUCTIVE_PERMISSIONS", "CREATE_OPERATIONS",
            "TARGET_ID_RE", "FORBIDDEN_TARGET_KEYS", "SENSITIVE_KEY_FRAGMENTS", "REDACTED",
            "DEFAULT_PATH_EXTENSIONS", "PATH_PARAM_KEYS",
-           "CommandSecurityError", "DirectorCommand",
+           "CommandSecurityError", "DirectorCommand", "command_fingerprint",
            "redact_sensitive", "validate_parameter_paths"]

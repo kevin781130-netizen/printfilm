@@ -202,7 +202,7 @@ def test_runtime_exception_fails_task_not_stuck():
     wf.register_task("x")
 
     class ExplodingGateway:
-        def submit(self, command):
+        def submit(self, command, *, actor_id=None):
             raise TypeError("mixed-type parameters")
 
     runner = AgentCommandRunner(workflow=wf, gateway=ExplodingGateway())
@@ -221,7 +221,7 @@ def test_destructive_without_approval_pending_no_side_effects():
     runner = AgentCommandRunner(workflow=wf, gateway=gw)
     cmd = _cmd(command_id="cmd_del", task_id="t", operation="production_cancel_video",
                authorization={"level": "DELETE", "actor_id": "w1",
-                              "human_approval_token": "tok", "approval_token": "anything"})
+                              "approval_token": "anything"})
     r = runner.run_task("t", "w1", cmd)
     assert r["status"] == "pending_approval"                # 未核准→停在 pending（不执行）
     assert wf.get_task("t").state == "running"              # 已认领但無任何帳本／revision 副作用
@@ -264,16 +264,22 @@ def test_e2e_dag_claim_gate_replay_approval_recovery():
                           parameters={"note": "different"}))["code"] == "IDEMPOTENCY_KEY_REUSED"
 
     # 4) 破坏性操作核准闸门：bot 代核准拒止 vs 独立人类核准＋服务器签发凭证放行
-    tok = gw.issue_approval_token("pub", "cmd-pub", "production_cancel_video", "boss-1", "human")
+    cmd_pub0 = _cmd(command_id="cmd-pub", task_id="pub", operation="production_cancel_video",
+                    authorization={"level": "DELETE", "actor_id": "w1"})
+    tok = gw.issue_approval_token(task_id="pub", command_id="cmd-pub",
+                                  operation="production_cancel_video",
+                                  approval_fingerprint=cmd_pub0.approval_fingerprint,
+                                  approver_id="boss-1", approver_role="human")
     cmd_pub = _cmd(command_id="cmd-pub", task_id="pub", operation="production_cancel_video",
                    authorization={"level": "DELETE", "actor_id": "w1",
-                                  "human_approval_token": "tok", "approval_token": tok})
+                                  "approval_token": tok})
     r_pub = runner.run_task("pub", "w1", cmd_pub)
     assert r_pub["status"] == "pending_approval"            # 未核准→pending（零副作用）
     with pytest.raises(WorkflowError) as exc:
         wf.approve_task("pub", approver_role="bot", approver_id="boss", command_id="cmd-pub")
     assert exc.value.code == "BOT_APPROVAL_FORBIDDEN"
-    wf.approve_task("pub", approver_role="human", approver_id="boss-1", command_id="cmd-pub")
+    wf.approve_task("pub", approver_role="human", approver_id="boss-1", command_id="cmd-pub",
+                    approval_fingerprint=cmd_pub0.approval_fingerprint)
     # 核准绑定正确＋服务器凭证→重新认领执行（原 lease 未过期→以新认领路径验证绑定逻辑：
     # 直接 complete 原认领）
     wf.complete_task("pub", "w1", r_pub["fencing_token"])
@@ -303,10 +309,13 @@ def test_approval_binding_mismatch_stays_pending():
     gw = CommandSecurityGateway()
     gw.set_revision("shot_001", 0)
     runner = AgentCommandRunner(workflow=wf, gateway=gw, clock=clock, lease_sec=30)
-    wf.approve_task("t", approver_role="human", approver_id="boss", command_id="cmd-a")
+    cmd_a = _cmd(command_id="cmd-a", task_id="t")
+    # K09-FINAL-3FIX 條件 1：核准綁 command_id＋完整命令指紋。
+    wf.approve_task("t", approver_role="human", approver_id="boss", command_id="cmd-a",
+                    approval_fingerprint=cmd_a.approval_fingerprint)
     r = runner.run_task("t", "w1", _cmd(command_id="cmd-b", task_id="t"))
     assert r["status"] == "pending_approval"               # 绑定不符→不视为已核准
-    # lease 过期后以正确绑定（cmd-a）重新认领→succeeded
+    # lease 过期后以正确绑定（cmd-a＋指紋相符）重新认领→succeeded
     clock.advance(31)
     r2 = runner.run_task("t", "w1", _cmd(command_id="cmd-a", task_id="t"))
     assert r2["status"] == "succeeded"
@@ -316,10 +325,60 @@ def test_approval_command_id_json_roundtrip():
     wf = WorkflowEngine()
     wf.register_task("t", requires_human_approval=True)
     wf.claim_task("t", "w1", 30)
-    wf.approve_task("t", approver_role="human", approver_id="boss", command_id="cmd-z")
+    wf.approve_task("t", approver_role="human", approver_id="boss", command_id="cmd-z",
+                    approval_fingerprint="ab" * 32)
     restored = WorkflowEngine.from_json(wf.to_json())
     task = restored.get_task("t")
     assert task.approval_command_id == "cmd-z" and task.approver_id == "boss" and task.approved is True
+    # K09-FINAL-3FIX 條件 1：核准指紋纳入 JSON 往返。
+    assert task.approval_fingerprint == "ab" * 32
+
+
+def test_approve_task_invalid_fingerprint_rejected():
+    # K09-FINAL-3FIX 條件 1：approval_fingerprint 非 64-hex（或空以外非法值）→拒。
+    wf = WorkflowEngine()
+    wf.register_task("t", requires_human_approval=True)
+    for bad_fp in ("xyz", "AB" * 32, "a" * 63, "a" * 65):
+        with pytest.raises(WorkflowError) as exc:
+            wf.approve_task("t", approver_role="human", approver_id="boss",
+                            approval_fingerprint=bad_fp)
+        assert exc.value.code == "INVALID_APPROVAL_RECORD", f"bad_fp={bad_fp!r}"
+
+
+def test_approve_a_run_b_fingerprint_mismatch_pending():
+    # K09-FINAL-3FIX 條件 1（S1）runner 层：核准「刪 asset_1」，改送「刪 asset_precious」
+    # （同 task/command id）→指紋不符→pending_approval（零副作用零帳本）。
+    clock = FakeClock()
+    wf = WorkflowEngine(clock=clock)
+    wf.register_task("t", requires_human_approval=True)
+    gw = CommandSecurityGateway(actor_permissions={"w1": "DELETE"})
+    gw.set_revision("asset_1", 0)
+    gw.set_revision("asset_precious", 0)
+    runner = AgentCommandRunner(workflow=wf, gateway=gw, clock=clock, lease_sec=30)
+    cmd_a = _cmd(command_id="cmd-del", task_id="t", operation="production_cancel_video",
+                 target="asset_1", authorization={"level": "DELETE", "actor_id": "w1"})
+    wf.approve_task("t", approver_role="human", approver_id="boss", command_id="cmd-del",
+                    approval_fingerprint=cmd_a.approval_fingerprint)
+    cmd_b = _cmd(command_id="cmd-del", task_id="t", operation="production_cancel_video",
+                 target="asset_precious", authorization={"level": "DELETE", "actor_id": "w1"})
+    r = runner.run_task("t", "w2", cmd_b)
+    assert r["status"] == "pending_approval"               # 核准 A 改刪 B→拒止
+    assert gw._revisions.get("asset_precious") == 0        # 零副作用
+
+
+def test_runner_passes_trusted_actor_id():
+    # K09-FINAL-3FIX 條件 2（S2）：w1 僅 READ；命令内自填 actor_id="boss-bot" 不採信——
+    # runner 以受信任 worker_id 传参→gateway 查表仍 READ→403 PERMISSION_DENIED。
+    wf = WorkflowEngine()
+    wf.register_task("x")
+    gw = CommandSecurityGateway(actor_permissions={"w1": "READ"})
+    gw.set_revision("shot_001", 0)
+    runner = AgentCommandRunner(workflow=wf, gateway=gw)
+    cmd = _cmd(task_id="x", operation="production_upsert_asset",
+               authorization={"level": "WRITE", "actor_id": "boss-bot"})
+    r = runner.run_task("x", "w1", cmd)
+    assert r["status"] == "rejected" and r["code"] == "PERMISSION_DENIED"
+    assert wf.get_task("x").state == "failed"              # 例外收斂语义保持
 
 
 def test_journal_returns_copies():
