@@ -85,14 +85,23 @@ class ContinuityEngine:
                 # 裸字串等非法型別：ingest 當下拒止（不静默 tuple() 逐字元迭代）。
                 raise ContinuityError("EMPTY_SHOT_IDS",
                                       f"外部警告 shot_ids 必須是 tuple/list（得到 {type(raw_shots).__name__}）")
-            # 完整構造——confidence 原样传入（bool 由契約層明拒）、layer 由契約層枚舉検証、
-            # evidence 由契約層非空検証。
+            # K08-FINAL-3FIX 順修 F-1：非 str 元素（如 [123]）→統一 ContinuityError
+            # （不再由 _warning_id 的 join 提前抛 TypeError）。
+            if any(not isinstance(s, str) or not s.strip() for s in raw_shots):
+                raise ContinuityError(
+                    "EMPTY_SHOT_IDS",
+                    f"外部警告 shot_ids 元素必須是非空字串（得到 {[type(s).__name__ for s in raw_shots]}）")
+            ev = w.get("evidence")
+            if ev is None:
+                # K08-FINAL-3FIX 順修 F-1：缺 evidence →統一 ContinuityError（不再 KeyError）。
+                raise ContinuityError("EMPTY_EVIDENCE", "外部警告缺 evidence")
+            # 完整構造——confidence 原样传入（bool 由契約層明拒）、layer 由契約層枚舉検証。
             built.append(ContinuityWarning(
-                warning_id=_warning_id(rule_id, scene_id, tuple(raw_shots), _evidence_fp(w.get("evidence"))),
+                warning_id=_warning_id(rule_id, scene_id, tuple(raw_shots), _evidence_fp(ev)),
                 rule_id=rule_id, layer=str(w.get("layer") or "visual"),
                 severity=str(w["severity"]),
                 confidence=w.get("confidence", 1.0),
-                evidence=w["evidence"],
+                evidence=ev,
                 shot_ids=tuple(raw_shots),
                 scene_id=scene_id, episode_id=str(w.get("episode_id") or "")))
         # 原子批次寫入：整批驗證通過才加入內部狀態。
@@ -105,8 +114,12 @@ class ContinuityEngine:
         out: List[ContinuityWarning] = []
         for w in scene_warnings:
             shot_ids = tuple(w["shot_ids"])
+            # K08-FINAL-3FIX 必修 1：warning_id 納入 canonicalized evidence 指紋——
+            # 「location a→b」標誤報後，新問題「a→moon」产生不同 warning_id／dedup_key，
+            # 绝不沿用旧误报标记。
             out.append(ContinuityWarning(
-                warning_id=_warning_id(w["rule_id"], w["scene_id"], shot_ids),
+                warning_id=_warning_id(w["rule_id"], w["scene_id"], shot_ids,
+                                       _evidence_fp(dict(w["evidence"]))),
                 rule_id=w["rule_id"], layer=w["layer"], severity=w["severity"],
                 confidence=w["confidence"], evidence=dict(w["evidence"]),
                 shot_ids=shot_ids, scene_id=w["scene_id"], episode_id=w.get("episode_id", "")))
@@ -133,13 +146,16 @@ class ContinuityEngine:
         # approved＝導演明確豁免，優先於誤報標記）。
         fps = dict(self._store.list_false_positives())
         if fps:
-            marked_ids = set(fps.keys())
-            marked_keys = {str(r.get("dedup_key") or "") for r in fps.values() if r.get("dedup_key")}
+            # K08-FINAL-3FIX 必修 2：dedup_key 命中时直接用该笔纪录的 reason
+            # （不得反查 warning_id 键导致 KeyError）。
+            fp_by_id = {wid: r["reason"] for wid, r in fps.items()}
+            fp_by_key = {str(r["dedup_key"]): r["reason"] for r in fps.values() if r.get("dedup_key")}
             applied = tuple(
                 replace(w, approval_state="false_positive",
-                        false_positive_reason=fps[w.warning_id]["reason"])
+                        false_positive_reason=(fp_by_id[w.warning_id] if w.warning_id in fp_by_id
+                                               else fp_by_key.get(w.dedup_key)))
                 if w.approval_state != "approved" and
-                (w.warning_id in marked_ids or (w.dedup_key and w.dedup_key in marked_keys))
+                (w.warning_id in fp_by_id or (w.dedup_key and w.dedup_key in fp_by_key))
                 else w
                 for w in applied)
         stats = {"scene": len(scene_ws), "story": len(story_ws),

@@ -118,9 +118,10 @@ class ContinuityWarning:
             cause = str(ev.get("cause") or ev.get("cause_key") or "")
             fingerprint = cause if cause else json.dumps(ev, sort_keys=True, ensure_ascii=False, default=str)
         else:
+            # K08-FINAL-3FIX 必修 3：list 型 evidence——不再只看首項（首項相同而次項
+            # 不同会被误并）；一律用整份 list 的 canonicalized 指紋。
             items = list(ev) if ev else []
-            cause = str(items[0]) if items else ""
-            fingerprint = cause if cause else json.dumps(items, sort_keys=True, ensure_ascii=False, default=str)
+            fingerprint = json.dumps(items, sort_keys=True, ensure_ascii=False, default=str)
         body = json.dumps({"rule_id": self.rule_id, "scene_id": self.scene_id,
                            "shot_ids": sorted(self.shot_ids), "fingerprint": fingerprint},
                           sort_keys=True, ensure_ascii=False, separators=(",", ":"))

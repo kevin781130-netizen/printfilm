@@ -212,6 +212,63 @@ def test_from_json_rejects_empty_false_positive_fields():
         OverrideStore.from_json(data)
 
 
+# ============================================================ K08-FINAL-3FIX（必修 1–3＋順修 F-1）
+
+def _scene_location_change(new_location):
+    mutated = dict(BASE_STATE)
+    mutated["location"] = new_location
+    return {"scene_id": "sc01", "episode_id": "ep01",
+            "shots": [_shot("s001", **BASE_STATE), _shot("s002", **mutated)]}
+
+
+def test_scene_false_positive_not_carried_to_new_problem():
+    # 必修 1：a→b 標誤報後，新問題 a→moon 产生不同 warning_id／dedup_key，不沿用旧标记。
+    engine = ContinuityEngine()
+    w1, _ = engine.run(scene=_scene_location_change("b"))
+    target = next(w for w in w1 if w.rule_id == "scene_location_mutation")
+    engine.mark_false_positive(target, "intentional location jump", "solar-qa")
+    w2, _ = engine.run(scene=_scene_location_change("moon"))
+    t2 = next(w for w in w2 if w.rule_id == "scene_location_mutation")
+    assert t2.approval_state == "pending"                    # 不沿用旧误报
+    assert t2.warning_id != target.warning_id
+    assert t2.dedup_key != target.dedup_key
+
+
+def test_dedup_key_false_positive_match_no_keyerror():
+    # 必修 2：同 dedup_key 不同 warning_id→run() 不炸 KeyError 且正確帶出理由。
+    engine = ContinuityEngine()
+    warnings, _ = engine.run(story_engine=_story_engine())
+    target = next(w for w in warnings if w.rule_id == "story_foreshadowing_unplanted")
+    engine.store.mark_false_positive("some-other-id", "same issue, different id",
+                                     "solar-qa", dedup_key=target.dedup_key)
+    warnings2, _ = engine.run(story_engine=_story_engine())   # 重跑——旧版会 KeyError
+    t2 = next(w for w in warnings2 if w.rule_id == "story_foreshadowing_unplanted")
+    assert t2.approval_state == "false_positive"
+    assert t2.false_positive_reason == "same issue, different id"
+
+
+def test_list_evidence_second_item_distinct_not_swallowed():
+    # 必修 3：list 型 evidence 首項相同、第二項不同→保留 2 條不互吞。
+    def _w(wid, detail):
+        return ContinuityWarning(warning_id=wid, rule_id="rule-l", layer="visual", severity="P1",
+                                 confidence=0.9, evidence=[{"source": "a"}, {"detail": detail}],
+                                 shot_ids=("s1",), scene_id="sc1")
+    merged = OverrideStore.deduplicate_warnings([_w("l1", "x"), _w("l2", "y")])
+    assert len(merged) == 2
+
+
+def test_ingest_bad_shot_element_and_missing_evidence_unified_error():
+    # 順修 F-1：shot_ids=[123] 與缺 evidence 皆拋 ContinuityError（非 TypeError/KeyError）且整批 0 寫入。
+    engine = ContinuityEngine()
+    with pytest.raises(ContinuityError):
+        engine.ingest_external_warnings([{"rule_id": "x", "severity": "P1",
+                                          "evidence": {"a": 1}, "shot_ids": [123]}])
+    assert engine.run()[1]["external"] == 0
+    with pytest.raises(ContinuityError):
+        engine.ingest_external_warnings([{"rule_id": "x", "severity": "P1"}])
+    assert engine.run()[1]["external"] == 0
+
+
 def test_rerun_preserves_false_positive_state():
     # K08-C 順修 2：run() 重跑保留既已标记之 false_positive（warning_id 对映）。
     engine = ContinuityEngine()
