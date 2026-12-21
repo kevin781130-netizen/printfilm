@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://filmptr.local/schemas/director-command-v1.json",
+  "title": "DirectorCommand",
+  "description": "KNIFE 09-A｜MCP 導演命令契約（9 必備欄）。base 重錨 7e22d3d29ea2cf4ace5184033248f5b515f8b380。target_object_id 須為穩定結構（proj_/ep_/scene_/shot_/asset_/cut_ + ID）；嚴禁名稱模糊匹配／UI 座標定位（parameters 禁按 x/y/click_coords/fuzzy_name 等）。operation 未列冊→UNKNOWN_OPERATION（JSON-RPC -32602）。DELETE/ADMIN 級 operation 強制 human_approval_token。",
+  "type": "object",
+  "required": [
+    "command_id",
+    "task_id",
+    "target_object_id",
+    "expected_revision",
+    "operation",
+    "parameters",
+    "validation",
+    "authorization",
+    "execution_status"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "command_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "冪等鍵：同 id 同 payload→replayed=True 無副作用；同 id 異 payload→409 IDEMPOTENCY_KEY_REUSED；失敗命令不寫入快取。"
+    },
+    "task_id": { "type": "string", "minLength": 1 },
+    "target_object_id": {
+      "type": "string",
+      "pattern": "^(proj|ep|scene|shot|asset|cut)_[A-Za-z0-9][A-Za-z0-9_.\\-]*$",
+      "description": "穩定 Object ID（沿用 K01-C「物件 ID 永遠不變」哲學）；不符→TARGET_ID_INVALID。"
+    },
+    "expected_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "樂觀併發（K01-C REVISION_CONFLICT 語彙；不符→409）。"
+    },
+    "operation": {
+      "type": "string",
+      "minLength": 1,
+      "description": "已列冊 operation（名稱對齊既有 MCP 工具語彙）；未知→UNKNOWN_OPERATION（-32602）。registry 見 MCP_GATEWAY_SPEC.md §2。"
+    },
+    "parameters": {
+      "type": "object",
+      "description": "命令參數。禁按 key（不分大小寫）：x/y/click_coords/fuzzy_name/fuzzy_name_match/target_name/target_fuzzy→FUZZY_OR_COORDINATE_TARGET_FORBIDDEN。路徑值過白名单闸（拒 .. 穿越／絕對路徑逃逸／UNC \\\\ 或 // 開頭／非白名單副檔名→PATH_NOT_ALLOWED）。敏感 key（token/secret/api_key/password/Authorization 等，含子字串）輸出必 REDACTED。",
+      "not": {
+        "anyOf": [
+          { "required": ["x"] },
+          { "required": ["y"] },
+          { "required": ["click_coords"] },
+          { "required": ["fuzzy_name"] },
+          { "required": ["fuzzy_name_match"] },
+          { "required": ["target_name"] },
+          { "required": ["target_fuzzy"] }
+        ]
+      }
+    },
+    "validation": {
+      "type": "object",
+      "description": "用戶側驗證聲明（設計切片保留欄； production wiring 属后续）。"
+    },
+    "authorization": {
+      "type": "object",
+      "required": ["level"],
+      "properties": {
+        "level": {
+          "type": "string",
+          "enum": ["READ", "WRITE", "GENERATE", "RENDER", "DELETE", "ADMIN"],
+          "description": "6 級權限（伺服器側強制；預設 READ；越權→403 PERMISSION_DENIED）。與既有 mcp_server RISK_LEVELS 對應：READ_ONLY/EDIT/GENERATE/DESTRUCTIVE/ADMIN。"
+        },
+        "human_approval_token": {
+          "type": "string",
+          "minLength": 1,
+          "description": "DELETE/ADMIN 級破壞性操作強制獨立核准 token（缺漏或偽造→403 DESTRUCTIVE_APPROVAL_REQUIRED）；輸出必 REDACTED。"
+        },
+        "scope_project": {
+          "type": "string",
+          "description": "project scope（與 gateway project_id 不符→403 PROJECT_SCOPE_VIOLATION；空→不检查）。"
+        }
+      },
+      "additionalProperties": true
+    },
+    "execution_status": {
+      "type": "string",
+      "minLength": 1,
+      "default": "pending",
+      "description": "執行狀態（pending 預設；accepted/rejected/executing/succeeded/failed 由 production wiring 更新）。"
+    }
+  }
+}
