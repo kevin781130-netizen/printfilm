@@ -14,6 +14,7 @@ import pytest
 
 from app.services.timeline_exchange import (
     ExchangeError,
+    TimelineExchangeError,
     _rate_to_fraction,
     build_exchange_compatibility_report,
     export_cmx3600_edl,
@@ -151,6 +152,77 @@ def test_parse_cmx3600_edl_2997_timecode_frames():
     e = parsed["events"][0]
     assert e["record_in_frames"] == 100 and e["record_out_frames"] == 120
     assert e["source_in_frames"] == 100 and e["source_out_frames"] == 120
+
+
+def test_edl_export_rejects_unsafe_clip_name_injection():
+    """K06-FIX-EDL-SANITIZE：clip name 含換行注入假事件行→export_cmx3600_edl 明確拒止。"""
+    bad = _timeline()
+    bad["tracks"][0]["clips"][0]["name"] = \
+        "shot\n002  REEL_X  V  C  00:00:00:00 00:00:01:00 00:00:00:00 00:00:01:00"
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_cmx3600_edl(bad)
+    assert exc.value.code == "EDL_UNSAFE_TEXT"
+
+
+def test_edl_export_rejects_unsafe_timeline_name():
+    """K06-FIX-EDL-SANITIZE：timeline name 含 \\n／\\x00／\\r 明確拒止。"""
+    for bad_name in ("x\nTITLE: evil", "x\x00y", "x\ry"):
+        bad = _timeline()
+        bad["name"] = bad_name
+        with pytest.raises(TimelineExchangeError) as exc:
+            export_cmx3600_edl(bad)
+        assert exc.value.code == "EDL_UNSAFE_TEXT", f"name={bad_name!r}"
+
+
+def test_edl_export_rejects_unsafe_source():
+    """K06-FIX-EDL-SANITIZE：source 含空格/tab（EDL_INVALID_SOURCE）或換行（EDL_UNSAFE_TEXT）拒止。"""
+    bad = _timeline()
+    bad["tracks"][0]["clips"][0]["source"] = "my reel.mov"
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_cmx3600_edl(bad)
+    assert exc.value.code == "EDL_INVALID_SOURCE"
+    bad2 = _timeline()
+    bad2["tracks"][0]["clips"][0]["source"] = "reel\tA"
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_cmx3600_edl(bad2)
+    assert exc.value.code == "EDL_INVALID_SOURCE"
+    bad3 = _timeline()
+    bad3["tracks"][0]["clips"][0]["source"] = "reel\nX"
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_cmx3600_edl(bad3)
+    assert exc.value.code == "EDL_INVALID_SOURCE", "換行属 isspace→空白检查在前（工单 tab/空格示例）"
+    bad4 = _timeline()
+    bad4["tracks"][0]["clips"][0]["source"] = "reel\x00"
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_cmx3600_edl(bad4)
+    assert exc.value.code == "EDL_UNSAFE_TEXT", "非空白控制字元（\x00）由安全文字检查击发"
+
+
+def test_edl_from_events_same_safety_checks():
+    """K06-FIX-EDL-SANITIZE：export_edl_from_events 套用完全相同檢查（兩入口覆盖）＋合法回归。"""
+    base_event = {"event": 1, "reel": "REEL_A", "track": "V", "transition": "C",
+                  "source_in_tc": "00:00:00:00", "source_out_tc": "00:00:01:00",
+                  "record_in_tc": "00:00:00:00", "record_out_tc": "00:00:01:00",
+                  "clip_name": None}
+    # clip_name 換行注入假事件→拒止
+    inj = dict(base_event, clip_name="x\n002  REEL_X  V  C  00:00:00:00 00:00:01:00 00:00:00:00 00:00:01:00")
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([inj])
+    assert exc.value.code == "EDL_UNSAFE_TEXT"
+    # reel 含空白→拒止
+    ws = dict(base_event, reel="my reel")
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([ws])
+    assert exc.value.code == "EDL_INVALID_SOURCE"
+    # TC 欄位含控制字元（手做事件）→拒止
+    ctrl = dict(base_event, record_in_tc="00:00:00:00\x00")
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([ctrl])
+    assert exc.value.code == "EDL_UNSAFE_TEXT"
+    # 合法事件仍正常回匯（回归护栏）
+    text = export_edl_from_events([base_event])
+    assert text.startswith("FCM: NON-DROP FRAME\n")
+    assert "001  REEL_A  V  C  " in text
 
 
 def test_edl_export_validation_fail_closed():

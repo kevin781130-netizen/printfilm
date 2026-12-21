@@ -53,6 +53,12 @@ FCM: NON-DROP FRAME
   時間軸靜默錯算；不傳→TypeError）；FCM 非 NON-DROP FRAME→拒止（EDL_DROP_FRAME_UNSUPPORTED）；
   非法事件行/FCM 缺/out<=in→ExchangeError（EDL_INVALID*）。
 - `export_edl_from_events(events)`：事件区回匯（往返一致性用；不含 TITLE 行）。
+- **匯出文字安全（K06-FIX-EDL-SANITIZE；fail-closed、不靜默改寫）**：兩個匯出入口
+  （`export_cmx3600_edl`／`export_edl_from_events`）對所有寫入 EDL 行的文字欄位
+  （timeline name／clip name／source／事件欄位）拒绝換行（`\r`/`\n`）與 ASCII 控制字元
+  （ord<32 或 127）→ `TimelineExchangeError(EDL_UNSAFE_TEXT)`（防換行注入假事件）；
+  source（reel）另拒绝任何空白字元 → `EDL_INVALID_SOURCE`（事件行欄位以空白分隔，
+  含空格會造成匯出後自己 parse 不回）。
 
 ## 3. OTIO-compatible JSON（純 Python，OTIO-schema-flavored）
 

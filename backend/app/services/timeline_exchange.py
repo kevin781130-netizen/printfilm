@@ -232,6 +232,45 @@ def smpte_to_frames(timecode: str, fps_num: int, fps_den: int = 1) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _check_edl_safe_text(value: Any, field: str) -> None:
+    """EDL 匯出文字欄位安全驗證（K06-FIX-EDL-SANITIZE；fail-closed、不靜默改寫）。
+
+    拒絕換行（\\r、\\n）與任何 ASCII 控制字元（ord<32 或 ord==127）——
+    clip/timeline name 含換行可在 EDL 文字中注入假事件行。
+    """
+    if not isinstance(value, str):
+        return
+    for ch in value:
+        o = ord(ch)
+        if o < 32 or o == 127:
+            raise TimelineExchangeError(
+                "EDL_UNSAFE_TEXT",
+                f"{field} 含換行/控制字元（ord={o}）；拒絕 EDL 匯出（不靜默改寫）")
+
+
+def _check_edl_source(source: Any, field: str) -> None:
+    """source（reel／媒體參照）另拒絕任何空白字元——EDL 事件行欄位以空白分隔，
+    含空格（如 'my reel.mov'）或 tab 的 source 會造成匯出後自己 parse 不回。"""
+    if not isinstance(source, str):
+        return
+    if any(ch.isspace() for ch in source):
+        raise TimelineExchangeError(
+            "EDL_INVALID_SOURCE",
+            f"{field} source 含空白字元；拒絕 EDL 匯出（事件行欄位以空白分隔）")
+
+
+def _check_event_line_safety(event: Any, index: int) -> None:
+    """export_edl_from_events 用：事件所有會寫入 EDL 行的欄位逐一套用相同檢查。"""
+    label = f"event[{index}]"
+    if isinstance(event, dict):
+        _check_edl_source(event.get("reel"), label)  # 空白检查在前（同 export_cmx3600_edl 顺序）
+    for fld in ("reel", "track", "transition", "source_in_tc", "source_out_tc",
+                "record_in_tc", "record_out_tc"):
+        _check_edl_safe_text(event.get(fld) if isinstance(event, dict) else None, f"{label} {fld}")
+    if isinstance(event, dict):
+        _check_edl_safe_text(event.get("clip_name"), f"{label} clip_name")
+
+
 def _track_column(kind: str, index: int, total_video: int) -> str:
     """CMX 軌道欄：video→V（單軌）/V2…；audio→A1/A2…（依序）。"""
     if kind == "audio":
@@ -245,6 +284,15 @@ def export_cmx3600_edl(timeline: Dict[str, Any]) -> str:
     無法承載之原生效果（automation/ducking/locking/轉場特效/調色…）見相容報告——本函式静默丢弃。
     """
     tl = _validate_timeline_dict(timeline)
+    # K06-FIX-EDL-SANITIZE：匯出前嚴格驗證（fail-closed、不靜默改寫）
+    _check_edl_safe_text(tl["name"], "timeline name")
+    for _t in tl["tracks"]:
+        for _c in _t["clips"]:
+            _check_edl_safe_text(_c["name"], f"clip {_c['clip_id']} name")
+            # source：空白检查在前（工单明示 tab/空格→EDL_INVALID_SOURCE；\n 亦属 isspace）；
+            # 非空白控制字元（如 \x00/\x7f）再由安全文字检查击发 EDL_UNSAFE_TEXT。
+            _check_edl_source(_c["source"], f"clip {_c['clip_id']}")
+            _check_edl_safe_text(_c["source"], f"clip {_c['clip_id']} source")
     fps_num, fps_den = tl["timebase"]["fps_num"], tl["timebase"]["fps_den"]
     video_total = sum(1 for t in tl["tracks"] if t["kind"] == "video")
     lines: List[str] = [f"TITLE: {tl['name']}", "FCM: NON-DROP FRAME", ""]
@@ -346,9 +394,15 @@ def parse_cmx3600_edl(text: str, *, fps_num: int, fps_den: int) -> Dict[str, Any
 
 
 def export_edl_from_events(events: List[Dict[str, Any]]) -> str:
-    """由 ``parse_cmx3600_edl`` 的事件列表回匯 EDL 文字（往返一致性用；NDF、transition 保留）。"""
+    """由 ``parse_cmx3600_edl`` 的事件列表回匯 EDL 文字（往返一致性用；NDF、transition 保留）。
+
+    K06-FIX-EDL-SANITIZE：與 ``export_cmx3600_edl`` 套用完全相同的安全檢查——
+    所有寫入 EDL 行的事件欄位拒绝換行/控制字元（EDL_UNSAFE_TEXT），reel 另拒绝空白
+    （EDL_INVALID_SOURCE）；任何入口皆無法注入假事件或產生不可回讀的 source。
+    """
     lines: List[str] = ["FCM: NON-DROP FRAME", ""]
-    for event in events:
+    for _idx, event in enumerate(events):
+        _check_event_line_safety(event, _idx)
         lines.append(
             f"{int(event['event']):03d}  {event['reel']}  {event['track']}  {event['transition']}  "
             f"{event['source_in_tc']} {event['source_out_tc']} {event['record_in_tc']} {event['record_out_tc']}")
