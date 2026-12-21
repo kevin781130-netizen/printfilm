@@ -13,7 +13,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from app.services.generation_orchestrator.job_model import (
     GenerationJob,
@@ -47,7 +47,8 @@ class GenerationOrchestrator:
                  max_gpu_concurrency: int = DEFAULT_MAX_GPU_CONCURRENCY,
                  max_retries: int = 3,
                  max_fallback_depth: int = 3,
-                 fallback_provider: Optional[Callable[[GenerationJob], Optional[str]]] = None,
+                 fallback_map: Optional[Mapping[str, Any]] = None,
+                 fallback_provider: Optional[Callable[[GenerationJob], Optional[Any]]] = None,
                  clock: Optional[Callable[[], float]] = None) -> None:
         self._executor = executor
         self._vram_limit_mb = int(vram_limit_mb)
@@ -55,6 +56,10 @@ class GenerationOrchestrator:
         self._max_retries = int(max_retries)
         # K07-FIX B5：fallback 限深（防環狀 fallback 無限串接）；clone 帶原 VRAM 估值照樣過准入。
         self._max_fallback_depth = int(max_fallback_depth)
+        # K07-FINAL-2FIX：fallback_map——provider→provider 名（沿用原 model）或
+        # (provider, target_model) tuple（付費→本機降級跨 provider 換 model，如
+        # {"api-tts": ("local_tts_asr", "local-tts")}）；優先於 fallback_provider 回呼。
+        self._fallback_map: Dict[str, Any] = dict(fallback_map or {})
         self._fallback_provider = fallback_provider
         self._clock = clock if clock is not None else time.monotonic
         self._heap: List[tuple] = []          # (-priority, seq, job_id)
@@ -178,12 +183,26 @@ class GenerationOrchestrator:
             # K07-FIX B5：限深 fallback（depth < max 才 clone；防環狀無限串接）；
             # clone 帶原 job 的 estimated_vram_mb 照樣過 VRAM Admission Control。
             depth = self._fallback_depth.get(job.job_id, 0)
-            if self._fallback_provider is not None and depth < self._max_fallback_depth:
-                fb = self._fallback_provider(job)
-                if fb:
+            if (self._fallback_provider is not None or self._fallback_map) \
+                    and depth < self._max_fallback_depth:
+                # K07-FINAL-2FIX：fallback_map 優先；target 可為 provider 名（沿用原 model）
+                # 或 (provider, target_model) tuple（跨 provider 目標 model——讓付費降級到
+                # 本機真正打通，例如 ("api-tts" → ("local_tts_asr", "local-tts"))）。
+                target = None
+                if job.provider in self._fallback_map:
+                    target = self._fallback_map[job.provider]
+                elif self._fallback_provider is not None:
+                    target = self._fallback_provider(job)
+                if target:
+                    if isinstance(target, (tuple, list)) and len(target) == 2:
+                        fb_provider = str(target[0])
+                        fb_model = str(target[1])
+                    else:
+                        fb_provider = str(target)
+                        fb_model = job.model
                     clone = GenerationJob(
                         job_id=f"{job.job_id}-fb", project_id=job.project_id,
-                        shot_id=job.shot_id, provider=fb, model=job.model,
+                        shot_id=job.shot_id, provider=fb_provider, model=fb_model,
                         model_version=job.model_version, input_assets=list(job.input_assets),
                         prompt=job.prompt, negative_prompt=job.negative_prompt,
                         seed=job.seed, parameters=dict(job.parameters))

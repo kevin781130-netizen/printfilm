@@ -175,6 +175,24 @@ class ComfyUIAdapter(BaseProviderAdapter):
                                 "ComfyUI 只回 prompt_id（已送出）而無最終產出資產；不得標 succeeded",
                                 retryable=False, provider=self.name,
                                 capability=request.capability.value)
+        # K07-FINAL-2FIX：每個產出資產必須是非空字串或含有效非空內容的 dict——
+        # [""]／[None]／全空資產清單→EMPTY_OUTPUT（fail-closed）。
+        for a in assets:
+            if isinstance(a, str):
+                if not a.strip():
+                    raise ProviderError("EMPTY_OUTPUT", "ComfyUI 資產含空字串（fail-closed）",
+                                        retryable=False, provider=self.name,
+                                        capability=request.capability.value)
+            elif isinstance(a, dict):
+                if not a:
+                    raise ProviderError("EMPTY_OUTPUT", "ComfyUI 資產含空物件（fail-closed）",
+                                        retryable=False, provider=self.name,
+                                        capability=request.capability.value)
+            else:
+                raise ProviderError("EMPTY_OUTPUT",
+                                    f"ComfyUI 資產型別非法（{type(a).__name__}；需非空字串或非空物件；fail-closed）",
+                                    retryable=False, provider=self.name,
+                                    capability=request.capability.value)
         return GatewayResponse(
             request_id=request.request_id, provider=self.name, model=request.model,
             capability=request.capability,
@@ -225,7 +243,22 @@ class LocalTtsAsrAdapter(BaseProviderAdapter):
                     "TTS handler 未設定（生產綁定 local_tts_asr.LocalTtsAdapter.submit 契約）",
                     provider=self.name, capability="tts")
             raw = self._invoke(self._tts_handler, request, "TTS")
-            audio = raw.get("audio", raw)
+            # K07-FINAL-2FIX：產出實質非空檢查——{}／空字串／非物件→EMPTY_OUTPUT（fail-closed）。
+            if not isinstance(raw, dict) or not raw:
+                raise ProviderError("EMPTY_OUTPUT",
+                                    "TTS handler 回傳空或非物件回應（{} 或非法型別；fail-closed）",
+                                    retryable=False, provider=self.name, capability="tts")
+            raw = _unwrap_transport_result(raw, provider=self.name, code_prefix="LOCAL_TTS_ASR")
+            # 實質音檔路徑：讀 audio 與 out 鍵（對齊真實 local_tts_asr 慣例）；
+            # 空字串／缺少／{"status":"queued"} 等非產出→EMPTY_OUTPUT。
+            audio = raw.get("audio")
+            if not (isinstance(audio, str) and audio.strip()):
+                audio = raw.get("out")
+            if not (isinstance(audio, str) and audio.strip()):
+                raise ProviderError("EMPTY_OUTPUT",
+                                    "TTS handler 未取得有效音檔路徑（audio／out 鍵；"
+                                    "如 {\"status\":\"queued\"} 不屬產出；fail-closed）",
+                                    retryable=False, provider=self.name, capability="tts")
             return GatewayResponse(
                 request_id=request.request_id, provider=self.name, model=request.model,
                 capability=request.capability,
@@ -238,7 +271,31 @@ class LocalTtsAsrAdapter(BaseProviderAdapter):
                 "ASR handler 未設定（生產綁定 local_tts_asr.LocalAsrAdapter.transcribe 契約）",
                 provider=self.name, capability="asr")
         raw = self._invoke(self._asr_handler, request, "ASR")
-        cues = raw.get("cues", raw.get("segments", []))
+        # K07-FINAL-2FIX：產出實質非空檢查——{}／空字串／非物件→EMPTY_OUTPUT。
+        if not isinstance(raw, dict) or not raw:
+            raise ProviderError("EMPTY_OUTPUT",
+                                "ASR handler 回傳空或非物件回應（{} 或非法型別；fail-closed）",
+                                retryable=False, provider=self.name, capability="asr")
+        raw = _unwrap_transport_result(raw, provider=self.name, code_prefix="LOCAL_TTS_ASR")
+        cues = raw.get("cues", raw.get("segments"))
+        # 非空 cues 清單（且內容非空）——[] 或缺 cues→EMPTY_OUTPUT。
+        if not isinstance(cues, list) or not cues:
+            raise ProviderError("EMPTY_OUTPUT",
+                                "ASR handler 未取得有效 cues（缺 cues 或空清單；fail-closed）",
+                                retryable=False, provider=self.name, capability="asr")
+        for c in cues:
+            if isinstance(c, dict):
+                if not c:
+                    raise ProviderError("EMPTY_OUTPUT", "ASR cues 含空項目（fail-closed）",
+                                        retryable=False, provider=self.name, capability="asr")
+            elif isinstance(c, str):
+                if not c.strip():
+                    raise ProviderError("EMPTY_OUTPUT", "ASR cues 含空字串（fail-closed）",
+                                        retryable=False, provider=self.name, capability="asr")
+            else:
+                raise ProviderError("EMPTY_OUTPUT",
+                                    f"ASR cues 含非法項目（{type(c).__name__}；fail-closed）",
+                                    retryable=False, provider=self.name, capability="asr")
         return GatewayResponse(
             request_id=request.request_id, provider=self.name, model=request.model,
             capability=request.capability,
@@ -256,7 +313,9 @@ class LocalTtsAsrAdapter(BaseProviderAdapter):
             raise ProviderError(f"LOCAL_TTS_ASR_{label}_ERROR", redact_secrets(str(exc), ()),
                                 retryable=False, provider=self.name,
                                 capability=request.capability.value) from exc
-        return _unwrap_transport_result(raw, provider=self.name, code_prefix="LOCAL_TTS_ASR")
+        # K07-FINAL-2FIX：空／型別檢查與 _unwrap 移至各 capability 分支
+        # （空字串／{} 需映射 EMPTY_OUTPUT，而非 BAD_RESPONSE）。
+        return raw
 
 
 __all__ = ["LMStudioAdapter", "ComfyUIAdapter", "LocalTtsAsrAdapter"]

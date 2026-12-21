@@ -24,7 +24,7 @@
 3. **VRAM Admission Control**：入列時 `estimated_vram_mb > vram_limit_mb`（預設 32768 MiB，**estimated／UNVERIFIED**）→ `VRAM_EXCEEDED` fail-closed 不入列。**估值來源＝呼叫端傳入值**（非 descriptor 自動查詢；nvidia-smi 查詢属 L5 實機，GATED）。**Fallback clone 帶原 job 估值照樣過准入**（B5）。
 4. **Concurrency**：GPU 路徑單併發；雲端 API 並發上限属 production wiring 后续（未實作，如實）。
 5. **Retry**：僅 `retryable=True` 可 retry；`max_retries`（預設 3）；**指數退避未實作**（如實——requeue 立即重排）；超限→FAILED（error 留存）。
-6. **Fallback（B5 限深）**：`fallback_provider(job)→provider 名`；**`max_fallback_depth`（預設 3）**——depth≥上限不再 clone（防環狀無限串接）；clone job_id＝`<orig>-fb` 鏈式、帶原 parameters／VRAM 估值。付費→本機降級之授權鏈如實標記（本機 provider 免費，無需付費核准）。
+6. **Fallback（B5 限深＋K07-FINAL-2FIX 跨 provider 目標 model）**：`fallback_map`（dict，**優先**）支援 `provider_name`（沿用原 model）**或 `(provider_name, target_model)` tuple**——clone 時套用目標 `provider` 與 `model`（例如 `{"api-tts": ("local_tts_asr", "local-tts-asr")}`——目標 model 須與已註冊 adapter 的 descriptor model 相符，讓付費降級到本機真正打通）；`fallback_provider` 回呼（向後相容）回傳同形（str 或 (provider, model) tuple）。**`max_fallback_depth`（預設 3）**——depth≥上限不再 clone（防環狀無限串接）；clone job_id＝`<orig>-fb` 鏈式、帶原 parameters／VRAM 估值。付費→本機降級之授權鏈如實標記（本機 provider 免費，無需付費核准）。
 7. **Timeout（B4）**：`begin_next(timeout_sec)` 掃描 running 超時→TIMED_OUT（释放 slot）；**`process_next(timeout_sec)` 於 executor 返回後依注入 `clock` 檢查 `elapsed > timeout_sec`→TIMED_OUT**（補同步執行期間掃描不到的空窗；**不可標 succeeded**）。
 8. **Cancellation（B4）**：queued→直接 CANCELLED（不計 unknown_cost——O1）；**執行中 `cancel(job_id)` 安全標 CANCELLED＋释放 slot＋不擲例外**；`complete()` 對已達終態之 job **不覆蓋**（executor 結果安全丢弃）。
 9. **Cost Tracking**：`known_cost_total`＋`unknown_cost_job_count`（**已執行且 cost 缺失才計 unknown**；queued 取消不計）；不編造定價。

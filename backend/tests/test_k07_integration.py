@@ -336,6 +336,51 @@ def test_b5_fallback_depth_limit_and_vram_carried():
     assert o._fallback_depth["j1-fb-fb-fb"] == 3
 
 
+# ============================================================ (i) K07-FINAL-2FIX：fallback_map 跨 provider 降級
+
+def test_fallback_map_cross_provider_model_downgrade():
+    # 付費 api-tts（未授權）→ fallback_map ("api-tts" → ("local_tts_asr", "local-tts-asr"))
+    # → clone 帶目標 provider＋model（原 model "default" → 本機 "local-tts-asr"）
+    # → 本機成功取得實質音檔 output_assets。
+    from app.services.model_gateway import ApiTtsAdapter
+    reg = _local_registry()
+    reg.register(ApiTtsAdapter(api_key=FAKE_KEY))   # 雲端付費 adapter（未授權即拒）
+    o = GenerationOrchestrator(
+        executor=build_gateway_executor(reg),
+        max_retries=0,
+        fallback_map={"api-tts": ("local_tts_asr", "local-tts-asr")})
+    # parameters 指定 capability（clone 至多能力 adapter 需明確能力；生产调用端同理）
+    o.enqueue(_job("fb1", "api-tts", "default", prompt="read this",
+                   parameters={"capability": "tts"}))
+    job = o.process_next()
+    assert job.status == JobStatus.FAILED
+    assert job.error["code"] == "PAID_API_AUTHORIZATION_REQUIRED"
+    assert o.pending_count() == 1
+    clone = o.begin_next()
+    assert clone is not None
+    assert clone.provider == "local_tts_asr" and clone.model == "local-tts-asr"  # 跨 provider 目標 model
+    # clone 已由 begin_next 派發（running）→ 直接经 executor＋complete 收尾
+    job2 = o.complete(clone, build_gateway_executor(reg)(clone))
+    assert job2.status == JobStatus.SUCCEEDED
+    assert job2.output_assets and job2.output_assets[0]["kind"] == "audio"
+    assert job2.output_assets[0]["path"] == "fake.wav"
+
+
+def test_fallback_map_string_value_keeps_original_model():
+    # fallback_map 值為 provider 名（非 tuple）→ 沿用原 model。
+    reg = ProviderRegistry()
+    reg.register(LMStudioAdapter(transport=FakeTransport(
+        response={"error": "hard", "retryable": False})))
+    o = GenerationOrchestrator(
+        executor=build_gateway_executor(reg), max_retries=0,
+        fallback_map={"lmstudio": "fb-llm"})
+    o.enqueue(_job("sm1", "lmstudio", "local-llm"))
+    job = o.process_next()
+    assert job.status == JobStatus.FAILED
+    clone = o.begin_next()
+    assert clone.provider == "fb-llm" and clone.model == "local-llm"  # 沿用原 model
+
+
 # ============================================================ (h) B6：紅脫敏
 
 def test_b6_transport_exception_message_redacted_in_job_error():

@@ -268,6 +268,57 @@ def test_local_tts_asr_handlers_not_configured_fail_closed():
     assert exc.value.code == "CAPABILITY_UNSUPPORTED"
 
 
+# ============================================================ K07-FINAL-2FIX：產出實質非空
+
+def _tts_registry(tts_handler, asr_handler=None):
+    reg = ProviderRegistry()
+    reg.register(LocalTtsAsrAdapter(
+        tts_handler=tts_handler,
+        asr_handler=asr_handler or (lambda p: {"cues": [{"start_ms": 0, "text": "hi"}]})))
+    return reg
+
+
+def test_local_tts_empty_output_fail_closed():
+    # {}／{"status":"queued"}／空字串／空 audio 路徑→EMPTY_OUTPUT（不得標成功）。
+    for bad in ({}, {"status": "queued"}, "", {"audio": ""}, {"out": "  "}):
+        reg = _tts_registry(lambda p, b=bad: b)
+        with pytest.raises(ProviderError) as exc:
+            reg.dispatch(GatewayRequest(request_id="tts-bad", capability="tts",
+                                        model="local-tts-asr", payload={"text": "x"}))
+        assert exc.value.code == "EMPTY_OUTPUT", f"bad={bad!r} 應 EMPTY_OUTPUT"
+        assert exc.value.retryable is False
+
+
+def test_local_tts_out_key_success():
+    # {"out": "a.wav"} 正常成功（對齊真實 local_tts_asr 慣例：audio 與 out 鍵皆可）。
+    reg = _tts_registry(lambda p: {"out": "a.wav"})
+    resp = reg.dispatch(GatewayRequest(request_id="tts-out", capability="tts",
+                                       model="local-tts-asr", payload={"text": "x"}))
+    assert resp.result["audio"] == "a.wav"
+    assert resp.result["output_assets"] == [{"kind": "audio", "path": "a.wav"}]
+
+
+def test_local_asr_empty_cues_fail_closed():
+    # 空 cues []／缺 cues／含空項目→EMPTY_OUTPUT。
+    for bad in ({"cues": []}, {"segments": []}, {"status": "ok"}, {}):
+        reg = _tts_registry(lambda p: {"audio": "a.wav"}, asr_handler=lambda p, b=bad: b)
+        with pytest.raises(ProviderError) as exc:
+            reg.dispatch(GatewayRequest(request_id="asr-empty", capability="asr",
+                                        model="local-tts-asr", payload={"src": "a.wav"}))
+        assert exc.value.code == "EMPTY_OUTPUT", f"bad={bad!r} 應 EMPTY_OUTPUT"
+
+
+def test_comfyui_empty_assets_fail_closed():
+    # [""]／[None]／空物件→EMPTY_OUTPUT（有資產清單但全空＝無實質產出）。
+    for bad in ([""], [None], [{}]):
+        ft = FakeTransport(response={"prompt_id": "p1", "output_assets": bad})
+        reg, _, _, _ = _registry(comfy_transport=ft)
+        with pytest.raises(ProviderError) as exc:
+            reg.dispatch(GatewayRequest(request_id="cf-bad", capability="t2i", model="h3-local",
+                                        payload={"workflow": {"1": {}}}))
+        assert exc.value.code == "EMPTY_OUTPUT", f"bad={bad!r} 應 EMPTY_OUTPUT"
+
+
 # ============================================================ retryable 透傳
 
 def test_retryable_transport_error_passthrough():
