@@ -1,0 +1,218 @@
+"""K07-A｜本機 Provider Adapters：LMStudio(LLM)／ComfyUI(T2I/I2I/T2V/I2V)／LocalTtsAsr(TTS/ASR)。
+
+硬边界（工單）：transport／handler 必須注入——未設定一律 fail-closed
+``TRANSPORT_NOT_CONFIGURED``；**絕不實連 localhost／外網、絕不啟動真 GPU／LM Studio／ComfyUI**。
+測試以 FakeTransport（純 CPU L1–L4；L5 實機 ``GATED NOT RUN``）。
+
+與既有模块唯讀對齊（未修改、未重複開發、runtime 不 import——避免耦合既有 subprocess 路徑）：
+- ``h3_comfy_executor.H3ComfyExecutor``：POST ``{base_url}/prompt`` ``{"prompt": workflow,
+  "client_id": ...}`` → 回應承載 ``prompt_id``；單卡互斥走 ``video_gate.slot``。
+  ComfyUIAdapter 僅保留互通欄位（base_url／endpoint／client_id 前綴／gate 名），
+  生產 GPU 派發仍由 H3ComfyExecutor 執行（K07 不重寫 executor）。
+- ``video_gate.video_gate``：單卡嚴格互斥（max_concurrency=1）。ComfyUI／LocalTtsAsr
+  descriptor ``requires_gpu=True``；K07 routing 層**不搶 slot**（實際執行由 executor／
+  TTS adapter 於派發時取得）——如實。
+- ``local_tts_asr``：``LocalTtsAdapter.submit``（``validate_tts_item`` 契約：text／voice_id／
+  lang／speed）與 ``LocalAsrAdapter.transcribe(src, out, lang)``。LocalTtsAsrAdapter 為薄層：
+  可注入 tts_handler／asr_handler（生產綁定上述契約）；**K07 不重做混音／字幕時序**。
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Dict, Mapping, Optional
+
+from app.services.model_gateway.base import (
+    BaseProviderAdapter,
+    CapabilityType,
+    GatewayRequest,
+    GatewayResponse,
+    ModelDescriptor,
+    ProviderError,
+)
+
+
+def _unwrap_transport_result(raw: Any, *, provider: str, code_prefix: str) -> Dict[str, Any]:
+    """transport 回傳映射（三 adapter 共用）：非 dict 拒；error 欄位→ProviderError。"""
+    if not isinstance(raw, dict):
+        raise ProviderError(f"{code_prefix}_BAD_RESPONSE",
+                            f"transport 回傳非 dict（得到 {type(raw).__name__}）",
+                            provider=provider)
+    if raw.get("error"):
+        raise ProviderError(f"{code_prefix}_PROVIDER_ERROR", str(raw["error"]),
+                            retryable=bool(raw.get("retryable", False)), provider=provider)
+    return raw
+
+
+class LMStudioAdapter(BaseProviderAdapter):
+    """LM Studio 本機 LLM adapter（LLM）。
+
+    transport callable 契約：``transport(url: str, payload: dict) -> dict``。
+    未注入 transport → ``TRANSPORT_NOT_CONFIGURED``（**絕不實連 localhost:1234**）。
+    """
+
+    name = "lmstudio"
+    DEFAULT_BASE_URL = "http://127.0.0.1:1234/v1"  # 互通欄位記錄；K07 絕不實連
+    ENDPOINT = "/chat/completions"
+
+    def __init__(self, *, transport: Optional[Callable[..., Any]] = None,
+                 base_url: str = DEFAULT_BASE_URL, model: str = "local-llm",
+                 model_version: str = "") -> None:
+        super().__init__(transport=transport)
+        self._base_url = base_url.rstrip("/")
+        self._model = model
+        self._model_version = model_version
+
+    def descriptors(self):
+        return (ModelDescriptor(
+            provider=self.name, model=self._model, model_version=self._model_version,
+            capabilities=(CapabilityType.LLM,),
+            requires_gpu=False, estimated_vram_mb=0,
+            requires_paid_authorization=False, pricing_known=True,  # 本機＝無計價
+        ),)
+
+    def execute(self, request: GatewayRequest) -> GatewayResponse:
+        self._require_capability(request)  # 僅 LLM
+        transport = self._require_transport()
+        url = self._base_url + self.ENDPOINT
+        payload = {"model": request.model}
+        payload.update(dict(request.payload))
+        try:
+            raw = transport(url, payload)
+        except ProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ProviderError("LMSTUDIO_TRANSPORT_ERROR", str(exc), retryable=True,
+                                provider=self.name, capability=request.capability.value) from exc
+        raw = _unwrap_transport_result(raw, provider=self.name, code_prefix="LMSTUDIO")
+        return GatewayResponse(
+            request_id=request.request_id, provider=self.name, model=request.model,
+            capability=request.capability,
+            result={"text": raw.get("text", raw.get("content", "")), "raw": raw},
+            metadata={"endpoint": self.ENDPOINT})
+
+
+class ComfyUIAdapter(BaseProviderAdapter):
+    """ComfyUI 視覺生成 adapter（T2I／I2I／T2V／I2V）。``requires_gpu=True``。
+
+    互通欄位（與 ``h3_comfy_executor`` 同源，K07 不重寫 executor）：
+    ``base_url`` 預設 ``http://127.0.0.1:8188``、endpoint ``/prompt``、POST 形
+    ``{"prompt": workflow, "client_id": "<prefix>-<request_id>"}``、回應 ``prompt_id``；
+    單卡互斥由 ``video_gate``（``GATE_NAME``）於生產派發時仲裁——K07 routing 層不搶 slot。
+    transport 未注入 → ``TRANSPORT_NOT_CONFIGURED``（**絕不實連**）。
+    """
+
+    name = "comfyui"
+    DEFAULT_BASE_URL = "http://127.0.0.1:8188"  # 與 h3_comfy_executor 預設同源
+    ENDPOINT = "/prompt"
+    GATE_NAME = "video_gate"
+    CLIENT_ID_PREFIX = "k07-comfy"
+
+    def __init__(self, *, transport: Optional[Callable[..., Any]] = None,
+                 base_url: str = DEFAULT_BASE_URL, model: str = "h3-local",
+                 model_version: str = "") -> None:
+        super().__init__(transport=transport)
+        self._base_url = base_url.rstrip("/")
+        self._model = model
+        self._model_version = model_version
+
+    def descriptors(self):
+        return (ModelDescriptor(
+            provider=self.name, model=self._model, model_version=self._model_version,
+            capabilities=(CapabilityType.T2I, CapabilityType.I2I,
+                          CapabilityType.T2V, CapabilityType.I2V),
+            requires_gpu=True, estimated_vram_mb=24000,
+            requires_paid_authorization=False, pricing_known=True,  # 本機＝無計價
+        ),)
+
+    def execute(self, request: GatewayRequest) -> GatewayResponse:
+        self._require_capability(request)  # T2I/I2I/T2V/I2V 之一
+        transport = self._require_transport()
+        url = self._base_url + self.ENDPOINT
+        workflow = request.payload.get("workflow", request.payload)
+        payload = {"prompt": dict(workflow) if isinstance(workflow, Mapping) else workflow,
+                   "client_id": f"{self.CLIENT_ID_PREFIX}-{request.request_id}"}
+        try:
+            raw = transport(url, payload)
+        except ProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ProviderError("COMFYUI_TRANSPORT_ERROR", str(exc), retryable=True,
+                                provider=self.name, capability=request.capability.value) from exc
+        raw = _unwrap_transport_result(raw, provider=self.name, code_prefix="COMFYUI")
+        return GatewayResponse(
+            request_id=request.request_id, provider=self.name, model=request.model,
+            capability=request.capability,
+            result={"prompt_id": raw.get("prompt_id", ""), "raw": raw},
+            metadata={"endpoint": self.ENDPOINT, "gate": self.GATE_NAME,
+                      "requires_gpu": True})
+
+
+class LocalTtsAsrAdapter(BaseProviderAdapter):
+    """本機 TTS／ASR 薄層 adapter。契約對齊 ``local_tts_asr``（唯讀、runtime 不 import）：
+
+    - TTS payload：``validate_tts_item`` 相容項（text／voice_id／lang／speed）；
+      生產綁定 ``LocalTtsAdapter.submit``；K07 注入 ``tts_handler(payload)->dict``。
+    - ASR payload：``src``／``out``／``lang``（``LocalAsrAdapter.transcribe`` 形）；
+      生產綁定該契約；K07 注入 ``asr_handler(payload)->dict``。
+    - handler 未注入 → ``TRANSPORT_NOT_CONFIGURED``（fail-closed；**絕不實啟 subprocess**）。
+    - ``requires_gpu=True``（video_gate docstring：IndexTTS／Whisper 均單卡互斥）；
+      K07 routing 層不搶 slot。K07 不重做混音／字幕時序。
+    """
+
+    name = "local_tts_asr"
+    GATE_NAME = "video_gate"
+
+    def __init__(self, *, tts_handler: Optional[Callable[..., Any]] = None,
+                 asr_handler: Optional[Callable[..., Any]] = None,
+                 model: str = "local-tts-asr", model_version: str = "") -> None:
+        super().__init__(transport=None)  # 本 adapter 以 handler 替代 transport（語意同）
+        self._tts_handler = tts_handler
+        self._asr_handler = asr_handler
+        self._model = model
+        self._model_version = model_version
+
+    def descriptors(self):
+        return (ModelDescriptor(
+            provider=self.name, model=self._model, model_version=self._model_version,
+            capabilities=(CapabilityType.TTS, CapabilityType.ASR),
+            requires_gpu=True, estimated_vram_mb=8000,
+            requires_paid_authorization=False, pricing_known=True,
+        ),)
+
+    def execute(self, request: GatewayRequest) -> GatewayResponse:
+        self._require_capability(request)  # TTS／ASR
+        if request.capability == CapabilityType.TTS:
+            if self._tts_handler is None:
+                raise ProviderError(
+                    "TRANSPORT_NOT_CONFIGURED",
+                    "TTS handler 未設定（生產綁定 local_tts_asr.LocalTtsAdapter.submit 契約）",
+                    provider=self.name, capability="tts")
+            raw = self._invoke(self._tts_handler, request, "TTS")
+            return GatewayResponse(
+                request_id=request.request_id, provider=self.name, model=request.model,
+                capability=request.capability,
+                result={"audio": raw.get("audio", raw), "raw": raw},
+                metadata={"gate": self.GATE_NAME, "capability": "tts"})
+        if self._asr_handler is None:
+            raise ProviderError(
+                "TRANSPORT_NOT_CONFIGURED",
+                "ASR handler 未設定（生產綁定 local_tts_asr.LocalAsrAdapter.transcribe 契約）",
+                provider=self.name, capability="asr")
+        raw = self._invoke(self._asr_handler, request, "ASR")
+        return GatewayResponse(
+            request_id=request.request_id, provider=self.name, model=request.model,
+            capability=request.capability,
+            result={"cues": raw.get("cues", raw.get("segments", [])), "raw": raw},
+            metadata={"gate": self.GATE_NAME, "capability": "asr"})
+
+    def _invoke(self, handler: Callable[..., Any], request: GatewayRequest, label: str) -> Dict[str, Any]:
+        try:
+            raw = handler(dict(request.payload))
+        except ProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ProviderError(f"LOCAL_TTS_ASR_{label}_ERROR", str(exc), retryable=False,
+                                provider=self.name, capability=request.capability.value) from exc
+        return _unwrap_transport_result(raw, provider=self.name, code_prefix="LOCAL_TTS_ASR")
+
+
+__all__ = ["LMStudioAdapter", "ComfyUIAdapter", "LocalTtsAsrAdapter"]
