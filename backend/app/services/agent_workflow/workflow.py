@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -71,6 +72,13 @@ class WorkflowEngine:
         for d in deps:
             if d not in self._tasks:
                 raise WorkflowError("MISSING_DEPENDENCY", f"依賴 {d!r} 未註冊（fail-closed）")
+        # K09-C QA F-1：max_retries 型別嚴格化——bool／NaN／inf／負數一律拒止。
+        if max_retries is not None:
+            if isinstance(max_retries, bool) or not isinstance(max_retries, (int, float)) \
+                    or math.isnan(float(max_retries)) or math.isinf(float(max_retries)) \
+                    or float(max_retries) < 0:
+                raise WorkflowError("INVALID_MAX_RETRIES",
+                                    f"max_retries 必須是非負整數（得到 {max_retries!r}）；fail-closed")
         task = Task(task_id=tid, dependencies=deps,
                     requires_human_approval=bool(requires_human_approval),
                     max_retries=self._default_max_retries if max_retries is None else int(max_retries))
@@ -114,6 +122,10 @@ class WorkflowEngine:
             raise WorkflowError("TASK_NOT_FOUND", f"task {task_id!r} 不存在")
         return task
 
+    def get_task(self, task_id: Any) -> Optional[Task]:
+        """唯讀访问（K09-C 整合层用：审批闸检查等）。"""
+        return self._tasks.get(str(task_id or ""))
+
     def _transition(self, task: Task, new_state: str, *, worker_id: Optional[str] = None,
                     fencing_token: Optional[int] = None, error_code: str = "") -> None:
         """不可變日誌条目（append-only；其後绝不修改历史条目）。"""
@@ -135,9 +147,13 @@ class WorkflowEngine:
         wid = str(worker_id or "").strip()
         if not wid:
             raise WorkflowError("INVALID_WORKER_ID", "worker_id 必須是非空字串")
+        # K09-C QA F-1：lease_sec 型別嚴格化——bool／NaN／inf／非數字／<=0 一律拒止。
+        if isinstance(lease_sec, bool) or not isinstance(lease_sec, (int, float)) \
+                or math.isnan(float(lease_sec)) or math.isinf(float(lease_sec)) \
+                or float(lease_sec) <= 0:
+            raise WorkflowError("INVALID_LEASE",
+                                f"lease_sec 必須是有限正数（得到 {lease_sec!r}）；fail-closed")
         lease = float(lease_sec)
-        if lease <= 0:
-            raise WorkflowError("INVALID_LEASE", f"lease_sec 必須是正数（得到 {lease_sec!r}）")
         expired_running = (task.state == "running" and task.lease_until <= self._clock())
         if task.state == "running" and not expired_running:
             raise WorkflowError("ALREADY_CLAIMED",
@@ -208,9 +224,10 @@ class WorkflowEngine:
         aid = str(approver_id or "").strip()
         if not aid:
             raise WorkflowError("INVALID_APPROVER_ID", "approver_id 必須是非空字串")
-        if task.worker_id and aid == task.worker_id:
+        # K09-C QA O-2：自核准檢查採 strip().casefold()（防 W1 vs w1 大小寫繞過）。
+        if task.worker_id and aid.strip().casefold() == task.worker_id.strip().casefold():
             raise WorkflowError("SELF_APPROVAL_FORBIDDEN",
-                                f"核准者 {aid!r} 不得是 worker 本人")
+                                f"核准者 {aid!r} 不得是 worker 本人（大小寫不敏感）")
         task.approved = True
         task.approver_id = aid
         self._transition(task, task.state, error_code="APPROVED")   # 状态不变、日誌可稽核
@@ -232,23 +249,64 @@ class WorkflowEngine:
     @classmethod
     def from_json(cls, data: Mapping[str, Any], *, clock=time.time) -> "WorkflowEngine":
         engine = cls(clock=clock)
-        for d in data.get("tasks", []):
-            task = Task(task_id=str(d["task_id"]), dependencies=tuple(d.get("dependencies", ())),
+        # K09-C QA F-2：from_json 嚴格校驗——結構／狀態枚舉／依賴存在性／DAG 無循環／
+        # fencing_token 合法／retries 非負；違法一律 WorkflowError fail-closed。
+        raw_tasks = data.get("tasks", [])
+        if not isinstance(raw_tasks, list):
+            raise WorkflowError("INVALID_SNAPSHOT", "tasks 必須是 list")
+        for d in raw_tasks:
+            if not isinstance(d, Mapping):
+                raise WorkflowError("INVALID_SNAPSHOT", "task 項目必須是 mapping")
+            tid = str(d.get("task_id") or "").strip()
+            if not tid:
+                raise WorkflowError("INVALID_SNAPSHOT", "task_id 必須是非空字串")
+            if str(d.get("state", "pending")) not in TASK_STATES:
+                raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} 狀態非法：{d.get('state')!r}")
+            deps = d.get("dependencies", ())
+            if not isinstance(deps, (list, tuple)):
+                raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} dependencies 必須是 list")
+            ft = d.get("fencing_token", 0)
+            if isinstance(ft, bool) or not isinstance(ft, int) or ft < 0:
+                raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} fencing_token 非法：{ft!r}")
+            rc = d.get("retry_count", 0)
+            if isinstance(rc, bool) or not isinstance(rc, int) or rc < 0:
+                raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} retry_count 非法：{rc!r}")
+            lu = d.get("lease_until", 0.0)
+            if isinstance(lu, bool) or not isinstance(lu, (int, float)):
+                raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} lease_until 非法：{lu!r}")
+            task = Task(task_id=tid, dependencies=tuple(str(x) for x in deps),
                         requires_human_approval=bool(d.get("requires_human_approval")),
                         max_retries=int(d.get("max_retries", 2)), state=str(d.get("state", "pending")),
-                        worker_id=str(d.get("worker_id", "")),
-                        fencing_token=int(d.get("fencing_token", 0)),
-                        lease_until=float(d.get("lease_until", 0.0)),
-                        retry_count=int(d.get("retry_count", 0)),
+                        worker_id=str(d.get("worker_id", "")), fencing_token=int(ft),
+                        lease_until=float(lu), retry_count=int(rc),
                         approved=bool(d.get("approved", False)),
                         approver_id=str(d.get("approver_id", "")),
                         error_code=str(d.get("error_code", "")))
             engine._tasks[task.task_id] = task
-        engine._log = [dict(e) for e in data.get("log", [])]
+        raw_log = data.get("log", [])
+        if not isinstance(raw_log, list):
+            raise WorkflowError("INVALID_SNAPSHOT", "log 必須是 list")
+        for e in raw_log:
+            if not isinstance(e, Mapping):
+                raise WorkflowError("INVALID_SNAPSHOT", "log 項目必須是 mapping")
+            engine._log.append(dict(e))
+        # 依賴存在性＋DAG 無循環（全圖檢查）
+        for task in engine._tasks.values():
+            for dep in task.dependencies:
+                if dep not in engine._tasks:
+                    raise WorkflowError("INVALID_SNAPSHOT",
+                                        f"task {task.task_id!r} 依賴 {dep!r} 不存在於快照")
+        for task in engine._tasks.values():
+            if engine._creates_cycle(task.task_id):
+                raise WorkflowError("INVALID_SNAPSHOT",
+                                    f"快照含循環依賴：task {task.task_id!r}")
         # 恢復规则：running 且 lease 已過期→claimable（安全重試）；已完成任務不重跑。
+        # K09-C QA O-1：恢复时清掉 worker_id（回到未持有状态）＋lease 归零。
         now = clock()
         for task in engine._tasks.values():
             if task.state == "running" and task.lease_until <= now:
+                task.worker_id = ""
+                task.lease_until = 0.0
                 engine._transition(task, "claimable", error_code="LEASE_EXPIRED_ON_RECOVERY")
         return engine
 

@@ -18,9 +18,11 @@ from app.services.mcp_command.contract import (
     redact_sensitive,
     validate_parameter_paths,
 )
+from app.services.mcp_command.gateway_runner import AgentCommandRunner
 
 __all__ = [
     "DEFAULT_PATH_EXTENSIONS",
+    "AgentCommandRunner",
     "CommandSecurityError",
     "CommandSecurityGateway",
     "DirectorCommand",

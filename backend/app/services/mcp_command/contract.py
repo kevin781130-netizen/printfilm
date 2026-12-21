@@ -48,7 +48,31 @@ FORBIDDEN_TARGET_KEYS = frozenset({"x", "y", "click_coords", "fuzzy_name",
 # ---------------------------------------------------------------- 憑證脱敏
 SENSITIVE_KEY_FRAGMENTS: Tuple[str, ...] = ("token", "secret", "api_key", "password",
                                             "authorization", "bearer", "credential")
+# K09-C QA F-2：比對前 key 正規化（移除 _/-/空白後 lower）——apiKey/api-key/Api_Key 全命中。
+_SENSITIVE_FRAGMENTS_NORM: Tuple[str, ...] = tuple(
+    re.sub(r"[_\-\s]", "", frag).lower() for frag in SENSITIVE_KEY_FRAGMENTS)
 REDACTED = "***REDACTED***"
+
+
+def _norm_key(key: Any) -> str:
+    return re.sub(r"[_\-\s]", "", str(key)).lower()
+
+
+def _scan_forbidden_keys(value: Any) -> Optional[str]:
+    """K09-C QA F-1：遞迴掃描任意層級 dict/list 的禁按鍵（回傳首个命中 key 或 None）。"""
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            if str(k).strip().lower() in FORBIDDEN_TARGET_KEYS:
+                return str(k)
+            hit = _scan_forbidden_keys(v)
+            if hit is not None:
+                return hit
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            hit = _scan_forbidden_keys(v)
+            if hit is not None:
+                return hit
+    return None
 # ---------------------------------------------------------------- 路徑閘門
 DEFAULT_PATH_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp", ".wav",
                                              ".mp3", ".mp4", ".mov", ".json", ".txt", ".srt")
@@ -67,12 +91,13 @@ class CommandSecurityError(ValueError):
 
 
 def redact_sensitive(value: Any) -> Any:
-    """遞迴脱敏：key（不分大小寫）含敏感字串片段→值改 REDACTED；dict/list 逐項；其餘原樣。"""
+    """遞迴脱敏：key 正規化（移除 _/-/空白後 lower）含敏感片段→值改 REDACTED
+    （apiKey/api-key/Api_Key 与原有敏感鍵 100% 命中——K09-C QA F-2）；dict/list 逐項。"""
     if isinstance(value, Mapping):
         out = {}
         for k, v in value.items():
-            kl = str(k).lower()
-            if any(frag in kl for frag in SENSITIVE_KEY_FRAGMENTS):
+            kn = _norm_key(k)
+            if any(frag in kn for frag in _SENSITIVE_FRAGMENTS_NORM):
                 out[k] = REDACTED
             else:
                 out[k] = redact_sensitive(v)
@@ -83,8 +108,8 @@ def redact_sensitive(value: Any) -> Any:
 
 
 def _is_sensitive_key(key: str) -> bool:
-    kl = str(key).lower()
-    return any(frag in kl for frag in SENSITIVE_KEY_FRAGMENTS)
+    kn = _norm_key(key)
+    return any(frag in kn for frag in _SENSITIVE_FRAGMENTS_NORM)
 
 
 @dataclass(frozen=True)
@@ -123,11 +148,12 @@ class DirectorCommand:
             raise CommandSecurityError(
                 "TARGET_ID_INVALID",
                 f"target_object_id {self.target_object_id!r} 不符合穩定結構（proj_/ep_/scene_/shot_/asset_/cut_ + ID）")
-        for key in (self.parameters or {}):
-            if str(key).strip().lower() in FORBIDDEN_TARGET_KEYS:
-                raise CommandSecurityError(
-                    "FUZZY_OR_COORDINATE_TARGET_FORBIDDEN",
-                    f"嚴禁以名稱模糊匹配／UI 座標定位關鍵資產：禁按 {key!r}")
+        # K09-C QA F-1：**遞迴掃描**parameters（任意層級 dict 與 list）——巢狀禁按鍵不再繞過。
+        hit = _scan_forbidden_keys(self.parameters)
+        if hit is not None:
+            raise CommandSecurityError(
+                "FUZZY_OR_COORDINATE_TARGET_FORBIDDEN",
+                f"嚴禁以名稱模糊匹配／UI 座標定位關鍵資產：巢狀禁按 {hit!r}")
         # operation 已知性（未知→-32602 UNKNOWN_OPERATION）
         if self.operation not in OPERATION_PERMISSIONS:
             raise CommandSecurityError("UNKNOWN_OPERATION", f"未知 operation：{self.operation!r}",
@@ -192,6 +218,9 @@ def validate_parameter_paths(parameters: Mapping[str, Any], *,
         norm = s.replace("\\", "/")
         if norm.startswith("\\\\") or norm.startswith("//"):
             raise CommandSecurityError("PATH_NOT_ALLOWED", f"UNC／裝置路徑被拒止：{s!r}")
+        # K09-C QA O-1：凡含 ":"（Windows drive-relative 如 C:relative.png／ADS）一律拒止。
+        if ":" in norm:
+            raise CommandSecurityError("PATH_NOT_ALLOWED", f"路徑含 :（drive-relative／ADS）被拒止：{s!r}")
         if ".." in [seg for seg in norm.split("/")]:
             raise CommandSecurityError("PATH_NOT_ALLOWED", f"路徑含 .. 穿越被拒止：{s!r}")
         is_absolute = norm.startswith("/") or re.match(r"^[A-Za-z]:/", norm) is not None

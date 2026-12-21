@@ -164,9 +164,14 @@ def test_path_gate_rejects(bad_path):
 def test_path_gate_accepts_relative_and_rooted():
     gw = CommandSecurityGateway()
     assert gw.submit(_cmd(parameters={"asset_path": "assets/ref.png"}))["ok"] is True
-    gw2 = CommandSecurityGateway(allowed_roots=["D:/AI/projects"])
-    assert gw2.submit(_cmd(parameters={"p": "D:/AI/projects/x/ref.png"}))["ok"] is True
-    assert gw2.submit(_cmd(command_id="c2", parameters={"p": "D:/Other/x.png"}))["code"] == "PATH_NOT_ALLOWED"
+    # K09-C QA O-1（严格規則）：凡含 ":" 一律 PATH_NOT_ALLOWED——Windows _drive 路徑（含
+    # allowed_roots 下）全拒；rooted 闸以 POSIX 绝对路徑实证。
+    gw2 = CommandSecurityGateway(allowed_roots=["/srv/projects"])
+    assert gw2.submit(_cmd(parameters={"p": "/srv/projects/x/ref.png"}))["ok"] is True
+    assert gw2.submit(_cmd(command_id="c2", parameters={"p": "/etc/x.png"}))["code"] == "PATH_NOT_ALLOWED"
+    gw3 = CommandSecurityGateway(allowed_roots=["D:/AI/projects"])
+    assert gw3.submit(_cmd(command_id="c3", parameters={"p": "C:relative.png"}))["code"] == "PATH_NOT_ALLOWED"
+    assert gw3.submit(_cmd(command_id="c4", parameters={"p": "D:/AI/projects/x.png"}))["code"] == "PATH_NOT_ALLOWED"
 
 
 # ============================================================ 冪等帳本
