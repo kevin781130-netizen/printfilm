@@ -98,13 +98,15 @@ class SnapshotManager:
                         checksum=_snapshot_checksum(f"snap_{d}_{self._counter}", d, stored),
                         payload=stored, created_at=self._clock())
         self._snapshots[snap.snapshot_id] = snap
-        return snap
+        # 條件 2：回傳 deepcopy——修改回傳物件绝不污染内部快照／破坏 rollback。
+        return copy.deepcopy(snap)
 
     def get(self, snapshot_id: str) -> Snapshot:
         snap = self._snapshots.get(str(snapshot_id or ""))
         if snap is None:
             raise RecoveryError("SNAPSHOT_NOT_FOUND", f"快照 {snapshot_id!r} 不存在")
-        return snap
+        # 條件 2：回傳 deepcopy（同上）。
+        return copy.deepcopy(snap)
 
     def verify(self, snapshot: Snapshot) -> bool:
         """校驗完整性：id／domain／payload 任一被篡改→抛 SNAPSHOT_CORRUPTED。"""
@@ -193,7 +195,8 @@ class JobRecoveryLedger:
         """执行／续跑一个 job（故障注入：executor 自行抛例外即可測）。
 
         執行前硬检查：已 succeeded→``ALREADY_SUCCEEDED``；running→``JOB_RUNNING_REENTRY``；
-        ``attempts >= max_retries``→``MAX_RETRIES_EXCEEDED`` 立即拒跑（不再超額执行）。"""
+        ``attempts > max_retries``→``MAX_RETRIES_EXCEEDED`` 立即拒跑（初始 1 次＋最多
+        ``max_retries`` 次重試；``max_retries=0`` 跑 1 次、``=1`` 最多 2 次）。"""
         job = self.get(job_id)
         if job.state == "succeeded":
             raise RecoveryError("ALREADY_SUCCEEDED",
@@ -201,7 +204,8 @@ class JobRecoveryLedger:
         if job.state == "running":
             raise RecoveryError("JOB_RUNNING_REENTRY",
                                 f"job {job_id!r} 正在执行——禁止重入（重啟殘留先 mark_interrupted）")
-        if job.attempts >= self._max_retries:
+        # 條件 3：允許初始執行 1 次＋最多 max_retries 次重試（attempts > max_retries 才阻斷）。
+        if job.attempts > self._max_retries:
             job.state = "failed"
             job.error_code = "MAX_RETRIES_EXCEEDED"
             return {"status": "stopped", "error_code": "MAX_RETRIES_EXCEEDED",

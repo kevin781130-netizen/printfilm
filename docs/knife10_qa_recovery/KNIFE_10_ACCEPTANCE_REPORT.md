@@ -15,7 +15,7 @@ L1–L4 純 CPU 實證；L5 真 GPU／實機 **GATED NOT RUN**。
 | 7 | 同 HEAD 先 FAIL 後 PASS 不可蓋過 | `is_head_trusted=False`、`effective_verdict=FAIL` | ✓ |
 | 8 | NOT_RUN 不当 PASS | 不信任、effective_verdict=NOT_RUN | ✓ |
 | 9 | 五類快照＋竄改拒止＋精確 Rollback | 五域建立；SNAPSHOT_CORRUPTED；rollback 精確還原 | ✓ |
-| 10 | 故障注入＋重啟恢復不重复执行 | InjectedFault→安全續跑；ALREADY_SUCCEEDED；JSON 往返 | ✓ |
+| 10 | 故障注入＋重啟恢復不重复执行 | executor 抛例外→安全續跑；ALREADY_SUCCEEDED；JSON 往返 | ✓ |
 | 11 | 参数全 fail-closed | bool/NaN/inf/負數／非法枚舉全拒 | ✓ |
 | 12 | K01–K09 零触、11 檔全新增 | `git diff --name-status` 全 `A`、0 deletions | ✓ |
 

@@ -120,7 +120,8 @@ class QaGate:
         self._locked = frozenset(ids)
 
     def is_locked(self, asset_id: str) -> bool:
-        return str(asset_id or "") in self._locked
+        # 條件 4：比對前 .strip()（與集合内元素一致，防 "hero " 绕過鎖定）。
+        return str(asset_id or "").strip() in self._locked
 
     def evaluate(self, findings: Sequence[QaFinding]) -> GateResult:
         """硬阻斷裁決：任一 P0→BLOCK/P0_STOP；鎖定資產缺陷→LOCKED_ASSET_MUTATION_FORBIDDEN。"""
@@ -191,8 +192,12 @@ class AutoReworkEngine:
             aid = str(approver_id or "").strip()
             if not aid:
                 raise QaError("INVALID_APPROVER_ID", "approver_id 必須是非空字串")
+            # 條件 1：author_id 必非空（防省略 author_id 略過自核准檢查）。
             author = str(author_id or "").strip()
-            if author and aid.casefold() == author.casefold():
+            if not author:
+                raise QaError("INVALID_AUTHOR_ID",
+                              "requires_human_approval 時 author_id 必須是非空字串")
+            if aid.casefold() == author.casefold():
                 raise QaError("SELF_APPROVAL_FORBIDDEN",
                               f"核准者 {aid!r} 不得是作者本人（大小寫不敏感）")
         history: List[str] = ["generate"]

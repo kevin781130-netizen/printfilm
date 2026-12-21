@@ -199,10 +199,21 @@ def test_bot_cannot_approve_rework():
             eng.run(task_id="t", requires_human_approval=True, approver_role=role,
                     approver_id="boss", validate=lambda a, c: [])
         assert exc.value.code == "BOT_APPROVAL_FORBIDDEN", f"role={role!r}"
-    # human 独立核准→放行。
+    # human 独立核准（带 author_id）→放行。
     out = eng.run(task_id="t", requires_human_approval=True, approver_role="human",
-                  approver_id="boss", validate=lambda a, c: [])
+                  approver_id="boss2", author_id="boss", validate=lambda a, c: [])
     assert out.state == "accepted"
+
+
+def test_c1_missing_author_id_fail_closed():
+    # 條件 1：requires_human_approval 時 author_id 未傳／空白→拒止（防略過自核准檢查）。
+    gate = QaGate()
+    eng = AutoReworkEngine(gate=gate, max_retries=3, max_cost_usd=10.0)
+    for bad_author in ("", "   ", None):
+        with pytest.raises(QaError) as exc:
+            eng.run(task_id="t", requires_human_approval=True, approver_role="human",
+                    approver_id="boss", author_id=bad_author, validate=lambda a, c: [])
+        assert exc.value.code == "INVALID_AUTHOR_ID", f"bad={bad_author!r}"
 
 
 def test_rework_accepts_after_fix():
@@ -473,6 +484,29 @@ def test_s2_json_export_import_isolated():
     assert mgr2.rollback(inner) == {"clips": [{"id": 1}]}    # 内部仍精確
 
 
+def test_c2_returned_snapshot_deepcopy_isolated():
+    # 條件 2：create_snapshot／get 回傳 deepcopy——修改回傳物件绝不污染内部快照。
+    mgr = SnapshotManager()
+    snap = mgr.create_snapshot("project", {"scenes": [1, 2]})
+    snap.payload["scenes"].append(99)                        # 修改回傳物件
+    snap.payload["injected"] = True
+    got = mgr.get(snap.snapshot_id)
+    got.payload["scenes"].append(100)                        # 修改 get 回傳
+    inner = mgr.rollback(mgr.get(snap.snapshot_id))          # 内部仍精確
+    assert inner == {"scenes": [1, 2]}
+
+
+def test_c4_is_locked_strips_whitespace():
+    # 條件 4："hero " 帶尾端空白仍命中鎖定（防绕過鎖定被返工）。
+    gate = QaGate(locked_asset_ids=("hero",))
+    assert gate.is_locked("hero ") is True
+    assert gate.is_locked(" hero\t") is True
+    eng = AutoReworkEngine(gate=gate, max_retries=3, max_cost_usd=10.0)
+    out = eng.run(task_id="t",
+                  validate=lambda a, c: [_f(sev="P1", asset_id="hero ")])
+    assert out.state == "stopped" and out.code == "LOCKED_ASSET_MUTATION_FORBIDDEN"
+
+
 def test_rollback_restores_exact_state():
     mgr = SnapshotManager()
     original = {"timeline": {"clips": [1, 2, 3]}, "nested": {"a": {"b": 1}}}
@@ -519,7 +553,7 @@ def test_fault_then_safe_resume():
 
 
 def test_j1_retry_limit_blocks_before_execution():
-    # J1：達上限後再呼叫→立即拒跑，不再超額执行 executor。
+    # J1＋條件 3：初始 1 次＋最多 max_retries 次重試；超過即拒跑，不再超額执行。
     runs = []
 
     def failing():
@@ -527,12 +561,28 @@ def test_j1_retry_limit_blocks_before_execution():
         raise RuntimeError("x")
     led = JobRecoveryLedger(max_retries=1)
     led.register("j1")
-    r1 = led.run_job("j1", failing)
-    assert r1["status"] == "failed"
-    for _ in range(5):                                      # 反复呼叫
+    r1 = led.run_job("j1", failing)                          # 初始執行
+    assert r1["status"] == "failed" and len(runs) == 1
+    r2 = led.run_job("j1", failing)                          # 第 1 次重試（允许）
+    assert r2["status"] == "failed" and len(runs) == 2
+    for _ in range(5):                                       # 超過上限→立即拒跑
         r = led.run_job("j1", lambda: runs.append(1))
         assert r["status"] == "stopped" and r["error_code"] == "MAX_RETRIES_EXCEEDED"
-    assert len(runs) == 1                                   # executor 只跑过 1 次
+    assert len(runs) == 2                                    # executor 只跑过 2 次（1＋1 重試）
+
+
+def test_c3_max_retries_zero_runs_once():
+    # 條件 3：max_retries=0→只跑 1 次；max_retries=1→最多 2 次。
+    runs0 = []
+
+    def fail0():
+        runs0.append(1)
+        raise RuntimeError("x")
+    led0 = JobRecoveryLedger(max_retries=0)
+    led0.register("j")
+    assert led0.run_job("j", fail0)["status"] == "failed"
+    assert led0.run_job("j", fail0)["status"] == "stopped"
+    assert len(runs0) == 1
 
 
 def test_j3_running_reentry_forbidden():
