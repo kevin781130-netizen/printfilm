@@ -11,6 +11,7 @@ from app.services.generation_orchestrator.job_model import (
 from app.services.generation_orchestrator.orchestrator import (
     GenerationOrchestrator,
     OrchestratorError,
+    build_gateway_executor,
 )
 
 __all__ = [
@@ -19,4 +20,5 @@ __all__ = [
     "GenerationOrchestrator",
     "JobStatus",
     "OrchestratorError",
+    "build_gateway_executor",
 ]
