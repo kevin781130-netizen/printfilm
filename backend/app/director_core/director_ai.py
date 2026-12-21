@@ -21,8 +21,25 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Mapping, Sequence
 
-from app.director_core.cinematography_rules import evaluate_shot_pair_cinematography
+from app.director_core.cinematography_rules import (
+    evaluate_shot_pair_cinematography,
+    extract_cinematography_input,
+)
 from app.director_core.contract import ShotContract
+
+# K05-FIX：連戲可評估欄位（檢查器实际消费的键）；兩側皆無→explicit unassessed，绝不静默當成通過
+_EVALUABLE_CINEMA_KEYS: tuple[str, ...] = (
+    "axis_side", "screen_direction", "eyeline", "crossing_exception", "crossing_reason",
+    "is_reverse_shot", "subject_id", "target_id", "action_id", "action_progress",
+    "character_positions", "allow_spatial_jump",
+)
+
+
+def _has_evaluable_cinematography(data: Mapping[str, Any]) -> bool:
+    """評估輸入是否含至少一個檢查器可消费的欄位（camera_pos 三元組齐備另计）。"""
+    if any(data.get(key) is not None for key in _EVALUABLE_CINEMA_KEYS):
+        return True
+    return all(data.get(key) is not None for key in ("camera_pos", "subject_a_pos", "subject_b_pos"))
 
 ALLOWED_SUGGESTION_FIELDS: frozenset[str] = frozenset(
     {
@@ -319,13 +336,34 @@ class DirectorProposalStore:
 
         continuity_summary: tuple[dict[str, Any], ...] = ()
         if previous_shot_for_continuity is not None:
+            # K05-FIX（K05_C_QA 觀察 1／CLAUDE_FINAL_REVIEW §3-1、§5-2）：缺 shot_pair_current 時
+            # 不再縮成 {"shot_id","scene_id"}（檢查器静默略過→看似通過的 fail-open），改以
+            # **套用後的 new_shot** 经 extract_cinematography_input 對映（camera.axis.* 巢狀→扁平）
+            # 與 previous_shot_for_continuity 做真實連戲檢查；两侧皆缺可評估欄位→
+            # explicit continuity_status="unassessed"，绝不静默當成通過。
+            prev_eval = extract_cinematography_input(previous_shot_for_continuity)
             current_eval = (
-                dict(shot_pair_current)
+                extract_cinematography_input(shot_pair_current)
                 if shot_pair_current is not None
-                else {"shot_id": new_shot.shot_id, "scene_id": new_shot.scene_id}
+                else extract_cinematography_input(new_shot)
             )
-            violations = evaluate_shot_pair_cinematography(previous_shot_for_continuity, current_eval)
+            violations = evaluate_shot_pair_cinematography(prev_eval, current_eval)
             continuity_summary = tuple(v.to_dict() for v in violations)
+            if not _has_evaluable_cinematography(prev_eval) and not _has_evaluable_cinematography(current_eval):
+                # 工单口径：两侧皆缺可评估栏位→explicit unassessed，绝不静默当成通过。
+                # （单侧缺栏位时检查器仅能跳过该侧比对——属已知限制，见 K05_FIX_REPORT。）
+                continuity_summary = continuity_summary + ({
+                    "code": "CONTINUITY_UNASSESSED",
+                    "severity": "info",
+                    "continuity_status": "unassessed",
+                    "reason": "insufficient_cinematography_data",
+                    "evidence": {
+                        "has_evaluable_previous": _has_evaluable_cinematography(prev_eval),
+                        "has_evaluable_current": _has_evaluable_cinematography(current_eval),
+                    },
+                    "shot_a_id": str(prev_eval.get("shot_id") or "previous"),
+                    "shot_b_id": str(current_eval.get("shot_id") or new_shot.shot_id),
+                },)
 
         updated = DirectorProposal(
             proposal_id=proposal.proposal_id,

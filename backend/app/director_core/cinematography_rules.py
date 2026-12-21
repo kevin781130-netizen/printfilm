@@ -33,7 +33,8 @@ class ShotSize(str, Enum):
 
 
 class CameraMovement(str, Enum):
-    """14 類標準運鏡（完整包含 Dolly In/Out、Rack Focus 與 Follow Focus）。"""
+    """15 值涵蓋 14 類運鏡（rack_focus 與 follow_focus 同屬「調焦」一類、分开保留兩值；
+    完整包含 Dolly In/Out、Rack Focus 與 Follow Focus）。"""
 
     PAN = "pan"
     TILT = "tilt"
@@ -140,6 +141,103 @@ def _get(shot: Any, key: str, default: Any = None) -> Any:
     return getattr(shot, key, default)
 
 
+# ---------------------------------------------------------------------------
+# K05-FIX：ShotContract（camera.axis.* 巢狀）→ 檢查器扁平輸入之單一對映
+#
+# 背景（K05_CLAUDE_FINAL_REVIEW §2）：K05-B 檢查器原本只讀頂層扁平鍵；K05-A 契約把
+# screen_direction／crossing_exception／crossing_reason／line_of_action_deg 放在
+# camera.axis.* 巢狀，導致真實 ShotContract 送進檢查器「偵測不到任何違規」（fail-open）。
+# 本對映函式為兩世界的單一橋接；契約缺少 axis_side／eyeline／subject_id／target_id 欄位
+# （本次不強補契約 schema），其合規載體為 ShotContract.extensions 字典或呼叫端扁平 dict。
+# ---------------------------------------------------------------------------
+
+_FLAT_CINEMA_KEYS: tuple[str, ...] = (
+    "shot_id", "scene_id", "shot_size",
+    "axis_side", "eyeline", "subject_id", "target_id", "is_reverse_shot",
+    "action_id", "action_progress", "character_positions", "allow_spatial_jump",
+    "camera_pos", "subject_a_pos", "subject_b_pos",
+    "screen_direction", "crossing_exception", "crossing_reason",
+)
+
+_AXIS_KEYS: tuple[str, ...] = (
+    "screen_direction", "crossing_exception", "crossing_reason", "line_of_action_deg",
+)
+
+# 兩個同名 ShotSize enum 值不同（K05-B "ots" vs 契約 "over_the_shoulder"）→ 正規化為契約口徑
+_SHOT_SIZE_CANONICAL: dict[str, str] = {"ots": "over_the_shoulder"}
+
+
+def _enum_to_str(value: Any) -> Any:
+    return value.value if isinstance(value, Enum) else value
+
+
+def _pydantic_extras(obj: Any) -> dict[str, Any]:
+    """pydantic `extra="allow"` 的額外欄位（model_extra）；非 pydantic／無 extras → {}。"""
+    extras = getattr(obj, "model_extra", None)
+    return dict(extras) if isinstance(extras, Mapping) else {}
+
+
+def extract_cinematography_input(shot: Any) -> dict[str, Any]:
+    """把镜头資料（真實 ShotContract／任意物件／扁平 dict）對映成檢查器可读的扁平 dict。
+
+    **永不修改輸入、永不擲錯**（缺欄回 None 由檢查器跳过）。規則：
+    - 扁平 dict／Mapping：淺拷貝原樣保留（既有呼叫端行为不变）；
+    - 物件（ShotContract 等）：讀頂層攝影鍵＋pydantic extras＋`extensions` 字典
+      （契約外欄位 axis_side／eyeline／subject_id／target_id 等的合規載體）；
+    - `camera.axis.*` 巢狀（pydantic 属性或嵌套 dict 皆可）攤平到頂層鍵；
+      **頂層既有鍵优先**（flat dict 呼叫端不被巢狀覆盖）；
+    - enum → 字串值；`shot_size` 正規化：`"ots"` → `"over_the_shoulder"`（兩 enum 等價）。
+    """
+    out: dict[str, Any] = {}
+    if shot is None:
+        return out
+
+    if isinstance(shot, Mapping):
+        out.update(dict(shot))  # 淺拷貝；不修改原 dict
+        container: Any = shot
+    else:
+        container = shot
+        for key in _FLAT_CINEMA_KEYS:
+            value = getattr(shot, key, None)
+            if value is not None:
+                out[key] = _enum_to_str(value)
+        for key, value in _pydantic_extras(shot).items():
+            out.setdefault(key, value)
+        # ShotContract.extensions（dict）：契約外檢查器欄位的合規載體
+        extensions = getattr(shot, "extensions", None)
+        if isinstance(extensions, Mapping):
+            for key in _FLAT_CINEMA_KEYS:
+                if key in extensions and out.get(key) is None:
+                    out[key] = _enum_to_str(extensions[key])
+
+    # camera.axis.* 巢狀（属性或 dict；camera 本身也可能带 extras/巢狀 dict）
+    camera = out.get("camera")
+    if camera is None and not isinstance(shot, Mapping):
+        camera = getattr(shot, "camera", None)
+    if camera is not None:
+        axis = camera.get("axis") if isinstance(camera, Mapping) else getattr(camera, "axis", None)
+        if axis is not None:
+            axis_map = dict(axis) if isinstance(axis, Mapping) else {
+                key: _enum_to_str(getattr(axis, key))
+                for key in _AXIS_KEYS if getattr(axis, key, None) is not None
+            }
+            for key, value in axis_map.items():
+                if value is not None:
+                    out.setdefault(key, value)
+            # Camera 模型自身的 extras（extra="allow"）
+            if not isinstance(camera, Mapping):
+                for key, value in _pydantic_extras(camera).items():
+                    out.setdefault(key, value)
+
+    # shot_size 兩 enum 等價正規化（ots ↔ over_the_shoulder）
+    shot_size = out.get("shot_size")
+    if shot_size is not None:
+        normalized = _enum_to_str(shot_size)
+        if isinstance(normalized, str):
+            out["shot_size"] = _SHOT_SIZE_CANONICAL.get(normalized.strip().lower(), normalized)
+    return out
+
+
 def _axis_side_for_shot(shot: Any) -> str | None:
     explicit = _get(shot, "axis_side")
     if isinstance(explicit, str) and explicit.strip():
@@ -180,7 +278,14 @@ def evaluate_shot_pair_cinematography(
     *,
     max_spatial_jump_m: float = 3.0,
 ) -> list[CinematographyViolation]:
-    """檢查相鄰兩鏡的 180° 軸線、畫面方向、視線、正反打、動作銜接與空間連續性。"""
+    """檢查相鄰兩鏡的 180° 軸線、畫面方向、視線、正反打、動作銜接與空間連續性。
+
+    K05-FIX：入口自動经 ``extract_cinematography_input`` 對映——直接喂入兩個真實
+    ShotContract（camera.axis.* 巢狀）即可偵測 SCREEN_DIRECTION／AXIS_180／crossing
+    豁免與拒絕；扁平 dict 呼叫端行为不变（extract 为冪等淺拷貝）。
+    """
+    shot_a = extract_cinematography_input(shot_a)
+    shot_b = extract_cinematography_input(shot_b)
     shot_a_id = str(_get(shot_a, "shot_id") or "shot_a")
     shot_b_id = str(_get(shot_b, "shot_id") or "shot_b")
 
@@ -376,4 +481,5 @@ __all__ = [
     "compute_horizontal_fov_deg",
     "evaluate_sequence_cinematography",
     "evaluate_shot_pair_cinematography",
+    "extract_cinematography_input",
 ]
