@@ -260,15 +260,52 @@ def _check_edl_source(source: Any, field: str) -> None:
 
 
 def _check_event_line_safety(event: Any, index: int) -> None:
-    """export_edl_from_events 用：事件所有會寫入 EDL 行的欄位逐一套用相同檢查。"""
+    """export_edl_from_events 用：事件逐欄嚴格型別/空值/安全檢查（K06-EDL-TYPE-STRICT C1+C2；fail-closed）。
+
+    - event 必須是 dict → 否則 EDL_INVALID_EVENT（不再靠下游 KeyError）；
+    - 必填鍵＝寫入 EDL 行的 7 欄位：reel／track／transition／source_in_tc／source_out_tc／
+      record_in_tc／record_out_tc（工單簡寫 source_in 等即 parse_cmx3600_edl 產出的 _tc 實名欄位）：
+      缺鍵／None／非 str／空字串一律拒止——reel 空/None/非 str → EDL_INVALID_SOURCE，
+      其餘 → EDL_INVALID_EVENT；
+    - 可選 clip_name：非 None 時必須為 str（自訂 __str__ 的非字串物件不過 isinstance、
+      永不進 f-string）→ 否則 EDL_UNSAFE_TEXT；安全字元檢查照舊；
+    - 事件編號 'event'：缺／非整數 → EDL_INVALID_EVENT。
+    """
     label = f"event[{index}]"
-    if isinstance(event, dict):
-        _check_edl_source(event.get("reel"), label)  # 空白检查在前（同 export_cmx3600_edl 顺序）
-    for fld in ("reel", "track", "transition", "source_in_tc", "source_out_tc",
+    if not isinstance(event, dict):
+        raise TimelineExchangeError("EDL_INVALID_EVENT",
+                                    f"{label} 必須是 dict（得到 {type(event).__name__}）")
+    ev_no = event.get("event", "<缺>")
+    if "event" not in event or isinstance(ev_no, bool) or not isinstance(ev_no, int):
+        raise TimelineExchangeError("EDL_INVALID_EVENT",
+                                    f"{label} event 編號必須是整數（得到 {type(ev_no).__name__}）")
+    # reel：缺/None/非 str/空 → EDL_INVALID_SOURCE；空白检查在前（同 export_cmx3600_edl 顺序）
+    if "reel" not in event:
+        raise TimelineExchangeError("EDL_INVALID_SOURCE", f"{label} 缺必填鍵 reel")
+    reel = event["reel"]
+    if reel is None or not isinstance(reel, str) or reel == "":
+        raise TimelineExchangeError("EDL_INVALID_SOURCE",
+                                    f"{label} reel 必須是非空字串（得到 {type(reel).__name__}）")
+    _check_edl_source(reel, label)
+    _check_edl_safe_text(reel, f"{label} reel")
+    # 其餘行內欄位：缺/None/非 str/空 → EDL_INVALID_EVENT
+    for fld in ("track", "transition", "source_in_tc", "source_out_tc",
                 "record_in_tc", "record_out_tc"):
-        _check_edl_safe_text(event.get(fld) if isinstance(event, dict) else None, f"{label} {fld}")
-    if isinstance(event, dict):
-        _check_edl_safe_text(event.get("clip_name"), f"{label} clip_name")
+        if fld not in event:
+            raise TimelineExchangeError("EDL_INVALID_EVENT", f"{label} 缺必填鍵 {fld}")
+        v = event[fld]
+        if v is None or not isinstance(v, str) or v == "":
+            raise TimelineExchangeError("EDL_INVALID_EVENT",
+                                        f"{label} {fld} 必須是非空字串（得到 {type(v).__name__}）")
+        _check_edl_safe_text(v, f"{label} {fld}")
+    # 可選 clip_name：非 None 必須為 str（非字串物件含自訂 __str__ 一律拒止）
+    if event.get("clip_name") is not None:
+        cn = event["clip_name"]
+        if not isinstance(cn, str):
+            raise TimelineExchangeError("EDL_UNSAFE_TEXT",
+                                        f"{label} clip_name 必須是 str 或 None（得到 {type(cn).__name__}；"
+                                        f"自訂 __str__ 非字串物件不進 EDL 行）")
+        _check_edl_safe_text(cn, f"{label} clip_name")
 
 
 def _track_column(kind: str, index: int, total_video: int) -> str:
@@ -393,14 +430,28 @@ def parse_cmx3600_edl(text: str, *, fps_num: int, fps_den: int) -> Dict[str, Any
             "timebase": {"fps_num": fps_num, "fps_den": fps_den}, "events": events}
 
 
-def export_edl_from_events(events: List[Dict[str, Any]]) -> str:
+def export_edl_from_events(events: List[Dict[str, Any]], title: Optional[str] = None) -> str:
     """由 ``parse_cmx3600_edl`` 的事件列表回匯 EDL 文字（往返一致性用；NDF、transition 保留）。
 
-    K06-FIX-EDL-SANITIZE：與 ``export_cmx3600_edl`` 套用完全相同的安全檢查——
-    所有寫入 EDL 行的事件欄位拒绝換行/控制字元（EDL_UNSAFE_TEXT），reel 另拒绝空白
-    （EDL_INVALID_SOURCE）；任何入口皆無法注入假事件或產生不可回讀的 source。
+    K06-FIX-EDL-SANITIZE＋K06-EDL-TYPE-STRICT：與 ``export_cmx3600_edl`` 同級安全檢查——
+    所有寫入 EDL 行的事件欄位必須為**非空字串**（缺鍵/None/非 str/空字串→EDL_INVALID_EVENT；
+    reel 空/None/非 str→EDL_INVALID_SOURCE、另拒绝空白），换行/控制字元→EDL_UNSAFE_TEXT；
+    非 str 物件（含自訂 __str__）不過 isinstance 檢查、永不進 f-string（C2）。
+    （QA C3 措辭修正：字串欄位；空/None/非字串一律拒絕——不再絕對化宣稱。）
+
+    ``title`` 參數（選填，K06-EDL-TYPE-STRICT 新增）：非 None 時必須為 str 且安全字元
+    （否則 EDL_UNSAFE_TEXT）；合法時寫入 TITLE 行。**預設 None 不含 TITLE 行**
+    （保持「re-export 不含 TITLE」原設計；如實揭露：此為新 opt-in 能力）。
     """
-    lines: List[str] = ["FCM: NON-DROP FRAME", ""]
+    if title is not None:
+        if not isinstance(title, str):
+            raise TimelineExchangeError("EDL_UNSAFE_TEXT",
+                                        f"title 必須是 str 或 None（得到 {type(title).__name__}）")
+        _check_edl_safe_text(title, "title")
+    lines: List[str] = []
+    if title is not None:
+        lines.append(f"TITLE: {title}")
+    lines += ["FCM: NON-DROP FRAME", ""]
     for _idx, event in enumerate(events):
         _check_event_line_safety(event, _idx)
         lines.append(

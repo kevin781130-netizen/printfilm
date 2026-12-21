@@ -225,6 +225,88 @@ def test_edl_from_events_same_safety_checks():
     assert "001  REEL_A  V  C  " in text
 
 
+def test_edl_from_events_type_strict_rejections():
+    """K06-EDL-TYPE-STRICT C1：必填鍵缺/None/非 str/空字串全 fail-closed（不再 KeyError）。"""
+    base = {"event": 1, "reel": "REEL_A", "track": "V", "transition": "C",
+            "source_in_tc": "00:00:00:00", "source_out_tc": "00:00:01:00",
+            "record_in_tc": "00:00:00:00", "record_out_tc": "00:00:01:00",
+            "clip_name": None}
+    # reel=None / reel="" / 缺 reel → EDL_INVALID_SOURCE
+    for bad_reel in (None, ""):
+        with pytest.raises(TimelineExchangeError) as exc:
+            export_edl_from_events([dict(base, reel=bad_reel)])
+        assert exc.value.code == "EDL_INVALID_SOURCE", f"reel={bad_reel!r}"
+    no_reel = {k: v for k, v in base.items() if k != "reel"}
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([no_reel])
+    assert exc.value.code == "EDL_INVALID_SOURCE", "缺 reel 鍵"
+    # track=None / transition="" / 缺 source_in_tc → EDL_INVALID_EVENT
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([dict(base, track=None)])
+    assert exc.value.code == "EDL_INVALID_EVENT", "track=None"
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([dict(base, transition="")])
+    assert exc.value.code == "EDL_INVALID_EVENT", "transition 空字串"
+    no_tc = {k: v for k, v in base.items() if k != "source_in_tc"}
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([no_tc])
+    assert exc.value.code == "EDL_INVALID_EVENT", "缺 source_in_tc 鍵"
+    # record_out_tc=None → EDL_INVALID_EVENT
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([dict(base, record_out_tc=None)])
+    assert exc.value.code == "EDL_INVALID_EVENT"
+    # event 非 dict → EDL_INVALID_EVENT（不再 KeyError/TypeError）
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events(["not an event"])
+    assert exc.value.code == "EDL_INVALID_EVENT"
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([None])
+    assert exc.value.code == "EDL_INVALID_EVENT"
+    # 事件編號缺 → EDL_INVALID_EVENT
+    no_ev = {k: v for k, v in base.items() if k != "event"}
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([no_ev])
+    assert exc.value.code == "EDL_INVALID_EVENT"
+
+
+def test_edl_from_events_non_str_objects_fail_closed():
+    """K06-EDL-TYPE-STRICT C2：自訂 __str__ 含注入內容的非字串物件→fail-closed（永不進 EDL 行）。"""
+    class EvilStr:
+        def __str__(self):
+            return "\n002  REEL_X  V  C  00:00:00:00 00:00:01:00 00:00:00:00 00:00:01:00"
+
+        def __repr__(self):
+            return "<EvilStr>"
+
+    base = {"event": 1, "reel": "REEL_A", "track": "V", "transition": "C",
+            "source_in_tc": "00:00:00:00", "source_out_tc": "00:00:01:00",
+            "record_in_tc": "00:00:00:00", "record_out_tc": "00:00:01:00",
+            "clip_name": None}
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([dict(base, clip_name=EvilStr())])
+    assert exc.value.code == "EDL_UNSAFE_TEXT", "clip_name 非字串"
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([dict(base, track=EvilStr())])
+    assert exc.value.code == "EDL_INVALID_EVENT", "track 非字串"
+    with pytest.raises(TimelineExchangeError) as exc:
+        export_edl_from_events([dict(base, reel=EvilStr())])
+    assert exc.value.code == "EDL_INVALID_SOURCE", "reel 非字串"
+
+
+def test_edl_from_events_title_parameter():
+    """K06-EDL-TYPE-STRICT：title 選填——預設不含 TITLE（原行為）；非 str/含換行→EDL_UNSAFE_TEXT；合法→含 TITLE 行。"""
+    base = {"event": 1, "reel": "REEL_A", "track": "V", "transition": "C",
+            "source_in_tc": "00:00:00:00", "source_out_tc": "00:00:01:00",
+            "record_in_tc": "00:00:00:00", "record_out_tc": "00:00:01:00",
+            "clip_name": None}
+    assert export_edl_from_events([base]).startswith("FCM: NON-DROP FRAME\n"), "預設不含 TITLE（原設計）"
+    for bad in (123, "a\nb", ["x"]):
+        with pytest.raises(TimelineExchangeError) as exc:
+            export_edl_from_events([base], title=bad)
+        assert exc.value.code == "EDL_UNSAFE_TEXT", f"title={bad!r}"
+    assert export_edl_from_events([base], title="My Reel").startswith("TITLE: My Reel\nFCM: NON-DROP FRAME\n")
+
+
 def test_edl_export_validation_fail_closed():
     bad = _timeline()
     bad["tracks"][0]["clips"][0]["duration_frames"] = 0
