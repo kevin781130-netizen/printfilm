@@ -1,19 +1,19 @@
 """K10｜QA Gate：P0–P3 分級＋11 域硬阻斷＋受控 Auto-Rework 狀態機（純 stdlib）。
 
 重錨 ``36f6c02d247bdd8dabea130757b9a9ffd76e092f``（KNIFE 09 結案 HEAD）。
-沿用 K08 ``ContinuityWarning``／``ContinuityError`` 語彙（LOCKED_ASSET_MUTATION_FORBIDDEN），
-不重造連戲規則。**禁止自動放寬 QA 門檻**：本模組刻意不提供 ``relax_gate``／``skip_p0``
-或任何繞過參數；鎖定資產不可自動修改。
+K10-CLAUDE-FIX（W1159）加固：鎖定資產缺陷直接停止绝不 regenerate；預算呼叫前檢查；
+validate 回傳嚴格缺陷集合；locked_asset_ids 拒裸字串；核准比對受信任作者欄（身分由
+呼叫端擔保）。沿用 K08 ``ContinuityWarning``／``ContinuityError`` 語彙，不重造連戲規則。
+**禁止自動放寬 QA 門檻**：刻意不提供 ``relax_gate``／``skip_p0`` 或任何繞過参数。
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple
 
 # ---------------------------------------------------------------- 分級與域
 SEVERITIES: Tuple[str, ...] = ("P0", "P1", "P2", "P3")
-_SEV_ORDER: Dict[str, int] = {n: i for i, n in enumerate(SEVERITIES)}
 QA_DOMAINS: Tuple[str, ...] = (
     "character", "costume", "scene", "camera", "continuity", "audio", "timeline",
     "render", "model_output", "project_integrity", "product_brand")
@@ -36,6 +36,16 @@ class QaError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         self.code = code
         super().__init__(f"{code}: {message}")
+
+
+def _strict_money(value, name: str) -> float:
+    """嚴格有限非負數（拒 bool／NaN／inf／負數／非數字）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise QaError(f"INVALID_{name}", f"{name} 必須是有限非負數（得到 {value!r}）")
+    v = float(value)
+    if math.isnan(v) or math.isinf(v) or v < 0:
+        raise QaError(f"INVALID_{name}", f"{name} 必須是有限非負數（得到 {value!r}）")
+    return v
 
 
 @dataclass(frozen=True)
@@ -76,7 +86,7 @@ def classify_failure(reason: str) -> str:
 
 @dataclass
 class GateResult:
-    """QA Gate 裁決（不可變语义；decision ∈ PASS|BLOCK）。"""
+    """QA Gate 裁決（decision ∈ PASS|BLOCK）。"""
 
     decision: str
     code: str
@@ -89,12 +99,25 @@ class GateResult:
 
 
 class QaGate:
-    """QA Gate 硬阻斷：任何 P0→``P0_STOP``；任何未達標輸出必阻斷；無任何放寬參數。"""
+    """QA Gate 硬阻斷：任何 P0→``P0_STOP``；鎖定資產缺陷→直接停止；無任何放寬参数。"""
 
     # 刻意設計：__init__ 只有唯讀設定——不存在 relax_gate／skip_p0／threshold 之类绕过开關。
 
     def __init__(self, *, locked_asset_ids: Sequence[str] = ()) -> None:
-        self._locked = frozenset(str(a) for a in locked_asset_ids)
+        # Q6：拒收裸字串（"hero" 会被拆成字元静默失效）；必為集合序列且元素非空字串。
+        if isinstance(locked_asset_ids, (str, bytes)):
+            raise QaError("INVALID_LOCKED_ASSET_IDS",
+                          "locked_asset_ids 必為集合序列（拒收裸字串）")
+        if not isinstance(locked_asset_ids, (set, frozenset, tuple, list)):
+            raise QaError("INVALID_LOCKED_ASSET_IDS",
+                          f"locked_asset_ids 型別非法：{type(locked_asset_ids).__name__}")
+        ids = []
+        for a in locked_asset_ids:
+            if not isinstance(a, str) or not a.strip():
+                raise QaError("INVALID_LOCKED_ASSET_IDS",
+                              f"locked_asset_ids 元素必為非空字串（得到 {a!r}）")
+            ids.append(a.strip())
+        self._locked = frozenset(ids)
 
     def is_locked(self, asset_id: str) -> bool:
         return str(asset_id or "") in self._locked
@@ -115,25 +138,11 @@ class QaGate:
 
 
 # ---------------------------------------------------------------- Auto-Rework 狀態機
-REWORK_STATES: Tuple[str, ...] = (
-    "generate", "validate", "detect", "classify", "suggest",
-    "approval", "regenerate", "revalidate", "accept")
-
-
 def _strict_max_retries(value) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise QaError("INVALID_MAX_RETRIES",
                       f"max_retries 必須是非負 int（得到 {value!r}）")
     return int(value)
-
-
-def _strict_max_cost(value) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise QaError("INVALID_MAX_COST", f"max_cost_usd 必須是有限正數（得到 {value!r}）")
-    v = float(value)
-    if math.isnan(v) or math.isinf(v) or v <= 0:
-        raise QaError("INVALID_MAX_COST", f"max_cost_usd 必須是有限正數（得到 {value!r}）")
-    return v
 
 
 @dataclass
@@ -149,54 +158,63 @@ class ReworkOutcome:
 
 class AutoReworkEngine:
     """受控返工狀態機：Generate→Validate→Detect→Classify→Suggest→Approval→
-    Regenerate→Revalidate→Accept。P0 立即停止不返工；上限硬閘門；bot 不可代核准。"""
+    Regenerate→Revalidate→Accept。P0／鎖定資產立即停止不返工；預算呼叫前檢查；
+    核准比對受信任作者欄（身分由呼叫端擔保）。"""
 
     def __init__(self, *, gate: QaGate, max_retries: int = 2, max_cost_usd: float = 10.0,
-                 cost_per_attempt: float = 0.5) -> None:
+                 unit_cost: float = 0.5) -> None:
         self._gate = gate
         self._max_retries = _strict_max_retries(max_retries)
-        self._max_cost = _strict_max_cost(max_cost_usd)
-        self._cost_per_attempt = _strict_max_cost(cost_per_attempt)
+        self._max_cost = _strict_money(max_cost_usd, "MAX_COST_USD")
+        if self._max_cost <= 0:
+            raise QaError("INVALID_MAX_COST_USD", "max_cost_usd 必須是有限正數")
+        self._unit_cost = _strict_money(unit_cost, "UNIT_COST")
 
-    def run(self, *, task_id: str, validate, regenerate=None,
+    def run(self, *, task_id: str, validate, regenerate=None, author_id: str = "",
             requires_human_approval: bool = False, approver_role: str = "",
             approver_id: str = "", cost_so_far: float = 0.0) -> ReworkOutcome:
-        """跑一輪返工循环。``validate(findings)->GateResult`` 為验证回调；
-        ``regenerate(attempt, category)`` 可选（缺省纯重跑）。"""
+        """跑一輪返工循环。``validate(attempt, category)`` 回傳缺陷集合（必為
+        list/tuple 且元素全為 QaFinding——None 或非序列 fail-closed 拒止，绝不視作無缺陷）。
+        ``author_id``：受信任作者欄（由呼叫端擔保；身分不在本進程驗證）——
+        approver 正規化後等於作者→自核准拒止。"""
         if not str(task_id or "").strip():
             raise QaError("INVALID_TASK_ID", "task_id 必須是非空字串")
         if not isinstance(requires_human_approval, bool):
             raise QaError("INVALID_APPROVAL_FLAG", "requires_human_approval 必嚴格為 bool")
-        if cost_so_far < 0 or isinstance(cost_so_far, bool):
-            raise QaError("INVALID_COST_SO_FAR", f"cost_so_far 非法：{cost_so_far!r}")
-        # 需人工核准時：核准闸在循环**之前**（bot 代核准绝不进入返工）。
+        cost = _strict_money(cost_so_far, "COST_SO_FAR")
+        # Q5：核准严格校验——角色必 human、id 非空、且不得是作者本人（正規化比對）。
         if requires_human_approval:
             role = str(approver_role or "").strip().lower()
             if role != "human":
                 raise QaError("BOT_APPROVAL_FORBIDDEN",
                               "返工核准角色必須是 human（bot／agent 代核准 fail-closed）")
-            if not str(approver_id or "").strip():
+            aid = str(approver_id or "").strip()
+            if not aid:
                 raise QaError("INVALID_APPROVER_ID", "approver_id 必須是非空字串")
+            author = str(author_id or "").strip()
+            if author and aid.casefold() == author.casefold():
+                raise QaError("SELF_APPROVAL_FORBIDDEN",
+                              f"核准者 {aid!r} 不得是作者本人（大小寫不敏感）")
         history: List[str] = ["generate"]
         attempts = 0
-        cost = float(cost_so_far)
-        # 初次验证（Generate 後的第一次 Validate）。
-        findings: List[QaFinding] = list(validate(0, "model") or ())
+        findings = self._strict_findings(validate(0, "model"))
         while True:
             history.append("validate")
             result = self._gate.evaluate(findings)
             if result.passed:
                 history.append("accept")
                 return ReworkOutcome("accepted", "", attempts, cost, tuple(history))
-            if result.code == "P0_STOP":
-                # P0 立即停止——绝不返工。
-                history.append("detect")
-                return ReworkOutcome("stopped", "P0_STOP", attempts, cost, tuple(history))
             history.append("detect")
+            # Q1：鎖定資產缺陷→直接停止，绝不呼叫 regenerate。
+            if result.code == "LOCKED_ASSET_MUTATION_FORBIDDEN":
+                return ReworkOutcome("stopped", result.code, attempts, cost, tuple(history))
+            if result.code == "P0_STOP":
+                return ReworkOutcome("stopped", "P0_STOP", attempts, cost, tuple(history))
             if attempts >= self._max_retries:
                 return ReworkOutcome("stopped", "MAX_RETRIES_EXCEEDED", attempts, cost,
                                      tuple(history))
-            if cost >= self._max_cost:
+            # Q2/Q3：預算**呼叫前**檢查——cost＋單次＞上限即停（绝不超 spends）。
+            if cost + self._unit_cost > self._max_cost:
                 return ReworkOutcome("stopped", "COST_LIMIT_EXCEEDED", attempts, cost,
                                      tuple(history))
             category = "model"
@@ -204,25 +222,29 @@ class AutoReworkEngine:
                 category = findings[0].category or classify_failure(findings[0].message)
             history.extend(["classify", "suggest"])
             if requires_human_approval:
-                history.append("approval")               # 迴圈内僅記日誌（闸已在前面）
+                history.append("approval")               # 闸已在前面；此處僅日誌
             history.extend(["regenerate", "revalidate"])
             attempts += 1
-            cost += self._cost_per_attempt
+            cost += self._unit_cost
             if regenerate is not None:
                 regenerate(attempts, category)
-            findings = list(validate(attempts, category) or ())
-            if findings:
-                # 鎖定資產在返工中被触碰→拒止（K08 語彙）。
-                for f in findings:
-                    if f.locked_asset or self._gate.is_locked(f.asset_id):
-                        return ReworkOutcome("stopped", "LOCKED_ASSET_MUTATION_FORBIDDEN",
-                                             attempts, cost, tuple(history))
+            findings = self._strict_findings(validate(attempts, category))
 
-    @property
-    def states(self) -> Tuple[str, ...]:
-        return REWORK_STATES
+    @staticmethod
+    def _strict_findings(value) -> List[QaFinding]:
+        """Q4：validate 回傳必為明確缺陷集合——None／非序列／含非 QaFinding 一律拒止。"""
+        if value is None or isinstance(value, (str, bytes)) \
+                or not isinstance(value, (list, tuple)):
+            raise QaError("INVALID_VALIDATION_RESULT",
+                          f"validate 回傳必為缺陷集合 list/tuple（得到 {type(value).__name__}）")
+        items = list(value)
+        for f in items:
+            if not isinstance(f, QaFinding):
+                raise QaError("INVALID_VALIDATION_RESULT",
+                              f"validate 回傳元素必為 QaFinding（得到 {type(f).__name__}）")
+        return items
 
 
-__all__ = ["SEVERITIES", "QA_DOMAINS", "REWORK_CATEGORIES", "REWORK_STATES",
+__all__ = ["SEVERITIES", "QA_DOMAINS", "REWORK_CATEGORIES",
            "QaError", "QaFinding", "GateResult", "QaGate", "AutoReworkEngine",
            "classify_failure"]

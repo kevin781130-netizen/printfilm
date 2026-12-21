@@ -6,7 +6,6 @@ L1–L4 純 CPU 實證；L5 真 GPU／實機 ``GATED NOT RUN``。
 from app.services.qa_recovery.qa_gate import (
     QA_DOMAINS,
     REWORK_CATEGORIES,
-    REWORK_STATES,
     SEVERITIES,
     AutoReworkEngine,
     GateResult,
@@ -24,7 +23,6 @@ from app.services.qa_recovery.evidence_store import (
 )
 from app.services.qa_recovery.recovery import (
     SNAPSHOT_DOMAINS,
-    InjectedFault,
     JobRecoveryLedger,
     JobState,
     RecoveryError,
@@ -33,9 +31,9 @@ from app.services.qa_recovery.recovery import (
 )
 
 __all__ = [
-    "QA_DOMAINS", "REWORK_CATEGORIES", "REWORK_STATES", "SEVERITIES",
+    "QA_DOMAINS", "REWORK_CATEGORIES", "SEVERITIES",
     "AutoReworkEngine", "GateResult", "QaError", "QaFinding", "QaGate", "classify_failure",
     "REQUIRED_FIELDS", "VERDICTS", "EvidenceError", "EvidenceRecord", "EvidenceStore",
-    "SNAPSHOT_DOMAINS", "InjectedFault", "JobRecoveryLedger", "JobState",
+    "SNAPSHOT_DOMAINS", "JobRecoveryLedger", "JobState",
     "RecoveryError", "Snapshot", "SnapshotManager",
 ]

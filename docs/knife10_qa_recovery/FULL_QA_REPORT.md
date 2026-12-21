@@ -19,7 +19,7 @@ L1–L4 純 CPU 實證；L5 真 GPU／實機 **GATED NOT RUN**。
 | Job Resume | 故障注入→安全續跑；已 succeeded→`ALREADY_SUCCEEDED`；JSON 重啟恢復不重复执行；超限停止 | ✓ |
 
 ## 回归
-K10 31 tests＋K09 3 檔 105 tests＝**136 passed／exit 0**（首跑後三处測試侧缺陷即修：辅助证据欄非空假设、frozen 赋值方式、缺欄案例构造；產品碼兩处即修：辅助欄可空语义、核准闸前移）。
+初版：K10 31 tests＋K09 105＝136 passed。**K10-CLAUDE-FIX（W1159）後：K10 46 tests＋K09 105＝151 passed／exit 0**（12 條結案條件負向实证全数補齐；详见 `D:\AI\tmp\K10_REPORT.md` CLAUDE-FIX 章节）。
 
 ## 未驗證（如实）
 L5 真 GPU／實機／實網／production 接线：`GATED NOT RUN`。突變測試未跑。跨行程併發未覆盖。

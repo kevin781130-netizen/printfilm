@@ -1,9 +1,10 @@
 """K10 測試｜QA Gate＋Evidence Store＋Production Recovery（純 CPU、零第三方）。
 
-≥28 正負向成对：P0 立即停止不返工、禁止自動放寬、返工/費用上限、bot 不可代核准、
-12 欄證據與雜湊鏈竄改偵測、同 HEAD 先 FAIL 後 PASS 不可蓋過、NOT_RUN 不当 PASS、
-五類快照與竄改拒止、Rollback 精確還原、故障注入＋JSON 重啟恢復不重复执行、
-bool/NaN/負數參數全 fail-closed。L5 真 GPU／實機 GATED NOT RUN。
+≥28 正負向成对＋K10-CLAUDE-FIX 12 條結案條件負向实证（Q1–Q6／E1–E4／J1–J3／S1–S4）。
+涵蓋：P0 立即停止、鎖定資產绝不 regenerate、預算呼叫前檢查、validate fail-closed、
+自核准拒止、構造即載入驗鏈、尾端截斷偵測、NOT_RUN 不当 PASS、非 str 拒寫、
+重試上限執行前挡、running 重入拒止、重複 job_id 拒止、快照計數器還原與隔離、
+checksum 涵蓋 domain、int key 往返。L5 真 GPU／實機 GATED NOT RUN。
 """
 from __future__ import annotations
 
@@ -15,7 +16,6 @@ import pytest
 from app.services.qa_recovery import (
     QA_DOMAINS,
     SNAPSHOT_DOMAINS,
-    InjectedFault,
     AutoReworkEngine,
     EvidenceError,
     EvidenceRecord,
@@ -108,6 +108,18 @@ def test_p0_stops_without_rework():
     assert "regenerate" not in out.history          # P0 绝不返工
 
 
+def test_q1_locked_asset_never_regenerates():
+    # Q1：鎖定資產缺陷→直接停止，绝不呼叫 regenerate。
+    gate = QaGate()
+    eng = AutoReworkEngine(gate=gate, max_retries=3, max_cost_usd=10.0)
+    regen_calls = []
+    out = eng.run(task_id="t",
+                  validate=lambda a, c: [_f(sev="P1", asset_id="a1", locked_asset=True)],
+                  regenerate=lambda a, c: regen_calls.append(a))
+    assert out.state == "stopped" and out.code == "LOCKED_ASSET_MUTATION_FORBIDDEN"
+    assert regen_calls == [] and out.attempts == 0
+
+
 def test_rework_limit_exceeded():
     gate = QaGate()
     eng = AutoReworkEngine(gate=gate, max_retries=2, max_cost_usd=100.0)
@@ -118,11 +130,79 @@ def test_rework_limit_exceeded():
 
 def test_cost_limit_exceeded():
     gate = QaGate()
-    eng = AutoReworkEngine(gate=gate, max_retries=10, max_cost_usd=1.0,
-                           cost_per_attempt=0.5)
+    eng = AutoReworkEngine(gate=gate, max_retries=10, max_cost_usd=1.0, unit_cost=0.5)
     out = eng.run(task_id="t", validate=lambda a, c: [_f(sev="P1", fid=f"f{a}")])
     assert out.state == "stopped" and out.code == "COST_LIMIT_EXCEEDED"
     assert out.cost_usd <= 1.0 + 1e-9
+
+
+def test_q2_cost_so_far_nan_rejected():
+    # Q2：cost_so_far=NaN 绝不接受（費用上限不得因此失效）。
+    gate = QaGate()
+    eng = AutoReworkEngine(gate=gate)
+    with pytest.raises(QaError):
+        eng.run(task_id="t", cost_so_far=float("nan"), validate=lambda a, c: [])
+    with pytest.raises(QaError):
+        eng.run(task_id="t", cost_so_far=float("inf"), validate=lambda a, c: [])
+    with pytest.raises(QaError):
+        eng.run(task_id="t", cost_so_far=True, validate=lambda a, c: [])
+
+
+def test_q3_unit_cost_over_limit_blocked_before_run():
+    # Q3：上限 1.0、單次 100→執行前即擋（花費必須停在 0）。
+    gate = QaGate()
+    eng = AutoReworkEngine(gate=gate, max_retries=10, max_cost_usd=1.0, unit_cost=100.0)
+    regen_calls = []
+    out = eng.run(task_id="t",
+                  validate=lambda a, c: [_f(sev="P1", fid=f"f{a}")],
+                  regenerate=lambda a, c: regen_calls.append(a))
+    assert out.state == "stopped" and out.code == "COST_LIMIT_EXCEEDED"
+    assert out.cost_usd == 0.0 and regen_calls == []
+
+
+def test_q4_validate_none_or_bad_type_fail_closed():
+    # Q4：validate 回 None／非序列／含非 QaFinding→拒绝（绝不視作無缺陷通過）。
+    gate = QaGate()
+    eng = AutoReworkEngine(gate=gate, max_retries=3, max_cost_usd=10.0)
+    for bad in (None, "no findings", 42):
+        with pytest.raises(QaError) as exc:
+            eng.run(task_id="t", validate=lambda a, c, _b=bad: _b)
+        assert exc.value.code == "INVALID_VALIDATION_RESULT", f"bad={bad!r}"
+    with pytest.raises(QaError):
+        eng.run(task_id="t", validate=lambda a, c: [123])
+    # 返工後回 None 亦拒（不只初次）。
+    seq = iter([[_f(sev="P1")], None])
+    with pytest.raises(QaError):
+        eng.run(task_id="t", validate=lambda a, c: next(seq))
+
+
+def test_q5_self_approval_rejected():
+    # Q5：approver==作者（正規化後）→SELF_APPROVAL_FORBIDDEN。
+    gate = QaGate()
+    eng = AutoReworkEngine(gate=gate, max_retries=3, max_cost_usd=10.0)
+    for aid in ("boss", " BOSS ", "Boss"):
+        with pytest.raises(QaError) as exc:
+            eng.run(task_id="t", requires_human_approval=True, approver_role="human",
+                    approver_id=aid, author_id="boss", validate=lambda a, c: [])
+        assert exc.value.code == "SELF_APPROVAL_FORBIDDEN", f"aid={aid!r}"
+    # 非作者 human→放行。
+    out = eng.run(task_id="t", requires_human_approval=True, approver_role="human",
+                  approver_id="boss2", author_id="boss", validate=lambda a, c: [])
+    assert out.state == "accepted"
+
+
+def test_bot_cannot_approve_rework():
+    gate = QaGate()
+    eng = AutoReworkEngine(gate=gate, max_retries=3, max_cost_usd=10.0)
+    for role in ("bot", "agent", "", "bot-agent"):
+        with pytest.raises(QaError) as exc:
+            eng.run(task_id="t", requires_human_approval=True, approver_role=role,
+                    approver_id="boss", validate=lambda a, c: [])
+        assert exc.value.code == "BOT_APPROVAL_FORBIDDEN", f"role={role!r}"
+    # human 独立核准→放行。
+    out = eng.run(task_id="t", requires_human_approval=True, approver_role="human",
+                  approver_id="boss", validate=lambda a, c: [])
+    assert out.state == "accepted"
 
 
 def test_rework_accepts_after_fix():
@@ -134,20 +214,6 @@ def test_rework_accepts_after_fix():
     assert out.history[-1] == "accept"
 
 
-def test_bot_cannot_approve_rework():
-    gate = QaGate()
-    eng = AutoReworkEngine(gate=gate, max_retries=3, max_cost_usd=10.0)
-    for role in ("bot", "agent", ""):
-        with pytest.raises(QaError) as exc:
-            eng.run(task_id="t", requires_human_approval=True, approver_role=role,
-                    approver_id="boss", validate=lambda a, c: [])
-        assert exc.value.code == "BOT_APPROVAL_FORBIDDEN", f"role={role!r}"
-    # human 独立核准→放行。
-    out = eng.run(task_id="t", requires_human_approval=True, approver_role="human",
-                  approver_id="boss", validate=lambda a, c: [])
-    assert out.state == "accepted"
-
-
 def test_rework_strict_params_fail_closed():
     gate = QaGate()
     for bad in (True, -1, 1.5, "2", None):
@@ -156,11 +222,27 @@ def test_rework_strict_params_fail_closed():
     for bad in (True, False, float("nan"), float("inf"), -1, 0, "1", None):
         with pytest.raises(QaError):
             AutoReworkEngine(gate=gate, max_cost_usd=bad)
+    for bad in (True, float("nan"), -1, "1"):
+        with pytest.raises(QaError):
+            AutoReworkEngine(gate=gate, unit_cost=bad)
     eng = AutoReworkEngine(gate=gate)
     with pytest.raises(QaError):
         eng.run(task_id="t", cost_so_far=-5, validate=lambda a, c: [])
     with pytest.raises(QaError):
         eng.run(task_id="t", requires_human_approval="true", validate=lambda a, c: [])
+
+
+def test_q6_locked_ids_reject_bare_string():
+    # Q6：裸字串被拆成字元静默失效→直接拒收。
+    with pytest.raises(QaError) as exc:
+        QaGate(locked_asset_ids="hero")
+    assert exc.value.code == "INVALID_LOCKED_ASSET_IDS"
+    with pytest.raises(QaError):
+        QaGate(locked_asset_ids=(1,))
+    with pytest.raises(QaError):
+        QaGate(locked_asset_ids=("hero", ""))
+    gate = QaGate(locked_asset_ids=("hero",))
+    assert gate.is_locked("hero") is True and gate.is_locked("h") is False
 
 
 def test_rework_locked_asset_stops():
@@ -189,11 +271,20 @@ def test_evidence_requires_all_fields_and_valid_values():
                 {"verdict": "MAYBE"}, {"test_id": ""}):
         with pytest.raises(EvidenceError):
             _ev(store, **bad)
-    # 12 欄缺一（此处缺 command）→拒。
+    # 12 欄缺一（此處缺 command）→拒。
     with pytest.raises((TypeError, EvidenceError)):
         EvidenceRecord(test_id="t", task_id="k", commit_sha="a" * 40, environment="ci",
                        expected_result="e", actual_result="a",
                        screenshot="", log="", artifact="", verdict="PASS", timestamp=1.0)
+
+
+def test_e4_append_rejects_non_string():
+    # E4：非 str 寫入→構造前即拒（绝不寫壞帳本）。
+    store = EvidenceStore()
+    with pytest.raises(EvidenceError):
+        store.append(test_id=123, task_id="k", commit_sha="a" * 40, environment="ci",
+                     command="c", expected_result="e", actual_result="a",
+                     screenshot="", log="", artifact="", verdict="PASS")
 
 
 def test_not_run_never_counts_as_pass():
@@ -202,6 +293,20 @@ def test_not_run_never_counts_as_pass():
     assert store.effective_verdict("a" * 40) == "NOT_RUN"
     assert store.is_head_trusted("a" * 40) is False               # NOT_RUN 不信任
     assert store.is_head_trusted("c" * 40) is False               # 無證據→不信任
+
+
+def test_e3_mixed_pass_not_run_untrusted():
+    # E3：同 HEAD 一項 PASS、另一項 NOT_RUN／BLOCKED→不信任。
+    store = EvidenceStore()
+    sha = "f" * 40
+    _ev(store, verdict="PASS", sha=sha, test_id="t1")
+    _ev(store, verdict="NOT_RUN", sha=sha, test_id="t2")
+    assert store.is_head_trusted(sha) is False
+    assert store.effective_verdict(sha) == "NOT_RUN"
+    store2 = EvidenceStore()
+    _ev(store2, verdict="PASS", sha=sha, test_id="t1")
+    _ev(store2, verdict="BLOCKED", sha=sha, test_id="t2")
+    assert store2.is_head_trusted(sha) is False
 
 
 def test_fail_taints_head_pass_cannot_override():
@@ -238,6 +343,40 @@ def test_chain_verify_detects_tampering_and_breaks():
     object.__setattr__(store2._records[1], "prev_record_sha256", "0" * 40)
     ok3, an3 = store2.verify_chain()
     assert not ok3 and any("斷鏈" in a for a in an3)
+
+
+def test_e1_tail_truncation_detected_with_expected_head(tmp_path):
+    # E1：外部錨點→尾端刪行偵測到；無錨點→文件明寫偵測不到。
+    p = str(tmp_path / "ev.jsonl")
+    store = EvidenceStore(path=p)
+    _ev(store, test_id="t1")
+    r2 = _ev(store, verdict="FAIL", test_id="t2")
+    head = r2.record_sha256
+    store.save()
+    lines = open(p, encoding="utf-8").read().splitlines()
+    open(p, "w", encoding="utf-8").write("\n".join(lines[:-1]) + "\n")   # 刪掉最後一行 FAIL
+    restored = EvidenceStore.load(p)
+    assert restored.verify_chain()[0] is True              # 無錨點：偵測不到（如实）
+    ok, an = restored.verify_chain(expected_head=head)
+    assert not ok and any("尾端截斷" in a for a in an)     # 有錨點：擋下
+    ok2, _ = restored.verify_chain(expected_head=restored.records[-1].record_sha256)
+    assert ok2
+
+
+def test_e2_existing_ledger_loaded_and_verified_on_construct(tmp_path):
+    # E2：開啟既有帳本→構造即載入驗鏈；舊 FAIL 绝不忽略、鏈不覆蓋。
+    p = str(tmp_path / "ev.jsonl")
+    s1 = EvidenceStore(path=p)
+    sha = "9" * 40
+    _ev(s1, verdict="FAIL", sha=sha, test_id="t1")
+    s1.save()
+    s2 = EvidenceStore(path=p)                             # 重開：自動載入
+    assert len(s2.records) == 1
+    _ev(s2, verdict="PASS", sha=sha, test_id="t2")         # 追加 PASS
+    assert s2.is_head_trusted(sha) is False                # 舊 FAIL 仍在→不信任
+    s2.save()
+    s3 = EvidenceStore.load(p)                             # 鏈完整可載入（未寫壞）
+    assert len(s3.records) == 2 and s3.verify_chain()[0] is True
 
 
 def test_evidence_jsonl_roundtrip_and_tamper_detection(tmp_path):
@@ -284,6 +423,56 @@ def test_snapshot_tamper_rejected():
         mgr.rollback(snap)
 
 
+def test_s3_domain_relabel_breaks_checksum():
+    # S3：checksum 涵蓋 domain——改標 domain 必失效。
+    mgr = SnapshotManager()
+    snap = mgr.create_snapshot("project", {"x": 1})
+    items = mgr.to_json()
+    items[0]["domain"] = "database"
+    with pytest.raises(RecoveryError) as exc:
+        SnapshotManager.from_json(items)
+    assert exc.value.code == "SNAPSHOT_CORRUPTED"
+
+
+def test_s4_int_keys_roundtrip():
+    # S4：payload 含 int key（合法資料）→JSON 往返正規化後讀得回。
+    mgr = SnapshotManager()
+    snap = mgr.create_snapshot("database", {2: "b", 10: "a"})
+    restored = SnapshotManager.from_json(mgr.to_json())
+    got = restored.rollback(restored.get(snap.snapshot_id))
+    assert got == {"2": "b", "10": "a"}                     # 正規化後確定性
+
+
+def test_s1_snapshot_counter_restored_no_overwrite():
+    # S1：from_json 還原計數器——下一快照不覆蓋舊 id。
+    mgr = SnapshotManager()
+    mgr.create_snapshot("project", {"a": 1})
+    mgr.create_snapshot("project", {"b": 2})
+    restored = SnapshotManager.from_json(mgr.to_json())
+    assert len(restored.to_json()) == 2
+    s3 = restored.create_snapshot("project", {"c": 3})
+    assert s3.snapshot_id not in ("snap_project_1", "snap_project_2")
+    assert len(restored.to_json()) == 3
+
+
+def test_s2_json_export_import_isolated():
+    # S2：to_json() 回傳與 from_json 輸入皆 deepcopy 隔离——匯出後改副本、
+    # 匯入後改輸入，內部快照都不受影响（改 payload 内容则属篡改，checksum 正确拒止）。
+    mgr = SnapshotManager()
+    snap = mgr.create_snapshot("timeline", {"clips": [{"id": 1}]})
+    exported = mgr.to_json()
+    exported[0]["payload"]["clips"].append({"id": 2})        # 改匯出副本
+    exported[0]["checksum"] = "f" * 64
+    assert mgr.verify(snap) is True                          # 内部不受影响
+    assert mgr.rollback(snap) == {"clips": [{"id": 1}]}
+    items = mgr.to_json()
+    mgr2 = SnapshotManager.from_json(items)
+    items[0]["payload"]["clips"].append({"id": 3})           # 匯入後改輸入
+    items[0]["domain"] = "project"
+    inner = mgr2.get("snap_timeline_1")
+    assert mgr2.rollback(inner) == {"clips": [{"id": 1}]}    # 内部仍精確
+
+
 def test_rollback_restores_exact_state():
     mgr = SnapshotManager()
     original = {"timeline": {"clips": [1, 2, 3]}, "nested": {"a": {"b": 1}}}
@@ -301,18 +490,6 @@ def test_snapshot_isolated_from_mutation():
     assert snap.payload == {"x": [1]}                       # 快照不受影响
 
 
-def test_snapshot_json_roundtrip_and_tamper():
-    mgr = SnapshotManager()
-    snap = mgr.create_snapshot("database", {"tables": 5})
-    items = mgr.to_json()
-    mgr2 = SnapshotManager.from_json(items)
-    assert mgr2.verify(mgr2.get(snap.snapshot_id)) is True
-    items[0]["payload"]["tables"] = 999
-    with pytest.raises(RecoveryError) as exc:
-        SnapshotManager.from_json(items)
-    assert exc.value.code == "SNAPSHOT_CORRUPTED"
-
-
 # ============================================================ Job Resume 與故障注入
 
 def test_succeeded_job_never_rerun():
@@ -325,21 +502,61 @@ def test_succeeded_job_never_rerun():
     assert exc.value.code == "ALREADY_SUCCEEDED"
 
 
-def test_fault_injection_then_safe_resume():
+def test_fault_then_safe_resume():
+    # 故障注入：executor 自行抛例外（产品碼無測試鉤子）。
+    state = {"fail": True}
+
+    def executor():
+        if state["fail"]:
+            raise RuntimeError("simulated crash")
     led = JobRecoveryLedger(max_retries=2)
     led.register("j1")
-    r1 = led.run_job("j1", lambda: None, fault_at=1)
-    assert r1["status"] == "failed" and r1["error_code"] == "InjectedFault"
-    r2 = led.run_job("j1", lambda: None)                    # 安全续跑
+    r1 = led.run_job("j1", executor)
+    assert r1["status"] == "failed" and r1["error_code"] == "RuntimeError"
+    state["fail"] = False
+    r2 = led.run_job("j1", executor)                        # 安全续跑
     assert r2["status"] == "succeeded" and r2["attempts"] == 2
 
 
-def test_max_retries_stops_resume():
+def test_j1_retry_limit_blocks_before_execution():
+    # J1：達上限後再呼叫→立即拒跑，不再超額执行 executor。
+    runs = []
+
+    def failing():
+        runs.append(1)
+        raise RuntimeError("x")
     led = JobRecoveryLedger(max_retries=1)
     led.register("j1")
-    led.run_job("j1", lambda: None, fault_at=1)
-    r = led.run_job("j1", lambda: None, fault_at=2)
-    assert r["status"] == "stopped" and r["error_code"] == "MAX_RETRIES_EXCEEDED"
+    r1 = led.run_job("j1", failing)
+    assert r1["status"] == "failed"
+    for _ in range(5):                                      # 反复呼叫
+        r = led.run_job("j1", lambda: runs.append(1))
+        assert r["status"] == "stopped" and r["error_code"] == "MAX_RETRIES_EXCEEDED"
+    assert len(runs) == 1                                   # executor 只跑过 1 次
+
+
+def test_j3_running_reentry_forbidden():
+    # J3：running 禁止重入；重啟殘留 running 需明確 mark_interrupted。
+    data = {"schema": "filmptr.job_recovery.v1",
+            "max_retries": 2,
+            "jobs": [{"job_id": "j1", "state": "running", "attempts": 1, "error_code": ""}]}
+    led = JobRecoveryLedger.from_json(data)
+    with pytest.raises(RecoveryError) as exc:
+        led.run_job("j1", lambda: None)
+    assert exc.value.code == "JOB_RUNNING_REENTRY"
+    led.mark_interrupted("j1")                              # 明確復原呼叫
+    r = led.run_job("j1", lambda: None)
+    assert r["status"] == "succeeded"
+
+
+def test_j2_duplicate_job_id_rejected():
+    # J2：from_json 拒重複 job_id（不覆蓋前項）。
+    data = {"schema": "filmptr.job_recovery.v1", "max_retries": 2,
+            "jobs": [{"job_id": "j1", "state": "succeeded", "attempts": 1, "error_code": ""},
+                     {"job_id": "j1", "state": "pending", "attempts": 0, "error_code": ""}]}
+    with pytest.raises(RecoveryError) as exc:
+        JobRecoveryLedger.from_json(data)
+    assert exc.value.code == "INVALID_SNAPSHOT"
 
 
 def test_json_restart_recovery_no_rerun():
@@ -347,13 +564,19 @@ def test_json_restart_recovery_no_rerun():
     led.register("done")
     led.run_job("done", lambda: None)
     led.register("part")
-    led.run_job("part", lambda: None, fault_at=1)
+    state = {"fail": True}
+
+    def executor():
+        if state["fail"]:
+            raise RuntimeError("crash")
+    led.run_job("part", executor)
     restored = JobRecoveryLedger.from_json(led.to_json())
     assert restored.succeeded_ids == ("done",)
     with pytest.raises(RecoveryError) as exc:
         restored.run_job("done", lambda: None)              # 重啟後绝不重复执行
     assert exc.value.code == "ALREADY_SUCCEEDED"
-    r = restored.run_job("part", lambda: None)              # 失败 job 安全续跑
+    state["fail"] = False
+    r = restored.run_job("part", executor)                  # 失败 job 安全续跑
     assert r["status"] == "succeeded"
 
 
