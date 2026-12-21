@@ -104,6 +104,20 @@ def test_invalid_timebase_and_frames():
     assert _code(Timebase(24, 1).frames_from_timecode, "00:00:60:00") == "INVALID_TIMECODE"
 
 
+def test_seconds_to_frames_float_warns_fraction_silent():
+    """K06-FIX-BRIDGE 條件 3：float 輸入觸發 UserWarning（±1 frame 捨入風險）；
+    Fraction 不觸發；回傳值行為不變。"""
+    import warnings as _warnings
+    tb = Timebase(24000, 1001)
+    with pytest.warns(UserWarning):
+        tb.seconds_to_frames(1.0)
+    with _warnings.catch_warnings(record=True) as rec:
+        _warnings.simplefilter("always")
+        result = tb.seconds_to_frames(Fraction(1001, 24000))
+    assert result == 1, "Fraction 精確路徑回傳值不變"
+    assert not any(issubclass(w.category, UserWarning) for w in rec), "Fraction 不得觸發警告"
+
+
 def test_seconds_to_frames_modes_exact():
     tb = Timebase(24, 1)
     assert tb.seconds_to_frames(Fraction(2)) == 48

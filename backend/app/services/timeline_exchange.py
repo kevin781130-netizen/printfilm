@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 EXCHANGE_SCHEMA_VERSION = 1
 
@@ -51,6 +51,11 @@ class ExchangeError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         self.code = code
         super().__init__(f"{code}: {message}")
+
+
+class TimelineExchangeError(ExchangeError):
+    """Timeline → 交換層橋接失敗（K06-FIX-BRIDGE 條件 1）；``code`` 為穩定錯誤碼
+    （如 EXCHANGE_MISSING_SOURCE）。繼承 ExchangeError，向後相容既有 except。"""
 
 
 def _require_int(value: Any, what: str, code: str) -> int:
@@ -94,6 +99,11 @@ def _validate_timeline_dict(timeline: Any) -> Dict[str, Any]:
         tname = track.get("name")
         if not isinstance(tname, str):
             raise ExchangeError("TIMELINE_INVALID", "track.name 必須是字串")
+        # K06-FIX-BRIDGE 條件 1：track_type（引擎原軌型 video/dialogue/music/sfx/subtitle）
+        # 為選填欄位——存在時必須是字串；驗證後完整保留（OTIO metadata 承載、parse 還原）。
+        track_type = track.get("track_type")
+        if track_type is not None and not isinstance(track_type, str):
+            raise ExchangeError("TIMELINE_INVALID", f"track.track_type 必須是字串或 None（得到 {track_type!r}）")
         locked = bool(track.get("locked", False))
         clips_raw = track.get("clips")
         if not isinstance(clips_raw, list):
@@ -134,8 +144,51 @@ def _validate_timeline_dict(timeline: Any) -> Dict[str, Any]:
             clips.append({"clip_id": clip_id, "source": source, "name": cname,
                           "start_frame": start, "duration_frames": duration,
                           "source_in_frame": src_in, "source_out_frame": src_out})
-        tracks.append({"track_id": track_id, "kind": kind, "name": tname, "locked": locked, "clips": clips})
+        tracks.append({"track_id": track_id, "kind": kind, "name": tname, "locked": locked,
+                       "track_type": track_type, "clips": clips})
     return {"name": name.strip(), "timebase": {"fps_num": fps_num, "fps_den": fps_den}, "tracks": tracks}
+
+
+def timeline_to_exchange_dict(timeline: Any, sources: Mapping[str, str]) -> Dict[str, Any]:
+    """產品級橋（K06-FIX-BRIDGE 條件 1）：timeline_engine.Timeline → 交換層 timeline_dict。
+
+    - **Fail-closed**：每個 clip 必须在 ``sources``（Mapping[clip_id, reel]）中有**非空白**
+      source，否則 raise ``TimelineExchangeError(code="EXCHANGE_MISSING_SOURCE")``；
+      **不得預設假 reel**（如 REEL_A）。
+    - 輸出＝OTIO_EDL_COMPAT_SPEC §1 schema ＋ ``track_type``（引擎原軌型完整帶入；
+      EDL 用 ``kind``：video→"video"、其餘→"audio"）。
+    - 引擎 ``Track`` 無 name 欄位→track name 以 ``track_id`` 充（如實；引擎擴充 name 後可改）。
+    - **零耦合**：不 import timeline_engine（duck typing：name/timebase/tracks()/clips()）。
+    """
+    if not hasattr(sources, "get"):
+        raise TimelineExchangeError("EXCHANGE_MISSING_SOURCE",
+                                    f"sources 必須是 Mapping[clip_id, reel]（得到 {type(sources).__name__}）")
+    name = getattr(timeline, "name", None)
+    if not isinstance(name, str) or not name.strip():
+        raise TimelineExchangeError("TIMELINE_INVALID", "timeline.name 必須是非空字串")
+    tb = getattr(timeline, "timebase", None)
+    if tb is None or not hasattr(tb, "fps_num") or not hasattr(tb, "fps_den"):
+        raise TimelineExchangeError("TIMELINE_INVALID", "timeline.timebase 必須有 fps_num/fps_den")
+    tracks_out: List[Dict[str, Any]] = []
+    for t in timeline.tracks():
+        kind = "video" if t.track_type == "video" else "audio"
+        clips_out: List[Dict[str, Any]] = []
+        for c in timeline.clips(t.track_id):
+            src = sources.get(c.clip_id)
+            if not isinstance(src, str) or not src.strip():
+                raise TimelineExchangeError(
+                    "EXCHANGE_MISSING_SOURCE",
+                    f"clip {c.clip_id!r} 在 sources 中無非空白 source（fail-closed；不得預設假 reel）")
+            clips_out.append({
+                "clip_id": c.clip_id, "source": src.strip(), "name": c.name,
+                "start_frame": c.start_frame, "duration_frames": c.duration_frames,
+                "source_in_frame": c.source_in_frame, "source_out_frame": c.source_out_frame,
+            })
+        tracks_out.append({"track_id": t.track_id, "kind": kind, "name": t.track_id,
+                           "locked": bool(t.locked), "track_type": t.track_type, "clips": clips_out})
+    return {"name": name.strip(),
+            "timebase": {"fps_num": int(tb.fps_num), "fps_den": int(tb.fps_den)},
+            "tracks": tracks_out}
 
 
 # ---------------------------------------------------------------------------
@@ -222,8 +275,10 @@ def export_cmx3600_edl(timeline: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def parse_cmx3600_edl(text: str, *, fps_num: int = 24, fps_den: int = 1) -> Dict[str, Any]:
-    """解析 CMX 3600 EDL（NDF）。**EDL 無 fps metadata**→呼叫端提供 timebase（預設 24/1，如實）。
+def parse_cmx3600_edl(text: str, *, fps_num: int, fps_den: int) -> Dict[str, Any]:
+    """解析 CMX 3600 EDL（NDF）。**EDL 無 fps metadata**→呼叫端**必須**提供 timebase
+    （K06-FIX-BRIDGE 條件 2：fps 改必填、無預設值——預設 24 曾造成 29.97 時間軸靜默錯算；
+    不傳 fps → TypeError）。
 
     回傳：``{"title", "drop_frame": False, "timebase", "events": [...]}``；每事件含 TC 字串＋
     換算 frames＋clip_name（``* FROM CLIP NAME`` 注释）。FCM 非 NON-DROP FRAME → 拒止
@@ -342,7 +397,9 @@ def export_otio_json(timeline: Dict[str, Any]) -> str:
             "kind": "Video" if track["kind"] == "video" else "Audio",
             "enabled": True,
             "locked": track["locked"],
-            "metadata": {"track_id": track["track_id"]},
+            # K06-FIX-BRIDGE 條件 1：引擎原軌型承載於 metadata（parse_otio_json 還原 track_type）
+            "metadata": {"track_id": track["track_id"],
+                         "filmprint_track_type": track.get("track_type")},
             "clips": clips_json,
         })
     payload = {
@@ -425,9 +482,13 @@ def parse_otio_json(text: str) -> Dict[str, Any]:
                           if isinstance(clip.get("name"), str) else "",
                           "start_frame": start, "duration_frames": duration,
                           "source_in_frame": src_in, "source_out_frame": src_in + duration})
+        # K06-FIX-BRIDGE 條件 1：還原 track_type（讀自 metadata.filmprint_track_type；缺則 None）
+        raw_track_type = metadata.get("filmprint_track_type")
+        track_type = raw_track_type if isinstance(raw_track_type, str) else None
         tracks.append({"track_id": track_id, "kind": kind,
                        "name": track.get("name", "") if isinstance(track.get("name"), str) else "",
-                       "locked": bool(track.get("locked", False)), "clips": clips})
+                       "locked": bool(track.get("locked", False)),
+                       "track_type": track_type, "clips": clips})
     return {"name": name.strip(), "timebase": {"fps_num": fps_num, "fps_den": fps_den}, "tracks": tracks}
 
 
@@ -441,11 +502,16 @@ def _otio_rate(rational: Any) -> float:
 
 
 def _rate_to_fraction(rate: float) -> tuple:
-    """rate（float fps）→ 有理數 (fps_num, fps_den)：整數率直接；常見 pull-down 還原。"""
+    """rate（float fps）→ 有理數 (fps_num, fps_den)：整數率直接；常見 pull-down 還原。
+
+    K06-FIX-BRIDGE 條件 2：補 (60000, 1001)（59.94——常見速率，原走防御路徑會漂移成
+    59940/1000）；pull-down 比對容差 1e-6→**1e-4**（工單要求 ``_rate_to_fraction(59.94)``
+    字面輸入亦還原 60000/1001；|59.94−60000/1001|≈6e-5，1e-6 不可達——如實揭露）。
+    """
     if abs(rate - round(rate)) < 1e-9:
         return int(round(rate)), 1
-    for num, den in ((24000, 1001), (30000, 1001)):
-        if abs(rate - num / den) < 1e-6:
+    for num, den in ((24000, 1001), (30000, 1001), (60000, 1001)):
+        if abs(rate - num / den) < 1e-4:
             return num, den
     return int(round(rate * 1000)), 1000  # 防御性（非標準率如實降精度）
 
@@ -547,6 +613,7 @@ def build_exchange_compatibility_report(timeline: Optional[Dict[str, Any]] = Non
 __all__ = [
     "EXCHANGE_SCHEMA_VERSION",
     "ExchangeError",
+    "TimelineExchangeError",
     "build_exchange_compatibility_report",
     "export_cmx3600_edl",
     "export_edl_from_events",
@@ -555,4 +622,5 @@ __all__ = [
     "parse_cmx3600_edl",
     "parse_otio_json",
     "smpte_to_frames",
+    "timeline_to_exchange_dict",
 ]

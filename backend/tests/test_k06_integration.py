@@ -30,42 +30,15 @@ from app.services.audio_post_engine import (
 )
 from app.services.timeline_engine import Timebase, Timeline, TimelineError
 from app.services.timeline_exchange import (
+    TimelineExchangeError,
     build_exchange_compatibility_report,
     export_cmx3600_edl,
     export_edl_from_events,
     export_otio_json,
     parse_cmx3600_edl,
     parse_otio_json,
+    timeline_to_exchange_dict,
 )
-
-
-def _timeline_dict_from_engine(tl: Timeline, reel: str = "REEL_A") -> dict:
-    """Timeline → timeline_dict（OTIO_EDL_COMPAT_SPEC §1 schema）。
-
-    Clip.to_dict() 含 clip_id/start_frame/... 但無交換層所需的 source（reel）→ 補 source；
-    Track 自行組 dict（交換層無 track_type 欄位→name 用 track_id）；
-    timeline_engine 軌型→交換層 kind：video→video，其餘（dialogue/music/sfx/subtitle）→audio。
-    """
-    tracks = []
-    for t in tl.tracks():
-        kind = "video" if t.track_type == "video" else "audio"
-        clips = []
-        for c in tl.clips(t.track_id):
-            d = c.to_dict()
-            clips.append({
-                "clip_id": d["clip_id"],
-                "source": reel,
-                "name": d["name"],
-                "start_frame": d["start_frame"],
-                "duration_frames": d["duration_frames"],
-                "source_in_frame": d["source_in_frame"],
-                "source_out_frame": d["source_out_frame"],
-            })
-        tracks.append({"track_id": t.track_id, "kind": kind, "name": t.track_id,
-                       "locked": bool(t.locked), "clips": clips})
-    return {"name": tl.name,
-            "timebase": {"fps_num": tl.timebase.fps_num, "fps_den": tl.timebase.fps_den},
-            "tracks": tracks}
 
 
 def _norm_tracks(tdict: dict) -> dict:
@@ -85,10 +58,14 @@ def test_integration_engine_to_exchange_frame_accurate():
     tl.add_track("v1", "video")
     tl.add_track("a1", "dialogue")
     tl.add_track("m1", "music")
+    tl.add_track("s1", "sfx")
+    tl.add_track("t1", "subtitle")
     tl.add_track("v2", "video", locked=True)
     tl.add_clip("v1", "c1", 0, 48, source_in_frame=96, source_out_frame=144, name="shot1")
     tl.add_clip("a1", "d1", 0, 24, name="dlg")
     tl.add_clip("m1", "m1c", 24, 48, name="musicbed")
+    tl.add_clip("s1", "s1c", 72, 24, source_in_frame=24, source_out_frame=48, name="sfxhit")
+    tl.add_clip("t1", "t1c", 96, 24, source_in_frame=48, source_out_frame=72, name="titlecard")
     left, right = tl.split_clip("c1", 20)
     assert left.duration_frames == 20 and right.duration_frames == 28
     tl.add_clip("a1", "d2", 24, 24, name="dlg2")
@@ -105,12 +82,15 @@ def test_integration_engine_to_exchange_frame_accurate():
     tl.redo()
     assert tl.compute_timeline_digest() == d_after
 
-    td = _timeline_dict_from_engine(tl)
+    # K06-FIX-BRIDGE 條件 1：產品級橋（sources 覆蓋所有 clip_id；split 兩段各自有 reel）
+    sources = {"c1": "REEL_A", "c1_split": "REEL_A", "d2": "REEL_B", "m1c": "REEL_C",
+               "s1c": "REEL_D", "t1c": "REEL_E"}
+    td = timeline_to_exchange_dict(tl, sources)
     # --- EDL 往返（frame 精確）---
     edl = export_cmx3600_edl(td)
     parsed = parse_cmx3600_edl(edl, fps_num=24, fps_den=1)
     assert parsed["drop_frame"] is False
-    assert len(parsed["events"]) == 4  # d2 / m1c / c1左段 / c1右段（v2 locked 空軌無事件）
+    assert len(parsed["events"]) == 6  # d2 / m1c / s1c / t1c / c1左段 / c1右段（v2 locked 空軌無事件）
     rec_events = {(e["record_in_frames"], e["record_out_frames"]) for e in parsed["events"]}
     rec_engine = {(c.start_frame, c.end_frame) for c in tl.clips()}
     assert rec_events == rec_engine, "record 入出點 frame 精確往返"
@@ -126,6 +106,29 @@ def test_integration_engine_to_exchange_frame_accurate():
     assert restored["timebase"] == td["timebase"]
     assert _norm_tracks(restored) == _norm_tracks(td)
     assert any(t["locked"] for t in restored["tracks"]), "locked 軌经 OTIO 路徑保留"
+    # K06-FIX-BRIDGE 條件 1：track_type 完整往返（dialogue/music/sfx/subtitle 不被折成 audio）
+    orig_types = {t["track_id"]: t["track_type"] for t in td["tracks"]}
+    restored_types = {t["track_id"]: t["track_type"] for t in restored["tracks"]}
+    assert restored_types == orig_types, "track_type OTIO 往返完整保留"
+    assert restored_types["v1"] == "video" and restored_types["a1"] == "dialogue"
+    assert restored_types["m1"] == "music" and restored_types["s1"] == "sfx"
+    assert restored_types["t1"] == "subtitle" and restored_types["v2"] == "video"
+
+
+def test_integration_missing_source_fail_closed():
+    """K06-FIX-BRIDGE 條件 1：缺 source fail-closed（不得預設假 REEL_A）。"""
+    tl = Timeline(Timebase(24, 1), name="miss")
+    tl.add_track("v1", "video")
+    tl.add_clip("v1", "c1", 0, 10, name="x")
+    with pytest.raises(TimelineExchangeError) as exc:
+        timeline_to_exchange_dict(tl, {})
+    assert exc.value.code == "EXCHANGE_MISSING_SOURCE"
+    with pytest.raises(TimelineExchangeError) as exc2:
+        timeline_to_exchange_dict(tl, {"other_clip": "REEL_X"})
+    assert exc2.value.code == "EXCHANGE_MISSING_SOURCE"
+    with pytest.raises(TimelineExchangeError) as exc3:
+        timeline_to_exchange_dict(tl, {"c1": "   "})
+    assert exc3.value.code == "EXCHANGE_MISSING_SOURCE", "空白 source 亦拒"
 
 
 def test_integration_compatibility_report_wording():

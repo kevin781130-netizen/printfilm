@@ -10,11 +10,13 @@
 ```python
 {
   "name": str,                                  # 非空
-  "timebase": {"fps_num": int, "fps_den": int}, # 正有理數；24/25/30、24000/1001、30000/1001
+  "timebase": {"fps_num": int, "fps_den": int}, # 正有理數；24/25/30、24000/1001、30000/1001、60000/1001
   "tracks": [{"track_id": str,                  # 唯一非空
-              "kind": "video"|"audio",
+              "kind": "video"|"audio",          # EDL 用；video→video、其餘→audio
               "name": str,
               "locked": bool,                   # 預設 False
+              "track_type": str|None,           # K06-FIX-BRIDGE：引擎原軌型（video/dialogue/
+                                                #   music/sfx/subtitle）；選填、驗證後完整保留
               "clips": [{"clip_id": str,        # 全域唯一非空
                          "source": str,         # reel／media 識別（非空）
                          "name": str,           # clip 名（EDL * FROM CLIP NAME）
@@ -26,6 +28,12 @@
 ```
 驗證 fail-closed（ExchangeError：TIMELINE_INVALID*）。與 K06-A timeline_engine／K06-B
 audio_post_engine **零耦合**（不 import、純 dict）。
+
+**產品級橋（K06-FIX-BRIDGE 條件 1）**：`timeline_to_exchange_dict(timeline, sources: Mapping[clip_id, reel])`
+——`timeline` 為 timeline_engine.Timeline（duck typing，零 import）。**Fail-closed**：每個 clip
+必須在 `sources` 中有非空白 source，否則 `TimelineExchangeError(code="EXCHANGE_MISSING_SOURCE")`；
+**不得預設假 reel**。輸出含 `track_type`（引擎原軌型完整帶入；EDL 仍只用 `kind`）。引擎 Track
+無 name 欄位→track name 以 track_id 充（如實）。
 
 ## 2. CMX 3600 EDL（NDF）
 
@@ -40,8 +48,9 @@ FCM: NON-DROP FRAME
 - transition 一律 `C`（cut）；非標準轉場無法承載（見 §4）。
 - 時間碼 `HH:MM:SS:FF`，**non-drop-frame**；FF 欄 nominal_tc_fps=floor(fps+1/2)
   （24000/1001→24、30000/1001→30）；小時欄不進位。
-- `parse_cmx3600_edl(text, *, fps_num=24, fps_den=1)`：**EDL 無 fps metadata**→呼叫端提供
-  timebase（預設 24/1，如實）；FCM 非 NON-DROP FRAME→拒止（EDL_DROP_FRAME_UNSUPPORTED）；
+- `parse_cmx3600_edl(text, *, fps_num: int, fps_den: int)`：**EDL 無 fps metadata**→呼叫端
+  **必須**提供 timebase（K06-FIX-BRIDGE 條件 2：fps 改必填、無預設——原預設 24 曾使 29.97
+  時間軸靜默錯算；不傳→TypeError）；FCM 非 NON-DROP FRAME→拒止（EDL_DROP_FRAME_UNSUPPORTED）；
   非法事件行/FCM 缺/out<=in→ExchangeError（EDL_INVALID*）。
 - `export_edl_from_events(events)`：事件区回匯（往返一致性用；不含 TITLE 行）。
 
@@ -57,8 +66,13 @@ RationalTime.1 {value: <frame 數 float>, rate: <fps float>}   # frame-accurate
 ```
 - `parse_otio_json` 還原 timeline_dict（name/timebase/tracks/clips/locked 全保留；locked 僅
   OTIO 路徑可承載——EDL 無 lock 概念）。
-- rate→有理數還原：整數率直接；24000/1001、30000/1001 pull-down 精確還原；其他率防御性
-  round(rate*1000)/1000（如實降精度）。
+- **track_type 承載（K06-FIX-BRIDGE 條件 1）**：`export_otio_json` 把引擎原軌型寫入
+  `Track.1.metadata.filmprint_track_type`（track_id 旁）；`parse_otio_json` 還原各軌
+  `track_type`（讀自 metadata.filmprint_track_type，缺則 None）——dialogue/music/sfx/subtitle
+  不再被折成 audio。
+- rate→有理數還原：整數率直接；24000/1001、30000/1001、**60000/1001（59.94，K06-FIX-BRIDGE
+  條件 2 新增）** pull-down 還原（比對容差 1e-4——字面 59.94 亦還原 60000/1001，|59.94−60000/1001|
+  ≈6e-5，如實揭露）；其他率防御性 round(rate*1000)/1000（如實降精度）。
 - **真 opentimelineio round-trip UNVERIFIED**（套件不允许引入）——本層為 schema-flavored 近似，
   不以自測冒充第三方互通。
 - **range 假設（K06-C QA O3；K06-D 加註）**：`parse_otio_json` 以 `source_range.duration` 作為

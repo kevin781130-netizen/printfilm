@@ -228,10 +228,12 @@ def _duck_keyframes(start: float, end: float) -> List[Tuple[float, float]]:
     - 所有關鍵幀時間嚴格 clamp 於 [start, end]；
     - sub-attack 區間改中點下探 [(start,0), (mid,DUCK_DB), (end,0)]，mid=(start+end)/2；
     - 正常區間保留 attack/release ramp，同時間去重（duck 值優先）；
-    - 末端保證回到 (end, 0.0)——即使 duck 與 end 碰撞（恰 50ms 區間）也以恢復為準
-      （绝不 stuck；该退化區間等效無 duck，如實揭露於 K06_D_REPORT）。
+    - 末端保證回到 (end, 0.0)。K06-FIX-BRIDGE 條件 4 把門檻改 <=＋eps 後，恰 50ms 區間
+      走中點下探分支，正常分支（>50ms）的 duck 不再與 end 碰撞（碰撞恢復代碼保留為防御）。
     """
-    if end - start < DUCK_ATTACK_SEC:
+    if end - start <= DUCK_ATTACK_SEC + _TIME_EPS:
+        # K06-FIX-BRIDGE 條件 4（Claude 終審 §3）：門檻改 <=＋epsilon——恰 50ms 區間
+        # （浮點捨入可能落在兩側）亦走中點下探，消除 49ms 壓低/50ms 不壓低的不連續。
         mid = (start + end) / 2.0
         return [(start, 0.0), (mid, DUCK_DB), (end, 0.0)]
     attack_end = min(start + DUCK_ATTACK_SEC, end)

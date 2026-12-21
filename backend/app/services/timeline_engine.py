@@ -24,6 +24,7 @@ import hashlib
 import json
 import math
 import re
+import warnings
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -98,9 +99,16 @@ class Timebase:
         return float(self.frames_to_seconds(frames))
 
     def seconds_to_frames(self, seconds: Any, *, mode: str = "floor") -> int:
-        """有理數/整數秒 → 整數 frame（mode: floor|round|ceil；精確算術後取整）。"""
+        """有理數/整數秒 → 整數 frame（mode: floor|round|ceil；精確算術後取整）。
+
+        K06-FIX-BRIDGE 條件 3：float 輸入觸發 UserWarning（二進位近似 → ±1 frame 捨入風險，
+        Claude 終審實測約 46% 邊界少一幀）；**回傳值行為不變**——精確值請使用 Fraction。
+        """
         if isinstance(seconds, bool):
             raise TimelineError("INVALID_SECONDS", "seconds 不可為 bool")
+        if isinstance(seconds, float):
+            warnings.warn("float 秒轉換可能有 ±1 frame 捨入風險；精確值請使用 Fraction",
+                          UserWarning, stacklevel=2)
         try:
             value = seconds if isinstance(seconds, Fraction) else Fraction(seconds)
         except (TypeError, ValueError):

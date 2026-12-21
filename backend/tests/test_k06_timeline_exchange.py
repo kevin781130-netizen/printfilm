@@ -14,6 +14,7 @@ import pytest
 
 from app.services.timeline_exchange import (
     ExchangeError,
+    _rate_to_fraction,
     build_exchange_compatibility_report,
     export_cmx3600_edl,
     export_edl_from_events,
@@ -88,7 +89,7 @@ def test_edl_export_format():
 def test_edl_roundtrip_frame_accurate():
     tl = _timeline()
     text = export_cmx3600_edl(tl)
-    parsed = parse_cmx3600_edl(text, fps_num=24)
+    parsed = parse_cmx3600_edl(text, fps_num=24, fps_den=1)
     assert parsed["title"] == "草地見面_EP01"
     assert parsed["drop_frame"] is False
     events = parsed["events"]
@@ -105,31 +106,51 @@ def test_edl_roundtrip_frame_accurate():
     assert events[2]["record_out_frames"] == 72
     # 事件区往返稳定（re-export→parse 恒等）
     re_export = export_edl_from_events(events)
-    reparsed = parse_cmx3600_edl(re_export, fps_num=24)
+    reparsed = parse_cmx3600_edl(re_export, fps_num=24, fps_den=1)
     assert reparsed["events"] == events
 
 
 def test_edl_rejects_invalid():
     with pytest.raises(ExchangeError) as exc:
-        parse_cmx3600_edl("TITLE: x\n\n")
+        parse_cmx3600_edl("TITLE: x\n\n", fps_num=24, fps_den=1)
     assert exc.value.code == "EDL_INVALID"  # 缺 FCM 行
     with pytest.raises(ExchangeError) as exc:
-        parse_cmx3600_edl("not an edl\n")
+        parse_cmx3600_edl("not an edl\n", fps_num=24, fps_den=1)
     assert exc.value.code == "EDL_INVALID_EVENT"  # 非法事件行（先於 FCM 檢查擊發，如實）
     with pytest.raises(ExchangeError):
-        parse_cmx3600_edl("FCM: NON-DROP FRAME\n\nxxx bad event line\n")
+        parse_cmx3600_edl("FCM: NON-DROP FRAME\n\nxxx bad event line\n", fps_num=24, fps_den=1)
     with pytest.raises(ExchangeError):
-        parse_cmx3600_edl("FCM: DROP FRAME\n\n001  A  V  C  00:00:00:00 00:00:01:00 00:00:00:00 00:00:01:00\n")
+        parse_cmx3600_edl("FCM: DROP FRAME\n\n001  A  V  C  00:00:00:00 00:00:01:00 00:00:00:00 00:00:01:00\n",
+                          fps_num=24, fps_den=1)
     with pytest.raises(ExchangeError):
-        parse_cmx3600_edl("FCM: NON-DROP FRAME\n\n001  A  V  C  00:00:01:00 00:00:00:00 00:00:00:00 00:00:01:00\n")
+        parse_cmx3600_edl("FCM: NON-DROP FRAME\n\n001  A  V  C  00:00:01:00 00:00:00:00 00:00:00:00 00:00:01:00\n",
+                          fps_num=24, fps_den=1)
 
 
 def test_edl_drop_frame_rejected_even_with_zero_events():
     """K06-D（K06-C QA O2）：FCM: DROP FRAME 即使 0 事件也必須立即拒絕
     （原實作只在事件行擊發→0 事件靜默通過）。"""
     with pytest.raises(ExchangeError) as exc:
-        parse_cmx3600_edl("FCM: DROP FRAME\n\n")
+        parse_cmx3600_edl("FCM: DROP FRAME\n\n", fps_num=24, fps_den=1)
     assert exc.value.code == "EDL_DROP_FRAME_UNSUPPORTED"
+
+
+def test_parse_cmx3600_edl_fps_mandatory():
+    """K06-FIX-BRIDGE 條件 2：fps 必填、無預設（原預設 24 會讓 29.97 時間軸靜默錯算）。"""
+    with pytest.raises(TypeError):
+        parse_cmx3600_edl("FCM: NON-DROP FRAME\n\n")
+    with pytest.raises(TypeError):
+        parse_cmx3600_edl("FCM: NON-DROP FRAME\n\n", fps_num=24)  # 缺 fps_den 亦拒
+
+
+def test_parse_cmx3600_edl_2997_timecode_frames():
+    """K06-FIX-BRIDGE 條件 2：30000/1001 時 nominal_tc_fps=30；00:00:03:10 → 100 幀。"""
+    edl = ("TITLE: t\nFCM: NON-DROP FRAME\n\n"
+           "001  REEL_A  V  C  00:00:03:10 00:00:04:00 00:00:03:10 00:00:04:00\n")
+    parsed = parse_cmx3600_edl(edl, fps_num=30000, fps_den=1001)
+    e = parsed["events"][0]
+    assert e["record_in_frames"] == 100 and e["record_out_frames"] == 120
+    assert e["source_in_frames"] == 100 and e["source_out_frames"] == 120
 
 
 def test_edl_export_validation_fail_closed():
@@ -192,6 +213,16 @@ def test_otio_pull_down_rate_roundtrip():
     tl["timebase"] = {"fps_num": 24000, "fps_den": 1001}
     back = parse_otio_json(export_otio_json(tl))
     assert back["timebase"] == {"fps_num": 24000, "fps_den": 1001}, "23.976 pull-down rate 还原"
+
+
+def test_rate_to_fraction_5994_and_otio_roundtrip():
+    """K06-FIX-BRIDGE 條件 2：59.94 → (60000,1001)；OTIO 往返 timebase 不漂移。
+    （容差 1e-4：|59.94−60000/1001|≈6e-5，原 1e-6 不可達字面 59.94——如實揭露。）"""
+    assert _rate_to_fraction(59.94) == (60000, 1001)
+    tl = _timeline()
+    tl["timebase"] = {"fps_num": 60000, "fps_den": 1001}
+    back = parse_otio_json(export_otio_json(tl))
+    assert back["timebase"] == {"fps_num": 60000, "fps_den": 1001}, "59.94 不漂移成 59940/1000"
 
 
 # ============================================================ 誠實相容報告

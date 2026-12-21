@@ -173,6 +173,18 @@ def test_auto_ducking_sub_attack_interval_ducks_and_recovers():
     assert ducked.automation[-1][1] == pytest.approx(0.0)
 
 
+def test_auto_ducking_exactly_50ms_uses_midpoint_branch():
+    """K06-FIX-BRIDGE 條件 4（Claude 終審 §3）：恰 50ms 區間（end-start == DUCK_ATTACK_SEC，
+    含浮點捨入 1.05-1.0=0.05000000000000004）亦走中點下探——消除 49ms 壓低/50ms 不壓低的不連續。"""
+    music = Track(id="music1", kind="music", volume_db=0.0, automation=())
+    result = apply_auto_ducking([music], [(1.0, 1.05)])
+    ducked = result[0]
+    assert evaluate_gain_db(ducked, 1.0) == pytest.approx(0.0)
+    assert evaluate_gain_db(ducked, 1.02) < 0.0, "區間內必須壓低（中點下探分支）"
+    assert evaluate_gain_db(ducked, 1.05) == pytest.approx(0.0)
+    assert evaluate_gain_db(ducked, 2.0) == pytest.approx(0.0)
+
+
 def test_auto_ducking_rejects_bad_intervals():
     music = Track(id="music1", kind="music")
     with pytest.raises(AudioPostError):
