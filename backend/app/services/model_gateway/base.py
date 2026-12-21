@@ -10,9 +10,50 @@ h3_comfy_executor（`/prompt`＋`prompt_id` 互通欄位）、local_tts_asr（TT
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Mapping, Optional, Tuple
+
+# ---- 紅脫敏（K07-FIX B6：自 api_providers 移入；key 比對不分大小寫＋sk- token 模式）----
+SENSITIVE_KEYS = ("api_key", "authorization", "bearer")
+REDACTED = "[REDACTED]"
+_SK_TOKEN_RE = re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
+
+
+def redact_secrets(value: Any, secrets: Any) -> Any:
+    """遞迴紅脫敏：dict 敏感 key（**比對不分大小寫**：Authorization/API_KEY/Bearer…）值改
+    REDACTED；dict 其餘 key 亦遞迴；str 把 secrets 子字串與 ``sk-`` 前綴 token 改 REDACTED；
+    list/tuple/set/frozenset/bytes 逐項遞迴；其餘原樣。"""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if isinstance(k, str) and k.lower() in SENSITIVE_KEYS:
+                out[k] = REDACTED
+            else:
+                out[redact_secrets(k, secrets) if isinstance(k, str) else k] = redact_secrets(v, secrets)
+        return out
+    if isinstance(value, tuple):
+        return tuple(redact_secrets(v, secrets) for v in value)
+    if isinstance(value, (list, set, frozenset)):
+        red = [redact_secrets(v, secrets) for v in value]
+        if isinstance(value, frozenset):
+            return frozenset(red)
+        if isinstance(value, set):
+            return set(red)
+        return red
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("utf-8")
+        except UnicodeDecodeError:
+            return value
+    if isinstance(value, str):
+        s = value
+        for sec in (secrets or ()):
+            if isinstance(sec, str) and sec and sec in s:
+                s = s.replace(sec, REDACTED)
+        return _SK_TOKEN_RE.sub(REDACTED, s)
+    return value
 
 
 class CapabilityType(str, Enum):
@@ -184,10 +225,22 @@ class BaseProviderAdapter:
 class ProviderRegistry:
     """註冊／查詢／依 capability 過濾／Feature Flag 檢查／dispatch。"""
 
-    def __init__(self, *, flags: Optional[FeatureFlags] = None) -> None:
+    def __init__(self, *, flags: Optional[FeatureFlags] = None,
+                 authorized_providers: Optional[Iterable[str]] = None) -> None:
         self._adapters: Dict[str, BaseProviderAdapter] = {}
         self._models: Dict[Tuple[str, str], BaseProviderAdapter] = {}
         self._flags = flags if flags is not None else FeatureFlags()
+        # K07-FIX B3：付費授權清單（用戶核准紀錄）——dispatch 對
+        # descriptor.requires_paid_authorization=True 之 provider fail-closed 檢查。
+        self._authorized: FrozenSet[str] = frozenset(str(p) for p in (authorized_providers or ()))
+
+    def authorize(self, provider: str) -> None:
+        """顯式核准某 provider 的付費 API（僅記錄用戶核准；不構成任何實連）。"""
+        self._authorized = self._authorized | {str(provider)}
+
+    @property
+    def authorized(self) -> FrozenSet[str]:
+        return self._authorized
 
     @property
     def flags(self) -> FeatureFlags:
@@ -249,4 +302,13 @@ class ProviderRegistry:
             raise ProviderError("CAPABILITY_UNSUPPORTED",
                                 f"{adapter.name} 不支援 {cap.value}",
                                 provider=adapter.name, capability=cap.value)
+        # K07-FIX B3：付費授權統一閘門（與 FeatureFlags 同在 dispatch——任何路徑都套用）。
+        descriptor = adapter.descriptor_for(request.model)
+        if descriptor is not None and descriptor.requires_paid_authorization:
+            prov = request.provider or descriptor.provider
+            if prov not in self._authorized:
+                raise ProviderError(
+                    "PAID_API_AUTHORIZATION_REQUIRED",
+                    f"provider {prov!r} 為付費 API；須用戶核准（registry.authorize）後才可派發（fail-closed）",
+                    retryable=False, provider=prov, capability=cap.value)
         return adapter.execute(request)

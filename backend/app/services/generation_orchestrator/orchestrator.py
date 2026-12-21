@@ -20,11 +20,11 @@ from app.services.generation_orchestrator.job_model import (
     JobStatus,
     TERMINAL_STATUSES,
 )
-from app.services.model_gateway.api_providers import ApiProviderError
 from app.services.model_gateway.base import (
     CapabilityType,
     GatewayRequest,
     ProviderError,
+    redact_secrets,
 )
 
 
@@ -46,18 +46,23 @@ class GenerationOrchestrator:
                  vram_limit_mb: int = DEFAULT_VRAM_LIMIT_MB,
                  max_gpu_concurrency: int = DEFAULT_MAX_GPU_CONCURRENCY,
                  max_retries: int = 3,
+                 max_fallback_depth: int = 3,
                  fallback_provider: Optional[Callable[[GenerationJob], Optional[str]]] = None,
                  clock: Optional[Callable[[], float]] = None) -> None:
         self._executor = executor
         self._vram_limit_mb = int(vram_limit_mb)
         self._max_gpu = int(max_gpu_concurrency)
         self._max_retries = int(max_retries)
+        # K07-FIX B5：fallback 限深（防環狀 fallback 無限串接）；clone 帶原 VRAM 估值照樣過准入。
+        self._max_fallback_depth = int(max_fallback_depth)
         self._fallback_provider = fallback_provider
         self._clock = clock if clock is not None else time.monotonic
         self._heap: List[tuple] = []          # (-priority, seq, job_id)
         self._jobs: Dict[str, GenerationJob] = {}
         self._priority_of: Dict[str, int] = {}
         self._running: Dict[str, float] = {}  # job_id → 開始 monotonic 秒
+        self._fallback_depth: Dict[str, int] = {}  # job_id → fallback 深度（原 job＝0）
+        self._vram_of: Dict[str, int] = {}        # job_id → 入列時 estimated_vram_mb
         self._seq = itertools.count()
         self.known_cost_total = 0.0
         self.unknown_cost_job_count = 0
@@ -77,6 +82,7 @@ class GenerationOrchestrator:
                 "INVALID_STATE", f"僅 queued 可入列（現在 {job.status.value}）")
         self._jobs[job.job_id] = job
         self._priority_of[job.job_id] = int(priority)
+        self._vram_of[job.job_id] = int(estimated_vram_mb)   # B5：fallback clone 沿用此估值
         heapq.heappush(self._heap, (-int(priority), next(self._seq), job.job_id))
 
     def pending_count(self) -> int:
@@ -145,6 +151,9 @@ class GenerationOrchestrator:
     # ---- 結果套用（成功／retry requeue／fallback／cost）----
     def complete(self, job: GenerationJob, result: Dict[str, Any]) -> GenerationJob:
         self._running.pop(job.job_id, None)
+        if job.status in TERMINAL_STATUSES:
+            # K07-FIX B4：執行中已被取消／逾時（終態）→ executor 結果不可覆蓋，安全返回。
+            return job
         status = result.get("status")
         if status == "succeeded":
             job.transition(JobStatus.SUCCEEDED)
@@ -166,7 +175,10 @@ class GenerationOrchestrator:
             job.error = err
             job.transition(JobStatus.FAILED)       # 终态
             self._record_terminal_cost(job)
-            if self._fallback_provider is not None:
+            # K07-FIX B5：限深 fallback（depth < max 才 clone；防環狀無限串接）；
+            # clone 帶原 job 的 estimated_vram_mb 照樣過 VRAM Admission Control。
+            depth = self._fallback_depth.get(job.job_id, 0)
+            if self._fallback_provider is not None and depth < self._max_fallback_depth:
                 fb = self._fallback_provider(job)
                 if fb:
                     clone = GenerationJob(
@@ -175,7 +187,9 @@ class GenerationOrchestrator:
                         model_version=job.model_version, input_assets=list(job.input_assets),
                         prompt=job.prompt, negative_prompt=job.negative_prompt,
                         seed=job.seed, parameters=dict(job.parameters))
-                    self.enqueue(clone, priority=self._priority_of[job.job_id])
+                    self._fallback_depth[clone.job_id] = depth + 1
+                    self.enqueue(clone, priority=self._priority_of[job.job_id],
+                                 estimated_vram_mb=self._vram_of.get(job.job_id, 0))
             return job
         # O4（K07-C QA §5.4）：invalid result 前先收敛为终态（此前已 pop running slot），
         # 避免 job 滞留 RUNNING 而 slot 已释放的状态不一致。
@@ -201,13 +215,32 @@ class GenerationOrchestrator:
         job = self.begin_next(timeout_sec=timeout_sec)
         if job is None:
             return None
+        started = self._running.get(job.job_id)
         try:
             result = self._executor(job)
         except Exception as exc:  # noqa: BLE001
             # O3（K07-C QA §5.3）：executor 例外不收尾会让 job 卡 RUNNING＋占用 slot；
             # 收敛为 retryable failed，交由既有 retry/FAILED/fallback 逻辑（complete 会释放 slot）。
-            err = {"code": "EXECUTOR_EXCEPTION", "message": str(exc), "retryable": True}
+            # K07-FIX B6：訊息先紅脫敏（secrets 由 executor 層源頭脱敏；此為最終防線）。
+            err = {"code": "EXECUTOR_EXCEPTION",
+                   "message": redact_secrets(str(exc), ()), "retryable": True}
             result = {"status": "failed", "error": err}
+        # K07-FIX B4（执行中取消）：终态（CANCELLED 等）→ executor 結果不可覆蓋，安全返回。
+        if job.status in TERMINAL_STATUSES:
+            self._running.pop(job.job_id, None)
+            return job
+        # K07-FIX B4（同步逾時）：執行完畢依注入 clock 檢查 elapsed > timeout_sec → TIMED_OUT
+        # （不可標 succeeded；逾時只在下一次 begin_next 掃描不到的空窗由此補上）。
+        if timeout_sec is not None and started is not None:
+            elapsed = self._clock() - started
+            if elapsed > float(timeout_sec):
+                job.error = {"code": "TIMEOUT",
+                             "message": f"執行耗時 {elapsed:.6g}s 超過 timeout {timeout_sec}s（estimated / UNVERIFIED clock）",
+                             "retryable": False}
+                job.transition(JobStatus.TIMED_OUT)
+                self._running.pop(job.job_id, None)
+                self._record_terminal_cost(job)
+                return job
         return self.complete(job, result)
 
     def cost_stats(self) -> Dict[str, Any]:
@@ -215,17 +248,27 @@ class GenerationOrchestrator:
                 "unknown_cost_job_count": self.unknown_cost_job_count}
 
 
-# ============================================================ K07-D 整合接線
+# ============================================================ K07-D 整合接線（K07-FIX-SLIM 瘦身版）
 
-def _gateway_failure(exc: Exception) -> Dict[str, Any]:
-    """ProviderError／ApiProviderError → orchestrator result dict（failed）。
+def _collect_provider_secrets(registry) -> tuple:
+    """B6：自 registry 内 adapter 收集脱敏 secrets（具 api_key 属性者；本機 adapter 無）。"""
+    secrets = []
+    try:
+        adapters = registry.adapters() if registry is not None else ()
+    except Exception:  # noqa: BLE001
+        adapters = ()
+    for a in adapters:
+        key = getattr(a, "api_key", None)
+        if isinstance(key, str) and key:
+            secrets.append(key)
+    return tuple(secrets)
 
-    ``retryable``：ProviderError 自带；ApiProviderError 无该属性→视为 False
-    （PAID_API_AUTHORIZATION_REQUIRED／TRANSPORT_NOT_CONFIGURED 等非 retryable→直接 FAILED）。
-    """
+
+def _gateway_failure(exc: Exception, secrets: tuple = ()) -> Dict[str, Any]:
+    """ProviderError → orchestrator result dict（failed）；訊息一律紅脫敏（B6）。"""
     return {"status": "failed",
             "error": {"code": getattr(exc, "code", type(exc).__name__),
-                      "message": str(exc),
+                      "message": redact_secrets(str(exc), secrets),
                       "retryable": bool(getattr(exc, "retryable", False))}}
 
 
@@ -256,96 +299,64 @@ def _resolve_gateway_capability(adapter: Any, job: GenerationJob):
     return caps[0]
 
 
-def _job_to_api_request(adapter: Any, job: GenerationJob) -> Dict[str, Any]:
-    """K07-B ``ApiProvider`` request dict 映射（语义简单定义，如實記錄）：
-    ``prompt``/``text`` ← ``job.prompt``；``audio`` ← ``job.input_assets[0]``（无则缺省→
-    invoke 的 MISSING_REQUEST_FIELD fail-closed）；``model`` ← ``job.model``（invoke 缺省补
-    adapter.model）；其余 request_fields 键（max_tokens/temperature/system/voice/language…）
-    ← ``job.parameters[key]``（有才带）。``parameters["capability"]``（如有）透传给 invoke
-    的 capability 检查（api adapter 能力词表为其自有，如 text_generation）。"""
-    request: Dict[str, Any] = {}
-    params = job.parameters or {}
-    for key in adapter.request_fields:
-        if key == "prompt":
-            request["prompt"] = job.prompt
-        elif key == "text":
-            request["text"] = job.prompt
-        elif key == "audio":
-            assets = job.input_assets or []
-            if assets:
-                request["audio"] = assets[0]
-        elif key == "model":
-            if job.model:
-                request["model"] = job.model
-        elif key in params:
-            request[key] = params[key]
-    if "capability" in params:
-        request["capability"] = params["capability"]
-    return request
-
-
-def build_gateway_executor(registry, *, api_adapters=None,
-                           authorized_providers=frozenset()):
-    """建立经 Model Gateway 执行的 orchestrator executor（K07-D 整合接线）。
+def build_gateway_executor(registry):
+    """建立经 Model Gateway 执行的 orchestrator executor（K07-D 整合接线；K07-FIX-SLIM 瘦身版）。
 
     回传 ``executor(job) -> Dict[str, Any]``（``orchestrator.complete`` 的 result dict）。
 
     设计规则（如實實作）：
-    - adapter 解析：先 ``registry.get_adapter(job.provider)``；没有则
-      ``api_adapters.get(job.provider)``（K07-B ``ApiProvider`` 物件）；两者皆没有 →
-      ``raise ProviderError("MODEL_NOT_FOUND")``。
-    - capability 推導（僅 registry/base adapter 路徑）：優先用 ``job.parameters["capability"]``
-      （``CapabilityType.coerce``）；否则找 ``model == job.model`` 的 descriptor，恰 1 能力取之；
-      0／>1 → ProviderError（MODEL_NOT_FOUND／CAPABILITY_AMBIGUOUS）。
-    - registry 路徑：``registry.dispatch(GatewayRequest(...))``（enforces FeatureFlags→
-      FEATURE_DISABLED fail-closed、resolve、adapter.supports）；request_id=job.job_id；
-      payload=job.parameters 副本＋``prompt`` 缺省回填（parameters 优先）。回应转
-      ``{"status": "succeeded", **dict(GatewayResponse.result)}``，cost 缺省 None（不编造）。
-    - api_adapters 路徑（K07-B）：request dict 由 ``_job_to_api_request`` 映射；
-      ``authorized = job.provider in authorized_providers``；呼叫
-      ``adapter.invoke(request, authorized=authorized, transport=None)``——**transport 恒 None**：
-      未授权→PAID_API_AUTHORIZATION_REQUIRED；即使授权→TRANSPORT_NOT_CONFIGURED
-      （**绝不实连外网／付费 API**；L5 GATED NOT RUN）。回应（已红脱敏、cost=None）转
-      ``{"status": "succeeded", ...}``。
-    - executor 内 catch ``ProviderError``／``ApiProviderError`` → failed result dict
-      （``_gateway_failure``）：ProviderError(retryable=True) 才会走 orchestrator 的
-      retry/fallback；非 retryable 直接 FAILED。
+    - **单一 registry 路径**（K07-FIX 瘦身：api_adapters 双轨与其专属映射已删除；云端
+      adapter 直接继承 BaseProviderAdapter 并注册进同一 registry）：
+      ``registry.get_adapter(job.provider)``；没有 → ``ProviderError("MODEL_NOT_FOUND")``。
+    - capability 推導：優先用 ``job.parameters["capability"]``（``CapabilityType.coerce``）；
+      否则找 ``model == job.model`` 的 descriptor，恰 1 能力取之；0／>1 →
+      ProviderError（MODEL_NOT_FOUND／CAPABILITY_AMBIGUOUS）。
+    - ``registry.dispatch(GatewayRequest(...))`` 统一强制：FeatureFlags→FEATURE_DISABLED、
+      resolve、adapter.supports、**付费授权→PAID_API_AUTHORIZATION_REQUIRED**（B3：
+      descriptor.requires_paid_authorization 且未 registry.authorize → fail-closed）。
+      request_id=job.job_id；payload=job.parameters 副本＋``prompt`` 缺省回填。
+    - **B1 output_assets 强制**：回应 ``dict(GatewayResponse.result)`` 必须含非空
+      ``output_assets``（文字内容／音档路径／字幕 cues／ComfyUI 产物），否则 fail-closed
+      ``EMPTY_OUTPUT``（retryable=False）——成功状态却无有效产出不得标 succeeded。
+      cost 缺省 None（不编造）。
+    - catch ``ProviderError`` → failed result dict（``_gateway_failure``，**訊息紅脱敏**）：
+      retryable=True 才走 retry/fallback；非 retryable 直接 FAILED。其他例外 →
+      ``EXECUTOR_EXCEPTION``（retryable=True，**訊息紅脱敏**——B6）。
     """
-    authorized = frozenset(authorized_providers)
-    api_map = dict(api_adapters or {})
+    secrets = _collect_provider_secrets(registry)
 
     def executor(job: GenerationJob) -> Dict[str, Any]:
         base_adapter = registry.get_adapter(job.provider) if registry is not None else None
-        if base_adapter is not None:
-            capability = _resolve_gateway_capability(base_adapter, job)
-            payload = dict(job.parameters or {})
-            payload.setdefault("prompt", job.prompt)
-            request = GatewayRequest(request_id=job.job_id, capability=capability,
-                                     model=job.model, provider=job.provider,
-                                     payload=payload)
-            try:
-                response = registry.dispatch(request)
-            except ProviderError as exc:
-                return _gateway_failure(exc)
-            out = dict(response.result)
-            out["status"] = "succeeded"
-            out.setdefault("cost", None)
-            return out
-        api_adapter = api_map.get(job.provider)
-        if api_adapter is None:
+        if base_adapter is None:
             raise ProviderError(
                 "MODEL_NOT_FOUND",
-                f"provider {job.provider!r} 未注册（registry 或 api_adapters 皆无）")
-        request = _job_to_api_request(api_adapter, job)
+                f"provider {job.provider!r} 未注册（registry）")
+        capability = _resolve_gateway_capability(base_adapter, job)
+        payload = dict(job.parameters or {})
+        payload.setdefault("prompt", job.prompt)
+        request = GatewayRequest(request_id=job.job_id, capability=capability,
+                                 model=job.model, provider=job.provider,
+                                 payload=payload)
         try:
-            payload = api_adapter.invoke(request,
-                                         authorized=job.provider in authorized,
-                                         transport=None)
-        except ApiProviderError as exc:
-            return _gateway_failure(exc)
-        out = dict(payload) if isinstance(payload, dict) else {"result": payload}
+            response = registry.dispatch(request)
+        except ProviderError as exc:
+            return _gateway_failure(exc, secrets)
+        except Exception as exc:  # noqa: BLE001
+            # B6：非 ProviderError 例外（如 registry 内部错误）→ 訊息紅脱敏再寫入。
+            return {"status": "failed",
+                    "error": {"code": "EXECUTOR_EXCEPTION",
+                              "message": redact_secrets(str(exc), secrets),
+                              "retryable": True}}
+        out = dict(response.result)
         out["status"] = "succeeded"
         out.setdefault("cost", None)
+        assets = out.get("output_assets")
+        if not isinstance(assets, list) or not assets:
+            # B1：成功却无有效产出 → fail-closed（不得标 succeeded）。
+            return {"status": "failed",
+                    "error": {"code": "EMPTY_OUTPUT",
+                              "message": "adapter 成功回应但无有效产出（output_assets 空）；fail-closed",
+                              "retryable": False}}
         return out
 
     return executor

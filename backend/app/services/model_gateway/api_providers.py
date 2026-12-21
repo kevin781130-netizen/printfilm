@@ -1,179 +1,199 @@
-"""K07-B｜雲端 API Provider Adapters（api_providers）與 gateway 硬門禁。
+"""K07-B｜雲端 API Provider Adapters（K07-FIX-SLIM 瘦身版）。
 
-Scope（工單 FILMPRINT-K07-B-API-PROVIDERS-AND-SPECS-R3）：本檔只做雲端 API provider
-adapters（LLM／TTS／ASR／LipSync）＋紅脫敏＋付費 API 硬門禁；K07＝多 Provider
-TTS/ASR adapter 與路由；**K07 不重做混音、時間軸時序或 K06 render queue**
-（K06＝本機 local_tts_asr＋字幕同步與混音）。
+直接繼承 ``BaseProviderAdapter``、沿用 ``ModelDescriptor``／``CapabilityType``／
+``ProviderError``——與本機 adapter 同一套註冊／dispatch／FeatureFlags／付費授權閘門
+（第二套平行架構已刪除：``ApiProviderError``、``descriptor()`` dict 契約、``invoke``
+雙軌皆不復存在）。四個雲端 adapter 以 ``registry.register()`` 註冊；能力詞彙統一為
+``CapabilityType``（llm／tts／asr／lip_sync）。
 
 硬門禁（fail-closed，如實）：
-1. 付費 API 須用戶核准：``invoke`` 未帶 ``authorized=True`` → ``PAID_API_AUTHORIZATION_REQUIRED``。
-2. transport 必須注入：``transport=None`` → ``TRANSPORT_NOT_CONFIGURED``；
-   **絕不實連外網**（L1–L4 純 CPU＋FakeTransport；L5 付費 API 實連 GATED NOT RUN）。
-3. 敏感資訊紅脫敏：``SENSITIVE_KEYS``／``REDACTED``／``redact_secrets``；
-   upstream 錯誤訊息與回應 payload 皆經脫敏；不編造定價（無 cost 欄位→cost=None）。
+1. 付費 API 須用戶核准：**統一由 ``ProviderRegistry.dispatch`` 強制**
+   （descriptor.requires_paid_authorization=True 且未 ``registry.authorize`` →
+   ``PAID_API_AUTHORIZATION_REQUIRED``，retryable=False）。
+2. transport 必須注入：未設定 → ``TRANSPORT_NOT_CONFIGURED``；**絕不實連外網**
+   （L1–L4 純 CPU＋FakeTransport；L5 付費 API 實連 GATED NOT RUN）。
+3. 敏感資訊紅脫敏：``redact_secrets``（key 比對不分大小寫＋sk- token 模式）；
+   upstream 錯誤、transport 例外訊息與回應 payload 皆經脫敏；不編造定價（cost 缺→None）。
 
-零新增第三方依賴（純 stdlib）。base 重錨 f348d78e913ad95e9a4c1956d6fb28ce50d4559e。
+Transport protocol（注入式）：``transport.post(url, headers, body) -> (status, payload)``。
+零新增第三方依賴（純 stdlib）。
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional
 
-SENSITIVE_KEYS = ("api_key", "authorization", "bearer")
-REDACTED = "[REDACTED]"
-
-
-def redact_secrets(value: Any, secrets: Any) -> Any:
-    """遞迴紅脫敏：dict 敏感 key 值改 REDACTED；str 把 secrets 子字串改 REDACTED；
-    list 逐項遞迴；其餘原樣。"""
-    if isinstance(value, dict):
-        out = {}
-        for k, v in value.items():
-            if k in SENSITIVE_KEYS:
-                out[k] = REDACTED
-            else:
-                out[k] = redact_secrets(v, secrets)
-        return out
-    if isinstance(value, list):
-        return [redact_secrets(v, secrets) for v in value]
-    if isinstance(value, str):
-        s = value
-        for sec in (secrets or ()):
-            if isinstance(sec, str) and sec and sec in s:
-                s = s.replace(sec, REDACTED)
-        return s
-    return value
+from app.services.model_gateway.base import (
+    REDACTED,
+    SENSITIVE_KEYS,
+    BaseProviderAdapter,
+    CapabilityType,
+    GatewayRequest,
+    GatewayResponse,
+    ModelDescriptor,
+    ProviderError,
+    redact_secrets,
+)
 
 
-class ApiProviderError(Exception):
-    """API provider 操作失敗；``code`` 為穩定錯誤碼。"""
+class ApiProviderAdapter(BaseProviderAdapter):
+    """雲端 API adapter 基類（硬門禁＋request 映射＋transport protocol＋紅脫敏）。
 
-    def __init__(self, code, message=None):
-        self.code = code
-        super().__init__(message if message is not None else code)
+    子类实作：``name``／``capability``（CapabilityType）／``endpoint``／
+    ``request_fields``／``required_fields``／``_extract_assets``。
+    ``model`` 为注册模型名（预设 "default"；job.model 须与之相符方可 resolve）。
+    """
 
-
-class ApiProvider:
-    """雲端 API provider 基類（硬門禁＋request 映射＋transport protocol＋紅脫敏）。"""
-
-    id = ""
     kind = ""
-    capabilities: Sequence[str] = ()
+    capability: CapabilityType = None  # type: ignore[assignment]
     endpoint = ""
     request_fields: Mapping[str, str] = {}
-    required_fields: Sequence[str] = ()
+    required_fields: tuple = ()
 
-    def __init__(self, api_key, model=None):
+    def __init__(self, *, api_key: str, transport: Optional[Any] = None,
+                 model: str = "", model_version: str = "") -> None:
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("api_key 必須是非空字串")
-        self.api_key = api_key
-        self.model = model
+        super().__init__(transport=transport)
+        self._api_key = api_key
+        self._model = model
+        self._model_version = model_version
 
-    def descriptor(self):
-        return {"id": self.id, "kind": self.kind, "model": self.model,
-                "requires_paid_authorization": True,
-                "capabilities": list(self.capabilities)}
+    @property
+    def api_key(self) -> str:
+        return self._api_key
 
-    def _check_capability(self, request):
-        if "capability" in request and request["capability"] not in self.capabilities:
-            raise ApiProviderError(
-                "CAPABILITY_NOT_SUPPORTED",
-                f"{self.id} 不支援 capability {request['capability']!r}")
+    def descriptors(self):
+        return (ModelDescriptor(
+            provider=self.name, model=self._model or "default",
+            model_version=self._model_version, capabilities=(self.capability,),
+            requires_gpu=False, estimated_vram_mb=0,
+            requires_paid_authorization=True, pricing_known=False),)
 
-    def _finalize(self, payload):
-        payload = redact_secrets(payload, (self.api_key,))
-        if isinstance(payload, dict) and not any(
-                k in payload for k in ("cost", "total_cost", "total_cost_usd", "cost_usd")):
-            payload["cost"] = None  # 不編造定價
-        return payload
+    def _redact(self, text: Any) -> str:
+        return redact_secrets(str(text), (self._api_key,))
 
-    def invoke(self, request, *, authorized=False, transport=None):
-        # ① 付費 API 用戶核准硬門禁
-        if not authorized:
-            raise ApiProviderError(
-                "PAID_API_AUTHORIZATION_REQUIRED",
-                f"{self.id} 為付費 API；須用戶核准（authorized=True）後才可呼叫")
-        # ② transport 注入硬門禁（絕不實連）
-        if transport is None:
-            raise ApiProviderError(
-                "TRANSPORT_NOT_CONFIGURED",
-                f"{self.id} transport 未設定；拒绝实连（K07-B 硬边界）")
-        # ③ capability 檢查
-        self._check_capability(request)
-        # ④ 必填欄位
-        missing = [f for f in self.required_fields if f not in request]
+    def _extract_assets(self, payload: Mapping[str, Any]):
+        """子类钩子：payload → output_assets 清單（空清單＝fail-closed）。"""
+        raise NotImplementedError
+
+    def execute(self, request: GatewayRequest) -> GatewayResponse:
+        self._require_capability(request)
+        transport = self._require_transport()
+        missing = [f for f in self.required_fields if f not in request.payload]
         if missing:
-            raise ApiProviderError(
-                "MISSING_REQUEST_FIELD",
-                f"{self.id} 缺必填欄位：{', '.join(missing)}")
-        # ⑤ body 映射（request key → body key；缺 model 補 self.model or "default"）
+            raise ProviderError("MISSING_REQUEST_FIELD",
+                                f"{self.name} 缺必填欄位：{', '.join(missing)}",
+                                provider=self.name, capability=request.capability.value)
         body = {}
         for req_key, body_key in self.request_fields.items():
-            if req_key in request:
-                body[body_key] = request[req_key]
-        if "model" not in body:
-            body["model"] = self.model or "default"
+            if req_key in request.payload:
+                body[body_key] = request.payload[req_key]
+        body.setdefault("model", self._model or "default")
         headers = {"Content-Type": "application/json",
-                   "Authorization": "Bearer " + self.api_key}
-        status, payload = transport.post(url=self.endpoint, headers=headers, body=body)
-        # ⑥ 非 2xx → UPSTREAM_ERROR（訊息已 redact）
+                   "Authorization": "Bearer " + self._api_key}
+        # K07-FIX B6：transport 例外訊息先紅脫敏再包成 ProviderError（不含 api_key 明文）。
+        try:
+            status, payload = transport.post(url=self.endpoint, headers=headers, body=body)
+        except ProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ProviderError("API_TRANSPORT_ERROR", self._redact(exc), retryable=True,
+                                provider=self.name, capability=request.capability.value) from exc
         try:
             ok = 200 <= int(status) < 300
         except (TypeError, ValueError):
             ok = False
         if not ok:
-            raise ApiProviderError(
-                "UPSTREAM_ERROR",
-                redact_secrets(f"upstream status {status}", (self.api_key,)))
-        # ⑦ finalize（紅脫敏＋不編造定價）
-        return self._finalize(payload)
+            raise ProviderError("UPSTREAM_ERROR",
+                                self._redact(f"upstream status {status}"),
+                                provider=self.name, capability=request.capability.value)
+        payload = redact_secrets(payload, (self._api_key,))
+        if isinstance(payload, dict):
+            payload.setdefault("cost", None)  # 不編造定價
+        assets = self._extract_assets(payload if isinstance(payload, dict) else {})
+        if not assets:
+            # K07-FIX B2：成功狀態卻無有效產出 → fail-closed（不得標 succeeded）。
+            raise ProviderError("EMPTY_OUTPUT",
+                                f"{self.name} 回應無有效產出資產（fail-closed）",
+                                retryable=False, provider=self.name,
+                                capability=request.capability.value)
+        result = dict(payload)
+        result["output_assets"] = list(assets)
+        return GatewayResponse(
+            request_id=request.request_id, provider=self.name, model=request.model,
+            capability=request.capability, result=result,
+            metadata={"endpoint": self.endpoint, "requires_paid_authorization": True})
 
 
-class ApiLlmAdapter(ApiProvider):
-    id = "api-llm"
+class ApiLlmAdapter(ApiProviderAdapter):
+    name = "api-llm"
     kind = "llm"
-    capabilities = ("text_generation",)
+    capability = CapabilityType.LLM
     endpoint = "/v1/llm"
     request_fields = {"prompt": "prompt", "model": "model",
                       "max_tokens": "max_tokens", "temperature": "temperature",
                       "system": "system"}
     required_fields = ("prompt",)
 
+    def _extract_assets(self, payload):
+        text = payload.get("text", payload.get("content", ""))
+        if not isinstance(text, str) or not text.strip():
+            return []
+        return [{"kind": "text", "text": text}]
 
-class ApiTtsAdapter(ApiProvider):
-    id = "api-tts"
+
+class ApiTtsAdapter(ApiProviderAdapter):
+    name = "api-tts"
     kind = "tts"
-    capabilities = ("text_to_speech",)
+    capability = CapabilityType.TTS
     endpoint = "/v1/tts"
     request_fields = {"text": "text", "model": "model", "voice": "voice"}
     required_fields = ("text",)
 
+    def _extract_assets(self, payload):
+        audio = payload.get("audio", "")
+        if not isinstance(audio, str) or not audio.strip():
+            return []
+        return [{"kind": "audio", "path": audio}]
 
-class ApiAsrAdapter(ApiProvider):
-    id = "api-asr"
+
+class ApiAsrAdapter(ApiProviderAdapter):
+    name = "api-asr"
     kind = "asr"
-    capabilities = ("speech_to_text",)
+    capability = CapabilityType.ASR
     endpoint = "/v1/asr"
     request_fields = {"audio": "audio", "model": "model", "language": "language"}
     required_fields = ("audio",)
 
+    def _extract_assets(self, payload):
+        cues = payload.get("cues", payload.get("segments"))
+        if not isinstance(cues, list) or not cues:
+            return []
+        return [{"kind": "cues", "cues": cues}]
 
-class ApiLipSyncAdapter(ApiProvider):
-    id = "api-lip-sync"
+
+class ApiLipSyncAdapter(ApiProviderAdapter):
+    name = "api-lip-sync"
     kind = "lip_sync"
-    capabilities = ("lip_sync",)
+    capability = CapabilityType.LIP_SYNC
     endpoint = "/v1/lip-sync"
-    request_fields = {"audio": "audio", "text": "text"}
+    request_fields = {"audio": "audio", "text": "text", "model": "model"}
     required_fields = ("audio", "text")
+
+    def _extract_assets(self, payload):
+        video = payload.get("video", payload.get("output", ""))
+        if not isinstance(video, str) or not video.strip():
+            return []
+        return [{"kind": "video", "path": video}]
 
 
 __all__ = [
     "SENSITIVE_KEYS",
     "REDACTED",
-    "ApiProviderError",
-    "ApiProvider",
+    "redact_secrets",
+    "ApiProviderAdapter",
     "ApiLlmAdapter",
     "ApiTtsAdapter",
     "ApiAsrAdapter",
     "ApiLipSyncAdapter",
-    "redact_secrets",
 ]

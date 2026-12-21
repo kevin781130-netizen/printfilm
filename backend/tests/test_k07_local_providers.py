@@ -29,7 +29,10 @@ class FakeTransport:
 
     def __init__(self, response=None, raises=None):
         self.calls = []
-        self._response = response if response is not None else {"text": "fake-ok", "prompt_id": "p-fake-1"}
+        # K07-FIX B2：ComfyUI 預設回應含最終產出資產（只回 prompt_id 會被 INCOMPLETE_OUTPUT 拒）。
+        self._response = response if response is not None else {
+            "text": "fake-ok", "prompt_id": "p-fake-1",
+            "output_assets": [{"kind": "image", "path": "out-fake.png"}]}
         self._raises = raises
 
     def __call__(self, url, payload):
@@ -124,16 +127,46 @@ def test_feature_flag_disabled_fail_closed():
 # ============================================================ LMStudio
 
 def test_lmstudio_fake_transport_success_mapping():
-    ft = FakeTransport(response={"text": "你好", "content": "你好"})
+    # K07-FIX B2：OpenAI chat 格式——解析 choices[0].message.content。
+    ft = FakeTransport(response={"choices": [{"message": {"role": "assistant", "content": "你好"}}]})
     reg, lm, _, _ = _registry(lm_transport=ft)
     resp = reg.dispatch(GatewayRequest(request_id="lm-1", capability="llm", model="local-llm",
                                        payload={"messages": [{"role": "user", "content": "hi"}]}))
     assert resp.request_id == "lm-1" and resp.provider == "lmstudio"
     assert resp.result["text"] == "你好"
+    assert resp.result["output_assets"] == [{"kind": "text", "text": "你好"}]  # B1
     assert len(ft.calls) == 1
     url, payload = ft.calls[0]
     assert url == "http://127.0.0.1:1234/v1/chat/completions"  # 互通欄位記錄（未實連）
     assert payload["model"] == "local-llm" and payload["messages"][0]["content"] == "hi"
+
+
+def test_lmstudio_prompt_converted_to_messages_and_empty_fail_closed():
+    # B2：未帶 messages 時由 prompt 構成 [{"role":"user","content":prompt}]。
+    ft = FakeTransport(response={"choices": [{"message": {"content": "ok"}}]})
+    reg, _, _, _ = _registry(lm_transport=ft)
+    reg.dispatch(GatewayRequest(request_id="lm-p", capability="llm", model="local-llm",
+                                payload={"prompt": "hi"}))
+    url, payload = ft.calls[0]
+    assert payload["messages"] == [{"role": "user", "content": "hi"}]
+    # 空 prompt 且無 messages → EMPTY_PROMPT（fail-closed）
+    with pytest.raises(ProviderError) as exc:
+        reg.dispatch(GatewayRequest(request_id="lm-e", capability="llm", model="local-llm",
+                                    payload={}))
+    assert exc.value.code == "EMPTY_PROMPT"
+    # 回應 choices 空字串／缺少 → EMPTY_RESPONSE（不得標成功）
+    ft2 = FakeTransport(response={"choices": [{"message": {"content": ""}}]})
+    reg2, _, _, _ = _registry(lm_transport=ft2)
+    with pytest.raises(ProviderError) as exc2:
+        reg2.dispatch(GatewayRequest(request_id="lm-e2", capability="llm", model="local-llm",
+                                     payload={"prompt": "hi"}))
+    assert exc2.value.code == "EMPTY_RESPONSE"
+    ft3 = FakeTransport(response={"text": "legacy-no-choices"})
+    reg3, _, _, _ = _registry(lm_transport=ft3)
+    with pytest.raises(ProviderError) as exc3:
+        reg3.dispatch(GatewayRequest(request_id="lm-e3", capability="llm", model="local-llm",
+                                     payload={"prompt": "hi"}))
+    assert exc3.value.code == "EMPTY_RESPONSE"
 
 
 def test_lmstudio_transport_not_configured_fail_closed():
@@ -156,18 +189,37 @@ def test_lmstudio_unsupported_capability_rejected():
 # ============================================================ ComfyUI
 
 def test_comfyui_fake_transport_success_and_interop_fields():
-    ft = FakeTransport(response={"prompt_id": "abc-123"})
+    ft = FakeTransport(response={"prompt_id": "abc-123",
+                                 "output_assets": [{"kind": "image", "path": "out-1.png"}]})
     reg, _, comfy, _ = _registry(comfy_transport=ft)
     d = comfy.descriptors()[0]
     assert d.requires_gpu is True and d.pricing_known is True  # 本機＝無計價（如實）
     resp = reg.dispatch(GatewayRequest(request_id="cf-1", capability="t2i", model="h3-local",
                                        payload={"workflow": {"1": {"class_type": "LoadImage"}}}))
     assert resp.result["prompt_id"] == "abc-123"
+    assert resp.result["output_assets"] == [{"kind": "image", "path": "out-1.png"}]  # B1
     assert resp.metadata["gate"] == "video_gate" and resp.metadata["requires_gpu"] is True
     url, payload = ft.calls[0]
     assert url == "http://127.0.0.1:8188/prompt"  # 與 h3_comfy_executor 同源（未實連）
     assert payload["client_id"] == "k07-comfy-cf-1"
     assert payload["prompt"] == {"1": {"class_type": "LoadImage"}}
+
+
+def test_comfyui_prompt_id_only_and_empty_fail_closed():
+    # B2：只回 prompt_id（已送出）→ INCOMPLETE_OUTPUT（不得標 succeeded）。
+    ft = FakeTransport(response={"prompt_id": "only-id"})
+    reg, _, _, _ = _registry(comfy_transport=ft)
+    with pytest.raises(ProviderError) as exc:
+        reg.dispatch(GatewayRequest(request_id="cf-i", capability="t2i", model="h3-local",
+                                    payload={"workflow": {"1": {}}}))
+    assert exc.value.code == "INCOMPLETE_OUTPUT" and exc.value.retryable is False
+    # B2：{} 或空回應 → EMPTY_RESPONSE。
+    ft2 = FakeTransport(response={})
+    reg2, _, _, _ = _registry(comfy_transport=ft2)
+    with pytest.raises(ProviderError) as exc2:
+        reg2.dispatch(GatewayRequest(request_id="cf-e", capability="t2i", model="h3-local",
+                                     payload={"workflow": {"1": {}}}))
+    assert exc2.value.code == "EMPTY_RESPONSE" and exc2.value.retryable is False
 
 
 def test_comfyui_all_four_visual_capabilities():
@@ -223,7 +275,8 @@ def test_retryable_transport_error_passthrough():
     ft = FakeTransport(raises=boom)
     reg, _, _, _ = _registry(lm_transport=ft)
     with pytest.raises(ProviderError) as exc:
-        reg.dispatch(GatewayRequest(request_id="lm-err", capability="llm", model="local-llm"))
+        reg.dispatch(GatewayRequest(request_id="lm-err", capability="llm", model="local-llm",
+                                    payload={"prompt": "hi"}))
     err = exc.value
     assert err.code == "LMSTUDIO_TRANSPORT_ERROR"
     assert err.retryable is True, "transport 例外→retryable=True 透傳"
@@ -232,7 +285,8 @@ def test_retryable_transport_error_passthrough():
     ft2 = FakeTransport(response={"error": "busy", "retryable": True})
     reg2, _, _, _ = _registry(lm_transport=ft2)
     with pytest.raises(ProviderError) as exc2:
-        reg2.dispatch(GatewayRequest(request_id="lm-err2", capability="llm", model="local-llm"))
+        reg2.dispatch(GatewayRequest(request_id="lm-err2", capability="llm", model="local-llm",
+                                     payload={"prompt": "hi"}))
     assert exc2.value.code == "LMSTUDIO_PROVIDER_ERROR" and exc2.value.retryable is True
 
 

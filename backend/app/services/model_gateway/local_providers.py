@@ -27,6 +27,7 @@ from app.services.model_gateway.base import (
     GatewayResponse,
     ModelDescriptor,
     ProviderError,
+    redact_secrets,
 )
 
 
@@ -73,20 +74,42 @@ class LMStudioAdapter(BaseProviderAdapter):
         self._require_capability(request)  # 僅 LLM
         transport = self._require_transport()
         url = self._base_url + self.ENDPOINT
-        payload = {"model": request.model}
-        payload.update(dict(request.payload))
+        # K07-FIX B2：OpenAI chat 格式 messages；未帶 messages 時由 prompt 構成（空→fail-closed）。
+        messages = request.payload.get("messages")
+        if not isinstance(messages, list) or not messages:
+            prompt = request.payload.get("prompt", "")
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ProviderError("EMPTY_PROMPT",
+                                    "LM Studio 請求需 messages 或非空 prompt（fail-closed）",
+                                    retryable=False, provider=self.name,
+                                    capability=request.capability.value)
+            messages = [{"role": "user", "content": prompt}]
+        payload = {"model": request.model, "messages": list(messages)}
         try:
             raw = transport(url, payload)
         except ProviderError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise ProviderError("LMSTUDIO_TRANSPORT_ERROR", str(exc), retryable=True,
-                                provider=self.name, capability=request.capability.value) from exc
+            # K07-FIX B6：例外訊息先紅脫敏再包 ProviderError。
+            raise ProviderError("LMSTUDIO_TRANSPORT_ERROR", redact_secrets(str(exc), ()),
+                                retryable=True, provider=self.name,
+                                capability=request.capability.value) from exc
         raw = _unwrap_transport_result(raw, provider=self.name, code_prefix="LMSTUDIO")
+        # K07-FIX B2：解析 choices[0].message.content；空字串或缺少有效文字→fail-closed。
+        try:
+            text = raw["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            text = None
+        if not isinstance(text, str) or not text.strip():
+            raise ProviderError("EMPTY_RESPONSE",
+                                "LM Studio 回應無有效文字（choices[0].message.content 缺少或為空；fail-closed）",
+                                retryable=False, provider=self.name,
+                                capability=request.capability.value)
         return GatewayResponse(
             request_id=request.request_id, provider=self.name, model=request.model,
             capability=request.capability,
-            result={"text": raw.get("text", raw.get("content", "")), "raw": raw},
+            result={"text": text, "raw": raw,
+                    "output_assets": [{"kind": "text", "text": text}]},
             metadata={"endpoint": self.ENDPOINT})
 
 
@@ -135,13 +158,28 @@ class ComfyUIAdapter(BaseProviderAdapter):
         except ProviderError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise ProviderError("COMFYUI_TRANSPORT_ERROR", str(exc), retryable=True,
-                                provider=self.name, capability=request.capability.value) from exc
+            # K07-FIX B6：例外訊息先紅脫敏再包 ProviderError。
+            raise ProviderError("COMFYUI_TRANSPORT_ERROR", redact_secrets(str(exc), ()),
+                                retryable=True, provider=self.name,
+                                capability=request.capability.value) from exc
         raw = _unwrap_transport_result(raw, provider=self.name, code_prefix="COMFYUI")
+        # K07-FIX B2：{} 或空回應→fail-closed。
+        if not raw:
+            raise ProviderError("EMPTY_RESPONSE", "ComfyUI 回應為空（fail-closed）",
+                                retryable=False, provider=self.name,
+                                capability=request.capability.value)
+        # K07-FIX B2：只回 prompt_id＝已送出非完成→INCOMPLETE_OUTPUT（不得標 succeeded）。
+        assets = raw.get("output_assets") or raw.get("assets")
+        if not isinstance(assets, list) or not assets:
+            raise ProviderError("INCOMPLETE_OUTPUT",
+                                "ComfyUI 只回 prompt_id（已送出）而無最終產出資產；不得標 succeeded",
+                                retryable=False, provider=self.name,
+                                capability=request.capability.value)
         return GatewayResponse(
             request_id=request.request_id, provider=self.name, model=request.model,
             capability=request.capability,
-            result={"prompt_id": raw.get("prompt_id", ""), "raw": raw},
+            result={"prompt_id": raw.get("prompt_id", ""), "raw": raw,
+                    "output_assets": list(assets)},
             metadata={"endpoint": self.ENDPOINT, "gate": self.GATE_NAME,
                       "requires_gpu": True})
 
@@ -187,10 +225,12 @@ class LocalTtsAsrAdapter(BaseProviderAdapter):
                     "TTS handler 未設定（生產綁定 local_tts_asr.LocalTtsAdapter.submit 契約）",
                     provider=self.name, capability="tts")
             raw = self._invoke(self._tts_handler, request, "TTS")
+            audio = raw.get("audio", raw)
             return GatewayResponse(
                 request_id=request.request_id, provider=self.name, model=request.model,
                 capability=request.capability,
-                result={"audio": raw.get("audio", raw), "raw": raw},
+                result={"audio": audio, "raw": raw,
+                        "output_assets": [{"kind": "audio", "path": audio}]},
                 metadata={"gate": self.GATE_NAME, "capability": "tts"})
         if self._asr_handler is None:
             raise ProviderError(
@@ -198,10 +238,12 @@ class LocalTtsAsrAdapter(BaseProviderAdapter):
                 "ASR handler 未設定（生產綁定 local_tts_asr.LocalAsrAdapter.transcribe 契約）",
                 provider=self.name, capability="asr")
         raw = self._invoke(self._asr_handler, request, "ASR")
+        cues = raw.get("cues", raw.get("segments", []))
         return GatewayResponse(
             request_id=request.request_id, provider=self.name, model=request.model,
             capability=request.capability,
-            result={"cues": raw.get("cues", raw.get("segments", [])), "raw": raw},
+            result={"cues": cues, "raw": raw,
+                    "output_assets": [{"kind": "cues", "cues": cues}]},
             metadata={"gate": self.GATE_NAME, "capability": "asr"})
 
     def _invoke(self, handler: Callable[..., Any], request: GatewayRequest, label: str) -> Dict[str, Any]:
@@ -210,8 +252,10 @@ class LocalTtsAsrAdapter(BaseProviderAdapter):
         except ProviderError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise ProviderError(f"LOCAL_TTS_ASR_{label}_ERROR", str(exc), retryable=False,
-                                provider=self.name, capability=request.capability.value) from exc
+            # K07-FIX B6：例外訊息先紅脫敏再包 ProviderError。
+            raise ProviderError(f"LOCAL_TTS_ASR_{label}_ERROR", redact_secrets(str(exc), ()),
+                                retryable=False, provider=self.name,
+                                capability=request.capability.value) from exc
         return _unwrap_transport_result(raw, provider=self.name, code_prefix="LOCAL_TTS_ASR")
 
 

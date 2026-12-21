@@ -10,7 +10,7 @@ from app.services.model_gateway.api_providers import (
     ApiAsrAdapter,
     ApiLipSyncAdapter,
     ApiLlmAdapter,
-    ApiProviderError,
+    ApiProviderAdapter,
     ApiTtsAdapter,
     redact_secrets,
 )
@@ -34,7 +34,7 @@ __all__ = [
     "ApiAsrAdapter",
     "ApiLipSyncAdapter",
     "ApiLlmAdapter",
-    "ApiProviderError",
+    "ApiProviderAdapter",
     "ApiTtsAdapter",
     "BaseProviderAdapter",
     "CapabilityType",
