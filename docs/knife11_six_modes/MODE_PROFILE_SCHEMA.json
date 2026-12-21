@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "K11 ModeProfile 12-field contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mode_id", "mode_name", "supported_engines", "workflow", "shot_presets",
+    "camera_presets", "lighting_presets", "asset_requirements",
+    "generation_profiles", "qa_rules", "export_presets", "ui_configuration"
+  ],
+  "properties": {
+    "mode_id": { "type": "string", "minLength": 1,
+      "enum": ["motion_comic", "live_action_drama", "music_video",
+               "social_short", "talking_head", "commercial"] },
+    "mode_name": { "type": "string", "minLength": 1 },
+    "supported_engines": { "type": "array", "minItems": 1,
+      "items": { "type": "string", "minLength": 1 } },
+    "workflow": { "type": "array", "minItems": 10, "maxItems": 10,
+      "items": { "type": "string" },
+      "description": "10-step closed loop, fixed order: project, script_or_brief, scene, assets, shot, camera, generation, timeline_audio, qa_gate, export_manifest" },
+    "shot_presets": { "type": "object", "minProperties": 1 },
+    "camera_presets": { "type": "object", "minProperties": 1 },
+    "lighting_presets": { "type": "object", "minProperties": 1 },
+    "asset_requirements": { "type": "object", "minProperties": 1 },
+    "generation_profiles": { "type": "object", "minProperties": 1 },
+    "qa_rules": { "type": "object", "minProperties": 1 },
+    "export_presets": { "type": "object", "minProperties": 1 },
+    "ui_configuration": { "type": "object", "minProperties": 1,
+      "description": "music_video requires music_lock=true; commercial requires brand_lock=true" }
+  }
+}
