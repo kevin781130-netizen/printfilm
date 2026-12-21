@@ -1,8 +1,20 @@
 # MCP_SECURITY_TEST_REPORT｜KNIFE 09 安全閘門實測報告
 
-- 切片：FILMPRINT-K09-C-INTEGRATE（W1130）。base 重錨 `7e22d3d29ea2cf4ace5184033248f5b515f8b380`。
+- 切片：FILMPRINT-K09-C-INTEGRATE（W1130）；**K09-CLAUDE-FIX 加固（W1137）更新本報告**。base 重錨 `7e22d3d29ea2cf4ace5184033248f5b515f8b380`。
 - 測試環境：L1–L4 純 CPU（專案 venv，`-B -p no:cacheprovider`）；**L5 真 DS Bot／GPU／實網：GATED NOT RUN**。
-- 測試數據：`D:\AI\tmp\k09_c_test.cmd` 六檔回歸 **144 passed／0 failed／exit 0**（K09 三檔＋K08 三檔；首跑全绿）。
+- 測試數據：`D:\AI\tmp\k09_c_test.cmd` 六檔回歸 **160 passed／0 failed／exit 0**（K09 三檔＋K08 三檔；CLAUDE-FIX 前 144→加固後 160，新增 16 測試函式对应條件 1–7 負向＋正向）。
+
+## 0. K09-CLAUDE-FIX（W1137）加固項目（C1–C8／F-01～F-10 全收）
+
+| 項目 | 加固 | 实证 |
+|---|---|---|
+| 條件 1 核准前置＋绑定（C1/C2/F-01） | 核准闸在 `gateway.submit` **之前**（未核准零副作用零帳本）；核准綁定 task_id＋command_id；認領者＝預先簽核者→`SELF_APPROVAL_FORBIDDEN`（casefold）；破壞性操作（DELETE/ADMIN）一律需任務核准 | `test_destructive_without_approval_pending_no_side_effects`／`test_pre_self_approval_blocks_claim`／`test_approval_binding_mismatch_stays_pending` |
+| 條件 2 原子锁（C3） | WorkflowEngine／CommandSecurityGateway 全狀態讀寫 `threading.RLock` | `test_threaded_claim_atomicity`（Barrier 强制交错 4 執行緒→只 1 成功、token 唯一）／`test_threaded_gateway_ledger_atomicity`（1 fresh＋3 replay、revision 只 +1） |
+| 條件 3 伺服器側權限＋簽發憑證（C4/F-01） | `actor_permissions`（預設 READ）決定 granted 等级（请求方自报 level 不採信）；`issue_approval_token` 綁 (task, command, operation)、bot 角色拒簽；project_id 設定時 scope 必填 | `test_server_side_permissions_not_self_declared`／`test_destructive_requires_server_issued_token`／`test_issue_token_unknown_operation` |
+| 條件 4 樂觀鎖 fail-closed＋路徑键（C5/C6） | 未登記物件＋非建立操作→`OBJECT_NOT_FOUND`(404)；建立类（create/upsert/production_create_shot）＋expected_revision=0 才放行；路徑闸只检 PATH_PARAM_KEYS（note 等普通值不误挡）；副檔名检查前剝除尾端 `.`/空白 | `test_optimistic_lock_unknown_object_fail_closed`／`test_path_gate_only_checks_path_keys_and_trailing_chars`／`test_path_keys_coverage_and_nested` |
+| 條件 5 字串值脱敏＋擴充鍵（C7/F-08） | 敏感鍵補 private/passphrase/connection/dsn/jwt；任意字串值正則脱敏 Bearer／URL 參數憑證／`://user:pass@`；錯誤訊息亦脱敏 | `test_string_value_credential_redaction`／`test_url_param_variants_redacted`／`test_error_message_credentials_redacted` |
+| 條件 6 task 绑定＋例外收斂（C8/F-02/F-03） | `command.task_id == task_id` 否则 `TASK_COMMAND_MISMATCH`；submit 任何例外→`fail_task` 收斂（不卡 running）再重抛；帳本鍵綁 (task_id, command_id) | `test_task_command_mismatch`／`test_runtime_exception_fails_task_not_stuck`／`test_ledger_bound_to_task_command` |
+| 條件 7 from_json 严格防呆（F-04～F-07/F-09/F-10） | approved/requires_human_approval 严格 bool；max_retries 严格非負 int（1.5/"abc" 拒）；拒重複 task_id；拒 NaN/inf lease；running 須非空 worker | `test_from_json_strict_validation`（11 变体）／`test_from_json_missing_dependency_cycle_duplicate`／`test_from_json_running_without_worker_rejected`／`test_invalid_max_retries_rejected` |
 
 ## 1. 實測安全閘門項目（負向实证齐备）
 

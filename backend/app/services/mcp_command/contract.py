@@ -1,33 +1,32 @@
-"""K09-A｜MCP Command Contract：9 欄契約＋6 級權限＋安全閘門（伺服器側強制）。
+"""K09-A｜MCP Command Contract：9 欄契約＋6 級權限＋安全閘門（K09-CLAUDE-FIX 加固版）。
 
-切片 FILMPRINT-K09-A-COMMAND-SECURITY（base 重錨 `7e22d3d29ea2cf4ace5184033248f5b515f8b380`）。
-純 stdlib、無 I/O、無 GPU（L5 真 DS Bot／GPU GATED NOT RUN）。
-
-沿用既有模組語彙（唯讀、不重做）：
-- `director_core/revisions.py`（K01-C）：`expected_revision` 樂觀併發＋`REVISION_CONFLICT`（409）；
-  物件 ID 永遠不變（穩定 ID 哲學同源）。
-- `printfilm_studio/mcp_server.py`（既有 42+ MCP 工具與 `_TOOL_RISK_LEVELS`：READ_ONLY/EDIT/
-  GENERATE/DESTRUCTIVE/ADMIN）——本切片 6 級權限模型与其對應（见 RISK_LEVEL_MAPPING），
-  operation registry 为设计切片子集，非平行包装。
-
-6 級權限（伺服器側強制；預設僅 READ）：READ＜WRITE＜GENERATE＜RENDER＜DELETE＜ADMIN。
-破壞性操作（DELETE/ADMIN 級 operation）強制獨立 `human_approval_token`。
+base 重錨 `7e22d3d29ea2cf4ace5184033248f5b515f8b380`；K09-CLAUDE-FIX（W1137）：
+- **伺服器側受信任權限（條件 3／C4）**：gateway 由 `actor_permissions`（預設僅 READ）與
+  伺服器簽發核准憑證表（`issue_approval_token` 綁 (task_id, command_id, operation)）決定實際
+  授權——**絕不採信請求方自報 `authorization["level"]` 或任意字串 token**；project_id 設定時
+  `scope_project` 必填。
+- **樂觀鎖 fail-closed（條件 4／C5）**：未登記物件＋非建立操作→`OBJECT_NOT_FOUND`(404)。
+- **路徑闸（條件 4／C6）**：只檢明明確路徑參數鍵（PATH_PARAM_KEYS）；副檔名检查前剝除尾端
+  `.` 與空白（拦 x.exe.／x.exe␠）；無副檔名之处置＝不检查副檔名（目录／无副档名资源放行，如實）。
+- **字串值憑證脱敏（條件 5／C7／F-08）**：敏感鍵補 private/passphrase/connection/dsn/jwt；
+  任意字串值正則脱敏 Bearer token／URL 查詢參數憑證／`://user:pass@` 段。
+- **冪等帳本鍵綁定 (task_id, command_id)（條件 6／F-02/F-03）**＋`threading.RLock`（條件 2）。
+- 瘦身：`_is_sensitive_key`／`REQUIRED_FIELDS`（未使用端）删除。
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+import threading
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------- 權限模型
 PERMISSION_LEVELS: Tuple[str, ...] = ("READ", "WRITE", "GENERATE", "RENDER", "DELETE", "ADMIN")
 _LEVEL_ORDER: Dict[str, int] = {n: i for i, n in enumerate(PERMISSION_LEVELS)}
-# 與既有 mcp_server._TOOL_RISK_LEVELS 語彙對應（沿用，不另立一套）：
 RISK_LEVEL_MAPPING: Dict[str, str] = {"READ": "READ_ONLY", "WRITE": "EDIT", "GENERATE": "GENERATE",
                                       "RENDER": "GENERATE", "DELETE": "DESTRUCTIVE", "ADMIN": "ADMIN"}
-# operation registry（設計切片子集；名称对齐既有 MCP 工具語彙；未列出→UNKNOWN_OPERATION）：
 OPERATION_PERMISSIONS: Dict[str, str] = {
     "discover_models": "READ", "get_production_status": "READ", "production_get_task_status": "READ",
     "audit_continuity": "READ", "longstory_status": "READ",
@@ -40,22 +39,37 @@ OPERATION_PERMISSIONS: Dict[str, str] = {
     "admin_reset_project": "ADMIN", "admin_rotate_credentials": "ADMIN",
 }
 DESTRUCTIVE_PERMISSIONS = frozenset({"DELETE", "ADMIN"})
+# 建立类操作（未登記物件唯一放行路径；條件 4——含 registry 實際建立类操作）
+CREATE_OPERATIONS = frozenset({"create", "upsert", "production_create_shot"})
 
 # ---------------------------------------------------------------- 穩定 Object ID 與禁按鍵
 TARGET_ID_RE = re.compile(r"^(proj|ep|scene|shot|asset|cut)_[A-Za-z0-9][A-Za-z0-9_.\-]*$")
 FORBIDDEN_TARGET_KEYS = frozenset({"x", "y", "click_coords", "fuzzy_name",
                                    "fuzzy_name_match", "target_name", "target_fuzzy"})
 # ---------------------------------------------------------------- 憑證脱敏
+# K09-CLAUDE-FIX F-08：補 private/passphrase/connection/dsn/jwt 片段（正規化後子字串比對）。
 SENSITIVE_KEY_FRAGMENTS: Tuple[str, ...] = ("token", "secret", "api_key", "password",
-                                            "authorization", "bearer", "credential")
-# K09-C QA F-2：比對前 key 正規化（移除 _/-/空白後 lower）——apiKey/api-key/Api_Key 全命中。
+                                            "authorization", "bearer", "credential",
+                                            "private", "passphrase", "connection", "dsn", "jwt")
 _SENSITIVE_FRAGMENTS_NORM: Tuple[str, ...] = tuple(
     re.sub(r"[_\-\s]", "", frag).lower() for frag in SENSITIVE_KEY_FRAGMENTS)
 REDACTED = "***REDACTED***"
+# K09-CLAUDE-FIX 條件 5（C7）：任意字串值正則脱敏。
+_BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9_\-\.=/+]+")
+_URL_PARAM_RE = re.compile(r"(?i)([?&](?:token|api_key|apikey|secret|password|auth)=)[^&\s]+")
+_CRED_URL_RE = re.compile(r"://([^:/@\s]+):([^@\s]+)@")
 
 
 def _norm_key(key: Any) -> str:
     return re.sub(r"[_\-\s]", "", str(key)).lower()
+
+
+def _redact_string(s: str) -> str:
+    """字串值脱敏：Bearer token／URL 查詢參數憑證／://user:pass@ 憑證段。"""
+    s = _BEARER_RE.sub(r"\1" + REDACTED, s)
+    s = _URL_PARAM_RE.sub(r"\1" + REDACTED, s)
+    s = _CRED_URL_RE.sub(r"://\1:" + REDACTED + "@", s)
+    return s
 
 
 def _scan_forbidden_keys(value: Any) -> Optional[str]:
@@ -73,26 +87,11 @@ def _scan_forbidden_keys(value: Any) -> Optional[str]:
             if hit is not None:
                 return hit
     return None
-# ---------------------------------------------------------------- 路徑閘門
-DEFAULT_PATH_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp", ".wav",
-                                             ".mp3", ".mp4", ".mov", ".json", ".txt", ".srt")
-_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,6}$")
-
-
-class CommandSecurityError(ValueError):
-    """契約／閘門失敗；``code`` 為穩定拒絕碼，``http_status``／``jsonrpc_code`` 如實。"""
-
-    def __init__(self, code: str, message: str, *, http_status: int = 400,
-                 jsonrpc_code: Optional[int] = None) -> None:
-        self.code = code
-        self.http_status = http_status
-        self.jsonrpc_code = jsonrpc_code
-        super().__init__(f"{code}: {message}")
 
 
 def redact_sensitive(value: Any) -> Any:
-    """遞迴脱敏：key 正規化（移除 _/-/空白後 lower）含敏感片段→值改 REDACTED
-    （apiKey/api-key/Api_Key 与原有敏感鍵 100% 命中——K09-C QA F-2）；dict/list 逐項。"""
+    """遞迴脱敏：敏感 key（正規化不分大小寫／_/-/空白）值改 REDACTED；**任意字串值**正則脱敏
+    （Bearer／URL 參數憑證／://user:pass@）；dict/list 逐項；其餘原樣。"""
     if isinstance(value, Mapping):
         out = {}
         for k, v in value.items():
@@ -104,12 +103,20 @@ def redact_sensitive(value: Any) -> Any:
         return out
     if isinstance(value, (list, tuple)):
         return [redact_sensitive(v) for v in value]
+    if isinstance(value, str):
+        return _redact_string(value)
     return value
 
 
-def _is_sensitive_key(key: str) -> bool:
-    kn = _norm_key(key)
-    return any(frag in kn for frag in _SENSITIVE_FRAGMENTS_NORM)
+class CommandSecurityError(ValueError):
+    """契約／閘門失敗；``code`` 為穩定拒絕碼，``http_status``／``jsonrpc_code`` 如實。"""
+
+    def __init__(self, code: str, message: str, *, http_status: int = 400,
+                 jsonrpc_code: Optional[int] = None) -> None:
+        self.code = code
+        self.http_status = http_status
+        self.jsonrpc_code = jsonrpc_code
+        super().__init__(f"{code}: {message}")
 
 
 @dataclass(frozen=True)
@@ -125,10 +132,6 @@ class DirectorCommand:
     validation: Dict[str, Any]
     authorization: Dict[str, Any]
     execution_status: str = "pending"
-
-    REQUIRED_FIELDS: Tuple[str, ...] = ("command_id", "task_id", "target_object_id",
-                                        "expected_revision", "operation", "parameters",
-                                        "validation", "authorization", "execution_status")
 
     def __post_init__(self) -> None:
         for name in ("command_id", "task_id", "target_object_id", "operation"):
@@ -158,7 +161,7 @@ class DirectorCommand:
         if self.operation not in OPERATION_PERMISSIONS:
             raise CommandSecurityError("UNKNOWN_OPERATION", f"未知 operation：{self.operation!r}",
                                        http_status=400, jsonrpc_code=-32602)
-        # 6 級權限（伺服器側強制；預設僅 READ）
+        # 6 級權限（呼叫端声明值；伺服器側 granted 等级由 gateway 受信任設定再强制——條件 3）
         level = str((self.authorization or {}).get("level") or "READ").upper()
         if level not in PERMISSION_LEVELS:
             raise CommandSecurityError("INVALID_PERMISSION_LEVEL", f"未知權限 level：{level!r}", http_status=400)
@@ -168,7 +171,7 @@ class DirectorCommand:
                 "PERMISSION_DENIED",
                 f"operation {self.operation!r} 需要 {required}，實際 {level}（權限階層 {'<'.join(PERMISSION_LEVELS)}）",
                 http_status=403)
-        # 破壞性操作獨立核准 token（缺漏或偽造 fail-closed）
+        # 破壞性操作獨立核准 token（客户端契約层；伺服器簽發验证由 gateway 强制——條件 3）
         if required in DESTRUCTIVE_PERMISSIONS:
             token = str((self.authorization or {}).get("human_approval_token") or "").strip()
             if not token:
@@ -196,7 +199,7 @@ class DirectorCommand:
         return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
     def redacted_audit(self) -> Dict[str, Any]:
-        """稽核輸出—— recursively 脱敏（credential 绝不進稽核日誌）。"""
+        """稽核輸出—— recursively 脱敏（credential 绝不進稽核日誌；含字串值正則脱敏）。"""
         return redact_sensitive({
             "command_id": self.command_id, "task_id": self.task_id,
             "target_object_id": self.target_object_id,
@@ -206,106 +209,188 @@ class DirectorCommand:
         })
 
 
+# ---------------------------------------------------------------- 路徑閘門
+DEFAULT_PATH_EXTENSIONS: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp", ".wav",
+                                             ".mp3", ".mp4", ".mov", ".json", ".txt", ".srt")
+_EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,6}$")
+# K09-CLAUDE-FIX 條件 4（C6）：只检明明確路徑參數鍵（普通字串值如 note="Shot 1: wide angle" 不误挡）。
+PATH_PARAM_KEYS = frozenset({"path", "file_path", "filepath", "output_path", "source_path",
+                             "target_path", "media_path", "dir", "root"})
+
+
 def validate_parameter_paths(parameters: Mapping[str, Any], *,
                              allowed_roots: Sequence[str] = (),
                              allowed_extensions: Sequence[str] = DEFAULT_PATH_EXTENSIONS) -> None:
-    """路徑白名單閘門：拒止 ``..`` 穿越、絕對路徑逃逸（须位於 allowed_roots 内）、
-    UNC（``\\``／``//`` 開頭）、非白名單副檔名→ PATH_NOT_ALLOWED。"""
+    """路徑白名單閘門（只检 PATH_PARAM_KEYS 键值）：UNC／含 `:`（drive-relative／ADS）／
+    `..` 穿越／絕對路徑逃逸／非白名單副檔名→ PATH_NOT_ALLOWED。
+    副檔名检查前剝除尾端 `.` 與空白（Windows 会去尾——拦 x.exe.／x.exe␠）；
+    無副檔名之处置＝不检查副檔名（如實：目录／无副档名资源放行）。"""
     ext_whitelist = {e.lower() for e in allowed_extensions}
     roots = tuple(str(r).replace("\\", "/").rstrip("/") + "/" for r in allowed_roots)
 
     def _check(s: str) -> None:
-        norm = s.replace("\\", "/")
+        safe = _redact_string(s)                       # 错误訊息中的憑證段亦脱敏
+        stripped = s.rstrip(". \t")                    # C6：剝除尾端點與空白
+        norm = stripped.replace("\\", "/")
         if norm.startswith("\\\\") or norm.startswith("//"):
-            raise CommandSecurityError("PATH_NOT_ALLOWED", f"UNC／裝置路徑被拒止：{s!r}")
-        # K09-C QA O-1：凡含 ":"（Windows drive-relative 如 C:relative.png／ADS）一律拒止。
+            raise CommandSecurityError("PATH_NOT_ALLOWED", f"UNC／裝置路徑被拒止：{safe!r}")
         if ":" in norm:
-            raise CommandSecurityError("PATH_NOT_ALLOWED", f"路徑含 :（drive-relative／ADS）被拒止：{s!r}")
+            raise CommandSecurityError("PATH_NOT_ALLOWED", f"路徑含 :（drive-relative／ADS）被拒止：{safe!r}")
         if ".." in [seg for seg in norm.split("/")]:
-            raise CommandSecurityError("PATH_NOT_ALLOWED", f"路徑含 .. 穿越被拒止：{s!r}")
+            raise CommandSecurityError("PATH_NOT_ALLOWED", f"路徑含 .. 穿越被拒止：{safe!r}")
         is_absolute = norm.startswith("/") or re.match(r"^[A-Za-z]:/", norm) is not None
         if is_absolute:
             if not roots or not any(norm.lower().startswith(r.lower()) for r in roots):
-                raise CommandSecurityError("PATH_NOT_ALLOWED", f"絕對路徑逃逸（须位於白名单 roots）：{s!r}")
+                raise CommandSecurityError("PATH_NOT_ALLOWED", f"絕對路徑逃逸（须位於白名单 roots）：{safe!r}")
         m = _EXT_RE.search(norm)
         if m and m.group(0).lower() not in ext_whitelist:
-            raise CommandSecurityError("PATH_NOT_ALLOWED", f"副檔名不在白名单：{s!r}")
+            raise CommandSecurityError("PATH_NOT_ALLOWED", f"副檔名不在白名单：{safe!r}")
 
     def _walk(v: Any) -> None:
         if isinstance(v, Mapping):
-            for x in v.values():
-                _walk(x)
+            for k, x in v.items():
+                if str(k).strip().lower() in PATH_PARAM_KEYS:
+                    if isinstance(x, str):
+                        _check(x)
+                    else:
+                        _walk(x)                       # 巢狀路徑键继续找
+                else:
+                    _walk(x)                           # 普通键不当路徑，只找巢狀路徑键
         elif isinstance(v, (list, tuple)):
             for x in v:
                 _walk(x)
-        elif isinstance(v, str):
-            _check(v)
 
     _walk(dict(parameters))
 
 
 class CommandSecurityGateway:
-    """伺服器側安全閘門：project scope／冪等帳本／樂觀併發／路徑閘門＋脱敏稽核。
-
-    冪等帳本：同 command_id 同 payload→``replayed=True`` 無副作用；同 id 異 payload→409
-    ``IDEMPOTENCY_KEY_REUSED``；**失敗命令不寫入快取**。設計切片：成功副作用僅 revision +1
-    （無 GPU／無實網／無實際资产寫入——production executor wiring 属后续切片）。
-    """
+    """伺服器側安全閘門（K09-CLAUDE-FIX 加固）：受信任權限／簽發核准憑證／scope／
+    冪等帳本（(task_id, command_id) 鍵）／樂觀鎖 fail-closed／路徑闸＋脱敏稽核。
+    所有狀態讀寫以 RLock 保護（條件 2）。"""
 
     def __init__(self, *, project_id: Optional[str] = None, allowed_roots: Sequence[str] = (),
-                 allowed_extensions: Sequence[str] = DEFAULT_PATH_EXTENSIONS) -> None:
+                 allowed_extensions: Sequence[str] = DEFAULT_PATH_EXTENSIONS,
+                 actor_permissions: Optional[Mapping[str, str]] = None) -> None:
         self._project_id = project_id
         self._allowed_roots = tuple(allowed_roots)
         self._allowed_extensions = tuple(allowed_extensions)
-        self._ledger: Dict[str, Tuple[str, Dict[str, Any]]] = {}   # command_id → (fingerprint, result)
+        # 條件 3：伺服器側受信任 granted 等级（預設僅 READ）——请求方自报 level 不採信。
+        self._actor_permissions: Dict[str, str] = {
+            str(k).strip().lower(): str(v).strip().upper()
+            for k, v in (actor_permissions or {}).items()}
+        self._approval_tokens: Dict[str, Dict[str, str]] = {}   # token → 簽發記錄
+        self._token_counter = 0
+        self._lock = threading.RLock()
+        self._ledger: Dict[Tuple[str, str], Tuple[str, Dict[str, Any]]] = {}  # (task,command)→(fp,result)
         self._revisions: Dict[str, int] = {}
 
     def set_revision(self, object_id: str, revision: int) -> None:
-        self._revisions[str(object_id)] = int(revision)
+        with self._lock:
+            self._revisions[str(object_id)] = int(revision)
+
+    def issue_approval_token(self, task_id: str, command_id: str, operation: str,
+                             approver_id: str, approver_role: str) -> str:
+        """伺服器簽發核准憑證（條件 3／F-01）：綁 (task_id, command_id, operation)；
+        approver_role 必為 human（bot 代簽 fail-closed）。"""
+        with self._lock:
+            if str(approver_role or "").strip().lower() != "human":
+                raise CommandSecurityError("BOT_APPROVAL_FORBIDDEN",
+                                           "核准憑證之 approver_role 必須是 human", http_status=403)
+            if not str(task_id or "").strip() or not str(command_id or "").strip() \
+                    or not str(approver_id or "").strip():
+                raise CommandSecurityError("INVALID_APPROVAL_RECORD",
+                                           "task_id／command_id／approver_id 必填", http_status=400)
+            if operation not in OPERATION_PERMISSIONS:
+                raise CommandSecurityError("UNKNOWN_OPERATION", f"未知 operation：{operation!r}",
+                                           http_status=400, jsonrpc_code=-32602)
+            self._token_counter += 1
+            token = hashlib.sha256(
+                f"{task_id}|{command_id}|{operation}|{approver_id}|{approver_role}|{self._token_counter}"
+                .encode("utf-8")).hexdigest()[:32]
+            self._approval_tokens[token] = {
+                "task_id": str(task_id).strip(), "command_id": str(command_id).strip(),
+                "operation": operation, "approver_id": str(approver_id).strip(),
+                "approver_role": "human"}
+            return token
 
     def _reject(self, command: DirectorCommand, code: str, message: str, http_status: int) -> Dict[str, Any]:
         return {"ok": False, "code": code, "http_status": http_status, "replayed": False,
-                "message": message, "audit": command.redacted_audit()}
+                "message": _redact_string(message), "audit": command.redacted_audit()}
 
     def submit(self, command: DirectorCommand) -> Dict[str, Any]:
-        # project scope 越界
-        scope = str((command.authorization or {}).get("scope_project") or "").strip()
-        if scope and self._project_id and scope != str(self._project_id):
-            return self._reject(command, "PROJECT_SCOPE_VIOLATION",
-                                f"scope {scope!r} ≠ gateway project {self._project_id!r}", 403)
-        # 冪等帳本
-        fp = command.payload_fingerprint()
-        cached = self._ledger.get(command.command_id)
-        if cached is not None:
-            if cached[0] == fp:
-                result = dict(cached[1])
-                result["replayed"] = True
-                return result                                   # 同 id 同 payload→無副作用
-            return self._reject(command, "IDEMPOTENCY_KEY_REUSED",
-                                f"command_id {command.command_id!r} 已存在且 payload 不同", 409)
-        # 樂觀併發（K01-C REVISION_CONFLICT 語彙；409）
-        current = self._revisions.get(command.target_object_id)
-        if current is not None and command.expected_revision != current:
-            return self._reject(command, "REVISION_CONFLICT",
-                                f"expected_revision {command.expected_revision} ≠ 当前 {current}", 409)
-        # 路徑白名单闸（失敗命令不寫入冪等快取）
-        try:
-            validate_parameter_paths(command.parameters, allowed_roots=self._allowed_roots,
-                                     allowed_extensions=self._allowed_extensions)
-        except CommandSecurityError as exc:
-            return self._reject(command, exc.code, str(exc), exc.http_status)
-        # 副作用（設計切片：僅 revision +1）
-        new_revision = None
-        if current is not None:
-            new_revision = current + 1
-            self._revisions[command.target_object_id] = new_revision
-        result = {"ok": True, "code": None, "http_status": 200, "replayed": False,
-                  "new_revision": new_revision, "audit": command.redacted_audit()}
-        self._ledger[command.command_id] = (fp, result)         # 仅成功命令寫入快取
-        return result
+        with self._lock:                                     # 條件 2：原子化
+            auth = command.authorization or {}
+            # 條件 3：伺服器側 granted 等级（預設 READ）；请求方自报 level 不採信（只能更低）。
+            actor = str(auth.get("actor_id") or "").strip().lower()
+            granted = self._actor_permissions.get(actor, "READ")
+            required = command.required_permission
+            if _LEVEL_ORDER.get(granted, 0) < _LEVEL_ORDER.get(required, 99):
+                return self._reject(command, "PERMISSION_DENIED",
+                                    f"伺服器側授予 {granted} < 所需 {required}（请求方自报 level 不採信）", 403)
+            # 條件 3（F-01）：破壞性操作需伺服器簽發之核准憑證（綁 task+command+operation）。
+            if required in DESTRUCTIVE_PERMISSIONS:
+                token = str(auth.get("approval_token") or "").strip()
+                rec = self._approval_tokens.get(token)
+                if (rec is None
+                        or rec["task_id"] != str(command.task_id).strip()
+                        or rec["command_id"] != str(command.command_id).strip()
+                        or rec["operation"] != command.operation):
+                    return self._reject(
+                        command, "APPROVAL_TOKEN_INVALID",
+                        "破壞性操作需伺服器簽發核准憑證（綁定 task_id＋command_id＋operation；任意字串拒止）", 403)
+            # 條件 3（C4）：project_id 設定時 scope_project 必填且须相符。
+            scope = str(auth.get("scope_project") or "").strip()
+            if self._project_id:
+                if not scope:
+                    return self._reject(command, "PROJECT_SCOPE_VIOLATION",
+                                        "gateway 已配置 project_id，scope_project 必填", 403)
+                if scope != str(self._project_id):
+                    return self._reject(command, "PROJECT_SCOPE_VIOLATION",
+                                        f"scope {scope!r} ≠ gateway project {self._project_id!r}", 403)
+            # 冪等帳本（條件 6／F-02/F-03）：鍵綁 (task_id, command_id)——replay 不可完成另一任務。
+            fp = command.payload_fingerprint()
+            key = (str(command.task_id).strip(), str(command.command_id).strip())
+            cached = self._ledger.get(key)
+            if cached is not None:
+                if cached[0] == fp:
+                    result = dict(cached[1])
+                    result["replayed"] = True
+                    return result                             # 同 task+command 同 payload→無副作用
+                return self._reject(command, "IDEMPOTENCY_KEY_REUSED",
+                                    f"({key[0]!r}, {key[1]!r}) 已存在且 payload 不同", 409)
+            # 樂觀鎖 fail-closed（條件 4／C5）：未登記物件＋非建立操作→OBJECT_NOT_FOUND(404)。
+            current = self._revisions.get(command.target_object_id)
+            if current is None:
+                if command.operation not in CREATE_OPERATIONS or command.expected_revision != 0:
+                    return self._reject(
+                        command, "OBJECT_NOT_FOUND",
+                        f"target_object_id {command.target_object_id!r} 未登記"
+                        "（非建立操作 fail-closed；建立操作需 expected_revision=0）", 404)
+            elif command.expected_revision != current:
+                return self._reject(command, "REVISION_CONFLICT",
+                                    f"expected_revision {command.expected_revision} ≠ 当前 {current}", 409)
+            # 路徑闸（只检 PATH_PARAM_KEYS；失敗命令不寫入冪等快取）
+            try:
+                validate_parameter_paths(command.parameters, allowed_roots=self._allowed_roots,
+                                         allowed_extensions=self._allowed_extensions)
+            except CommandSecurityError as exc:
+                return self._reject(command, exc.code, str(exc), exc.http_status)
+            # 副作用（設計切片：僅 revision +1；建立类未登記物件→revision 1）
+            if current is None:
+                new_revision = 1
+                self._revisions[command.target_object_id] = 1
+            else:
+                new_revision = current + 1
+                self._revisions[command.target_object_id] = new_revision
+            result = {"ok": True, "code": None, "http_status": 200, "replayed": False,
+                      "new_revision": new_revision, "audit": command.redacted_audit()}
+            self._ledger[key] = (fp, result)                 # 仅成功命令寫入快取
+            return result
 
 
 __all__ = ["PERMISSION_LEVELS", "RISK_LEVEL_MAPPING", "OPERATION_PERMISSIONS",
+           "DESTRUCTIVE_PERMISSIONS", "CREATE_OPERATIONS",
            "TARGET_ID_RE", "FORBIDDEN_TARGET_KEYS", "SENSITIVE_KEY_FRAGMENTS", "REDACTED",
-           "DEFAULT_PATH_EXTENSIONS", "CommandSecurityError", "DirectorCommand",
-           "CommandSecurityGateway", "redact_sensitive", "validate_parameter_paths"]
+           "DEFAULT_PATH_EXTENSIONS", "PATH_PARAM_KEYS",
+           "CommandSecurityError", "DirectorCommand",
+           "redact_sensitive", "validate_parameter_paths"]

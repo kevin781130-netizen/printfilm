@@ -19,8 +19,9 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 TASK_STATES: Tuple[str, ...] = ("pending", "claimable", "running", "succeeded", "failed")
@@ -32,6 +33,13 @@ class WorkflowError(Exception):
     def __init__(self, code: str, message: str) -> None:
         self.code = code
         super().__init__(f"{code}: {message}")
+
+
+def _validate_max_retries(value: Any) -> int:
+    """K09-CLAUDE-FIX F-06/F-07：max_retries 嚴格非負 int（拒 bool／float／NaN／inf／負數）。"""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"max_retries 必須是非負 int（得到 {value!r}）")
+    return int(value)
 
 
 @dataclass
@@ -47,6 +55,7 @@ class Task:
     retry_count: int = 0
     approved: bool = False
     approver_id: str = ""
+    approval_command_id: str = ""      # K09-CLAUDE-FIX：核准綁定 command_id（換命令即失效）
     error_code: str = ""
 
 
@@ -54,6 +63,8 @@ class WorkflowEngine:
     """任務編排引擎（DAG＋原子認領＋日誌＋恢復＋人工核准邊界）。"""
 
     def __init__(self, *, clock=time.monotonic, default_max_retries: int = 2) -> None:
+        # K09-CLAUDE-FIX 條件 2：所有狀態讀寫以 RLock 保護（强制交错多執行緒下原子）。
+        self._lock = threading.RLock()
         self._tasks: Dict[str, Task] = {}
         self._log: List[Dict[str, Any]] = []
         self._clock = clock
@@ -63,6 +74,12 @@ class WorkflowEngine:
     def register_task(self, task_id: str, *, dependencies: Sequence[str] = (),
                       requires_human_approval: bool = False,
                       max_retries: Optional[int] = None) -> Task:
+        with self._lock:                                    # 條件 2
+            return self._register_task_inner(task_id, dependencies, requires_human_approval, max_retries)
+
+    def _register_task_inner(self, task_id: str, dependencies: Sequence[str],
+                             requires_human_approval: bool,
+                             max_retries: Optional[int]) -> Task:
         tid = str(task_id or "").strip()
         if not tid:
             raise WorkflowError("INVALID_TASK_ID", "task_id 必須是非空字串")
@@ -72,13 +89,13 @@ class WorkflowEngine:
         for d in deps:
             if d not in self._tasks:
                 raise WorkflowError("MISSING_DEPENDENCY", f"依賴 {d!r} 未註冊（fail-closed）")
-        # K09-C QA F-1：max_retries 型別嚴格化——bool／NaN／inf／負數一律拒止。
+        # K09-C QA F-1／K09-CLAUDE-FIX F-07：max_retries 嚴格 int——bool／float（含 1.5／2.0）／
+        # NaN／inf／負數一律拒止（僅接受非負 int）；統一拋 WorkflowError（F-06）。
         if max_retries is not None:
-            if isinstance(max_retries, bool) or not isinstance(max_retries, (int, float)) \
-                    or math.isnan(float(max_retries)) or math.isinf(float(max_retries)) \
-                    or float(max_retries) < 0:
-                raise WorkflowError("INVALID_MAX_RETRIES",
-                                    f"max_retries 必須是非負整數（得到 {max_retries!r}）；fail-closed")
+            try:
+                _validate_max_retries(max_retries)
+            except ValueError as exc:
+                raise WorkflowError("INVALID_MAX_RETRIES", str(exc)) from exc
         task = Task(task_id=tid, dependencies=deps,
                     requires_human_approval=bool(requires_human_approval),
                     max_retries=self._default_max_retries if max_retries is None else int(max_retries))
@@ -88,6 +105,10 @@ class WorkflowEngine:
         return task
 
     def add_dependency(self, task_id: str, dependencies: Sequence[str]) -> Task:
+        with self._lock:                                    # 條件 2
+            return self._add_dependency_inner(task_id, dependencies)
+
+    def _add_dependency_inner(self, task_id: str, dependencies: Sequence[str]) -> Task:
         task = self._require(task_id)
         new_deps = {str(d).strip() for d in (dependencies or ())}
         for d in new_deps:
@@ -143,10 +164,19 @@ class WorkflowEngine:
 
     # ---- 原子認領（fencing token）----
     def claim_task(self, task_id: str, worker_id: str, lease_sec: float) -> int:
+        with self._lock:                                    # 條件 2：原子認領
+            return self._claim_task_inner(task_id, worker_id, lease_sec)
+
+    def _claim_task_inner(self, task_id: str, worker_id: str, lease_sec: float) -> int:
         task = self._require(task_id)
         wid = str(worker_id or "").strip()
         if not wid:
             raise WorkflowError("INVALID_WORKER_ID", "worker_id 必須是非空字串")
+        # K09-CLAUDE-FIX 條件 1（F-01）：預先自核准挡——認領者不得是預先簽核者
+        # （casefold 比對；核准先於認領也要挡）。
+        if task.approved and task.approver_id.strip().casefold() == wid.casefold():
+            raise WorkflowError("SELF_APPROVAL_FORBIDDEN",
+                                f"認領者 {wid!r} 不得是預先簽核者 {task.approver_id!r}（大小寫不敏感）")
         # K09-C QA F-1：lease_sec 型別嚴格化——bool／NaN／inf／非數字／<=0 一律拒止。
         if isinstance(lease_sec, bool) or not isinstance(lease_sec, (int, float)) \
                 or math.isnan(float(lease_sec)) or math.isinf(float(lease_sec)) \
@@ -180,6 +210,10 @@ class WorkflowEngine:
             raise WorkflowError("WORKER_MISMATCH", f"worker {worker_id!r} 非当前持有者 {task.worker_id!r}")
 
     def complete_task(self, task_id: str, worker_id: str, fencing_token: Any) -> Task:
+        with self._lock:                                    # 條件 2
+            return self._complete_task_inner(task_id, worker_id, fencing_token)
+
+    def _complete_task_inner(self, task_id: str, worker_id: str, fencing_token: Any) -> Task:
         task = self._require(task_id)
         self._require_running(task, worker_id, fencing_token)
         if task.requires_human_approval and not task.approved:
@@ -192,6 +226,11 @@ class WorkflowEngine:
 
     def fail_task(self, task_id: str, worker_id: str, fencing_token: Any,
                   error_code: str = "TASK_FAILED") -> Task:
+        with self._lock:                                    # 條件 2
+            return self._fail_task_inner(task_id, worker_id, fencing_token, error_code)
+
+    def _fail_task_inner(self, task_id: str, worker_id: str, fencing_token: Any,
+                         error_code: str = "TASK_FAILED") -> Task:
         task = self._require(task_id)
         self._require_running(task, worker_id, fencing_token)
         task.retry_count += 1
@@ -204,6 +243,10 @@ class WorkflowEngine:
 
     def retry_task(self, task_id: str) -> Task:
         """安全重試：僅 failed 任務可手動重試；超過 max_retries→MAX_RETRIES_EXCEEDED（需人工）。"""
+        with self._lock:                                    # 條件 2
+            return self._retry_task_inner(task_id)
+
+    def _retry_task_inner(self, task_id: str) -> Task:
         task = self._require(task_id)
         if task.state != "failed":
             raise WorkflowError("INVALID_STATE", f"僅 failed 任務可 retry（当前 {task.state!r}）")
@@ -215,7 +258,13 @@ class WorkflowEngine:
         return task
 
     # ---- 人工核准硬邊界（Bot 不可代核准）----
-    def approve_task(self, task_id: str, *, approver_role: str, approver_id: str) -> Task:
+    def approve_task(self, task_id: str, *, approver_role: str, approver_id: str,
+                     command_id: str = "") -> Task:
+        with self._lock:                                    # 條件 2
+            return self._approve_task_inner(task_id, approver_role, approver_id, command_id)
+
+    def _approve_task_inner(self, task_id: str, approver_role: str, approver_id: str,
+                            command_id: str) -> Task:
         task = self._require(task_id)
         role = str(approver_role or "").strip().lower()
         if role != "human":
@@ -230,6 +279,8 @@ class WorkflowEngine:
                                 f"核准者 {aid!r} 不得是 worker 本人（大小寫不敏感）")
         task.approved = True
         task.approver_id = aid
+        # K09-CLAUDE-FIX 條件 1（C2）：核准綁定 command_id——換命令即失效。
+        task.approval_command_id = str(command_id or "").strip()
         self._transition(task, task.state, error_code="APPROVED")   # 状态不变、日誌可稽核
         return task
 
@@ -242,6 +293,7 @@ class WorkflowEngine:
                            "worker_id": t.worker_id, "fencing_token": t.fencing_token,
                            "lease_until": t.lease_until, "retry_count": t.retry_count,
                            "approved": t.approved, "approver_id": t.approver_id,
+                           "approval_command_id": t.approval_command_id,
                            "error_code": t.error_code}
                           for t in self._tasks.values()],
                 "log": [dict(e) for e in self._log]}
@@ -260,7 +312,10 @@ class WorkflowEngine:
             tid = str(d.get("task_id") or "").strip()
             if not tid:
                 raise WorkflowError("INVALID_SNAPSHOT", "task_id 必須是非空字串")
-            if str(d.get("state", "pending")) not in TASK_STATES:
+            if tid in engine._tasks:                        # F-09：拒重複 task_id（不得 last-write-wins）
+                raise WorkflowError("INVALID_SNAPSHOT", f"快照含重複 task_id：{tid!r}")
+            state = str(d.get("state", "pending"))
+            if state not in TASK_STATES:
                 raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} 狀態非法：{d.get('state')!r}")
             deps = d.get("dependencies", ())
             if not isinstance(deps, (list, tuple)):
@@ -272,15 +327,32 @@ class WorkflowEngine:
             if isinstance(rc, bool) or not isinstance(rc, int) or rc < 0:
                 raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} retry_count 非法：{rc!r}")
             lu = d.get("lease_until", 0.0)
-            if isinstance(lu, bool) or not isinstance(lu, (int, float)):
+            if isinstance(lu, bool) or not isinstance(lu, (int, float)) \
+                    or math.isnan(float(lu)) or math.isinf(float(lu)):   # F-10：拒 NaN/inf（卡 running）
                 raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} lease_until 非法：{lu!r}")
+            # F-04/F-05：approved／requires_human_approval 嚴格 JSON bool（拒 "false" 字串 coerce）
+            for bool_field in ("requires_human_approval", "approved"):
+                if bool_field in d and not isinstance(d[bool_field], bool):
+                    raise WorkflowError(
+                        "INVALID_SNAPSHOT",
+                        f"task {tid!r} {bool_field} 必嚴格為 bool（得到 {d[bool_field]!r}）")
+            # F-06/F-07：max_retries 嚴格 int（"abc"／1.5／bool 一律 INVALID_SNAPSHOT，非 ValueError）
+            try:
+                mr = _validate_max_retries(d.get("max_retries", 2))
+            except ValueError as exc:
+                raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} max_retries 非法：{exc}") from exc
+            wid = str(d.get("worker_id", ""))
+            # F-10：running 須非空 worker（空白 worker 之 running 為异常狀態，不得載入）
+            if state == "running" and not wid.strip():
+                raise WorkflowError("INVALID_SNAPSHOT", f"task {tid!r} running 但 worker_id 為空")
             task = Task(task_id=tid, dependencies=tuple(str(x) for x in deps),
-                        requires_human_approval=bool(d.get("requires_human_approval")),
-                        max_retries=int(d.get("max_retries", 2)), state=str(d.get("state", "pending")),
-                        worker_id=str(d.get("worker_id", "")), fencing_token=int(ft),
+                        requires_human_approval=bool(d.get("requires_human_approval", False)),
+                        max_retries=mr, state=state,
+                        worker_id=wid, fencing_token=int(ft),
                         lease_until=float(lu), retry_count=int(rc),
                         approved=bool(d.get("approved", False)),
                         approver_id=str(d.get("approver_id", "")),
+                        approval_command_id=str(d.get("approval_command_id", "")),
                         error_code=str(d.get("error_code", "")))
             engine._tasks[task.task_id] = task
         raw_log = data.get("log", [])

@@ -16,7 +16,8 @@
 | 執行日誌＋JSON 恢復（不重跑已完成） | ✅ 已實作 | K09-B（F-2 严格校驗／O-1 清 worker） |
 | 人工核准硬邊界（Bot 不可代核准；casefold 自核准拒止） | ✅ 已實作 | K09-B（O-2）＋整合测试 |
 | 端到端整合（AgentCommandRunner：認領→閘門→核准→日誌） | ✅ 已實作 | `test_k09_integration.py` 6 步 E2E |
-| K08＋K09 全套回歸 | ✅ **144 passed／exit 0** | `D:\AI\tmp\k09_c_test.cmd` 六檔 |
+| K08＋K09 全套回歸 | ✅ **160 passed／exit 0**（K09-CLAUDE-FIX 加固後；前 144） | `D:\AI\tmp\k09_c_test.cmd` 六檔 |
+| Claude 終審 C1–C8＋Solar QA F-01～F-10 | ✅ 全收（W1137 加固：核准前置＋绑定、RLock 原子性、伺服器側權限＋簽發憑證、樂觀鎖 fail-closed、路徑键、字串脱敏、task 绑定＋例外收斂、from_json 严格化） | `test_k09_integration.py`＋`test_k09_command_security.py` 負向测试 |
 | L5 真 DS Bot／GPU／實網 | ⛔ GATED NOT RUN | 如實 |
 
 ## 2. 交付物清單（14 檔全新增；`7e22d3d2..HEAD` 全 `A`、0 deletions）
