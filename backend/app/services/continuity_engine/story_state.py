@@ -130,10 +130,15 @@ class StoryContinuityEngine:
             cur = (ep_index[ep], int(ev.get("order", 0)), ev)
             if prev is not None:
                 (ep_a_i, ord_a, ev_a), (ep_b_i, ord_b, ev_b) = prev, cur
-                if ord_b < ord_a and (ep_b_i >= ep_a_i):
+                # K08-C CLAUDE-FIX 必修 3：同集 order 遞減、跨集 order 小於前集、或集順序倒置
+                # （後宣告事件属更早集）——一律举報（不再只比對同集/單向）。
+                inverted = ((ep_b_i >= ep_a_i and ord_b < ord_a) or (ep_b_i < ep_a_i))
+                if inverted:
+                    kind = "episode_order_inversion" if ep_b_i < ep_a_i else "order_inversion"
                     out.append(_warning(
                         "story_timeline_order", "P1",
-                        {"earlier_event": {"event_id": ev_a.get("event_id"), "episode_id": ev_a.get("episode_id"), "order": ord_a},
+                        {"type": kind,
+                         "earlier_event": {"event_id": ev_a.get("event_id"), "episode_id": ev_a.get("episode_id"), "order": ord_a},
                          "later_event": {"event_id": ev_b.get("event_id"), "episode_id": ev_b.get("episode_id"), "order": ord_b}},
                         episode_id=ep,
                         related=[ev_a.get("episode_id"), ev_b.get("episode_id")]))
@@ -186,6 +191,13 @@ class StoryContinuityEngine:
         out: List[Dict[str, Any]] = []
         for char_id, entries in hist.items():
             ordered = sorted(entries or [], key=lambda e: int(e.get("episode", 0)))
+            # K08-C CLAUDE-FIX 必修 3：declared_change 若提供必為 bool——"false"/1 一律
+            # fail-closed（絕不以 bool("false")==True 當成已聲明換装）。
+            for e in ordered:
+                if "declared_change" in e and not isinstance(e.get("declared_change"), bool):
+                    raise ValueError(
+                        f"costume_history {char_id!r} declared_change 必須是 bool"
+                        f"（得到 {e.get('declared_change')!r}）；fail-closed")
             for prev, cur in zip(ordered, ordered[1:]):
                 if str(prev.get("costume")) != str(cur.get("costume")) and not bool(cur.get("declared_change")):
                     out.append(_warning(
@@ -204,17 +216,21 @@ class StoryContinuityEngine:
         out: List[Dict[str, Any]] = []
         for prop_id, spans in ownership.items():
             spans = sorted(spans or [], key=lambda s: (int(s.get("episode_from", 0)), int(s.get("episode_to", 0))))
-            for a, b in zip(spans, spans[1:]):
-                overlap = int(a.get("episode_from", 0)) <= int(b.get("episode_to", 0)) and \
-                          int(b.get("episode_from", 0)) <= int(a.get("episode_to", 0))
-                if overlap and str(a.get("char_id")) != str(b.get("char_id")):
-                    out.append(_warning(
-                        "story_prop_ownership_conflict", "P0",
-                        {"prop_id": str(prop_id),
-                         "owner_a": {"char_id": a.get("char_id"), "from": a.get("episode_from"), "to": a.get("episode_to")},
-                         "owner_b": {"char_id": b.get("char_id"), "from": b.get("episode_from"), "to": b.get("episode_to")}},
-                        episode_id=str(min(int(a.get("episode_from", 0)), int(b.get("episode_from", 0)))),
-                        related=[a.get("episode_from"), b.get("episode_to")]))
+            # K08-C CLAUDE-FIX 必修 3：**兩兩比較所有區間对**（不再只比對相鄰兩筆——
+            # 不相鄰重疊如 [(c1,1-5),(c2,2-3),(c3,6-7)] 之 c1/c2 重疊舊版漏報）。
+            for i in range(len(spans)):
+                for j in range(i + 1, len(spans)):
+                    a, b = spans[i], spans[j]
+                    overlap = int(a.get("episode_from", 0)) <= int(b.get("episode_to", 0)) and \
+                              int(b.get("episode_from", 0)) <= int(a.get("episode_to", 0))
+                    if overlap and str(a.get("char_id")) != str(b.get("char_id")):
+                        out.append(_warning(
+                            "story_prop_ownership_conflict", "P0",
+                            {"prop_id": str(prop_id),
+                             "owner_a": {"char_id": a.get("char_id"), "from": a.get("episode_from"), "to": a.get("episode_to")},
+                             "owner_b": {"char_id": b.get("char_id"), "from": b.get("episode_from"), "to": b.get("episode_to")}},
+                            episode_id=str(min(int(a.get("episode_from", 0)), int(b.get("episode_from", 0)))),
+                            related=[a.get("episode_from"), b.get("episode_to")]))
         return out
 
 

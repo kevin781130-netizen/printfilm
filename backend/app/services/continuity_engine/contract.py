@@ -110,15 +110,19 @@ class ContinuityWarning:
         object.__setattr__(self, "dedup_key", self._compute_dedup_key())
 
     def _compute_dedup_key(self) -> str:
-        # 成因鍵＝evidence["cause"]（或 "cause_key"；list 證據取首項）——同 rule＋scene＋
-        # shots＋cause 即同鍵（證據明細不同不影響合并；明細於合并時保留）。
+        # K08-C CLAUDE-FIX 必修 1：evidence 有非空 cause→用 cause；**沒有 cause→必須用
+        # canonicalized 整份 evidence 做指紋**——否則同 rule＋scene＋shots 而不同角色
+        # （alice vs bob）／不同道具（sword vs ring）／不同外部警告会被合并吞掉。
         ev = self.evidence
         if isinstance(ev, Mapping):
             cause = str(ev.get("cause") or ev.get("cause_key") or "")
+            fingerprint = cause if cause else json.dumps(ev, sort_keys=True, ensure_ascii=False, default=str)
         else:
-            cause = str(ev[0]) if ev else ""
+            items = list(ev) if ev else []
+            cause = str(items[0]) if items else ""
+            fingerprint = cause if cause else json.dumps(items, sort_keys=True, ensure_ascii=False, default=str)
         body = json.dumps({"rule_id": self.rule_id, "scene_id": self.scene_id,
-                           "shot_ids": sorted(self.shot_ids), "cause": cause},
+                           "shot_ids": sorted(self.shot_ids), "fingerprint": fingerprint},
                           sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
@@ -205,12 +209,16 @@ class OverrideStore:
     def list_whitelist(self) -> Tuple[WhitelistEntry, ...]:
         return tuple(self._whitelist.values())
 
-    def mark_false_positive(self, warning_id: str, reason: str, reviewer: str) -> Dict[str, Any]:
+    def mark_false_positive(self, warning_id: str, reason: str, reviewer: str,
+                            dedup_key: str = "") -> Dict[str, Any]:
         wid = _require_str(warning_id, "warning_id", "INVALID_WARNING_ID")
         rsn = _require_str(reason, "reason", "FALSE_POSITIVE_REASON_REQUIRED")   # 無 reason 必 fail-closed
         rev = _require_str(reviewer, "reviewer", "FALSE_POSITIVE_REVIEWER_REQUIRED")
-        self._false_positives[wid] = {"reason": rsn, "reviewer": rev}
-        return {"reason": rsn, "reviewer": rev}
+        rec: Dict[str, Any] = {"reason": rsn, "reviewer": rev}
+        if str(dedup_key or "").strip():
+            rec["dedup_key"] = str(dedup_key).strip()
+        self._false_positives[wid] = rec
+        return rec
 
     def list_false_positives(self) -> Tuple[Tuple[str, Dict[str, Any]], ...]:
         return tuple(sorted(self._false_positives.items()))
@@ -250,16 +258,30 @@ class OverrideStore:
         store = cls()
         for d in data.get("whitelist", []):
             store.add_whitelist(WhitelistEntry.from_dict(d))
+        # K08-C 順修 1：還原誤報紀錄同样验证 reason/reviewer 非空（否则 fail-closed 拒止）。
         for k, v in (data.get("false_positives") or {}).items():
-            store._false_positives[str(k)] = {"reason": str(v.get("reason", "")), "reviewer": str(v.get("reviewer", ""))}
+            rsn = _require_str((v or {}).get("reason"), "reason", "FALSE_POSITIVE_REASON_REQUIRED")
+            rev = _require_str((v or {}).get("reviewer"), "reviewer", "FALSE_POSITIVE_REVIEWER_REQUIRED")
+            rec: Dict[str, Any] = {"reason": rsn, "reviewer": rev}
+            dk = str((v or {}).get("dedup_key") or "").strip()
+            if dk:
+                rec["dedup_key"] = dk
+            store._false_positives[str(k)] = rec
         return store
 
 
 class LockedAssetMutationGuard:
-    """鎖定資產不可自動改寫守衛（消費 K03 語彙；fail-closed；原物件絕不改寫）。"""
+    """鎖定資產不可自動改寫守衛（消費 K03 語彙；fail-closed；原物件絕不改寫）。
 
-    def __init__(self, registry: Any = None) -> None:
+    K08-C CLAUDE-FIX 必修 4：查詢 AssetRegistry **只放行明確的「未註冊／NOT_FOUND」**
+    （AssetRegistryError code REFERENCE_ASSET_INVALID）；其他任何例外（含 version="v2"
+    使 int() 抛 ValueError 之繞過企圖、未預期故障）一律 fail-closed。resolve 回傳之
+    ``pinned`` 旗標＝鎖定狀態。可选 project_id：掃描該資產所有版本（防「另一版本鎖定」）。
+    """
+
+    def __init__(self, registry: Any = None, *, project_id: Any = None) -> None:
         self._registry = registry   # 可注入 asset_registry.AssetRegistry（可選）
+        self._project_id = project_id
 
     def guard_state(self, *, locked: bool = False, status: str = "",
                     current_digest: str = "", proposed_digest: str = "") -> None:
@@ -274,16 +296,54 @@ class LockedAssetMutationGuard:
             raise LockedAssetMutationError(
                 "受保護 digest 與提議不符（ASSET_DIGEST_MISMATCH 語彙）；不得改寫")
 
-    def guard_registry_asset(self, asset_id: str, *, version: int = 1,
+    def _scan_all_versions_fail_closed(self, asset_id: str) -> None:
+        # 可選 project_id 掃描：該 asset_id 任何版本處於 pinned（鎖定）→ fail-closed。
+        if self._project_id is None:
+            return
+        try:
+            entries = self._registry.list(self._project_id) or []
+        except Exception:  # noqa: BLE001（掃描故障不放行——保守拒止）
+            raise LockedAssetMutationError(
+                f"registry 全版本掃描失敗（project={self._project_id!r}）；fail-closed",
+                asset_id=asset_id)
+        for e in entries:
+            if str((e or {}).get("asset_id") or "") != str(asset_id):
+                continue
+            try:
+                r = self._registry.resolve(asset_id, e.get("version"))
+            except Exception as exc:  # noqa: BLE001
+                if getattr(exc, "code", None) == "REFERENCE_ASSET_INVALID":
+                    continue
+                raise LockedAssetMutationError(
+                    f"全版本掃描查詢異常（{type(exc).__name__}）；fail-closed", asset_id=asset_id) from exc
+            if (r or {}).get("pinned"):
+                raise LockedAssetMutationError(
+                    f"資產 {asset_id}@{e.get('version')} 處於鎖定（pinned）狀態；任何版本鎖定即拒止",
+                    asset_id=asset_id, version=e.get("version"), digest=str(r.get("digest", "")))
+
+    def guard_registry_asset(self, asset_id: str, *, version: Any = 1,
                              proposed_digest: str = "") -> None:
-        """消費 asset_registry：已註冊資產（引用中）且提議 digest 不同→ 拒止
-        （ASSET_PINNED_OVERRIDE 語彙；守衛先於實際覆寫發生）。"""
+        """消費 asset_registry（K08-C CLAUDE-FIX 必修 4：只放行明確未註冊）：
+        - resolve 成功→ pinned 即拒止；提議 digest 與註冊不同→拒止（ASSET_PINNED_OVERRIDE 語彙）。
+        - AssetRegistryError code=REFERENCE_ASSET_INVALID（明確未註冊）→ 放行（另扫描全版本）。
+        - 其他任何例外（version="v2" 之 int() ValueError、未預期故障）→ fail-closed 拒止。
+        """
         if self._registry is None:
             return
         try:
             rec = self._registry.resolve(asset_id, version)
-        except Exception:  # noqa: BLE001（resolve 未-found 錯誤族→非註冊資產，放行）
-            return
+        except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "code", None) == "REFERENCE_ASSET_INVALID":
+                self._scan_all_versions_fail_closed(asset_id)   # 明確未註冊→另 scanned 其他版本
+                return
+            raise LockedAssetMutationError(
+                f"registry 查詢發生意外（{type(exc).__name__}: {exc}）；fail-closed"
+                "（只放行明確未註冊 REFERENCE_ASSET_INVALID）",
+                asset_id=asset_id, version=version) from exc
+        if (rec or {}).get("pinned"):
+            raise LockedAssetMutationError(
+                f"資產 {asset_id}@{version} 处于鎖定（pinned）狀態；自動改寫被拒止（fail-closed）",
+                asset_id=asset_id, version=version, digest=str((rec or {}).get("digest", "")))
         cur = str((rec or {}).get("digest") or "").strip().lower()
         prop = str(proposed_digest or "").strip().lower()
         if not prop or prop != cur:
@@ -291,6 +351,7 @@ class LockedAssetMutationGuard:
                 f"資產 {asset_id}@{version} 已註冊（引用中）；提議覆寫不同 digest 被拒止"
                 "（ASSET_PINNED_OVERRIDE 語彙）",
                 asset_id=asset_id, version=version, digest=cur)
+        self._scan_all_versions_fail_closed(asset_id)
 
 
 __all__ = [

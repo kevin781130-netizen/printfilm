@@ -12,8 +12,10 @@ import pytest
 from app.services.asset_registry import AssetRegistry
 from app.services.continuity_engine import (
     ContinuityError,
+    ContinuityWarning,
     ContinuityEngine,
     LockedAssetMutationError,
+    LockedAssetMutationGuard,
     OverrideStore,
     StoryContinuityEngine,
     WhitelistEntry,
@@ -74,16 +76,153 @@ def test_end_to_end_mixed_scan_stats_and_story_adaptation():
     assert stats["total"] == len(warnings)
 
 
-def test_dedup_keeps_highest_severity_and_merges_same_key():
+def test_dedup_alice_bob_not_swallowed_and_same_evidence_merges():
+    # K08-C CLAUDE-FIX 必修 1：无 cause 时 dedup_key 用 canonicalized 整份 evidence——
+    # 同集同 rule 之 c1/c2 knowledge-early（不同角色）**不互吞**。
     engine = ContinuityEngine()
-    # 同集同 rule 之两条 knowledge-early（不同角色）→ 同 dedup_key → 合并为一
     warnings, stats = engine.run(story_engine=_story_engine())
     knowledge = [w for w in warnings if w.rule_id == "story_character_knowledge_early"]
-    assert stats["story"] == 3                 # 原始 3 条
-    assert len(knowledge) == 1                 # 同键合并（c1/c2 同集同 rule）
-    assert knowledge[0].severity == "P0"
-    # 去重不丢其他规则
-    assert any(w.rule_id == "story_foreshadowing_unplanted" for w in warnings)
+    assert stats["story"] == 3
+    assert len(knowledge) == 2                 # alice/bob 不互吞
+    assert {w.evidence["char_id"] for w in knowledge} == {"c1", "c2"}
+    # 相同证据（同键）不同严重度→合并保留最高
+    def _w(wid, sev):
+        return ContinuityWarning(warning_id=wid, rule_id="rule-x", layer="story", severity=sev,
+                                 confidence=0.9, evidence={"cause": "same"},
+                                 shot_ids=("episode:ep01",), scene_id="episode:ep01", episode_id="ep01")
+    merged = OverrideStore.deduplicate_warnings([_w("m1", "P2"), _w("m2", "P0")])
+    assert len(merged) == 1 and merged[0].severity == "P0"
+
+
+def test_ingest_strict_validation_atomic_no_pollution():
+    # K08-C CLAUDE-FIX 必修 2：ingest 当下严格验证＋原子批次——任一失败整批不写入。
+    engine = ContinuityEngine()
+    good = {"rule_id": "k05-ok", "severity": "P1", "evidence": {"a": 1}}
+    for bad in (
+        {"rule_id": "k05-bad", "severity": "P1", "evidence": {"a": 1}, "confidence": True},   # bool confidence
+        {"rule_id": "k05-bad", "severity": "P1", "evidence": {"a": 1}, "shot_ids": "s12"},   # 裸字串
+        {"rule_id": "k05-bad", "severity": "P1", "evidence": {"a": 1}, "layer": "bogus"},    # 非法 layer
+    ):
+        with pytest.raises(ContinuityError):
+            engine.ingest_external_warnings([good, bad])
+        assert engine.run()[1]["external"] == 0        # run() 未被污染
+    assert engine.ingest_external_warnings([good, dict(good, rule_id="k05-ok2")]) == 2
+    assert engine.run()[1]["external"] == 2
+
+
+def test_story_prop_sword_ring_and_non_adjacent_overlap():
+    # K08-C CLAUDE-FIX 必修 3：不相邻道具归属重叠必报；sword/ring 不互吞。
+    eng = StoryContinuityEngine(
+        episodes={"ep01": {"ending": {}, "opening": {}}},
+        story={"secrets": {}, "relationships": {}, "timeline": [], "foreshadowing": [],
+               "costume_history": {},
+               "prop_ownership": {
+                   "sword": [{"char_id": "c1", "episode_from": 1, "episode_to": 5},
+                             {"char_id": "c2", "episode_from": 2, "episode_to": 3},
+                             {"char_id": "c3", "episode_from": 6, "episode_to": 7}],
+                   "ring": [{"char_id": "c4", "episode_from": 2, "episode_to": 5}]}})
+    conflicts = eng.check_prop_ownership()
+    pairs = {(w["evidence"]["prop_id"], w["evidence"]["owner_a"]["char_id"],
+              w["evidence"]["owner_b"]["char_id"]) for w in conflicts}
+    assert ("sword", "c1", "c2") in pairs            # 不相邻重叠（旧版相邻比对漏报）
+    assert len(conflicts) == 1                        # ring 单区间→无冲突；c1/c3 不重叠
+
+
+def test_story_cross_episode_timeline_inversion_caught():
+    # K08-C CLAUDE-FIX 必修 3：跨集时间倒序（后宣告事件属更早集）必报。
+    eng = StoryContinuityEngine(
+        episodes={"ep01": {"ending": {}, "opening": {}}, "ep02": {"ending": {}, "opening": {}}},
+        story={"secrets": {}, "relationships": {},
+               "timeline": [{"event_id": "e2", "episode_id": "ep02", "order": 1},
+                            {"event_id": "e1", "episode_id": "ep01", "order": 5}],
+               "foreshadowing": [], "costume_history": {}, "prop_ownership": {}})
+    ws = eng.check_timeline_order()
+    assert len(ws) == 1 and ws[0]["rule_id"] == "story_timeline_order"
+    assert ws[0]["evidence"]["type"] == "episode_order_inversion"
+
+
+def test_story_declared_change_non_bool_fail_closed():
+    # K08-C CLAUDE-FIX 必修 3："false"/1 非 bool→fail-closed（绝不 bool("false")==True 当已声明）。
+    for bad in ("false", 1):
+        eng = StoryContinuityEngine(
+            episodes={"ep01": {"ending": {}, "opening": {}}},
+            story={"secrets": {}, "relationships": {}, "timeline": [], "foreshadowing": [],
+                   "costume_history": {"c1": [{"episode": 1, "costume": "blue"},
+                                              {"episode": 2, "costume": "red", "declared_change": bad}]},
+                   "prop_ownership": {}})
+        with pytest.raises(ValueError):
+            eng.check_costume_history()
+
+
+def test_guard_version_string_and_registry_exception_fail_closed():
+    # K08-C CLAUDE-FIX 必修 4：version="v2" 绕过企図＋registry 意外故障→fail-closed。
+    registry = AssetRegistry()
+    registry.register({"type": "character_ref", "asset_id": "chr-ref-01", "project_id": "proj-1",
+                       "version": 1, "digest": "sha256:aaa111", "media_ref": "ref/chr01.png"})
+    with pytest.raises(LockedAssetMutationError):     # version="v2"→int() ValueError→fail-closed
+        LockedAssetMutationGuard(registry=registry).guard_registry_asset(
+            "chr-ref-01", version="v2", proposed_digest="sha256:aaa111")
+
+    class BrokenRegistry:
+        def resolve(self, asset_id, version):
+            raise RuntimeError("registry internal failure")
+
+    with pytest.raises(LockedAssetMutationError):     # 非预期例外→fail-closed
+        LockedAssetMutationGuard(registry=BrokenRegistry()).guard_registry_asset("any", version=1)
+    # 明确未注册（REFERENCE_ASSET_INVALID）→放行
+    LockedAssetMutationGuard(registry=registry).guard_registry_asset("never-registered", version=1)
+    # 任一版本 pinned（project_id 全版本扫描）→要求版本未注册亦 fail-closed
+    registry.pin("chr-ref-01", 1, holder="shot-001")
+    with pytest.raises(LockedAssetMutationError):
+        LockedAssetMutationGuard(registry=registry, project_id="proj-1").guard_registry_asset(
+            "chr-ref-01", version=2, proposed_digest="sha256:aaa111")
+
+
+def test_guard_project_id_scan_passes_when_no_version_pinned():
+    # 正向对照：全版本扫描——无任何版本 pinned→放行（扫描本身不产生误拒）。
+    registry = AssetRegistry()
+    registry.register({"type": "character_ref", "asset_id": "chr-ref-02", "project_id": "proj-9",
+                       "version": 1, "digest": "sha256:ccc111", "media_ref": "ref/chr02.png"})
+    registry.register({"type": "character_ref", "asset_id": "chr-ref-02", "project_id": "proj-9",
+                       "version": 2, "digest": "sha256:ccc222", "media_ref": "ref/chr02-v2.png"})
+    guard = LockedAssetMutationGuard(registry=registry, project_id="proj-9")
+    guard.guard_registry_asset("chr-ref-02", version=1, proposed_digest="sha256:ccc111")  # 同 digest→放行
+    guard.guard_registry_asset("not-listed-asset", version=1)                              # 未注册→放行
+
+
+def test_story_timeline_same_episode_inversion_type():
+    eng = StoryContinuityEngine(
+        episodes={"ep01": {"ending": {}, "opening": {}}},
+        story={"secrets": {}, "relationships": {},
+               "timeline": [{"event_id": "e1", "episode_id": "ep01", "order": 5},
+                            {"event_id": "e2", "episode_id": "ep01", "order": 3}],
+               "foreshadowing": [], "costume_history": {}, "prop_ownership": {}})
+    ws = eng.check_timeline_order()
+    assert len(ws) == 1 and ws[0]["evidence"]["type"] == "order_inversion"
+
+
+def test_from_json_rejects_empty_false_positive_fields():
+    # K08-C 順修 1：from_json 还原误报纪录同样验证 reason/reviewer 非空。
+    data = {"schema": "filmptr.continuity_overrides.v1", "whitelist": [],
+            "false_positives": {"w1": {"reason": "", "reviewer": "x"}}}
+    with pytest.raises(ContinuityError):
+        OverrideStore.from_json(data)
+    data["false_positives"]["w1"] = {"reason": "r", "reviewer": ""}
+    with pytest.raises(ContinuityError):
+        OverrideStore.from_json(data)
+
+
+def test_rerun_preserves_false_positive_state():
+    # K08-C 順修 2：run() 重跑保留既已标记之 false_positive（warning_id 对映）。
+    engine = ContinuityEngine()
+    scene = _scene_with_mutation()
+    w1, _ = engine.run(scene=scene)
+    target = next(w for w in w1 if w.rule_id == "scene_lighting_mutation")
+    engine.mark_false_positive(target, "graded intentionally", "solar-qa")
+    w2, _ = engine.run(scene=scene)
+    t2 = next(w for w in w2 if w.rule_id == "scene_lighting_mutation")
+    assert t2.approval_state == "false_positive"
+    assert t2.false_positive_reason == "graded intentionally"
 
 
 # ============================================================ 白名單豁免保留原警告
