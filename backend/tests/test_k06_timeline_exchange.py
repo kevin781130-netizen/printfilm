@@ -124,6 +124,14 @@ def test_edl_rejects_invalid():
         parse_cmx3600_edl("FCM: NON-DROP FRAME\n\n001  A  V  C  00:00:01:00 00:00:00:00 00:00:00:00 00:00:01:00\n")
 
 
+def test_edl_drop_frame_rejected_even_with_zero_events():
+    """K06-D（K06-C QA O2）：FCM: DROP FRAME 即使 0 事件也必須立即拒絕
+    （原實作只在事件行擊發→0 事件靜默通過）。"""
+    with pytest.raises(ExchangeError) as exc:
+        parse_cmx3600_edl("FCM: DROP FRAME\n\n")
+    assert exc.value.code == "EDL_DROP_FRAME_UNSUPPORTED"
+
+
 def test_edl_export_validation_fail_closed():
     bad = _timeline()
     bad["tracks"][0]["clips"][0]["duration_frames"] = 0

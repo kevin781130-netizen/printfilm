@@ -61,6 +61,11 @@ RationalTime.1 {value: <frame 數 float>, rate: <fps float>}   # frame-accurate
   round(rate*1000)/1000（如實降精度）。
 - **真 opentimelineio round-trip UNVERIFIED**（套件不允许引入）——本層為 schema-flavored 近似，
   不以自測冒充第三方互通。
+- **range 假設（K06-C QA O3；K06-D 加註）**：`parse_otio_json` 以 `source_range.duration` 作為
+  `duration_frames`、`trimmed_range` 僅取 `start_time` 作為 `start_frame`，**不讀取／不比對
+  `trimmed_range.duration`**。本層自製格式兩者恒等（export 同源），故往返無誤；若外入手寫 OTIO
+  的 `trimmed_range.duration != source_range.duration`，本層以 source_range 為準（可能與真 OTIO
+  consumer 語意不同）——非自製輸入屬 §5 UNVERIFIED 範圍。
 
 ## 4. 相容矩陣（誠實——`build_exchange_compatibility_report` 同源）
 

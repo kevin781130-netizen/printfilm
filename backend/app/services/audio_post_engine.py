@@ -220,10 +220,37 @@ def _merge_intervals(intervals: Sequence[Tuple[float, float]]) -> List[Tuple[flo
 
 
 def _duck_keyframes(start: float, end: float) -> List[Tuple[float, float]]:
-    """单个 dialogue 區间的 ducking envelope：0 → DUCK_DB（attack）→ 保持 → 0（release）。"""
+    """单个 dialogue 區间的 ducking envelope：0 → DUCK_DB（attack）→ 保持 → 0（release）。
+
+    K06-D 修（K06-B QA O1）：原實作 ``release_start = max(start+attack, end-release)``
+    可能 > end，導致 sub-attack 區間（end-start < DUCK_ATTACK_SEC）產生越界關鍵幀、
+    duck 卡在 -6 不釋放。修訂：
+    - 所有關鍵幀時間嚴格 clamp 於 [start, end]；
+    - sub-attack 區間改中點下探 [(start,0), (mid,DUCK_DB), (end,0)]，mid=(start+end)/2；
+    - 正常區間保留 attack/release ramp，同時間去重（duck 值優先）；
+    - 末端保證回到 (end, 0.0)——即使 duck 與 end 碰撞（恰 50ms 區間）也以恢復為準
+      （绝不 stuck；该退化區間等效無 duck，如實揭露於 K06_D_REPORT）。
+    """
+    if end - start < DUCK_ATTACK_SEC:
+        mid = (start + end) / 2.0
+        return [(start, 0.0), (mid, DUCK_DB), (end, 0.0)]
     attack_end = min(start + DUCK_ATTACK_SEC, end)
-    release_start = max(start + DUCK_ATTACK_SEC, end - DUCK_RELEASE_SEC)
-    return [(start, 0.0), (attack_end, DUCK_DB), (release_start, DUCK_DB), (end, 0.0)]
+    release_start = min(max(start + DUCK_ATTACK_SEC, end - DUCK_RELEASE_SEC), end)
+    raw = [(start, 0.0), (attack_end, DUCK_DB), (release_start, DUCK_DB), (end, 0.0)]
+    out: List[Tuple[float, float]] = []
+    for t, g in raw:
+        t = min(max(t, start), end)  # 嚴格 clamp
+        if out and abs(out[-1][0] - t) <= _TIME_EPS:
+            if g == DUCK_DB and out[-1][1] != DUCK_DB:
+                out[-1] = (t, DUCK_DB)  # 同時間去重：duck 值優先
+            continue
+        out.append((t, g))
+    if out[-1][0] >= end - _TIME_EPS:
+        if out[-1][1] != 0.0:
+            out[-1] = (end, 0.0)  # 末端保證回到 (end, 0.0)（恢復優先於 collision duck）
+    else:
+        out.append((end, 0.0))
+    return out
 
 
 def apply_auto_ducking(tracks: Iterable[Track],

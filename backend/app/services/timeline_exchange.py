@@ -252,7 +252,11 @@ def parse_cmx3600_edl(text: str, *, fps_num: int = 24, fps_den: int = 1) -> Dict
             if stripped.upper().startswith("FCM:"):
                 saw_fcm = True
                 if "DROP" in stripped.upper() and "NON-DROP" not in stripped.upper():
-                    drop_frame = True
+                    # K06-D 修（K06-C QA O2）：FCM 宣告 drop-frame 立即拒絕——
+                    # 0 事件亦拒（原本只在事件行擊發，0 事件會靜默通過）。
+                    raise ExchangeError("EDL_DROP_FRAME_UNSUPPORTED",
+                                        "FCM 宣告 drop-frame；本交換層僅實作 non-drop-frame"
+                                        "（如實限制；0 事件亦拒）")
                 continue
             header_done = True  # 第一行非 header → 開始事件區
         if stripped.startswith("*"):
@@ -263,9 +267,7 @@ def parse_cmx3600_edl(text: str, *, fps_num: int = 24, fps_den: int = 1) -> Dict
         m = _EVENT_LINE_RE.fullmatch(stripped)
         if not m:
             raise ExchangeError("EDL_INVALID_EVENT", f"事件行格式非法：{stripped!r}")
-        if drop_frame:
-            raise ExchangeError("EDL_DROP_FRAME_UNSUPPORTED",
-                                "FCM 宣告 drop-frame；本交換層僅實作 non-drop-frame（如實限制）")
+        # （K06-D：drop-frame 已於 FCM 行立即拒絕，此處原 dead-code raise 已移除）
         event = {"event": int(m.group(1)), "reel": m.group(2), "track": m.group(3),
                  "transition": m.group(4),
                  "source_in_tc": m.group(5), "source_out_tc": m.group(6),
@@ -475,8 +477,9 @@ def build_exchange_compatibility_report(timeline: Optional[Dict[str, Any]] = Non
     - ``cannot_preserve_native_effects``：volume automation 曲線、auto-ducking、非標準轉場、
       color grading 節點、locked 狀態（EDL 無 lock 概念）、drop-frame、字幕/speaker/lang、
       effects/filters/generators——工單必列項全數在列。
-    - ``verified``：僅純 Python 自測往返（EDL export→parse→re-export 位元一致；OTIO-flavored
-      JSON export→parse 結構往返）。
+    - ``verified``：僅純 Python 自測往返（EDL export→parse→re-export **事件區恒等**——
+      re-export 不含 TITLE，以原 name 重匯才等於原文；OTIO-flavored JSON export→parse
+      結構往返）。
     - ``unverified``：真 opentimelineio round-trip（套件不允许）、真 NLE（Premiere/Resolve/
       Avid）匯入、drop-frame 語意、L5 實機算圖/音訊合成（GATED NOT RUN）。
     """
@@ -527,7 +530,8 @@ def build_exchange_compatibility_report(timeline: Optional[Dict[str, Any]] = Non
             },
         },
         "verified": [
-            "純 Python：CMX 3600 EDL export→parse→re-export 位元一致（自測，非第三方驗證）",
+            "純 Python：CMX 3600 EDL export→parse→re-export 事件區恒等"
+            "（re-export 不含 TITLE；以原 name 重匯才等於原文）（自測，非第三方驗證）",
             "純 Python：OTIO-flavored JSON export→parse 結構往返（自測）",
             "SMPTE TC↔frame 精確往返（NDF；24/25/30 與 24000/1001、30000/1001 nominal-24/30）",
         ],

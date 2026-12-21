@@ -247,7 +247,7 @@ def test_slide_clip_overlap_and_bounds():
 
 def test_undo_redo_roundtrip_and_digest_restoration():
     tl = _tl()
-    tl.add_track("d1", "dialogue")  # 軌道操作不在 undo 堆疊（如實；可 undo 面＝clip 操作）
+    tl.add_track("d1", "dialogue")  # K06-D 修後：add_track/lock_track 已入 undo 面（K06-A QA O1）
     d0 = tl.compute_timeline_digest()
     tl.add_clip("v1", "c1", 0, 10)
     d1 = tl.compute_timeline_digest()
@@ -274,18 +274,45 @@ def test_undo_redo_roundtrip_and_digest_restoration():
 
 
 def test_rejected_operations_do_not_touch_stacks():
+    # K06-D 語意更新（K06-A QA O1 修復连带；如實揭露）：add_track/lock_track 現已入 undo 面，
+    # _tl() 的 add_track("v1") 使初始 depth=1；原斷言（track 操作不入堆疊）对应旧語意。
+    # 測試意旨不变：拒止操作绝不得入堆疊＋堆疊可耗盡。
     tl = _tl()
+    assert tl.undo_depth == 1, "K06-D：_tl() 的 add_track 已入 undo 面"
     tl.add_clip("v1", "c1", 0, 10)
-    assert tl.undo_depth == 1
+    assert tl.undo_depth == 2
     assert _code(tl.add_clip, "v1", "c2", 5, 10) == "CLIP_OVERLAP"
-    assert tl.undo_depth == 1, "拒止操作不得入 undo 堆叠"
+    assert tl.undo_depth == 2, "拒止操作不得入 undo 堆叠"
     tl.add_track("d1", "dialogue", locked=True)
+    assert tl.undo_depth == 3, "K06-D：add_track 入 undo 面"
     assert _code(tl.add_clip, "d1", "c3", 0, 10) == "TRACK_LOCKED"
-    assert tl.undo_depth == 1
-    tl.undo()
+    assert tl.undo_depth == 3, "拒止操作不得入 undo 堆叠"
+    tl.undo()  # undo add_track d1
+    tl.undo()  # undo add_clip c1
+    tl.undo()  # undo add_track v1
     with pytest.raises(TimelineError) as exc:
         tl.undo()
     assert exc.value.code == "UNDO_STACK_EMPTY"
+
+
+def test_track_ops_are_on_undo_surface():
+    """K06-D（K06-A QA O1）：add_track/lock_track 納入 undo 面——
+    undo 不得吞掉未相干的軌道/clip，鎖定可 undo 解除。
+    （工單字面 add_track("d","audio")：TRACK_TYPES 無 "audio"→用 "dialogue"，如實揭露。）"""
+    tl = Timeline(Timebase(24, 1))
+    tl.add_track("v", "video")
+    tl.add_clip("v", "c1", 0, 10)
+    tl.add_track("d", "dialogue")
+    assert {t.track_id for t in tl.tracks()} == {"v", "d"}
+    tl.undo()
+    assert "d" not in {t.track_id for t in tl.tracks()}, "add_track 可 undo（不被其他操作吞掉）"
+    assert [c.clip_id for c in tl.clips()] == ["c1"], "既有 clip 不受影響"
+    tl.redo()
+    assert "d" in {t.track_id for t in tl.tracks()}, "redo 回復軌道"
+    tl.lock_track("v")
+    assert tl.get_track("v").locked is True
+    tl.undo()
+    assert tl.get_track("v").locked is False, "lock_track 可 undo 解除鎖定"
 
 
 def test_ripple_undo_restores_positions_exactly():

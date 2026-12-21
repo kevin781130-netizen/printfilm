@@ -155,6 +155,24 @@ def test_auto_ducking_overlapping_intervals_merged():
     assert times[0] == 1.0 and times[-1] == 3.0
 
 
+def test_auto_ducking_sub_attack_interval_ducks_and_recovers():
+    """K06-D（K06-B QA O1）：< DUCK_ATTACK_SEC 的 dialogue 區間——
+    區間內壓低、區間後恢復（原實作 release_start 越界→duck 卡 -6）。"""
+    music = Track(id="music1", kind="music", volume_db=0.0, automation=())
+    result = apply_auto_ducking([music], [(1.0, 1.03)])
+    ducked = result[0]
+    assert evaluate_gain_db(ducked, 1.0) == pytest.approx(0.0)
+    assert evaluate_gain_db(ducked, 1.02) < 0.0, "區間內必須壓低"
+    assert evaluate_gain_db(ducked, 1.05) == pytest.approx(0.0)
+    assert evaluate_gain_db(ducked, 1.10) == pytest.approx(0.0)
+    assert evaluate_gain_db(ducked, 2.0) == pytest.approx(0.0), "區間後恢復基準（不卡 -6）"
+    # 關鍵幀全部 clamp 於 [1.0, 1.03] 且末端回到 (end, 0.0)
+    times = [t for (t, _) in ducked.automation]
+    assert all(1.0 - 1e-12 <= t <= 1.03 + 1e-12 for t in times)
+    assert ducked.automation[-1][0] == pytest.approx(1.03)
+    assert ducked.automation[-1][1] == pytest.approx(0.0)
+
+
 def test_auto_ducking_rejects_bad_intervals():
     music = Track(id="music1", kind="music")
     with pytest.raises(AudioPostError):

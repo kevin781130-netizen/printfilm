@@ -253,12 +253,14 @@ class Timeline:
         if track_id in self._tracks:
             raise TimelineError("TRACK_EXISTS", f"軌道 {track_id!r} 已存在")
         track = Track(track_id=track_id, track_type=track_type, locked=bool(locked))
+        self._push_state()  # K06-D 修（K06-A QA O1）：軌道操作納入 undo 面（驗證後、變更前）
         self._tracks[track_id] = track
         return track
 
     def lock_track(self, track_id: str, *, locked: bool = True) -> Track:
         track = self.get_track(track_id)
         updated = replace(track, locked=bool(locked))
+        self._push_state()  # K06-D 修（K06-A QA O1）：鎖定操作納入 undo 面（驗證後、變更前）
         self._tracks[track_id] = updated
         return updated
 
