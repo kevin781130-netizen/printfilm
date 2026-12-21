@@ -206,6 +206,34 @@ def test_registry_consumption_pinned_override_vocabulary():
 
 # ============================================================ JSON 往返
 
+# ============================================================ K08-C QA 修補（F1／F2 負向）
+
+def test_bool_confidence_rejected():
+    # K08-C F1：bool 是 int 子类——True 会被 float() 吞成 1.0；明拒。
+    with pytest.raises(ContinuityError) as e1:
+        _warning(confidence=True)
+    assert e1.value.code == "CONFIDENCE_INVALID"
+    with pytest.raises(ContinuityError) as e2:
+        _warning(confidence=False)
+    assert e2.value.code == "CONFIDENCE_INVALID"
+
+
+def test_shot_ids_bare_string_and_nonstr_elements_rejected():
+    # K08-C F2：裸字串 "s1" 会被逐字元迭代而误放行——型別严格化拒止。
+    with pytest.raises(ContinuityError) as e1:
+        _warning(shot_ids="s1")
+    assert e1.value.code == "EMPTY_SHOT_IDS"
+    with pytest.raises(ContinuityError) as e2:
+        _warning(shot_ids=(123,))
+    assert e2.value.code == "EMPTY_SHOT_IDS"
+
+
+def test_shot_ids_valid_forms_accepted():
+    w = _warning(shot_ids=["s001", "s002"])    # list 合法（规范化为 tuple）
+    assert w.shot_ids == ("s001", "s002")
+    assert _warning(shot_ids=("s1",)).shot_ids == ("s1",)
+
+
 def test_warning_and_store_json_roundtrip():
     w = _warning(warning_id="wR", episode_id="ep01")
     w2 = ContinuityWarning.from_dict(w.to_dict())

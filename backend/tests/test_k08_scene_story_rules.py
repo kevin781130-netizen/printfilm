@@ -235,6 +235,28 @@ def test_story_prop_ownership_conflict_caught_and_sequential_passes():
     assert good.check_prop_ownership() == []   # 顺序交接不重叠→合格
 
 
+# ============================================================ K08-C QA 修補（F1 負向：旗標型別嚴格化）
+
+def test_time_skip_non_bool_fail_closed():
+    # K08-C F1："false" 非 bool——bool("false") 为 truthy 会误跳检查；必 fail-closed。
+    with pytest.raises(ValueError):
+        check_scene_continuity(_scene([_shot("s001", **BASE_STATE),
+                                       {"shot_id": "s002", "time_skip": "false", "state": BASE_STATE}]))
+
+
+def test_scene_transition_non_bool_fail_closed():
+    with pytest.raises(ValueError):
+        check_scene_continuity(_scene([_shot("s001", **BASE_STATE),
+                                       {"shot_id": "s002", "scene_transition": 1, "state": BASE_STATE}]))
+
+
+def test_time_skip_none_present_fail_closed():
+    # 旗標「存在」即須為 bool——顯式 None 亦拒止（不靜默 bool() 放行）。
+    with pytest.raises(ValueError):
+        check_scene_continuity(_scene([_shot("s001", **BASE_STATE),
+                                       {"shot_id": "s002", "time_skip": None, "state": BASE_STATE}]))
+
+
 def test_story_duplicate_episode_and_bad_input_fail_closed():
     eng = _engine()
     with pytest.raises(ValueError):

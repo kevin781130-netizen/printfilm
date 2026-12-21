@@ -74,6 +74,11 @@ def check_scene_continuity(scene: Mapping[str, Any]) -> List[Dict[str, Any]]:
     for i, shot in enumerate(shots):
         if not isinstance(shot, Mapping):
             raise ValueError(f"shots[{i}] 必須是 mapping")
+        # K08-C F1：time_skip／scene_transition 若存在必為 bool——非 bool（"false"／1／None）
+        # 一律 fail-closed，絕不靜默 bool() 放行（bool("false") 為 truthy→会誤跳檢查）。
+        for flag_name in ("time_skip", "scene_transition"):
+            if flag_name in shot and not isinstance(shot[flag_name], bool):
+                raise ValueError(f"shots[{i}].{flag_name} 必須是 bool（得到 {shot[flag_name]!r}）；fail-closed")
         normalized_shots.append({
             "shot_id": _require_id(shot.get("shot_id"), f"shots[{i}].shot_id"),
             "time_skip": bool(shot.get("time_skip")),

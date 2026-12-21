@@ -1,27 +1,23 @@
-"""K08-A｜Continuity Engine 契約層：警告契約＋導演例外白名單＋誤報紀錄＋去重＋鎖定資產守衛。
+"""K08-A｜Continuity Engine 契約層：警告契約＋導演例外白名單＋誤報＋去重＋鎖定資產守衛。
 
-切片 FILMPRINT-K08-A-CONTRACT-OVERRIDES（base 重錨 `617729c8e9795558485d9a4feafa800e17192e4c`）。
-純 stdlib、零第三方依賴、無 I／無 GPU（L1–L4 純 CPU；L5 真 GPU／視覺比對 GATED NOT RUN）。
+base 重錨 `617729c8…`；K08-C 修補：confidence 明拒 bool（F1）、shot_ids 型別嚴格化
+（tuple/list＋非空 str 元素，F2）。純 stdlib、無 I/O、無 GPU（L5 GATED NOT RUN）。
 
-契約原則（如實）：
-- **模型分數 ≠ 真實品質**：``ContinuityWarning.confidence`` 是模型給分（0.0..1.0），僅供
-  排序／分流；不得當作「已驗證正確」——驗收權在用戶／導演。
-- **fail-closed**：非法 severity／layer／confidence／空 evidence／空 shot_ids／approved 缺
-  whitelist_id／false_positive 缺 reason → 一律拒止（ContinuityError），不靜默放行。
-- **白名單豁免不吞警告**：命中導演白名單→保留原警告、標 ``approval_state='approved'``＋
-  ``whitelist_id``（可追溯），絕不靜默移除。
-- **鎖定資產不可自動改寫**：``LockedAssetMutationGuard`` 消費 K03 語彙
-  （reference_bundle 之 ``LOCKED_CHARACTER_PACK_REQUIRED``／``APPROVED_LOCKED``／``LOCKED``；
-  asset_registry 之 ``ASSET_PINNED_OVERRIDE``／``ASSET_DIGEST_MISMATCH``）；企圖改寫鎖定資產
-  → ``LockedAssetMutationError("LOCKED_ASSET_MUTATION_FORBIDDEN")``，原物件絕不改寫。
-- OverrideStore 為純記憶體＋JSON 可序列化（對接 project_memory 結構；不另建平行 DB）。
+契約原則：
+- **模型分數 ≠ 真實品質**：confidence 是模型給分（0.0..1.0），僅供排序／分流。
+- **fail-closed**：非法 severity／layer／confidence（含 bool）／空 evidence／非法 shot_ids／
+  approved 缺 whitelist_id／false_positive 缺 reason → 一律拒止（ContinuityError）。
+- **白名單豁免不吞警告**：命中→保留原警告、標 approved＋whitelist_id（可追溯）。
+- **鎖定資產不可自動改寫**：LockedAssetMutationGuard 消費 K03 語彙；
+  違者 LockedAssetMutationError("LOCKED_ASSET_MUTATION_FORBIDDEN")，原物件絕不改寫。
+- OverrideStore：純記憶體＋JSON 可序列化（對接 project_memory，不建平行 DB）。
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from dataclasses import dataclass, replace
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 LAYERS: Tuple[str, ...] = ("character", "scene", "shot", "story", "visual")
 SEVERITIES: Tuple[str, ...] = ("P0", "P1", "P2", "P3")          # P0 最嚴重
@@ -58,8 +54,8 @@ def _require_str(value: Any, name: str, code: str) -> str:
 
 @dataclass(frozen=True)
 class ContinuityWarning:
-    """連貫性警告（嚴格驗證；frozen）。``dedup_key`` 由 rule_id＋scene_id＋排序 shot_ids＋成因鍵
-    確定性計算（同輸入同鍵；shot 順序不影響）。"""
+    """連貫性警告（嚴格驗證；frozen）。``dedup_key``＝SHA-256(rule_id＋scene_id＋排序
+    shot_ids＋成因鍵) 確定性計算（順序不影響；傳入值僅供往返回填）。"""
 
     warning_id: str
     rule_id: str
@@ -73,7 +69,7 @@ class ContinuityWarning:
     approval_state: str = "pending"
     whitelist_id: str = ""
     false_positive_reason: str = ""
-    dedup_key: str = ""        # __post_init__ 確定性計算（傳入值僅供往返回填）
+    dedup_key: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "warning_id", _require_str(self.warning_id, "warning_id", "INVALID_WARNING_ID"))
@@ -83,6 +79,9 @@ class ContinuityWarning:
             raise ContinuityError("INVALID_LAYER", f"layer {self.layer!r} 必須 ∈ {LAYERS}")
         if self.severity not in SEVERITIES:
             raise ContinuityError("INVALID_SEVERITY", f"severity {self.severity!r} 必須 ∈ {SEVERITIES}")
+        # K08-C F1：bool 是 int 子类——True 会被 float() 吞成 1.0；明拒。
+        if isinstance(self.confidence, bool):
+            raise ContinuityError("CONFIDENCE_INVALID", f"confidence 不可为 bool（得到 {self.confidence!r}）")
         try:
             conf = float(self.confidence)
         except (TypeError, ValueError):
@@ -91,12 +90,16 @@ class ContinuityWarning:
             raise ContinuityError("CONFIDENCE_OUT_OF_RANGE", f"confidence {conf} 不在 [0,1]")
         object.__setattr__(self, "confidence", conf)
         ev = self.evidence
-        ok = (isinstance(ev, Mapping) and len(ev) > 0) or (isinstance(ev, (list, tuple)) and len(ev) > 0)
-        if not ok:
+        if not ((isinstance(ev, Mapping) and len(ev) > 0) or (isinstance(ev, (list, tuple)) and len(ev) > 0)):
             raise ContinuityError("EMPTY_EVIDENCE", "evidence 必須是非空 dict/list（含來源/digest/對比參照）")
-        shots = tuple(str(s) for s in (self.shot_ids or ()))
-        if not shots or any(not s.strip() for s in shots):
-            raise ContinuityError("EMPTY_SHOT_IDS", "shot_ids 必須是非空字串元組")
+        # K08-C F2：shot_ids 型別嚴格化——須為 tuple/list；元素须为非空 str
+        # （裸字串 "s1" 会被逐字元迭代而误放行、(123,) 非 str——一律拒止）。
+        shots = self.shot_ids
+        if not isinstance(shots, (tuple, list)):
+            raise ContinuityError("EMPTY_SHOT_IDS", f"shot_ids 必須是 tuple/list（得到 {type(shots).__name__}）")
+        shots = tuple(shots)
+        if not shots or any(not isinstance(s, str) or not s.strip() for s in shots):
+            raise ContinuityError("EMPTY_SHOT_IDS", "shot_ids 必須是非空字串元組（元素不可为空白/非字串）")
         object.__setattr__(self, "shot_ids", shots)
         if self.approval_state not in APPROVAL_STATES:
             raise ContinuityError("INVALID_APPROVAL_STATE", f"approval_state {self.approval_state!r} 非法")
@@ -185,7 +188,6 @@ class OverrideStore:
         self._whitelist: Dict[str, WhitelistEntry] = {}
         self._false_positives: Dict[str, Dict[str, Any]] = {}
 
-    # ---- 白名單 ----
     def add_whitelist(self, entry: WhitelistEntry) -> None:
         if entry.whitelist_id in self._whitelist:
             raise ContinuityError("DUPLICATE_WHITELIST_ID", f"whitelist_id {entry.whitelist_id!r} 已存在")
@@ -196,31 +198,27 @@ class OverrideStore:
         out: List[ContinuityWarning] = []
         for w in warnings:
             hit = next((e for e in self._whitelist.values() if e.matches(w)), None)
-            if hit is None:
-                out.append(w)
-            else:
-                out.append(replace(w, approval_state="approved", whitelist_id=hit.whitelist_id))
+            out.append(w if hit is None else
+                       replace(w, approval_state="approved", whitelist_id=hit.whitelist_id))
         return tuple(out)
 
     def list_whitelist(self) -> Tuple[WhitelistEntry, ...]:
         return tuple(self._whitelist.values())
 
-    # ---- 誤報 ----
     def mark_false_positive(self, warning_id: str, reason: str, reviewer: str) -> Dict[str, Any]:
         wid = _require_str(warning_id, "warning_id", "INVALID_WARNING_ID")
         rsn = _require_str(reason, "reason", "FALSE_POSITIVE_REASON_REQUIRED")   # 無 reason 必 fail-closed
         rev = _require_str(reviewer, "reviewer", "FALSE_POSITIVE_REVIEWER_REQUIRED")
-        rec = {"reason": rsn, "reviewer": rev}
-        self._false_positives[wid] = rec
-        return rec
+        self._false_positives[wid] = {"reason": rsn, "reviewer": rev}
+        return {"reason": rsn, "reviewer": rev}
 
     def list_false_positives(self) -> Tuple[Tuple[str, Dict[str, Any]], ...]:
         return tuple(sorted(self._false_positives.items()))
 
-    # ---- 去重 ----
     @staticmethod
     def deduplicate_warnings(warnings: Sequence[ContinuityWarning]) -> Tuple[ContinuityWarning, ...]:
-        """同 dedup_key 合併證據、保留最高嚴重度（P0 > P1 > P2 > P3）；shot_ids 聯集排序。"""
+        """同 dedup_key 合併證據（先見值優先）、保留最高嚴重度（P0 > P1 > P2 > P3）；
+        shot_ids 聯集排序。"""
         groups: Dict[str, List[ContinuityWarning]] = {}
         for w in warnings:
             groups.setdefault(w.dedup_key, []).append(w)
@@ -242,7 +240,6 @@ class OverrideStore:
             out.append(replace(best, evidence=merged, shot_ids=shots))
         return tuple(out)
 
-    # ---- JSON 往返 ----
     def to_json(self) -> Dict[str, Any]:
         return {"schema": "filmptr.continuity_overrides.v1",
                 "whitelist": [e.to_dict() for e in self._whitelist.values()],
@@ -280,7 +277,7 @@ class LockedAssetMutationGuard:
     def guard_registry_asset(self, asset_id: str, *, version: int = 1,
                              proposed_digest: str = "") -> None:
         """消費 asset_registry：已註冊資產（引用中）且提議 digest 不同→ 拒止
-        （ASSET_PINNED_OVERRIDE／ASSET_CONFLICT 語彙；守衛先於實際覆寫發生）。"""
+        （ASSET_PINNED_OVERRIDE 語彙；守衛先於實際覆寫發生）。"""
         if self._registry is None:
             return
         try:

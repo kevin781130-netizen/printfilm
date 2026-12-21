@@ -2,6 +2,8 @@
 
 - 切片：FILMPRINT-K08-B-SCENE-STORY-RULES（W1093）。
 - **base 重錨**：`617729c8e9795558485d9a4feafa800e17192e4c`。
+- **舊規劃錨點已過期（如實）**：`e00ff9e2a08f1874a2617f3a2cf6c8f6073eafa6` 與 `47f051a3` 不再作為本切片基準。
+- **不重做 K05 攝影規則（如實）**：180°軸線／正反打／視線檢查等属 `director_core/cinematography_rules.py`（K05）——本切片零重触；K05 警告之消费经 `ContinuityEngine.ingest_external_warnings`（K08-C 整合入口），不重做、不修改。
 - **分層測試**：L1–L4＝純 CPU（已實跑全綠：20 passed）；**L5 真 GPU 視覺比對一律 `GATED NOT RUN`**。
 - 零新增第三方依賴（純 stdlib）。實作：`backend/app/services/continuity_engine/story_state.py`（命名空間包——無 `__init__.py`；contract 由並行 K08-A 負責，本切片嚴禁建立）。
 

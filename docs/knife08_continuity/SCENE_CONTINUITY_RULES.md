@@ -2,6 +2,7 @@
 
 - 切片：FILMPRINT-K08-B-SCENE-STORY-RULES（W1093）。
 - **base 重錨**：`617729c8e9795558485d9a4feafa800e17192e4c`（KNIFE 07 結案 HEAD）。
+- **舊規劃錨點已過期（如實）**：`e00ff9e2a08f1874a2617f3a2cf6c8f6073eafa6` 與 `47f051a3` 不再作為本切片基準。
 - **分層測試**：L1–L4＝純 CPU（已實跑全綠：20 passed）；**L5 真 GPU 視覺比對一律 `GATED NOT RUN`**。
 - 零新增第三方依賴（純 stdlib）。實作：`backend/app/services/continuity_engine/scene_rules.py`（命名空間包——**無 `__init__.py`**，由並行 K08-A 負責契約檔，本切片嚴禁建立）。
 
