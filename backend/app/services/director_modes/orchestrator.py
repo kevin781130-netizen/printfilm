@@ -1,17 +1,23 @@
 """K11｜UniversalDirectorPipeline：單一核心管線，六模式共用（純 stdlib，零重造）。
 
-重錨 ``389cac9532533577578a3f2884f3dde95187f8a0``。真正沿用共用核心：
-- K03 ``AssetRegistry``：跨模式共用同一角色／資產 ID（register／list）。
-- K08 ``ContinuityEngine``：連戲檢查（ingest_external_warnings）。
-- K10 ``QaGate``／``EvidenceStore``：P0 硬阻斷與證據留痕。
-10 步製作閉環：project → script_or_brief → scene → assets → shot → camera →
-generation[L1-L4 dry-run/stub；L5 GATED NOT RUN] → timeline_audio → qa_gate →
-export_manifest。模式不相關欄位明確標 ``N/A`` 附理由，絕不用 ``N/A`` 跳過必要步驟。
+重錨 ``389cac9532533577578a3f2884f3dde95187f8a0``。K11-CLAUDE-FIX（W1169）加固：
+- **真實 QA 接入**：``run()`` 接收型別嚴格的 ``qa_findings``（QaFinding 清單）；未跑 QA
+  （未提供）→證據誠實記 ``NOT_RUN`` 並阻斷匯出（``QA_NOT_RUN``），絕不偽造 PASS；
+  測試假旗標 ``inject_p0`` 已删除。
+- **真正呼叫 K08**：``ContinuityEngine.run(scene=...)`` 扫描连戏警告→轉 QaFinding
+  併入 K10 QaGate（P0 連戲違規真阻斷 ``EXPORT_BLOCKED_BY_QA``）。
+- **真實 commit_sha**：由呼叫端傳入並嚴格 40-hex 驗證（缺漏／非法 fail-closed）；
+  ``test_id`` 依模式與專案區分。绝不寫死。
+- **鎖定守衛單一 helper**：changes 限 list/tuple/set、元素 strip().lower() 正規化、
+  鎖定模式下未知元素一律拒；``approved is True`` 嚴格；author_id 必填且核准者不得是作者。
+- **跨模式 K03 真共用**：共用資產 ID 不嵌 mode_id；brief 以 asset_refs 引用既有紀錄；
+  跨專案引用→``CROSS_PROJECT_ASSET_FORBIDDEN``。
 """
 from __future__ import annotations
 
+import re
 import time
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from app.services.asset_registry import AssetRegistry
 from app.services.continuity_engine import ContinuityEngine
@@ -22,6 +28,7 @@ from app.services.qa_recovery import (
     QaGate,
 )
 
+_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 # music_video 鎖定元素（原曲／BPM 速度／音高）與 commercial 鎖定元素（商品／品牌／Logo）。
 MUSIC_LOCKED_ELEMENTS = frozenset({"original_song", "bpm", "tempo", "pitch"})
 BRAND_LOCKED_ELEMENTS = frozenset({"product", "brand", "logo"})
@@ -35,6 +42,20 @@ class ModePolicyError(ValueError):
         super().__init__(f"{code}: {message}")
 
 
+def _normalize_changes(value: Any, field_name: str) -> List[str]:
+    """locked changes 嚴格型別：list/tuple/set/frozenset（拒裸字串）；元素 strip().lower()。"""
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple, set, frozenset)):
+        raise ModePolicyError("INVALID_LOCKED_CHANGES",
+                              f"{field_name} 必為 list/tuple/set（拒裸字串，得到 {type(value).__name__}）")
+    out: List[str] = []
+    for v in value:
+        if not isinstance(v, str) or not v.strip():
+            raise ModePolicyError("INVALID_LOCKED_CHANGES",
+                                  f"{field_name} 元素必為非空字串（得到 {v!r}）")
+        out.append(v.strip().lower())
+    return out
+
+
 class UniversalDirectorPipeline:
     """六模式共用核心管線：依 mode_id 載入 ModeProfile，走完 10 步閉環。"""
 
@@ -43,7 +64,8 @@ class UniversalDirectorPipeline:
                  continuity: Optional[ContinuityEngine] = None,
                  qa_gate: Optional[QaGate] = None,
                  evidence: Optional[EvidenceStore] = None,
-                 project_id: str = "proj_k11") -> None:
+                 project_id: str = "proj_k11",
+                 known_projects: Sequence[str] = ()) -> None:
         self._mode_registry = registry or default_registry()
         self.profile: ModeProfile = self._mode_registry.get(mode_id)
         self.mode_id = self.profile.mode_id
@@ -54,52 +76,88 @@ class UniversalDirectorPipeline:
         self.qa_gate = qa_gate if qa_gate is not None else QaGate()
         self.evidence = evidence if evidence is not None else EvidenceStore()
         self._project_id = project_id
+        self._known_projects = tuple(str(p) for p in known_projects)
         self._manifest: Dict[str, Any] = {}
 
-    # ---- 安全守衛（ music_video／commercial 鎖定）----
-    @staticmethod
-    def _check_human_approval(approved: bool, approver_role: str, approver_id: str) -> None:
-        if not approved:
-            return
-        if str(approver_role or "").strip().lower() != "human" or not str(approver_id or "").strip():
-            raise ModePolicyError("HUMAN_APPROVAL_REQUIRED",
-                                  "鎖定元素變更需獨立人類核准（human＋非空 approver_id）")
+    # ---- 鎖定守衛（音樂鎖／品牌鎖單一 helper；自核准防護）----
+    def _check_locked_changes(self, field_name: str, changes: Any, locked_elements: frozenset,
+                              approval: Any, author_id: str) -> List[Dict[str, Any]]:
+        normalized = _normalize_changes(changes, field_name)
+        results: List[Dict[str, Any]] = []
+        for element in normalized:
+            if element not in locked_elements:
+                # 鎖定模式下未知元素一律拒（绝不静默放行）。
+                if self.profile.music_lock or self.profile.brand_lock:
+                    raise ModePolicyError("LOCKED_ELEMENT_UNKNOWN",
+                                          f"{field_name} 未知鎖定元素 {element!r}")
+                results.append({"element": element, "allowed": True, "approved_by": None})
+                continue
+            # Locked element：嚴格核准闸。
+            if not isinstance(approval, Mapping):
+                raise ModePolicyError("HUMAN_APPROVAL_REQUIRED",
+                                      f"鎖定元素 {element!r} 变更需核准物件")
+            if approval.get("approved") is not True:            # 嚴格 is True（拒 "false"/1）
+                raise ModePolicyError("HUMAN_APPROVAL_REQUIRED",
+                                      f"鎖定元素 {element!r} 未獲核准（approved 必嚴格為 True）")
+            author = str(author_id or "").strip()
+            if not author:
+                raise ModePolicyError("INVALID_AUTHOR_ID", "核准必帶非空 author_id")
+            if str(approval.get("approver_role") or "").strip().lower() != "human":
+                raise ModePolicyError("HUMAN_APPROVAL_REQUIRED",
+                                      "核准角色必為 human（bot／agent 代核准 fail-closed）")
+            approver = str(approval.get("approver_id") or "").strip()
+            if not approver:
+                raise ModePolicyError("INVALID_APPROVER_ID", "approver_id 必非空")
+            if approver.casefold() == author.casefold():
+                raise ModePolicyError("SELF_APPROVAL_FORBIDDEN",
+                                      "核准者不得是作者本人（大小寫不敏感）")
+            results.append({"element": element, "allowed": True, "approved_by": approver})
+        return results
 
-    def change_music_element(self, element: str, *, approved: bool = False,
-                             approver_role: str = "", approver_id: str = "") -> Dict[str, Any]:
-        """music_video 原曲／BPM／音高變更：未獲獨立人類核准→``MUSIC_LOCK_VIOLATION``。"""
-        if self.profile.music_lock and str(element) in MUSIC_LOCKED_ELEMENTS:
-            if not approved:
-                raise ModePolicyError("MUSIC_LOCK_VIOLATION",
-                                      f"鎖定元素 {element!r} 变更需獨立人類核准")
-            self._check_human_approval(True, approver_role, approver_id)
-            return {"element": element, "allowed": True, "approved_by": approver_id}
-        return {"element": element, "allowed": True, "approved_by": None}
+    def change_locked_element(self, field_name: str, element: str, *,
+                              approval: Any = None, author_id: str = "") -> Dict[str, Any]:
+        """音乐锁／品牌锁共用守衛（單一入口；瘦身合併）。"""
+        locked = (MUSIC_LOCKED_ELEMENTS if field_name == "music_changes"
+                  else BRAND_LOCKED_ELEMENTS)
+        res = self._check_locked_changes(field_name, [element], locked, approval, author_id)
+        return res[0]
 
-    def change_brand_element(self, element: str, *, approved: bool = False,
-                             approver_role: str = "", approver_id: str = "") -> Dict[str, Any]:
-        """commercial 商品／品牌／Logo 變更：未獲獨立人類核准→``BRAND_LOCK_VIOLATION``。"""
-        if self.profile.brand_lock and str(element) in BRAND_LOCKED_ELEMENTS:
-            if not approved:
-                raise ModePolicyError("BRAND_LOCK_VIOLATION",
-                                      f"鎖定元素 {element!r} 变更需獨立人類核准")
-            self._check_human_approval(True, approver_role, approver_id)
-            return {"element": element, "allowed": True, "approved_by": approver_id}
-        return {"element": element, "allowed": True, "approved_by": None}
+    # ---- 跨模式 K03 資產引用（不嵌 mode_id；跨專案拒止）----
+    def _lookup_asset(self, asset_id: str, version: int) -> Dict[str, Any]:
+        aid = str(asset_id or "").strip()
+        if not aid or isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ModePolicyError("INVALID_ASSET_REF", "asset_refs 元素必帶 asset_id＋正整數 version")
+        for pid in (self._project_id,) + self._known_projects:
+            for rec in self.assets.list(pid):
+                if rec["asset_id"] == aid and int(rec["version"]) == version:
+                    if pid != self._project_id:
+                        raise ModePolicyError(
+                            "CROSS_PROJECT_ASSET_FORBIDDEN",
+                            f"資產 {aid!r}@{version} 属專案 {pid!r}，禁止跨專案引用")
+                    return rec
+        raise ModePolicyError("ASSET_NOT_FOUND", f"資產 {aid!r}@{version} 不存在")
 
     # ---- 10 步閉環 ----
     def _step(self, name: str, status: str, **fields: Any) -> None:
         self._manifest["steps"].append({"step": name, "status": status, **fields})
 
-    def _na(self, name: str, reason: str) -> None:
-        """模式不相關欄位：明確標 N/A 附理由（绝不以 N/A 跳過必要步驟）。"""
-        self._step(name, "N/A", reason=reason)
-
-    def run(self, brief: Mapping[str, Any]) -> Dict[str, Any]:
+    def run(self, brief: Mapping[str, Any], *, commit_sha: str,
+            qa_findings: Optional[Sequence[QaFinding]] = None) -> Dict[str, Any]:
+        """10 步閉環。``commit_sha`` 必為呼叫端傳入的 40-hex（fail-closed）；
+        ``qa_findings`` 為真實 QA 發現清單——**未提供＝未跑 QA→NOT_RUN 阻斷匯出**。"""
+        sha = str(commit_sha or "").strip()
+        if not _SHA40_RE.match(sha):
+            raise ModePolicyError("INVALID_COMMIT_SHA",
+                                  f"commit_sha 必為 40-hex（得到 {commit_sha!r}）")
+        sha = sha.lower()
+        if qa_findings is not None and (isinstance(qa_findings, (str, bytes))
+                                        or not isinstance(qa_findings, (list, tuple))
+                                        or any(not isinstance(f, QaFinding) for f in qa_findings)):
+            raise ModePolicyError("INVALID_QA_FINDINGS",
+                                  "qa_findings 必為 QaFinding 序列（型別嚴格）")
         t0 = time.monotonic()
         self._manifest = {"mode_id": self.mode_id, "mode_name": self.profile.mode_name,
-                          "steps": [], "commit_anchor": "389cac95",
-                          "l5_status": "GATED NOT RUN"}
+                          "steps": [], "commit_sha": sha, "l5_status": "GATED NOT RUN"}
         # 1. project
         self._step("project", "ok", project_id=self._project_id)
         # 2. script_or_brief
@@ -112,51 +170,78 @@ class UniversalDirectorPipeline:
         # 3. scene
         scene_id = str(brief.get("scene_id") or "scene_001")
         self._step("scene", "ok", scene_id=scene_id)
-        # 4. assets（K03 共用核心：跨模式同一 asset_id 實證）
-        asset_records: List[Dict[str, Any]] = []
+        # 4. assets：共用資產 ID 不嵌 mode_id（跨模式真共用：同 digest 冪等→筆數不膨脹）。
+        asset_ids: List[str] = []
         for req in self.profile.asset_requirements:
-            asset_id = f"asset_{self.mode_id}_{req}"
-            record = {"asset_id": asset_id, "type": req, "project_id": self._project_id,
-                      "version": 1, "digest": f"sha256:stub-{asset_id}",
-                      "media_ref": f"stub://assets/{asset_id}"}
-            asset_records.append(self.assets.register(record))
-        self._step("assets", "ok", asset_ids=[a["asset_id"] for a in asset_records])
+            stable_id = f"asset_{req}"                          # 穩定共用 ID（無 mode_id）
+            record = {"asset_id": stable_id, "type": req, "project_id": self._project_id,
+                      "version": 1, "digest": f"sha256:stub-{stable_id}",
+                      "media_ref": f"stub://assets/{stable_id}"}
+            self.assets.register(record)
+            asset_ids.append(stable_id)
+        for ref in brief.get("asset_refs", ()) or ():
+            rec = self._lookup_asset(ref.get("asset_id") if isinstance(ref, Mapping) else "",
+                                     ref.get("version") if isinstance(ref, Mapping) else 0)
+            asset_ids.append(rec["asset_id"])
+        self._step("assets", "ok", asset_ids=asset_ids)
         # 5. shot／6. camera
         self._step("shot", "ok", presets=dict(self.profile.shot_presets))
         self._step("camera", "ok", presets=dict(self.profile.camera_presets))
         # 7. generation：L1-L4 dry-run/stub；L5 誠實標 GATED NOT RUN（绝不偽造真影片）。
         self._step("generation", "ok", level="L1-L4 dry-run stub",
                    l5="GATED NOT RUN", engine_profiles=dict(self.profile.generation_profiles))
-        # 8. timeline_audio（含 music／brand 鎖定守衛）
-        for element in brief.get("music_changes", ()):
-            res = self.change_music_element(element, **_approval_kwargs(brief.get("music_approval")))
-            self._step("timeline_audio", "ok", locked_element=res["element"],
-                       approved_by=res["approved_by"])
-        for element in brief.get("brand_changes", ()):
-            res = self.change_brand_element(element, **_approval_kwargs(brief.get("brand_approval")))
-            self._step("timeline_audio", "ok", locked_element=res["element"],
-                       approved_by=res["approved_by"])
-        # 模式不相關欄位：明確標 N/A 附理由（挂在步骤欄位上，不另立步驟；必要步骤仍执行）。
+        # 8. timeline_audio（鎖定守衛：changes 严格型別＋正規化＋自核准防護）
+        locked_results: List[Dict[str, Any]] = []
+        if "music_changes" in brief:
+            locked_results.extend(self._check_locked_changes(
+                "music_changes", brief["music_changes"], MUSIC_LOCKED_ELEMENTS,
+                brief.get("music_approval"), brief.get("author_id", "")))
+        if "brand_changes" in brief:
+            locked_results.extend(self._check_locked_changes(
+                "brand_changes", brief["brand_changes"], BRAND_LOCKED_ELEMENTS,
+                brief.get("brand_approval"), brief.get("author_id", "")))
         extra: Dict[str, Any] = {}
         if self.mode_id != "music_video":
             extra["music_lock"] = (f"N/A（mode {self.mode_id} 無 music_lock 需求；"
-                                   "必要步骤仍执行，绝不以 N/A 跳过）")
-        self._step("timeline_audio", "ok", entries=len(brief.get("clips", ())) or 1, **extra)
-        # 9. qa_gate（K10 共用核心：P0 硬阻斷＋證據留痕）
-        findings: List[QaFinding] = []
-        if brief.get("inject_p0"):
-            findings.append(QaFinding(finding_id="k11_p0", domain="render", severity="P0",
-                                      message="injected P0 defect"))
-        gate_result = self.qa_gate.evaluate(findings)
-        sha = "3" * 40
-        self.evidence.append(test_id=f"k11_{self.mode_id}", task_id=self.mode_id,
-                             commit_sha=sha, environment="cpu_pipeline",
+                                   "必要步骤仍执行，绝不以 N/A 跳過）")
+        clips = brief.get("clips", ())
+        self._step("timeline_audio", "ok", entries=len(clips) if isinstance(clips, (list, tuple)) else 0,
+                   locked_changes=locked_results, **extra)
+        # 9. qa_gate：真實 QA findings＋K08 連戏警告（P0 硬阻斷；未跑 QA→NOT_RUN 阻斷）。
+        continuity_findings: List[QaFinding] = []
+        warnings, stats = self.continuity.run(scene=brief.get("scene") if isinstance(
+            brief.get("scene"), Mapping) else None)
+        for w in warnings:
+            if str(getattr(w, "approval_state", "")) == "approved":
+                continue                                        # 明確豁免（白名單）不併入
+            continuity_findings.append(QaFinding(
+                finding_id=f"k08_{w.warning_id}", domain="continuity",
+                severity=str(w.severity), message=f"K08 continuity: {w.rule_id}"))
+        all_findings: List[QaFinding] = list(continuity_findings) + list(qa_findings or ())
+        if qa_findings is None:
+            # 未跑 QA：絕不偽造 PASS——證據記 NOT_RUN 並阻斷匯出。
+            self.evidence.append(test_id=f"k11_{self.mode_id}_{self._project_id}",
+                                 task_id=self.mode_id, commit_sha=sha,
+                                 environment="cpu_pipeline",
+                                 command="UniversalDirectorPipeline.run",
+                                 expected_result="qa_pass", actual_result="QA_NOT_RUN",
+                                 screenshot="", log="", artifact="", verdict="NOT_RUN")
+            self._step("qa_gate", "blocked", decision="BLOCK", code="QA_NOT_RUN")
+            self._manifest["status"] = "blocked"
+            self._manifest["block_code"] = "QA_NOT_RUN"
+            self._step("export_manifest", "blocked", code="QA_NOT_RUN")
+            return self._finish(t0=t0)
+        gate_result = self.qa_gate.evaluate(all_findings)
+        self.evidence.append(test_id=f"k11_{self.mode_id}_{self._project_id}",
+                             task_id=self.mode_id, commit_sha=sha,
+                             environment="cpu_pipeline",
                              command="UniversalDirectorPipeline.run",
                              expected_result="qa_pass", actual_result=gate_result.code,
                              screenshot="", log="", artifact="",
                              verdict="PASS" if gate_result.passed else "FAIL")
         self._step("qa_gate", "ok" if gate_result.passed else "blocked",
-                   decision=gate_result.decision, code=gate_result.code)
+                   decision=gate_result.decision, code=gate_result.code,
+                   continuity_findings=len(continuity_findings))
         # 10. export_manifest：QA P0 一律阻斷匯出（EXPORT_BLOCKED_BY_QA），絕不放行。
         if not gate_result.passed:
             self._manifest["status"] = "blocked"
@@ -174,14 +259,6 @@ class UniversalDirectorPipeline:
             self._manifest["elapsed_sec"] = round(time.monotonic() - t0, 6)
         self._manifest["evidence_chain_ok"], _ = self.evidence.verify_chain()
         return dict(self._manifest)
-
-
-def _approval_kwargs(approval: Any) -> Dict[str, Any]:
-    if not isinstance(approval, Mapping):
-        return {}
-    return {"approved": bool(approval.get("approved", False)),
-            "approver_role": str(approval.get("approver_role") or ""),
-            "approver_id": str(approval.get("approver_id") or "")}
 
 
 __all__ = ["UniversalDirectorPipeline", "ModePolicyError",

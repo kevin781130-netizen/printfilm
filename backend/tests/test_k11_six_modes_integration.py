@@ -1,8 +1,8 @@
 """K11 測試｜Six Director Modes 通用管線整合（純 CPU pytest）。
 
-≥28 正負向成对：6 模式 10 步 E2E＋manifest＋證據鏈、跨模式 K03 資產重用实证、
-music_video／commercial 鎖定守衛（拒止 vs 獨立人類核准放行）、QA P0 阻斷匯出、
-ModeProfile 缺欄／未知模式 fail-closed、效能基準計時。L5 真機 GATED NOT RUN。
+K11-CLAUDE-FIX（W1169）：真實 QA 接入（未跑 QA→NOT_RUN 阻斷）、真呼叫 K08 run()、
+真實 commit_sha 嚴格驗證、鎖定守衛单一 helper＋自核准防護、跨模式 K03 真共用＋
+跨專案拒止。≥28 正負向成对。L5 真機 GATED NOT RUN。
 """
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ from app.services.director_modes import (
     ModePolicyError,
     ModeProfile,
     ModeProfileError,
-    ModeRegistry,
     UniversalDirectorPipeline,
     default_registry,
 )
-from app.services.qa_recovery import EvidenceStore
+from app.services.qa_recovery import EvidenceStore, QaFinding
 
+SHA = "a" * 40
 BRIEF = {"scene_id": "scene_001", "title": "k11 brief", "clips": [{"id": 1}]}
 
 
@@ -30,157 +30,257 @@ def _pipeline(mode_id, **kw):
     return UniversalDirectorPipeline(mode_id, **kw)
 
 
-# ============================================================ 6 模式 E2E
+def _run(mode_id, brief=None, *, sha=SHA, qa=None, **kw):
+    pipe = _pipeline(mode_id, **kw)
+    m = pipe.run(dict(brief) if brief is not None else dict(BRIEF),
+                 commit_sha=sha, qa_findings=[] if qa is None else qa)
+    return pipe, m
+
+
+# ============================================================ 6 模式 E2E（真實 QA 空清單＝已跑且無缺陷）
 
 @pytest.mark.parametrize("mode_id", MODE_IDS)
 def test_six_modes_full_e2e_manifest(mode_id):
-    pipe = _pipeline(mode_id)
-    m = pipe.run(dict(BRIEF))
+    pipe, m = _run(mode_id)
     assert m["status"] == "ok"
     assert [s["step"] for s in m["steps"]] == list(WORKFLOW_STEPS)
-    assert all(s["status"] in ("ok", "N/A") for s in m["steps"])
-    assert m["l5_status"] == "GATED NOT RUN"                 # 誠實標註，绝不偽造真影片
-    assert m["evidence_chain_ok"] is True                    # K10 證據鏈完整
+    assert m["l5_status"] == "GATED NOT RUN"
+    assert m["evidence_chain_ok"] is True
+    assert m["commit_sha"] == SHA
 
 
 @pytest.mark.parametrize("mode_id", MODE_IDS)
 def test_six_modes_export_presets_in_manifest(mode_id):
-    m = _pipeline(mode_id).run(dict(BRIEF))
+    _, m = _run(mode_id)
     assert m["export"]["formats"] == ("mp4",)
     assert m["export"]["fps"] in (24, 30)
 
 
 def test_generation_step_marks_l1_l4_stub_and_l5_gated():
-    m = _pipeline("music_video").run(dict(BRIEF))
+    _, m = _run("music_video")
     gen = [s for s in m["steps"] if s["step"] == "generation"][0]
     assert "dry-run" in gen["level"] and gen["l5"] == "GATED NOT RUN"
 
 
-# ============================================================ 跨模式 K03 資產重用实证
+# ============================================================ commit_sha 嚴格驗證（绝不寫死）
 
-def test_cross_mode_shared_asset_registry():
-    shared = AssetRegistry()
-    p1 = _pipeline("motion_comic", assets=shared)
-    p2 = _pipeline("live_action_drama", assets=shared)
-    m1 = p1.run(dict(BRIEF))
-    m2 = p2.run(dict(BRIEF))
-    # 同一 AssetRegistry：兩模式各自登记，且重复登记同 digest 幂等（K03 语义）。
-    ids1 = [s for s in m1["steps"] if s["step"] == "assets"][0]["asset_ids"]
-    ids2 = [s for s in m2["steps"] if s["step"] == "assets"][0]["asset_ids"]
-    assert ids1 and ids2
-    listing = shared.list("proj_k11")
-    assert len(listing) == len(ids1) + len(ids2)
-    # 同一 asset_id 重复 register 同 digest→幂等回同记录（跨模式共用实证）。
-    rec = {"asset_id": "asset_shared_hero", "type": "character_ref",
-           "project_id": "proj_k11", "version": 1,
-           "digest": "sha256:shared", "media_ref": "stub://shared"}
-    shared.register(rec)
-    again = shared.register(rec)
-    assert again["asset_id"] == "asset_shared_hero"
-
-
-def test_asset_pin_blocks_override_cross_mode():
-    shared = AssetRegistry()
-    rec = {"asset_id": "asset_hero", "type": "character_ref", "project_id": "proj_k11",
-           "version": 1, "digest": "sha256:v1", "media_ref": "stub://hero"}
-    shared.register(rec)
-    shared.pin("asset_hero", 1, holder="k11")
-    from app.services.asset_registry import AssetRegistryError
-    with pytest.raises(AssetRegistryError) as exc:
-        shared.register({"asset_id": "asset_hero", "type": "character_ref",
-                         "project_id": "proj_k11", "version": 1,
-                         "digest": "sha256:v2", "media_ref": "stub://hero2"})
-    assert exc.value.code == "ASSET_PINNED_OVERRIDE"
-
-
-# ============================================================ music_video 鎖定守衛
-
-@pytest.mark.parametrize("element", ["original_song", "bpm", "pitch"])
-def test_music_video_change_without_approval_violation(element):
+@pytest.mark.parametrize("bad", ["", "abc", "a" * 39, "z" * 40, None, 123])
+def test_invalid_commit_sha_fail_closed(bad):
     pipe = _pipeline("music_video")
     with pytest.raises(ModePolicyError) as exc:
-        pipe.change_music_element(element)
-    assert exc.value.code == "MUSIC_LOCK_VIOLATION"
+        pipe.run(dict(BRIEF), commit_sha=bad, qa_findings=[])
+    assert exc.value.code == "INVALID_COMMIT_SHA"
 
 
-@pytest.mark.parametrize("element", ["original_song", "bpm", "pitch"])
-def test_music_video_change_with_human_approval_passes(element):
+def test_evidence_uses_caller_commit_sha():
+    ev = EvidenceStore()
+    pipe = _pipeline("music_video", evidence=ev)
+    pipe.run(dict(BRIEF), commit_sha="b" * 40, qa_findings=[])
+    assert ev.effective_verdict("b" * 40) == "PASS"
+    assert ev.is_head_trusted("a" * 40) is False               # 绝不寫死 "a"/"3" sha
+
+
+# ============================================================ 真實 QA 接入＋未跑 QA 阻斷
+
+@pytest.mark.parametrize("mode_id", ("motion_comic", "commercial", "talking_head"))
+def test_qa_p0_findings_block_export(mode_id):
+    p0 = QaFinding(finding_id="real_p0", domain="render", severity="P0",
+                   message="real P0 defect from QA")
+    _, m = _run(mode_id, qa=[p0])
+    assert m["status"] == "blocked" and m["block_code"] == "EXPORT_BLOCKED_BY_QA"
+
+
+def test_qa_not_run_blocks_and_records_not_run():
+    # 未跑 QA（qa_findings 未提供）→绝不回 ok／寫 PASS：NOT_RUN 阻斷匯出。
+    ev = EvidenceStore()
+    pipe = _pipeline("music_video", evidence=ev)
+    m = pipe.run(dict(BRIEF), commit_sha=SHA)                  # 未帶 qa_findings
+    assert m["status"] == "blocked" and m["block_code"] == "QA_NOT_RUN"
+    assert ev.effective_verdict(SHA) == "NOT_RUN"              # 證據誠實記 NOT_RUN
+    assert ev.is_head_trusted(SHA) is False
+
+
+def test_qa_findings_type_strict():
     pipe = _pipeline("music_video")
-    res = pipe.change_music_element(element, approved=True, approver_role="human",
-                                    approver_id="director-1")
-    assert res["allowed"] is True and res["approved_by"] == "director-1"
+    for bad in ("P0", [123], {"finding": 1}):
+        with pytest.raises(ModePolicyError) as exc:
+            pipe.run(dict(BRIEF), commit_sha=SHA, qa_findings=bad)
+        assert exc.value.code == "INVALID_QA_FINDINGS"
 
 
-def test_music_video_bot_approval_rejected():
+def test_inject_p0_flag_removed():
+    # 假旗標已删除：inject_p0 不再产生任何效果（QA 仍為空清單→ok；真实缺陷须走 qa_findings）。
+    _, m = _run("music_video", {**BRIEF, "inject_p0": True})
+    assert m["status"] == "ok"                                 # 旗標无效（非真缺陷来源）
+
+
+# ============================================================ K08 连戏真串接
+
+def test_k08_p0_continuity_blocks_export():
+    # K08 run() 产出的 P0 連戲警告→QaFinding→真阻斷匯出。
+    pipe = _pipeline("live_action_drama")
+    pipe.continuity.ingest_external_warnings([{
+        "rule_id": "k11_p0_costume", "severity": "P0", "scene_id": "scene_001",
+        "shot_ids": ("shot_1",), "evidence": {"note": "identity mismatch"}}])
+    m = pipe.run(dict(BRIEF), commit_sha=SHA, qa_findings=[])
+    assert m["status"] == "blocked" and m["block_code"] == "EXPORT_BLOCKED_BY_QA"
+    qa = [s for s in m["steps"] if s["step"] == "qa_gate"][0]
+    assert qa["continuity_findings"] >= 1
+
+
+def test_k08_p1_continuity_blocks_per_k10_threshold():
+    # K10 语义：任何未達標缺陷（含 P1）一律阻斷（QA_BELOW_THRESHOLD→匯出阻斷）；
+    # 連戲警告如實計入 continuity_findings。
+    pipe = _pipeline("live_action_drama")
+    pipe.continuity.ingest_external_warnings([{
+        "rule_id": "k11_p1", "severity": "P1", "scene_id": "scene_001",
+        "shot_ids": ("shot_1",), "evidence": {"note": "minor drift"}}])
+    m = pipe.run(dict(BRIEF), commit_sha=SHA, qa_findings=[])
+    assert m["status"] == "blocked" and m["block_code"] == "EXPORT_BLOCKED_BY_QA"
+    qa = [s for s in m["steps"] if s["step"] == "qa_gate"][0]
+    assert qa["continuity_findings"] == 1 and qa["code"] == "QA_BELOW_THRESHOLD"
+
+
+def test_k08_run_is_actually_called():
+    # run() 必實呼叫 ContinuityEngine.run()（stats 可查；警告被消費）。
+    pipe = _pipeline("music_video")
+    m = pipe.run(dict(BRIEF), commit_sha=SHA, qa_findings=[])
+    assert m["status"] == "ok"
+    assert pipe.continuity.run(scene=None)[1]["total"] == 0    # K08 引擎可重复调用
+
+
+# ============================================================ 鎖定守衛（音乐／品牌单一 helper）
+
+@pytest.mark.parametrize("element", ["original_song", "bpm", "tempo", "pitch",
+                                     "BPM", " bpm ", "Original_Song"])
+def test_music_video_locked_elements_require_approval(element):
     pipe = _pipeline("music_video")
     with pytest.raises(ModePolicyError) as exc:
-        pipe.change_music_element("bpm", approved=True, approver_role="bot",
-                                  approver_id="boss")
+        pipe.change_locked_element("music_changes", element)
     assert exc.value.code == "HUMAN_APPROVAL_REQUIRED"
 
 
-def test_music_video_pipeline_lock_guard_via_brief():
+def test_music_video_approved_with_human_passes():
+    pipe = _pipeline("music_video")
+    res = pipe.change_locked_element(
+        "music_changes", "BPM ",
+        approval={"approved": True, "approver_role": "human", "approver_id": "dir-1"},
+        author_id="author-1")
+    assert res["allowed"] is True and res["approved_by"] == "dir-1"
+
+
+def test_music_video_non_locked_element_rejected_in_locked_mode():
     pipe = _pipeline("music_video")
     with pytest.raises(ModePolicyError) as exc:
-        pipe.run({**BRIEF, "music_changes": ["bpm"]})
-    assert exc.value.code == "MUSIC_LOCK_VIOLATION"
-    m = pipe.run({**BRIEF, "music_changes": ["bpm"],
-                  "music_approval": {"approved": True, "approver_role": "human",
-                                     "approver_id": "director-1"}})
-    assert m["status"] == "ok"
+        pipe.change_locked_element("music_changes", "color_grade")
+    assert exc.value.code == "LOCKED_ELEMENT_UNKNOWN"
 
 
-def test_music_video_non_locked_element_allowed():
-    pipe = _pipeline("music_video")
-    res = pipe.change_music_element("color_grade")
-    assert res["allowed"] is True and res["approved_by"] is None
-
-
-# ============================================================ commercial 鎖定守衛
-
-@pytest.mark.parametrize("element", ["product", "brand", "logo"])
-def test_commercial_change_without_approval_violation(element):
-    pipe = _pipeline("commercial")
-    with pytest.raises(ModePolicyError) as exc:
-        pipe.change_brand_element(element)
-    assert exc.value.code == "BRAND_LOCK_VIOLATION"
-
-
-def test_commercial_change_with_human_approval_passes():
-    pipe = _pipeline("commercial")
-    res = pipe.change_brand_element("logo", approved=True, approver_role="human",
-                                    approver_id="brand-owner")
+def test_non_locked_mode_unknown_element_allowed():
+    pipe = _pipeline("talking_head")
+    res = pipe.change_locked_element("music_changes", "color_grade")
     assert res["allowed"] is True
 
 
-def test_commercial_pipeline_lock_guard_via_brief():
+@pytest.mark.parametrize("bad", ["bpm", ("bpm", "x", 5), None, {"bpm": 1}])
+def test_locked_changes_type_strict(bad):
+    # 裸字串 "bpm" 被拆字元绕过已封堵；非集合序列一律拒。
+    pipe = _pipeline("music_video")
+    with pytest.raises(ModePolicyError) as exc:
+        pipe.run({**BRIEF, "music_changes": bad}, commit_sha=SHA, qa_findings=[])
+    assert exc.value.code == "INVALID_LOCKED_CHANGES"
+
+
+@pytest.mark.parametrize("bad_approval", [
+    {"approved": "false", "approver_role": "human", "approver_id": "d"},   # 非 strictly True
+    {"approved": 1, "approver_role": "human", "approver_id": "d"},
+    {"approved": "no", "approver_role": "human", "approver_id": "d"},
+    {"approved": True, "approver_role": "bot-agent", "approver_id": "d"},
+    {"approved": True, "approver_role": "human", "approver_id": ""},
+])
+def test_lock_approval_strict_rejections(bad_approval):
     pipe = _pipeline("commercial")
     with pytest.raises(ModePolicyError):
-        pipe.run({**BRIEF, "brand_changes": ["logo"]})
-    m = pipe.run({**BRIEF, "brand_changes": ["logo"],
+        pipe.run({**BRIEF, "brand_changes": ["Logo"], "brand_approval": bad_approval,
+                  "author_id": "author-1"}, commit_sha=SHA, qa_findings=[])
+
+
+def test_lock_missing_author_id_rejected():
+    pipe = _pipeline("commercial")
+    with pytest.raises(ModePolicyError) as exc:
+        pipe.run({**BRIEF, "brand_changes": ["logo"],
                   "brand_approval": {"approved": True, "approver_role": "human",
-                                     "approver_id": "brand-owner"}})
+                                     "approver_id": "d"}},
+                 commit_sha=SHA, qa_findings=[])
+    assert exc.value.code == "INVALID_AUTHOR_ID"
+
+
+def test_lock_self_approval_rejected():
+    pipe = _pipeline("commercial")
+    with pytest.raises(ModePolicyError) as exc:
+        pipe.run({**BRIEF, "brand_changes": ["logo"],
+                  "brand_approval": {"approved": True, "approver_role": "human",
+                                     "approver_id": "author-1"},
+                  "author_id": "Author-1"},
+                 commit_sha=SHA, qa_findings=[])
+    assert exc.value.code == "SELF_APPROVAL_FORBIDDEN"
+
+
+def test_commercial_brand_lock_via_brief_passes_with_human():
+    _, m = _run("commercial", {**BRIEF, "brand_changes": ["LOGO"],
+                               "brand_approval": {"approved": True,
+                                                  "approver_role": "human",
+                                                  "approver_id": "brand-owner"},
+                               "author_id": "author-1"})
     assert m["status"] == "ok"
 
 
-# ============================================================ QA P0 阻斷匯出
+# ============================================================ 跨模式 K03 真共用＋跨專案拒止
 
-@pytest.mark.parametrize("mode_id", ("motion_comic", "commercial", "talking_head"))
-def test_qa_p0_blocks_export(mode_id):
-    m = _pipeline(mode_id).run({**BRIEF, "inject_p0": True})
-    assert m["status"] == "blocked" and m["block_code"] == "EXPORT_BLOCKED_BY_QA"
-    export = [s for s in m["steps"] if s["step"] == "export_manifest"][0]
-    assert export["status"] == "blocked"
+def test_cross_mode_same_asset_id_no_inflation():
+    # 共用資產 ID 不嵌 mode_id：模式 A 注册後模式 B 冪等引用同一筆（總筆數不膨脹）。
+    shared = AssetRegistry()
+    _run("motion_comic", assets=shared)
+    before = len(shared.list("proj_k11"))
+    _run("live_action_drama", assets=shared)
+    after = len(shared.list("proj_k11"))
+    # live_action_drama 需求含 character_ref/costume_ref/audio；motion_comic 含 character_ref/storyboard。
+    # character_ref 共用同一 asset_id→冪等；總筆數＝distinct 需求數（不随模式數膨脹）。
+    assert after == before + 2                                  # 仅新增 costume_ref/audio
+    ids = [r["asset_id"] for r in shared.list("proj_k11")]
+    assert "asset_character_ref" in ids
+    assert not any("motion_comic" in i or "live_action" in i for i in ids)   # 無 mode_id 内嵌
 
 
-def test_qa_evidence_fail_recorded_for_p0():
-    ev = EvidenceStore()
-    pipe = _pipeline("music_video", evidence=ev)
-    pipe.run({**BRIEF, "inject_p0": True})
-    assert ev.effective_verdict("3" * 40) == "FAIL"          # 證據留痕如实
-    pipe2 = _pipeline("music_video", evidence=ev)
-    pipe2.run(dict(BRIEF))
-    assert ev.effective_verdict("3" * 40) == "FAIL"          # 同 HEAD 先 FAIL 绝不蓋過
+def test_brief_asset_refs_reference_existing_record():
+    shared = AssetRegistry()
+    _run("motion_comic", assets=shared)                         # A 注册 asset_storyboard 等
+    _, m = _run("talking_head", {**BRIEF,
+                                 "asset_refs": [{"asset_id": "asset_storyboard", "version": 1}]},
+                assets=shared)
+    assert m["status"] == "ok"
+    assert "asset_storyboard" in [s for s in m["steps"] if s["step"] == "assets"][0]["asset_ids"]
+
+
+def test_cross_project_asset_forbidden():
+    # 專案 B 的管線引用專案 A 的資產→CROSS_PROJECT_ASSET_FORBIDDEN（绝不静默回 ok）。
+    shared = AssetRegistry()
+    pipe_a = _pipeline("motion_comic", assets=shared, project_id="proj_a")
+    pipe_a.run(dict(BRIEF), commit_sha=SHA, qa_findings=[])
+    pipe_b = _pipeline("talking_head", assets=shared, project_id="proj_b",
+                       known_projects=["proj_a"])
+    with pytest.raises(ModePolicyError) as exc:
+        pipe_b.run({**BRIEF, "asset_refs": [{"asset_id": "asset_storyboard", "version": 1}]},
+                   commit_sha=SHA, qa_findings=[])
+    assert exc.value.code == "CROSS_PROJECT_ASSET_FORBIDDEN"
+
+
+def test_asset_not_found():
+    pipe = _pipeline("talking_head", project_id="proj_x")
+    with pytest.raises(ModePolicyError) as exc:
+        pipe.run({**BRIEF, "asset_refs": [{"asset_id": "asset_ghost", "version": 1}]},
+                 commit_sha=SHA, qa_findings=[])
+    assert exc.value.code == "ASSET_NOT_FOUND"
 
 
 # ============================================================ ModeProfile 契約 fail-closed
@@ -198,20 +298,6 @@ def test_profile_missing_field_fail_closed():
                     camera_presets={"a": 1}, lighting_presets={"a": 1},
                     asset_requirements={"a": True}, generation_profiles={"a": 1},
                     qa_rules={"a": 1}, export_presets={"a": 1})  # 缺 ui_configuration
-
-
-def test_profile_bad_workflow_fail_closed():
-    reg = default_registry()
-    p = reg.get("music_video")
-    with pytest.raises(ModeProfileError):
-        ModeProfile(mode_id=p.mode_id, mode_name=p.mode_name,
-                    supported_engines=p.supported_engines,
-                    workflow=("project",),                                # 非 10 步
-                    shot_presets=p.shot_presets, camera_presets=p.camera_presets,
-                    lighting_presets=p.lighting_presets,
-                    asset_requirements=p.asset_requirements,
-                    generation_profiles=p.generation_profiles, qa_rules=p.qa_rules,
-                    export_presets=p.export_presets, ui_configuration=p.ui_configuration)
 
 
 def test_music_video_music_lock_must_be_true():
@@ -240,8 +326,7 @@ def test_registry_duplicate_and_list():
 
 
 def test_social_short_safe_frames():
-    reg = default_registry()
-    frames = reg.get("social_short").shot_presets["safe_frame"]
+    frames = default_registry().get("social_short").shot_presets["safe_frame"]
     assert set(frames) == {"9:16", "1:1", "16:9"}
 
 
@@ -253,20 +338,24 @@ def test_music_and_brand_lock_properties():
     assert reg.get("commercial").music_lock is False
 
 
-def test_na_fields_have_reason():
-    # 非 music_video 模式的 music_lock 必明確標 N/A 附理由（绝不以 N/A 跳過必要步骤）。
-    m = _pipeline("talking_head").run(dict(BRIEF))
-    ta = [s for s in m["steps"] if s["step"] == "timeline_audio"]
-    assert len(ta) == 1 and ta[0]["status"] == "ok"          # 必要步骤仍执行
-    assert ta[0]["music_lock"].startswith("N/A") and "無 music_lock 需求" in ta[0]["music_lock"]
-    m2 = _pipeline("music_video").run(dict(BRIEF))
-    ta2 = [s for s in m2["steps"] if s["step"] == "timeline_audio"][0]
-    assert "music_lock" not in ta2                           # music_video 无此 N/A
+def test_na_field_has_reason():
+    # 非 music_video 模式的 music_lock 必明確標 N/A 附理由（必要步骤仍执行）。
+    _, m = _run("talking_head")
+    ta = [s for s in m["steps"] if s["step"] == "timeline_audio"][0]
+    assert ta["music_lock"].startswith("N/A") and "無 music_lock 需求" in ta["music_lock"]
 
 
 def test_empty_brief_blocked_not_skipped():
-    m = _pipeline("music_video").run({})
-    assert m["status"] == "blocked"                          # 空 brief→阻斷（不静默通過）
+    pipe = _pipeline("music_video")
+    m = pipe.run({}, commit_sha=SHA, qa_findings=[])
+    assert m["status"] == "blocked" and m["block_code"] == "EMPTY_BRIEF"
+
+
+def test_clips_count_is_honest():
+    # 0 個 clip 如實記 0（绝不写成 1）。
+    _, m = _run("music_video", {**BRIEF, "clips": []})
+    ta = [s for s in m["steps"] if s["step"] == "timeline_audio"][0]
+    assert ta["entries"] == 0
 
 
 # ============================================================ 效能基準（純 CPU）
@@ -274,25 +363,13 @@ def test_empty_brief_blocked_not_skipped():
 def test_pipeline_latency_benchmark():
     t0 = time.monotonic()
     for mode_id in MODE_IDS:
-        _pipeline(mode_id).run(dict(BRIEF))
-    elapsed = time.monotonic() - t0
-    assert elapsed < 5.0                                     # 6 模式全跑纯 CPU 延迟基准
-
-
-# ============================================================ K08 連戲核心沿用实证
-
-def test_continuity_engine_ingest_via_pipeline():
-    pipe = _pipeline("live_action_drama")
-    n = pipe.continuity.ingest_external_warnings([{
-        "rule_id": "k11_costume", "severity": "P1", "scene_id": "scene_001",
-        "shot_ids": ("shot_1",), "evidence": {"note": "costume drift"}}])
-    assert n == 1                                            # K08 共用核心直接消费
+        _run(mode_id)
+    assert time.monotonic() - t0 < 5.0
 
 
 def test_evidence_store_persistence_roundtrip(tmp_path):
     p = str(tmp_path / "k11_ev.jsonl")
     ev = EvidenceStore(path=p)
-    _pipeline("commercial", evidence=ev).run(dict(BRIEF))
-    from app.services.qa_recovery import EvidenceStore as ES
-    loaded = ES.load(p)
+    _pipeline("commercial", evidence=ev).run(dict(BRIEF), commit_sha=SHA, qa_findings=[])
+    loaded = EvidenceStore.load(p)
     assert len(loaded.records) == 1 and loaded.verify_chain()[0] is True

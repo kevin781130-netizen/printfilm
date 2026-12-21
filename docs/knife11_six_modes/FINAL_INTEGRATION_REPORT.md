@@ -7,7 +7,7 @@
 |---|---|---|---|
 | K01 | STEPForge Trust Engine（独立倉） | —（K11 不消費；信任裁決属 Orca 控制平面） | 已結案 |
 | K03 | `app.services.asset_registry.AssetRegistry` | `register`／`list`／`pin`（跨模式資產重用＋鎖定） | 实測沿用 |
-| K08 | `app.services.continuity_engine.ContinuityEngine` | `ingest_external_warnings`（連戲檢查，零重造） | 实測沿用 |
+| K08 | `app.services.continuity_engine.ContinuityEngine` | `run(scene=...)` 真串接（連戲警告轉 QaFinding 併入 K10 QaGate；P0 真阻斷）＋`ingest_external_warnings` | 实測沿用 |
 | K09 | `mcp_command`／`agent_workflow` | —（權限层不另造；production wiring 属后续） | 已結案 |
 | K10 | `qa_recovery.QaGate`／`EvidenceStore` | `evaluate`（P0 硬阻斷）＋`append`／`verify_chain`（證據留痕） | 实測沿用 |
 | K11 | `director_modes`（本切片） | `ModeRegistry`／`UniversalDirectorPipeline` | 本交付 |

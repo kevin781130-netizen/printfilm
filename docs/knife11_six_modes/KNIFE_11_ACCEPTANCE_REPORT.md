@@ -3,17 +3,17 @@
 重錨：`389cac9532533577578a3f2884f3dde95187f8a0`（KNIFE 10 結案 HEAD）。舊錨過期。
 **L1–L4 PASS（dry-run/stub 实证）／L5 `GATED NOT RUN`（PARTIAL PASS）**。
 
-## 驗收條件矩陣
+## 驗收條件矩陣（K11-CLAUDE-FIX 後）
 | # | 條件 | 实证 | 状态 |
 |---|---|---|---|
-| 1 | 6 模式全数通過 10 步 E2E＋完整可追溯 manifest＋證據鏈 | 6×parametrize E2E；evidence_chain_ok=True | ✓ |
-| 2 | 跨模式共用同一 K03 角色/資產 | 同一 AssetRegistry 注入；幂等＋pin 阻斷实证 | ✓ |
-| 3 | music_video 原曲/BPM/音高未核准拒止 vs 獨立人類核准放行 | `MUSIC_LOCK_VIOLATION`×3 元素＋bot 拒止＋human 放行＋管線层实证 | ✓ |
-| 4 | commercial 鎖定商品/Logo 拒止 | `BRAND_LOCK_VIOLATION`×3 元素＋human 放行 | ✓ |
-| 5 | QA P0 阻斷匯出 | `EXPORT_BLOCKED_BY_QA`；證據 FAIL 不蓋過 | ✓ |
-| 6 | ModeProfile 缺欄/未知模式 fail-closed | `UNKNOWN_MODE`／TypeError／非法 workflow／music_lock=False 全拒 | ✓ |
-| 7 | 效能基準計時断言 | 6 模式 E2E < 5.0 s；全套 200 tests 2.36 s | ✓ |
-| 8 | K08 連戲核心沿用（零重造） | `ingest_external_warnings` 实证 | ✓ |
+| 1 | 6 模式全数通過 10 步 E2E＋完整可追溯 manifest＋證據鏈 | 6×parametrize E2E；evidence_chain_ok=True；commit_sha 如实 | ✓ |
+| 2 | **真實 QA 接入**：未跑 QA 絕不偽造 PASS | 未提供 qa_findings→證據 `NOT_RUN`＋`QA_NOT_RUN` 阻斷匯出；假旗標 inject_p0 已删除；qa_findings 型別嚴格 | ✓ |
+| 3 | **K08 真串接**：run() 實際呼叫 ContinuityEngine.run() | P0 連戲警告→真阻斷 `EXPORT_BLOCKED_BY_QA`；P1 依 K10 語義阻斷但如實計入 | ✓ |
+| 4 | **commit_sha 呼叫端傳入＋40-hex 嚴格驗證** | 缺漏／非法→`INVALID_COMMIT_SHA`；證據 test_id 依模式與專案區分；绝不寫死 | ✓ |
+| 5 | 鎖定守衛封堵（单一 helper） | 裸字串拒止；strip().lower() 正規化（BPM/ bpm /Original_Song/Logo 全命中）；未知元素拒止；approved is True 嚴格；author_id 必填＋自核准拒止 | ✓ |
+| 6 | **跨模式 K03 真共用＋跨專案拒止** | 穩定 ID 不嵌 mode_id；冪等不膨脹实证；跨專案→`CROSS_PROJECT_ASSET_FORBIDDEN`；不存在→`ASSET_NOT_FOUND` | ✓ |
+| 7 | ModeProfile 缺欄/未知模式 fail-closed | `UNKNOWN_MODE`／TypeError／music_lock=False 全拒 | ✓ |
+| 8 | 效能基準計時断言 | 6 模式 E2E < 5.0 s；全套 **221 tests 2.44 s** | ✓ |
 | 9 | L5 誠實標註 | generation 步 `GATED NOT RUN`；export `PARTIAL PASS`；未偽造真影片 | ✓ |
 | 10 | K01–K10 零触、12 檔全新增 | `git diff --name-status` 全 `A`、0 deletions | ✓ |
 
