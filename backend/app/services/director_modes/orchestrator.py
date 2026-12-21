@@ -130,7 +130,9 @@ class UniversalDirectorPipeline:
         for pid in (self._project_id,) + self._known_projects:
             for rec in self.assets.list(pid):
                 if rec["asset_id"] == aid and int(rec["version"]) == version:
-                    if pid != self._project_id:
+                    # 條件 1：查回紀錄必強制驗證 project_id == 本專案（不符一律拒止）。
+                    if pid != self._project_id \
+                            or str(rec.get("project_id")) != str(self._project_id):
                         raise ModePolicyError(
                             "CROSS_PROJECT_ASSET_FORBIDDEN",
                             f"資產 {aid!r}@{version} 属專案 {pid!r}，禁止跨專案引用")
@@ -170,14 +172,19 @@ class UniversalDirectorPipeline:
         # 3. scene
         scene_id = str(brief.get("scene_id") or "scene_001")
         self._step("scene", "ok", scene_id=scene_id)
-        # 4. assets：共用資產 ID 不嵌 mode_id（跨模式真共用：同 digest 冪等→筆數不膨脹）。
+        # 4. assets：共用資產 ID 不嵌 mode_id 但**納入 project_id**（專案各自獨立的跨模式
+        # 共用 ID；同專案内跨模式冪等→筆數不膨脹；不同專案不互相污染）。
         asset_ids: List[str] = []
         for req in self.profile.asset_requirements:
-            stable_id = f"asset_{req}"                          # 穩定共用 ID（無 mode_id）
+            stable_id = f"asset_{self._project_id}_{req}"      # 穩定共用 ID（含專案，無 mode_id）
             record = {"asset_id": stable_id, "type": req, "project_id": self._project_id,
                       "version": 1, "digest": f"sha256:stub-{stable_id}",
                       "media_ref": f"stub://assets/{stable_id}"}
-            self.assets.register(record)
+            registered = self.assets.register(record)
+            # 條件 1：註冊後紀錄必驗證 project_id 相符（不符→CROSS_PROJECT_ASSET_FORBIDDEN）。
+            if str(registered.get("project_id")) != str(self._project_id):
+                raise ModePolicyError("CROSS_PROJECT_ASSET_FORBIDDEN",
+                                      f"資產 {stable_id!r} 项目不符：{registered.get('project_id')!r}")
             asset_ids.append(stable_id)
         for ref in brief.get("asset_refs", ()) or ():
             rec = self._lookup_asset(ref.get("asset_id") if isinstance(ref, Mapping) else "",
@@ -208,9 +215,13 @@ class UniversalDirectorPipeline:
         self._step("timeline_audio", "ok", entries=len(clips) if isinstance(clips, (list, tuple)) else 0,
                    locked_changes=locked_results, **extra)
         # 9. qa_gate：真實 QA findings＋K08 連戏警告（P0 硬阻斷；未跑 QA→NOT_RUN 阻斷）。
+        # 條件 2：scene 不為 None 且非 Mapping→fail-closed 拒止（绝不静默略過 K08）。
+        scene_payload = brief.get("scene")
+        if scene_payload is not None and not isinstance(scene_payload, Mapping):
+            raise ModePolicyError("INVALID_SCENE_PAYLOAD",
+                                  f"scene 必為 None 或 Mapping（得到 {type(scene_payload).__name__}）")
         continuity_findings: List[QaFinding] = []
-        warnings, stats = self.continuity.run(scene=brief.get("scene") if isinstance(
-            brief.get("scene"), Mapping) else None)
+        warnings, stats = self.continuity.run(scene=scene_payload)
         for w in warnings:
             if str(getattr(w, "approval_state", "")) == "approved":
                 continue                                        # 明確豁免（白名單）不併入

@@ -248,18 +248,33 @@ def test_cross_mode_same_asset_id_no_inflation():
     # character_ref 共用同一 asset_id→冪等；總筆數＝distinct 需求數（不随模式數膨脹）。
     assert after == before + 2                                  # 仅新增 costume_ref/audio
     ids = [r["asset_id"] for r in shared.list("proj_k11")]
-    assert "asset_character_ref" in ids
+    assert "asset_proj_k11_character_ref" in ids
     assert not any("motion_comic" in i or "live_action" in i for i in ids)   # 無 mode_id 内嵌
+
+
+def test_project_scoped_shared_ids_no_pollution():
+    # 條件 1：共用 ID 納入 project_id——專案 A 跑完換 B 跑，各自名下均有資產（不污染）。
+    shared = AssetRegistry()
+    _run("motion_comic", project_id="proj_a", assets=shared)
+    _run("talking_head", project_id="proj_b", assets=shared)
+    a_ids = [r["asset_id"] for r in shared.list("proj_a")]
+    b_ids = [r["asset_id"] for r in shared.list("proj_b")]
+    assert a_ids and b_ids                                      # 各自名下均有資產
+    assert not (set(a_ids) & set(b_ids))                        # ID 不互涉
+    assert all(i.startswith("asset_proj_a_") for i in a_ids)
+    assert all(i.startswith("asset_proj_b_") for i in b_ids)
 
 
 def test_brief_asset_refs_reference_existing_record():
     shared = AssetRegistry()
-    _run("motion_comic", assets=shared)                         # A 注册 asset_storyboard 等
+    _run("motion_comic", assets=shared)                         # A 注册 asset_proj_k11_storyboard 等
     _, m = _run("talking_head", {**BRIEF,
-                                 "asset_refs": [{"asset_id": "asset_storyboard", "version": 1}]},
+                                 "asset_refs": [{"asset_id": "asset_proj_k11_storyboard",
+                                                 "version": 1}]},
                 assets=shared)
     assert m["status"] == "ok"
-    assert "asset_storyboard" in [s for s in m["steps"] if s["step"] == "assets"][0]["asset_ids"]
+    assert "asset_proj_k11_storyboard" in \
+        [s for s in m["steps"] if s["step"] == "assets"][0]["asset_ids"]
 
 
 def test_cross_project_asset_forbidden():
@@ -270,7 +285,8 @@ def test_cross_project_asset_forbidden():
     pipe_b = _pipeline("talking_head", assets=shared, project_id="proj_b",
                        known_projects=["proj_a"])
     with pytest.raises(ModePolicyError) as exc:
-        pipe_b.run({**BRIEF, "asset_refs": [{"asset_id": "asset_storyboard", "version": 1}]},
+        pipe_b.run({**BRIEF, "asset_refs": [{"asset_id": "asset_proj_a_storyboard",
+                                             "version": 1}]},
                    commit_sha=SHA, qa_findings=[])
     assert exc.value.code == "CROSS_PROJECT_ASSET_FORBIDDEN"
 
@@ -343,6 +359,22 @@ def test_na_field_has_reason():
     _, m = _run("talking_head")
     ta = [s for s in m["steps"] if s["step"] == "timeline_audio"][0]
     assert ta["music_lock"].startswith("N/A") and "無 music_lock 需求" in ta["music_lock"]
+
+
+@pytest.mark.parametrize("bad_scene", [["scene_1"], "scene_001", 42])
+def test_invalid_scene_payload_fail_closed(bad_scene):
+    # 條件 2：scene 不為 None 且非 Mapping→fail-closed 拒止（绝不静默略過 K08）。
+    pipe = _pipeline("music_video")
+    with pytest.raises(ModePolicyError) as exc:
+        pipe.run({**BRIEF, "scene": bad_scene}, commit_sha=SHA, qa_findings=[])
+    assert exc.value.code == "INVALID_SCENE_PAYLOAD"
+
+
+def test_valid_scene_mapping_accepted():
+    pipe = _pipeline("music_video")
+    m = pipe.run({**BRIEF, "scene": {"scene_id": "scene_001", "shots": []}},
+                 commit_sha=SHA, qa_findings=[])
+    assert m["status"] == "ok"
 
 
 def test_empty_brief_blocked_not_skipped():
