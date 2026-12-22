@@ -488,5 +488,51 @@ def test_boundary_attempts_above_max_not_rerun(tmp_path):
     assert cp.shots[0].attempts == 8
 
 
+# ---- N1：from_dict 欄位驗證（只追加） ----
+def _checkpoint_with(**fields):
+    return JobCheckpoint(job_id="job-1", shots=[ShotState(shot_id="shot_0", index=0, **fields)])
+
+
+def test_from_dict_rejects_negative_attempts():
+    with pytest.raises(CheckpointError):
+        JobCheckpoint.from_dict(_checkpoint_with(attempts=-50).to_dict())
+
+
+def test_from_dict_rejects_bool_attempts():
+    with pytest.raises(CheckpointError):
+        JobCheckpoint.from_dict(_checkpoint_with(attempts=True).to_dict())
+
+
+def test_from_dict_rejects_bad_inflight_key():
+    for bad in (["k"], 5, 1.5):
+        with pytest.raises(CheckpointError):
+            JobCheckpoint.from_dict(_checkpoint_with(inflight_key=bad).to_dict())
+
+
+def test_from_dict_rejects_unknown_status():
+    with pytest.raises(CheckpointError):
+        JobCheckpoint.from_dict(_checkpoint_with(status="weird").to_dict())
+
+
+def test_from_dict_accepts_valid_inflight_key_and_zero_attempts():
+    loaded = JobCheckpoint.from_dict(_checkpoint_with(attempts=0, inflight_key=None).to_dict())
+    assert loaded.shots[0].attempts == 0
+    assert loaded.shots[0].inflight_key is None
+    loaded2 = JobCheckpoint.from_dict(_checkpoint_with(attempts=2, inflight_key="job-1:shot_0:2").to_dict())
+    assert loaded2.shots[0].inflight_key == "job-1:shot_0:2"
+
+
+def test_run_job_rejects_negative_attempts_before_provider(tmp_path):
+    ck = tmp_path / "ck.json"
+    save_checkpoint(ck, JobCheckpoint(job_id="job-1", shots=[
+        ShotState(shot_id="shot_0", index=0, status=STATUS_PENDING, attempts=-50),
+    ]))
+    provider = _failing_provider()
+    with pytest.raises(CheckpointError):
+        run_job(job_id="job-1", shots=plan_shots(1), provider=provider,
+                checkpoint_path=ck, timeout_sec=1.0, max_attempts=3)
+    assert provider.calls == 0
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
