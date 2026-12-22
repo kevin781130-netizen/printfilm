@@ -12,6 +12,7 @@ from app.config import Settings
 from app.database import Base, get_db
 import app.models_agent_mcp  # noqa: F401
 import app.models_printfilm_studio  # noqa: F401
+import app.models_teams  # noqa: F401  # N1：單檔執行需註冊 teams 表（Base FK 解析）
 from app.models import User
 from app.models_drama import DramaProject
 from app.models_printfilm_studio import PrintfilmStudioCanvasDocument

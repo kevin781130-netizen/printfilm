@@ -1526,8 +1526,6 @@ class UniversalDirectorMcpServer:
             return get_gpu_lease_manager().snapshot()
 
         project_id = int(args["project_id"])
-        if name == "preprod_commit" and args.get("confirm") is not True:
-            raise ValueError("CONFIRM_REQUIRED: preprod_commit requires confirm=true")
         if name in _PRODUCTION_SERVICE_ACTIONS:
             return await self._production_call(_PRODUCTION_SERVICE_ACTIONS[name], project_id, args)
         if name in _PROJECT_DATA_ACTIONS:
