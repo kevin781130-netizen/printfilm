@@ -947,48 +947,12 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             },
         },
     ),
-    McpToolSpec(
-        name="preprod_plan",
-        description=(
-            "Preview a preproduction plan from a one-line idea for a project. "
-            "Read-only: returns the normalized plan (or gap_sec) without writing anything. "
-            "Uses the project's configured text LLM."
-        ),
-        mutating=False,
-        project_scoped=True,
-        input_schema={
-            "type": "object",
-            "required": ["project_id", "idea", "format"],
-            "properties": {
-                "project_id": {"type": "integer"},
-                "idea": {"type": "string", "minLength": 1, "maxLength": 4000},
-                "format": {"type": "string",
-                           "enum": ["short_drama", "manga_drama", "animation", "mv", "vertical_ad"]},
-                "target_total_sec": {"type": "integer", "minimum": 181, "maximum": 86400},
-            },
-        },
-    ),
-    McpToolSpec(
-        name="preprod_commit",
-        description=(
-            "Write an approved preproduction plan into the project (script, episode, "
-            "fragments, character assets). Idempotent: a second commit returns "
-            "PREPROD_PLAN_ALREADY_EXISTS. Requires explicit write scope and confirm=true."
-        ),
-        mutating=True,
-        project_scoped=True,
-        input_schema={
-            "type": "object",
-            "required": ["project_id", "plan", "confirm"],
-            "properties": {
-                "project_id": {"type": "integer"},
-                "plan": {"type": "object"},
-                "episode_name": {"type": "string", "maxLength": 128},
-                "confirm": {"type": "boolean", "const": True},
-            },
-        },
-    ),
     # FP-INT-01：圖片預覽 HTML 看板匯出（供 DS Bot Canvas 視窗審核）。
+    # 注意（FP180-A7-FIX1）：preprod_plan／preprod_commit MCP 註冊已撤回——
+    # 宿主 _project_data 未實作該兩動作，對外可見卻永遠 UNKNOWN_PROJECT_DATA_ACTION，
+    # 且註冊使 MCP_TOOLS 42→44 打壞两支既有計數測試。REST 兩階段端點保留。
+    #  deferred MCP 設計（含 confirm 嚴格 True 規格）見
+    #  D:\AI\tmp\FP180_A7_MCP_DEFERRED.md；宿主補實作＋三支計數測試同步後一併重進。
     McpToolSpec(
         name="export_preview_board",
         description=(
@@ -1047,8 +1011,6 @@ _TOOL_RISK_LEVELS = {
     "longstory_upload_ref": RISK_EDIT,
     "longstory_generate": RISK_GENERATE,
     "longstory_read_context": RISK_READ_ONLY,
-    "preprod_plan": RISK_READ_ONLY,
-    "preprod_commit": RISK_EDIT,
     # W449：長篇接力＋身份 QC＋MV 段落（新增 6 支）。
     "longstory_dispatch": RISK_GENERATE,
     "longstory_status": RISK_READ_ONLY,
@@ -1319,8 +1281,6 @@ _PROJECT_DATA_ACTIONS = {
     "shot_resolve_identity": "shot_resolve_identity",
     "evaluate_identity_qc": "evaluate_identity_qc",
     "assembly_render": "assembly_render",
-    "preprod_plan": "preprod_plan",
-    "preprod_commit": "preprod_commit",
 }
 
 CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
