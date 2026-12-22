@@ -383,6 +383,34 @@ H3_DRIVE_AUDIO_DEDUPED = (
     "依去重語意（首次出現優先）僅保留一個參考音訊槽——不加Duplicate槽、"
     "時長加總不重複計入")
 
+# ==================== FP180-A10：FL2VA（首/尾幀→影片）契約層 ====================
+# 節點事實（實核，不假造）：SZD comfy.py:611-644 MiniMaxH3ImageToVideo 支援
+# first_frame／last_frame／first_last 三模式（last_frame 模式以 LoadImage 900 接
+# inputs["last_frame"]，:636-637；first_last 另建節點 901，:639-643）。本機基礎圖
+# h3_basic_i2v.json 節點 133 inputs=prompt/width/height/length/clip/vae/first_frame
+# （**無參考媒體槽位**）。comfy.py:371-373 Ref2VA 路徑 pop first/last（Ref2VA 不得
+# 接 first/last）。E:\MinimaxH3-v260808\nodes.py 無 FL2VA 定義（實核 0 匹配）。
+FL2VA_MODES: tuple[str, ...] = ("first_frame", "last_frame", "first_last")
+FL2VA_FRAME_EXTENSIONS: frozenset = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+FL2VA_GRAPH_BASE_LIMITATION = (
+    "FL2VA_GRAPH_BASE_REQUIRED: 完整圖需 SZD 基礎工作流 h3_basic_i2v.json"
+    "（節點 133 MiniMaxH3ImageToVideo，clip/vae/model 由基礎圖供給）＋adapt_h3_graph"
+    "（comfy.py:611-644）；本模組僅產幀接線契約與驗證，完整組裝與執行不在 CPU "
+    "合約範圍（GATED）")
+FL2VA_REFERENCE_NOT_WIRED = (
+    "FL2VA_REFERENCE_MEDIA_NOT_WIRED: MiniMaxH3ImageToVideo 節點無參考媒體槽位"
+    "（實測 inputs=prompt/width/height/length/clip/vae/first_frame）；參考音訊/視頻"
+    "計入 ≤12 上限但不接進圖（不假造節點輸入）")
+FL2VA_LENGTH_ASSUMPTION = (
+    "FL2VA_LENGTH_ASSUMPTION: length=秒×25fps 假設（基礎圖慣例；實圖核對前不誇稱）")
+
+
+def _fl2va_role_names() -> tuple[str, ...]:
+    """MediaReferenceRole 既有詞彙（schemas_media_references，不自創）。"""
+    from typing import get_args
+    from app.schemas_media_references import MediaReferenceRole
+    return tuple(get_args(MediaReferenceRole))
+
 # 真實本機節點／權重（來源：E:\ShuZhidaoyan\app\comfyui\ComfyUI\custom_nodes\
 # ComfyUI-FeiHou-Easy-H3\nodes.py 的 NODE_CLASS_MAPPINGS 與 INPUT_TYPES，
 # 以及 app\backend\h3_pipeline.py 的權重檔名）。不得編造。
@@ -537,6 +565,8 @@ def normalize_h3_ref2va_media(
     reference_videos: Any = (),
     audio: Any = None,
     tail_frame: Any = None,
+    first_frame: Any = None,
+    last_frame: Any = None,
 ) -> dict[str, Any]:
     """FP180-A1：嚴格 9 圖／3 參考音訊／3 參考視頻＋混合最多 12 的正規化。
 
@@ -572,8 +602,23 @@ def normalize_h3_ref2va_media(
         if not isinstance(raw, str) or not raw.strip():
             raise ValueError("tail_frame 缺少有效路徑或型別非法")
         tail = raw.strip()
+    # FP180-A10：FL2VA first/last frame 計入混合上限（與 tail 同一 fail-closed 語意；
+    # 不得再有幀繞過上限；不計入 9 圖參考上限——幀為關鍵幀非參考圖）。
+    first = None
+    if first_frame is not None:
+        raw = _extract_media_value(first_frame, "image")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("first_frame 缺少有效路徑或型別非法")
+        first = raw.strip()
+    last = None
+    if last_frame is not None:
+        raw = _extract_media_value(last_frame, "image")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("last_frame 缺少有效路徑或型別非法")
+        last = raw.strip()
     total = (len(images) + len(ref_audios) + len(ref_videos)
-             + (1 if drive else 0) + (1 if tail else 0))
+             + (1 if drive else 0) + (1 if tail else 0)
+             + (1 if first else 0) + (1 if last else 0))
     if total > H3_REF2VA_MAX_TOTAL_MEDIA:
         raise ValueError(
             f"混合媒體總數超過上限 {H3_REF2VA_MAX_TOTAL_MEDIA}"
@@ -584,8 +629,145 @@ def normalize_h3_ref2va_media(
         "reference_videos": ref_videos,
         "drive_audio": drive,
         "tail_frame": tail,
+        "first_frame": first,
+        "last_frame": last,
         "total": total,
         "dedup_note": dedup_note,
+    }
+
+
+def _validate_fl2va_frame(raw: Any, name: str) -> str:
+    """FP180-A10：FL2VA 幀檔案 fail-closed 驗證（缺檔/目錄/0 位元組/_bad 副檔名）。"""
+    value = _extract_media_value(raw, "image")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} 缺少有效路徑或型別非法")
+    path = Path(value.strip())
+    if not path.exists():
+        raise ValueError(f"FL2VA_FRAME_MISSING: {name} 檔案不存在：{path}")
+    if path.is_dir():
+        raise ValueError(f"FL2VA_FRAME_NOT_FILE: {name} 為目錄非檔案：{path}")
+    if path.suffix.lower() not in FL2VA_FRAME_EXTENSIONS:
+        raise ValueError(
+            f"FL2VA_FRAME_BAD_EXT: {name} 副檔名不支持（允许 "
+            f"{sorted(FL2VA_FRAME_EXTENSIONS)}）：{path.suffix!r}")
+    if path.stat().st_size <= 0:
+        raise ValueError(f"FL2VA_FRAME_EMPTY: {name} 為 0 位元組：{path}")
+    return str(path)
+
+
+def build_h3_fl2va_workflow(
+    *,
+    prompt: str,
+    first_frame: Any = None,
+    last_frame: Any = None,
+    reference_images: Any = (),
+    reference_audios: Any = (),
+    reference_videos: Any = (),
+    audio: Any = None,
+    tail_frame: Any = None,
+    width: int = 864,
+    height: int = 480,
+    length_sec: int = 6,
+) -> Dict[str, Any]:
+    """FP180-A10：FL2VA 首/尾幀→影片**契約層**构建（不啟動 ComfyUI、不碰 GPU）。
+
+    模式（comfy.py:611-644 語意）：first_frame／last_frame／first_last；
+    與 tail_frame **互斥**（tail_frame 為 Ref2VA 語意，同給即拒）。
+    first/last 幀經 :func:`_validate_fl2va_frame` fail-closed 驗證，並經
+    :func:`normalize_h3_ref2va_media` 計入混合 ≤12 上限（沿用 A1 FIX1；total_media
+    等于实际提交媒体数）。節點接線契約镜像 comfy.py：LoadImage 900/901 →
+    MiniMaxH3ImageToVideo.first_frame／last_frame。完整圖組裝需 SZD 基礎工作流
+    （limitations 誠實標記 FL2VA_GRAPH_BASE_REQUIRED）。
+    """
+    if tail_frame is not None:
+        raise ValueError(
+            "FL2VA_TAIL_FRAME_EXCLUSIVE: FL2VA 與 tail_frame 互斥"
+            "（tail_frame 為 Ref2VA 語意；FL2VA 用 first/last frame）")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("prompt 不可為空")
+    if first_frame is None and last_frame is None:
+        raise ValueError("FL2VA_FRAME_REQUIRED: first_frame／last_frame 至少其一")
+    if isinstance(width, bool) or not isinstance(width, int) or width <= 0:
+        raise ValueError("width 必為正整數")
+    if isinstance(height, bool) or not isinstance(height, int) or height <= 0:
+        raise ValueError("height 必為正整數")
+    if isinstance(length_sec, bool) or not isinstance(length_sec, int) \
+            or not 1 <= length_sec <= 15:
+        raise ValueError("length_sec 必為 1–15 整數（單段上限 15 秒，官方規格）")
+    first = _validate_fl2va_frame(first_frame, "first_frame") \
+        if first_frame is not None else None
+    last = _validate_fl2va_frame(last_frame, "last_frame") \
+        if last_frame is not None else None
+    if first is not None and last is not None:
+        mode = "first_last"
+    elif first is not None:
+        mode = "first_frame"
+    else:
+        mode = "last_frame"
+
+    media_spec = normalize_h3_ref2va_media(
+        reference_images=reference_images, reference_audios=reference_audios,
+        reference_videos=reference_videos, audio=audio,
+        first_frame=first, last_frame=last)
+    limitations: list[str] = [FL2VA_GRAPH_BASE_LIMITATION,
+                              FL2VA_REFERENCE_NOT_WIRED,
+                              FL2VA_LENGTH_ASSUMPTION]
+    if media_spec["dedup_note"]:
+        limitations.append(media_spec["dedup_note"])
+    all_audio = list(media_spec["reference_audios"]) + \
+        ([media_spec["drive_audio"]] if media_spec["drive_audio"] else [])
+    _, duration_limitations = _check_audio_durations(all_audio)
+    limitations.extend(duration_limitations)
+
+    # 節點接線契約（镜像 comfy.py:611-644；不假造——僅 first_frame/last_frame 槽）。
+    nodes: dict[str, dict[str, Any]] = {
+        "133": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {
+            "prompt": prompt.strip(),
+            "width": width,
+            "height": height,
+            "length": length_sec * 25,  # FL2VA_LENGTH_ASSUMPTION（25fps）
+        }},
+    }
+    if mode in ("first_frame", "first_last"):
+        nodes["900"] = {"class_type": "LoadImage",
+                        "inputs": {"image": first}}
+        nodes["133"]["inputs"]["first_frame"] = ["900", 0]
+    if mode == "last_frame":
+        # comfy.py:636-637：last_frame 模式以 first_loader（900）接 last_frame。
+        nodes["900"] = {"class_type": "LoadImage", "inputs": {"image": last}}
+        nodes["133"]["inputs"]["last_frame"] = ["900", 0]
+    elif mode == "first_last":
+        # comfy.py:639-643：first_last 另建節點 901 接 last_frame。
+        nodes["901"] = {"class_type": "LoadImage", "inputs": {"image": last}}
+        nodes["133"]["inputs"]["last_frame"] = ["901", 0]
+
+    roles = _fl2va_role_names()
+    if "first_frame" not in roles or "last_frame" not in roles:
+        raise ValueError("FL2VA_ROLE_VOCAB: MediaReferenceRole 詞彙缺 first/last（上游变更）")
+    wired_slots = sum(1 for n in nodes.values() if n["class_type"] == "LoadImage")
+    return {
+        "prompt": prompt.strip(),
+        "task_type": "FL2VA",
+        "mode": mode,
+        "nodes": nodes,
+        "limitations": limitations,
+        "media_semantics": {
+            "first_frame": {"role": "first_frame", "path": first},
+            "last_frame": {"role": "last_frame", "path": last},
+            "reference_images": [value for _slot, value in media_spec["images"]],
+            "reference_audios": media_spec["reference_audios"],
+            "reference_videos": media_spec["reference_videos"],
+            "drive_audio": media_spec["drive_audio"],
+            "total_media": media_spec["total"],  # 實際提交媒體數（含 first/last）
+            "wired_graph_slots": wired_slots,    # 圖內實際接線槽（僅幀；節點無參考槽）
+            "caps": {
+                "images": H3_REF2VA_MAX_REF_IMAGES,
+                "reference_audios": H3_REF2VA_MAX_REFERENCE_AUDIOS,
+                "reference_videos": H3_REF2VA_MAX_REFERENCE_VIDEOS,
+                "total": H3_REF2VA_MAX_TOTAL_MEDIA,
+                "fl2va_modes": FL2VA_MODES,
+            },
+        },
     }
 
 
@@ -631,6 +813,8 @@ def build_h3_ref2va_workflow(
     audio: Any = None,
     tail_first: bool = False,
     tail_frame: Any = None,
+    first_frame: Any = None,
+    last_frame: Any = None,
     previous_latent: Any = None,
     width: int | None = None,
     height: int | None = None,
@@ -660,6 +844,12 @@ def build_h3_ref2va_workflow(
             "拒絕拼出半套鏈段圖；請改由鏈段流程另外提供") from None
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt 不可為空")
+    # FP180-A10：Ref2VA 不得接 first/last 固定關鍵幀（comfy.py:371-373 pop 語意；
+    # first/last 屬 FL2VA——走 build_h3_fl2va_workflow）。显式拒止＋測試鎖定。
+    if first_frame is not None or last_frame is not None:
+        raise ValueError(
+            "FL2VA_NOT_ALLOWED_IN_REF2VA: Ref2VA 不得接 first_frame／last_frame"
+            "（comfy.py:371-373 pop 語意）；first/last 屬 FL2VA 路徑")
     # FP180-A1：嚴格 9 圖／3 參考音訊／3 參考視頻＋混合 ≤12（fail-closed）。
     # B1：尾幀（tail_first 時）計入混合上限；B2：驅動音訊與參考音訊去重。
     media_spec = normalize_h3_ref2va_media(
