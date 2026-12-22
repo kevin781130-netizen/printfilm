@@ -8,7 +8,8 @@ dependency_overrides），不以假物件代替 DB。涵蓋：
 4) 並發 commit 僅一個成功、其餘 409 且回滾
 5) LLM 失敗 → 422 LLM_CALL_FAILED 且不洩漏內部訊息
 6) 非 owner／非 team member → 403 且不得進入 plan／commit 邏輯
-7) MCP preprod_commit 缺 confirm=true 被拒
+（FP180-A7-FIX1：原 7) MCP confirm 測試已隨 MCP 註冊撤回移除——宿主
+ _project_data 未實作；deferred 設計見 D:/AI/tmp/FP180_A7_MCP_DEFERRED.md）
 """
 from __future__ import annotations
 
@@ -253,34 +254,6 @@ async def test_unauthorized_cannot_preview_or_commit(tmp_path, monkeypatch):
         await engine.dispose()
 
 
-async def test_mcp_commit_requires_confirm():
-    from app.printfilm_studio.mcp_server import UniversalDirectorMcpServer
-
-    class _Auth:
-        def require_write(self, name):  # noqa: D401
-            return None
-
-        def require_generate(self, name):  # noqa: D401
-            return None
-
-        def require_project(self, project_id):  # noqa: D401
-            return None
-
-    async def _service(action, args):
-        return {"action": action, "args": args}
-
-    server = UniversalDirectorMcpServer(lambda project_id: _raise(), project_data_service=_service)
-    try:
-        await server.call_tool(_Auth(), "preprod_commit",
-                              {"project_id": 1, "plan": _plan(), "confirm": False})
-        raise AssertionError("confirm=False 應被拒")
-    except ValueError as exc:
-        assert "CONFIRM_REQUIRED" in str(exc)
-    # confirm=true 才轉派（驗證 routing，不假裝宿主已實作）
-    result = await server.call_tool(_Auth(), "preprod_commit",
-                                   {"project_id": 1, "plan": _plan(), "confirm": True})
-    assert result["action"] == "preprod_commit"
-
-
-async def _raise(project_id):
-    raise AssertionError("canvas_resolver 不應在此被呼叫")
+# FP180-A7-FIX1：MCP preprod_commit confirm 測試已隨 MCP 註冊撤回一併移除
+# （宿主 _project_data 未實作；deferred 設計含 confirm 嚴格 True 規格見
+#  D:\AI\tmp\FP180_A7_MCP_DEFERRED.md）。REST 兩階段端點測試保留。
