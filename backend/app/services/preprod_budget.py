@@ -10,6 +10,10 @@ FP180-A4-FIX1（QA1 F1/F2/F3）：
   門檻 ``MIN_TOTAL_SHOT_LENGTH_SEC=181`` 不放寬。
 - F2：NaN／inf／-inf 一律 ``PreprodBudgetError``（統一例外型別，仍 fail-closed）。
 - F3：duration 必須 >0；0、負數一律 ``PreprodBudgetError``。
+
+語意決議（Chief 裁決，FP180-A4-WIRE）：空列表＝總長 0，``check_preprod_total_length``
+回 ``False``（fail-closed 回缺口），不 raise。已接入：assemble-episode 送審成片
+閘門（production_routes.py，render_mp4=True 時總長 <181 → 422 PREPROD_TOTAL_LENGTH_INSUFFICIENT）。
 """
 from __future__ import annotations
 
