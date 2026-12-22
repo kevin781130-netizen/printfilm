@@ -194,3 +194,52 @@ def test_validate_dialogue_duration_uses_default_tolerance():
     bad_end = _scene(1, [_dl(start=100.0, end=600.0, subtitle_start_ms=0.0, subtitle_end_ms=4041.0)])
     assert _code(validate_dialogue_duration, bad_end) == "LIPSYNC_SUBTITLE_OUTSIDE_AUDIO"
     assert math.isclose(speech_ms, 500.0)
+
+
+# ---------- 輸出鍵 mapping 分支（含至少一個輸出專屬鍵）：驗證不可被輸入鍵路徑遮蔽 ----------
+
+def _fb(mapping):
+    return build_schedule(_scene(1, [_dl()]), first_batch=mapping)
+
+
+@pytest.mark.parametrize("extra", [{"dtype": "fp16"}, {"dtype": ["fp32"]}, {"dtype": None}, {"dtype": "FP32"}])
+def test_output_key_mapping_bad_dtype_rejected(extra):
+    assert _code(_fb, {"preroll_padding_ms": 0.0, **extra}) == "LIPSYNC_INVALID_FIRST_BATCH"
+
+
+@pytest.mark.parametrize("bad", [0, 0.0])
+def test_output_key_mapping_unet_cfg_and_guidance_must_be_positive(bad):
+    assert _code(_fb, {"boundary_padding_ms": 0.0, "unet_cfg": bad}) == "LIPSYNC_INVALID_FIRST_BATCH"
+    assert _code(_fb, {"guidance_scale_first_batch": bad}) == "LIPSYNC_INVALID_GUIDANCE_SCALE"
+
+
+def test_output_key_mapping_negative_values_rejected():
+    assert _code(_fb, {"boundary_padding_ms": 0.0, "unet_cfg": -1}) == "LIPSYNC_NEGATIVE"
+    assert _code(_fb, {"guidance_scale_first_batch": -1}) == "LIPSYNC_NEGATIVE"
+
+
+def test_output_key_mapping_missing_fields_filled_with_defaults():
+    p = _fb({"guidance_scale_first_batch": 2.0}).entries[0].provider_params
+    assert float(p["guidance_scale_first_batch"]) == 2.0
+    assert (p["dtype"], float(p["unet_cfg"])) == ("fp32", 1.0)
+    assert float(p["first_batch_leading_silence_ms"]) == float(p["preroll_padding_ms"]) == float(p["boundary_padding_ms"]) == 0.0
+    full = _fb({"first_batch_leading_silence_ms": 10.0, "preroll_padding_ms": 20.0, "boundary_padding_ms": 30.0,
+                "guidance_scale_first_batch": 1.5, "dtype": "bf16", "unet_cfg": 3.0}).entries[0].provider_params
+    assert [full[k] for k in ("first_batch_leading_silence_ms", "preroll_padding_ms", "boundary_padding_ms",
+                              "guidance_scale_first_batch", "dtype", "unet_cfg")] == [10.0, 20.0, 30.0, 1.5, "bf16", 3.0]
+    assert set(_fb({}).entries[0].provider_params) == set(full)  # 三種路徑鍵集合一致
+
+
+def test_empty_first_batch_defaults_exact():
+    p = _fb({}).entries[0].provider_params
+    assert (float(p["guidance_scale_first_batch"]), p["dtype"], float(p["unet_cfg"])) == (1.0, "fp32", 1.0)
+    assert float(p["first_batch_leading_silence_ms"]) == float(p["preroll_padding_ms"]) == float(p["boundary_padding_ms"]) == 0.0
+
+
+# ---------- speaker_id 前後空白（行內，非 references） ----------
+
+@pytest.mark.parametrize("speaker", [" a", "a ", "\ta"])
+def test_dialogue_speaker_id_whitespace_rejected(speaker):
+    scene = _scene(1, [_dl(speaker=speaker)])
+    assert _code(build_schedule, scene) in ("LIPSYNC_INVALID_SPEAKER_ID", "LIPSYNC_CONTROL_OR_ZERO_WIDTH")
+    assert _code(build_schedule, _scene(1, [_dl(speaker=" a ")])) == "LIPSYNC_INVALID_SPEAKER_ID"
