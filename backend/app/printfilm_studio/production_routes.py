@@ -423,13 +423,16 @@ async def assemble_episode(
             ) from None
         if preprod_total < MIN_TOTAL_SHOT_LENGTH_SEC:
             gap = MIN_TOTAL_SHOT_LENGTH_SEC - preprod_total
+            # 顯示用四捨五入到 2 位（避免浮點累加雜訊：180.00000000000003 只顯示 180.0）；
+            # 判斷仍使用精確值 preprod_total（不得因顯示四捨五入而放寬門檻）。
             raise HTTPException(
                 422,
                 {
                     "code": "PREPROD_TOTAL_LENGTH_INSUFFICIENT",
                     "message": (
-                        f"成片總鏡長 {preprod_total} 秒 < 前製預算門檻 {MIN_TOTAL_SHOT_LENGTH_SEC} 秒，"
-                        f"尚缺 {gap} 秒；送審前請補足鏡長（fail-closed）"
+                        f"成片總鏡長 {round(preprod_total, 2)} 秒 < 前製預算門檻 "
+                        f"{MIN_TOTAL_SHOT_LENGTH_SEC} 秒，尚缺 {round(gap, 2)} 秒；"
+                        f"送審前請補足鏡長（fail-closed）"
                     ),
                 },
             )
