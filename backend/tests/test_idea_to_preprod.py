@@ -9,15 +9,22 @@ from __future__ import annotations
 import json
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
-from app.models_drama import (DramaAsset, DramaEpisode,
+from app.models_drama import (Base, DramaAsset, DramaEpisode,
                               DramaEpisodeFragment, DramaProject, DramaScript)
 from app.services.idea_to_preprod import (
     FORMATS,
+    MAX_ORDER,
+    MAX_TARGET,
+    MAX_TOTAL_SEC,
     MIN_TOTAL_SEC,
     IdeaToPreprodError,
     plan_from_idea,
     write_plan_to_project,
+    write_plan_to_project_async,
 )
 
 
@@ -408,6 +415,164 @@ def test_f2_write_ok_plan_still_passes_after_revalidation():
     out = write_plan_to_project(_project(), res["plan"], session=FakeSession())
     assert out["total_sec"] == 182
     assert len(out["fragments"]) == 7
+
+
+# ---------------------------------------------------------------------------
+# FIX2（B-A/B-B/R2）：async 實庫（aiosqlite）、零 add 驗證、R2 上限
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+async def async_db():
+    """aiosqlite 記憶體庫（StaticPool 單一連線）— 沿用專案 async 測試慣例。"""
+    # 用真實 users/teams 模型（避免與 app.models_teams 後續定義衝突）
+    import app.models  # noqa: F401
+    import app.models_teams  # noqa: F401
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    Session = async_sessionmaker(engine, expire_on_commit=False)
+    async with Session() as session:
+        yield session
+    await engine.dispose()
+
+
+async def _seed_project(session, name="async-proj"):
+    project = DramaProject(title=name, user_id=1, team_id=1)
+    session.add(project)
+    await session.commit()
+    return project
+
+
+def _base_plan(n=7, per=26):
+    return plan_from_idea(idea="base", format="mv", llm=_fake_llm(n, per))["plan"]
+
+
+class _CountingSession:
+    def __init__(self):
+        self.adds = 0
+        self.executes = 0
+
+    def add(self, obj):
+        self.adds += 1
+
+    def execute(self, *args, **kwargs):
+        self.executes += 1
+        raise AssertionError("驗證失敗時不應查詢 session")
+
+
+class _CountingAsyncSession:
+    def __init__(self):
+        self.adds = 0
+        self.executes = 0
+
+    async def add(self, obj):
+        self.adds += 1
+
+    async def execute(self, *args, **kwargs):
+        self.executes += 1
+        raise AssertionError("驗證失敗時不應查詢 session")
+
+    async def flush(self):
+        pass
+
+    async def commit(self):
+        pass
+
+
+async def test_async_f4_second_write_raises_single_script(async_db):
+    project = await _seed_project(async_db)
+    plan = _base_plan()
+    out = await write_plan_to_project_async(project, plan, session=async_db)
+    assert out["total_sec"] == 182
+    assert len(out["fragments"]) == 7
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        await write_plan_to_project_async(project, plan, session=async_db)
+    assert ctx.value.code == "PREPROD_PLAN_ALREADY_EXISTS"
+    scripts = (await async_db.execute(
+        select(DramaScript).where(DramaScript.project_id == project.id))
+    ).scalars().all()
+    assert len(scripts) == 1
+
+
+async def test_async_f5_unpersisted_project_rejected(async_db):
+    project = DramaProject(title="nopersist", user_id=1, team_id=1)  # id=None
+    assert project.id is None
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        await write_plan_to_project_async(project, _base_plan(), session=async_db)
+    assert ctx.value.code == "PLAN_REQUIRES_PERSISTED_PROJECT"
+    scripts = (await async_db.execute(select(DramaScript))).scalars().all()
+    assert scripts == []
+
+
+async def test_sync_wrapper_rejects_async_session_typeerror(async_db):
+    # B-A：不再 AttributeError；明確 TypeError 提示 async 入口
+    with pytest.raises(TypeError):
+        write_plan_to_project(_project(), _base_plan(), session=async_db)
+
+
+@pytest.mark.parametrize("mutate, code", [
+    (lambda p: p["characters"].__setitem__(0, None), "SCHEMA_TYPE"),
+    (lambda p: p.__setitem__("characters", 5), "SCHEMA_TYPE"),
+    (lambda p: p.__setitem__(
+        "shots", [{"order": i + 1, "duration_sec": 1} for i in range(100_000)]),
+        "LIMIT_EXCEEDED"),
+    (lambda p: p["shots"][0].__setitem__("dialogue", "x" * 2_000_000),
+     "LIMIT_EXCEEDED"),
+    (lambda p: p["shots"][0].__setitem__("dialogue", "a\u200bb"), "INVALID_FIELD"),
+    (lambda p: p["shots"][0].__setitem__("dialogue", object()), "INVALID_FIELD"),
+    (lambda p: p.__setitem__("unexpected", 1), "SCHEMA_EXTRA_KEYS"),
+    (lambda p: p.pop("scenes"), "SCHEMA_MISSING_KEY"),
+])
+def test_write_validates_before_any_add(mutate, code):
+    session = _CountingSession()
+    plan = _base_plan()
+    mutate(plan)
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        write_plan_to_project(_project(), plan, session=session)
+    assert ctx.value.code == code
+    assert session.adds == 0
+    assert session.executes == 0
+
+
+async def test_async_write_validates_before_any_add():
+    session = _CountingAsyncSession()
+    plan = _base_plan()
+    plan["shots"][0]["dialogue"] = "x" * 2_000_000
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        await write_plan_to_project_async(_project(), plan, session=session)
+    assert ctx.value.code == "LIMIT_EXCEEDED"
+    assert session.adds == 0
+    assert session.executes == 0
+
+
+def test_r2_max_target_rejected():
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        plan_from_idea(idea="x", format="mv", target_total_sec=MAX_TARGET + 1,
+                       llm=_fake_llm())
+    assert ctx.value.code == "LIMIT_EXCEEDED"
+
+
+def test_r2_max_order_rejected_on_write():
+    plan = _base_plan(1, 181)
+    plan["shots"][0]["order"] = MAX_ORDER + 1
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        write_plan_to_project(_project(), plan, session=FakeSession())
+    assert ctx.value.code == "LIMIT_EXCEEDED"
+
+
+def test_r2_max_total_rejected_plan_and_write_zero_add():
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        plan_from_idea(idea="x", format="mv", llm=_fake_llm(4, 3600))  # 14400 > 10800
+    assert ctx.value.code == "LIMIT_EXCEEDED"
+    session = _CountingSession()
+    with pytest.raises(IdeaToPreprodError) as ctx2:
+        write_plan_to_project(_project(), _base_plan(4, 3600), session=session)
+    assert ctx2.value.code == "LIMIT_EXCEEDED"
+    assert session.adds == 0
 
 
 if __name__ == "__main__":
