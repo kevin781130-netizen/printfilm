@@ -81,16 +81,30 @@ class JobCheckpoint:
         for item in raw_shots:
             if not isinstance(item, dict):
                 raise CheckpointError("shots 元素必須為 object")
+            shot_id = item.get("shot_id")
+            if not isinstance(shot_id, str) or not shot_id.strip():
+                raise CheckpointError("shots 缺少有效 shot_id")
+            status = item.get("status", STATUS_PENDING)
+            if status not in (STATUS_PENDING, STATUS_RUNNING, STATUS_DONE, STATUS_FAILED):
+                raise CheckpointError(f"shots[{shot_id}] 未知 status：{status!r}")
+            attempts = item.get("attempts", 0)
+            if isinstance(attempts, bool) or not isinstance(attempts, int):
+                raise CheckpointError(f"shots[{shot_id}].attempts 必須為 int（拒 bool/其他型別）")
+            if attempts < 0:
+                raise CheckpointError(f"shots[{shot_id}].attempts 必須 >= 0")
+            inflight_key = item.get("inflight_key")
+            if inflight_key is not None and not isinstance(inflight_key, str):
+                raise CheckpointError(f"shots[{shot_id}].inflight_key 必須為 str 或 None")
             try:
                 shots.append(ShotState(
-                    shot_id=str(item["shot_id"]),
+                    shot_id=shot_id,
                     index=int(item["index"]),
-                    status=str(item.get("status", STATUS_PENDING)),
-                    attempts=int(item.get("attempts", 0)),
+                    status=status,
+                    attempts=attempts,
                     artifact=item.get("artifact"),
                     error=item.get("error"),
                     updated_at=float(item.get("updated_at", 0.0)),
-                    inflight_key=item.get("inflight_key"),
+                    inflight_key=inflight_key,
                 ))
             except (KeyError, TypeError, ValueError) as exc:
                 raise CheckpointError(f"檢查點 shots 格式錯誤：{exc}") from exc
@@ -258,10 +272,17 @@ def run_job(
         if state.status == STATUS_DONE:
             if state.artifact and _verify_artifact(state.artifact, base_dir) is None:
                 continue  # 僅引用，不重算（实体档已验证）
-            # C2(a)：done 但 artifact 实体缺失 → 改判未完成重跑；attempts 不归零
+            if state.attempts >= max_attempts:
+                # C2(a) 邊界：done 但 artifact 缺失且已達上限 → fail-closed，不重跑
+                state.status = STATUS_FAILED
+                state.error = "ATTEMPTS_AT_MAX: done 但 artifact 缺失且 attempts 已達上限，不重跑"
+                state.updated_at = clock()
+                save_checkpoint(path, checkpoint)
+                continue
+            # C2(a)：done 但 artifact 缺失 → 改判 pending 重新生成（attempts 不归零）
             state.status = STATUS_PENDING
             state.artifact = None
-            state.error = "ARTIFACT_MISSING: 續跑重新生成"
+            state.error = "ARTIFACT_MISSING: done 但 artifact 缺失，將重新生成"
             state.updated_at = clock()
             save_checkpoint(path, checkpoint)
         elif state.status == STATUS_FAILED and state.attempts >= max_attempts:
