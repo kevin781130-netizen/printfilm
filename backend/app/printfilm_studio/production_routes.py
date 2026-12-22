@@ -1008,7 +1008,7 @@ async def preprod_plan_preview_route(
     try:
         return await _plan_with_default_llm(body.idea, body.format, body.target_total_sec)
     except IdeaToPreprodError as exc:
-        raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
+        raise HTTPException(422, {"code": exc.code, "message": str(exc)}) from None
 
 
 @router.post("/projects/{project_id}/preprod/plan/commit")
@@ -1028,7 +1028,7 @@ async def preprod_plan_commit_route(
     except IdeaToPreprodError as exc:
         await db.rollback()
         code = 409 if exc.code == "PREPROD_PLAN_ALREADY_EXISTS" else 422
-        raise HTTPException(code, {"code": exc.code, "message": exc.message}) from None
+        raise HTTPException(code, {"code": exc.code, "message": str(exc)}) from None
     except IntegrityError:
         await db.rollback()
         raise HTTPException(
