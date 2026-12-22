@@ -16,8 +16,10 @@ from app.services.timeline_contract import (
     build_and_validate_timeline,
     deserialize_timeline,
     serialize_timeline,
+    TRACK_KINDS,
     timecode_ms,
     validate_av_alignment,
+    validate_clip,
     validate_subtitles,
     validate_transitions,
 )
@@ -261,6 +263,253 @@ def test_invalid_transition_rejected():
 def test_timecode_format():
     assert timecode_ms(3661500) == "01:01:01.500"
     assert timecode_ms(-5) == "00:00:00.000"
+
+
+# ==================== FP180-A6-FIX1 追加测试（F1–F4；既有 25 支零弱化） ====================
+
+from app.models_timeline_v3 import TRACK_KINDS as MODEL_TRACK_KINDS
+from app.models_timeline_v3 import TimelineClip
+
+
+def _real_clip_dict(clip: TimelineClip) -> dict:
+    """真实 ORM TimelineClip → 合约 dict（F1：非手写 dict 相容性测试用）。"""
+    return {"track_kind": clip.track_kind, "track_index": clip.track_index,
+            "shot_ref": clip.shot_ref, "clip_ref": clip.clip_ref,
+            "source_version": clip.source_version, "media_ref": clip.media_ref,
+            "source_in_ms": clip.source_in_ms, "source_out_ms": clip.source_out_ms,
+            "timeline_start_ms": clip.timeline_start_ms,
+            "transition": clip.transition,
+            "transition_duration_ms": clip.transition_duration_ms,
+            "label": clip.label, "enabled": clip.enabled,
+            "properties": clip.properties}
+
+
+def _real_clip(**kw):
+    defaults = dict(track_kind="video", track_index=1, media_ref="/fake/v.mp4",
+                    shot_ref="s0", clip_ref="", source_version="",
+                    source_in_ms=0, source_out_ms=5000, timeline_start_ms=0,
+                    transition="cut", transition_duration_ms=0, label="",
+                    enabled=True, properties={})
+    defaults.update(kw)
+    return TimelineClip(**defaults)
+
+
+def _mc(start_ms, dur_ms, shot="bgm", media="/fake/bgm.wav"):
+    return {"track_kind": "music", "track_index": 2, "shot_ref": shot,
+            "media_ref": media, "source_in_ms": 0, "source_out_ms": dur_ms,
+            "timeline_start_ms": start_ms, "enabled": True, "label": "bgm"}
+
+
+# ---------- F1：真实 track_kind（含 music）与真实 TimelineClip 相容 ----------
+
+def test_f1_track_kinds_from_model_include_music():
+    # 合约 TRACK_KINDS 以模型实际定义为准（不自创）
+    assert tuple(MODEL_TRACK_KINDS) == ("video", "audio", "music", "subtitle")
+    assert "music" in TRACK_KINDS
+
+
+def test_f1_real_music_clip_accepted():
+    clip = _real_clip(track_kind="music", track_index=2, media_ref="/bgm.wav",
+                      shot_ref="bgm", label="bgm", properties={"text": "bgm"})
+    d = _real_clip_dict(clip)
+    validated = validate_clip(d, 0)
+    assert validated["track_kind"] == "music"
+    tl = build_and_validate_timeline([d], min_total_sec=0)
+    assert tl["clips"][0]["track_kind"] == "music"
+
+
+def test_f1_real_subtitle_clip_properties_text():
+    clip = _real_clip(track_kind="subtitle", track_index=3, label="scene_001_subtitle",
+                      properties={"text": "真实旁白文字"}, media_ref="")
+    d = _real_clip_dict(clip)
+    validated = validate_clip(d, 0)
+    assert validated["text"] == "真实旁白文字"  # F2：文字来自 properties.text
+
+
+def test_f1_real_video_clip_full_fields_ok():
+    clip = _real_clip(shot_ref="s1", media_ref="/fake/s1.mp4",
+                      properties={"note": "x", "nested": {"a": [1, 2]}})
+    d = _real_clip_dict(clip)
+    validated = validate_clip(d, 0)
+    assert validated["shot_ref"] == "s1"
+    assert validated["properties"]["note"] == "x"
+
+
+# ---------- F2：字幕文字 properties.text 优先、label 回退 ----------
+
+def test_f2_subtitle_text_fallback_to_label():
+    with pytest.raises(TimelineContractError) as ctx:
+        build_and_validate_timeline(
+            [_sc(0, 1000, label="")], min_total_sec=0)  # 无 properties、label 空 → 拒
+    assert ctx.value.code == "MISSING_SUBTITLE_TEXT"
+    # label 非空、无 properties.text → 回退 label
+    tl = build_and_validate_timeline([_sc(0, 1000, label="id_x")],
+                                     min_total_sec=0)
+    assert tl["clips"][0]["text"] == "id_x"
+
+
+def test_f2_properties_text_preferred_over_label():
+    sub = _sc(0, 1000, label="identifier")
+    sub["properties"] = {"text": "真实文字"}
+    tl = build_and_validate_timeline([sub], min_total_sec=0)
+    assert tl["clips"][0]["text"] == "真实文字"
+
+
+def test_f2_subtitle_whitespace_text_rejected():
+    sub = _sc(0, 1000, label="   ")
+    sub["properties"] = {"text": "  "}
+    with pytest.raises(TimelineContractError) as ctx:
+        build_and_validate_timeline([sub], min_total_sec=0)
+    assert ctx.value.code == "MISSING_SUBTITLE_TEXT"
+
+
+# ---------- F3：上限与键白名单 ----------
+
+def test_f3_unknown_key_rejected():
+    bad = _vc(0, 5000)
+    bad["sourceOutMs"] = 123  # 拼字错（camelCase）必拒，不静默忽略
+    with pytest.raises(TimelineContractError) as ctx:
+        build_and_validate_timeline([bad], min_total_sec=0)
+    assert ctx.value.code == "SCHEMA_EXTRA_KEYS"
+    assert "sourceOutMs" in ctx.value.detail
+
+
+def test_f3_max_clips_exceeded():
+    clips = [_vc(i * 1000, 1000, shot=f"s{i}") for i in range(10001)]
+    with pytest.raises(TimelineContractError) as ctx:
+        build_and_validate_timeline(clips, min_total_sec=0)
+    assert ctx.value.code == "CLIPS_TOO_MANY"
+
+
+def test_f3_several_thousand_clips_ok():
+    # 数千 clip 正常案例不误杀
+    clips = [_vc(i * 1000, 1000, shot=f"s{i}", media=f"/fake/s{i}.mp4")
+             for i in range(5000)]
+    tl = build_and_validate_timeline(clips, min_total_sec=0)
+    assert len(tl["clips"]) == 5000
+
+
+def test_f3_duration_600s_ok_and_cap_rejected():
+    tl = build_and_validate_timeline([_vc(0, 600000)], min_total_sec=0)
+    assert tl["total_ms"] == 600000
+    with pytest.raises(TimelineContractError) as ctx:
+        build_and_validate_timeline([_vc(0, 86400001)], min_total_sec=0)
+    assert ctx.value.code == "CLIP_DURATION_EXCEEDS"
+
+
+def _nested(depth):
+    node = {"leaf": 1}
+    for _ in range(depth):
+        node = {"child": node}
+    return node
+
+
+def test_f3_deep_properties_rejected_and_shallow_ok():
+    deep = _vc(0, 5000)
+    deep["properties"] = _nested(40)
+    with pytest.raises(TimelineContractError) as ctx:
+        build_and_validate_timeline([deep], min_total_sec=0)
+    assert ctx.value.code == "NESTING_TOO_DEEP"
+    shallow = _vc(0, 5000)
+    shallow["properties"] = _nested(10)
+    tl = build_and_validate_timeline([shallow], min_total_sec=0)
+    node = tl["clips"][0]["properties"]
+    for _ in range(10):  # _nested(10) 包裹 10 层 child
+        node = node["child"]
+    assert node["leaf"] == 1
+
+
+def test_f3_properties_non_serializable_rejected():
+    bad = _vc(0, 5000)
+    bad["properties"] = {"s": {1, 2}}  # set 不可 JSON 序列化
+    with pytest.raises(TimelineContractError) as ctx:
+        build_and_validate_timeline([bad], min_total_sec=0)
+    assert ctx.value.code == "INVALID_PROPERTIES"
+
+
+def test_f3_properties_non_dict_rejected():
+    bad = _vc(0, 5000)
+    bad["properties"] = "text"
+    with pytest.raises(TimelineContractError) as ctx:
+        build_and_validate_timeline([bad], min_total_sec=0)
+    assert ctx.value.code == "INVALID_PROPERTIES"
+
+
+# ---------- F4：边界（39/40/41、180000/180001/179999/600000、NaN/inf、起点偏移、安全区边缘） ----------
+
+def _av_diff_timeline(a_dur):
+    return build_and_validate_timeline(
+        [_vc(0, 5000, shot="a"), _ac(0, a_dur, "a")], min_total_sec=0)
+
+
+def test_f4_av_diff_39_40_ok_41_rejected():
+    assert validate_av_alignment(_av_diff_timeline(4961))["aligned"][0]["diff_ms"] == 39
+    assert validate_av_alignment(_av_diff_timeline(4960))["aligned"][0]["diff_ms"] == 40
+    with pytest.raises(TimelineContractError) as ctx:
+        validate_av_alignment(_av_diff_timeline(4959))
+    assert ctx.value.code == "AV_MISALIGNED"
+
+
+def test_f4_g1_boundaries():
+    for dur, ok in ((180000, True), (180001, True), (600000, True), (179999, False)):
+        if ok:
+            tl = build_and_validate_timeline([_vc(0, dur)])
+            assert tl["total_ms"] == dur
+        else:
+            with pytest.raises(TimelineContractError) as ctx:
+                build_and_validate_timeline([_vc(0, dur)])
+            assert ctx.value.code == "TOTAL_BELOW_MIN"
+
+
+def test_f4_nan_inf_duration_rejected():
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        clip = _vc(0, 5000)
+        clip["source_out_ms"] = bad
+        with pytest.raises(TimelineContractError) as ctx:
+            build_and_validate_timeline([clip], min_total_sec=0)
+        assert ctx.value.code == "INVALID_INT"
+
+
+def test_f4_av_start_offset_compared():
+    # 起点差 30ms ≤ 容差 → 过（含 start_diff_ms 回报）
+    tl = build_and_validate_timeline(
+        [_vc(0, 5000, shot="a"), _ac(30, 5000, "a")], min_total_sec=0)
+    assert validate_av_alignment(tl)["aligned"][0]["start_diff_ms"] == 30
+    # 起点差 50ms > 容差 → AV_START_MISALIGNED（时长相同也拒）
+    tl2 = build_and_validate_timeline(
+        [_vc(0, 5000, shot="a"), _ac(50, 5000, "a")], min_total_sec=0)
+    with pytest.raises(TimelineContractError) as ctx:
+        validate_av_alignment(tl2)
+    assert ctx.value.code == "AV_START_MISALIGNED"
+
+
+def test_f4_music_excluded_from_av_alignment():
+    # music BGM 横跨全片，不参与逐镜对齐（F1）；video+audio 对齐仍过
+    tl = build_and_validate_timeline(
+        [_vc(0, 5000, shot="a"), _ac(0, 5000, "a"), _mc(0, 180000)],
+        min_total_sec=0)
+    res = validate_av_alignment(tl)
+    assert len(res["aligned"]) == 1
+    # music 缺 media 仍 G6 拒
+    with pytest.raises(TimelineContractError) as ctx:
+        build_and_validate_timeline([_mc(0, 5000, media="")], min_total_sec=0)
+    assert ctx.value.code == "MISSING_AUDIO"
+
+
+def test_f4_subtitle_boundary_inclusive():
+    video_end = 5000
+    # 边界含入：[0, 5000] 恰等 video 跨度 → 过
+    tl = build_and_validate_timeline(
+        [_vc(0, video_end, shot="a"), _sc(0, video_end, label="全跨度")],
+        min_total_sec=0)
+    assert validate_subtitles(tl)["count"] == 1
+    # 超 1ms → 孤儿拒
+    tl2 = build_and_validate_timeline(
+        [_vc(0, video_end, shot="a"), _sc(0, video_end + 1, label="超界")],
+        min_total_sec=0)
+    with pytest.raises(TimelineContractError) as ctx:
+        validate_subtitles(tl2)
+    assert ctx.value.code == "SUBTITLE_ORPHAN"
 
 
 if __name__ == "__main__":
