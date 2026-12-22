@@ -23,7 +23,9 @@ Contract:
 
 A6 timeline_contract semantics difference (for integrators):
 - A6 uses int milliseconds and absolute timeline times, strict int
-  truncation, and treats tolerance as a comparison threshold (>40 fails);
+  truncation; its tolerance is validated by `_finite_real` (a finite real
+  number, NOT a strict int) and used as a comparison threshold
+  (>tolerance fails);
   this module uses finite floats, per-shot relative times plus an explicit
   shot offset, and rounds only when formatting timecodes.
 - Integration conversion: A6 int ms -> float ms unchanged; A6 absolute
@@ -34,8 +36,10 @@ A6 timeline_contract semantics difference (for integrators):
   it only validates dialogue/subtitle/audio spans.
 - A6 `TimelineContractError(code, detail)`; A11 `LipsyncError(code,
   shot_id, timecode)` — callers must map by code, not type/message.
-- A6 counts bidi/Cc/reference length in clip text; A11 limits dialogue
-  200 chars and subtitle 120 chars and rejects invisible format chars.
+- A6 REJECTS zero-width/bidi/BOM/C0/C1 control characters in clip text
+  (`_BAD_CHARS_RE` + Cc range) — it does not merely count them; A11
+  likewise rejects invisible format chars (FIX1), not just limits them,
+  and limits dialogue 200 chars and subtitle 120 chars.
 
 Subtitle independence: `DialogueLine.subtitle_start_ms` /
 `subtitle_end_ms` are optional; when absent they default to the dialogue
@@ -343,16 +347,23 @@ class ScenePlan:
         if track is None:
             track = getattr(shot, "audio_url", None)
         dialogues_tuple = tuple(dialogues) if dialogues is not None else ()
+        # D1-R：入口即契約驗證（拒 bool／字串數字／None／list／10**400），不靜默轉換
+        audio_start = _number(
+            audio_start_ms, "audio_start_ms", shot_id=getattr(shot, "id", None)
+        )
+        audio_end_value = (
+            duration_f * 1000.0 if audio_end_ms is None
+            else _number(audio_end_ms, "audio_end_ms", shot_id=getattr(shot, "id", None))
+        )
+        offset = _number(offset_ms, "offset_ms", shot_id=getattr(shot, "id", None))
         return cls(
             shot_id=getattr(shot, "id", None),
             duration_ms=duration_f * 1000.0,
-            audio_start_ms=float(audio_start_ms),
-            audio_end_ms=(
-                duration_f * 1000.0 if audio_end_ms is None else float(audio_end_ms)
-            ),
+            audio_start_ms=audio_start,
+            audio_end_ms=audio_end_value,
             audio_track_id=track,
             dialogues=dialogues_tuple,
-            offset_ms=float(offset_ms),
+            offset_ms=offset,
         )
 
 
@@ -368,6 +379,7 @@ class LipSyncEntry:
     subtitle_end_ms: float
     tolerance_ms: float
     offset_ms: float = 0.0
+    subtitle_text: str | None = None  # FP180-A11-FIX3（D7）：字幕文字入排程輸出
     provider_params: Mapping[str, float | str] = field(default_factory=dict)
 
     @property
@@ -542,7 +554,8 @@ def _validate_scene(
             shot_id=shot,
             timecode=_tc(audio_start),
         )
-    if audio_end > duration:
+    # D4 殘留修復：浮點秒→ms 有捨入誤差（1.001s×1000=1000.999…），以整毫秒比較
+    if round(audio_end) > round(duration):
         raise LipsyncError(
             f"audio span {_tc(audio_start)}..{_tc(audio_end)} exceeds shot length "
             f"{_tc(duration)}",
@@ -637,7 +650,7 @@ def _first_batch_values(
             shot_id=shot_id,
             timecode=timecode,
         )
-    if dtype not in _DTYPES:
+    if not isinstance(dtype, str) or dtype not in _DTYPES:
         raise LipsyncError(
             f"dtype must be one of {sorted(_DTYPES)}, got {dtype!r}",
             code="LIPSYNC_INVALID_FIRST_BATCH",
@@ -699,7 +712,7 @@ def _normalize_first_batch(
         for key in _FIRST_BATCH_OUTPUT_KEYS & keys:
             value = mapping[key]
             if key == "dtype":
-                if value not in _DTYPES:
+                if not isinstance(value, str) or value not in _DTYPES:
                     raise LipsyncError(
                         f"dtype must be one of {sorted(_DTYPES)}, got {value!r}",
                         code="LIPSYNC_INVALID_FIRST_BATCH",
@@ -782,12 +795,21 @@ def dialogue_from_shot(
     end_ms: float,
     *,
     subtitle_text: str | None = None,
+    subtitle_start_ms: float | None = None,
+    subtitle_end_ms: float | None = None,
 ) -> DialogueLine:
     """Derive one dialogue line from a real Shot's narration/overlay_subtitle.
 
     narration is the dialogue text; overlay_subtitle (when present and
     non-empty) is the subtitle, else narration. Times are relative to the
     shot. Validation happens when the line is scheduled.
+
+    FP180-A11-FIX3（D7 最小修）：可選 ``subtitle_start_ms``／``subtitle_end_ms``
+    寫入 line 的獨立字幕時間（None＝沿用對白區間）；``LipSyncEntry.subtitle_text``
+    帶字幕文字供下游使用。**限制（誠實載明）**：FIX1 D2 契約＝字幕對整段音軌
+    span±tolerance 比較，故字幕在音軌內大幅漂移（如對白 500–1500、字幕 3000 起）
+    目前**仍通過**；改為「字幕對對白 span±tolerance」會變更 D2 契約與既有測試，
+    需 Chief 決策，本刀不實施。
     """
     shot_id_value = _shot_id(getattr(shot, "id", None))
     narration = getattr(shot, "narration", "") or ""
@@ -800,13 +822,26 @@ def dialogue_from_shot(
         max_chars=MAX_DIALOGUE_CHARS,
     )
     subtitle = subtitle_text if subtitle_text is not None else (overlay or text)
+    # D1-R：入口即 _number 契約驗證（拒 bool／字串數字／None／list／10**400）
+    start_number = _number(start_ms, "start_ms", shot_id=shot_id_value)
+    end_number = _number(end_ms, "end_ms", shot_id=shot_id_value)
+    sub_start = (
+        _number(subtitle_start_ms, "subtitle_start_ms", shot_id=shot_id_value)
+        if subtitle_start_ms is not None else None
+    )
+    sub_end = (
+        _number(subtitle_end_ms, "subtitle_end_ms", shot_id=shot_id_value)
+        if subtitle_end_ms is not None else None
+    )
     return DialogueLine(
         shot_id=shot_id_value,
         speaker_id=speaker_id,
         text=text,
-        start_ms=float(start_ms),
-        end_ms=float(end_ms),
+        start_ms=start_number,
+        end_ms=end_number,
         subtitle_text=subtitle,
+        subtitle_start_ms=sub_start,
+        subtitle_end_ms=sub_end,
     )
 
 
@@ -831,6 +866,7 @@ def build_schedule(
             line_end_ms=line.end_ms,
             subtitle_start_ms=line.subtitle_start_ms,
             subtitle_end_ms=line.subtitle_end_ms,
+            subtitle_text=line.subtitle_text,
             tolerance_ms=tol,
             offset_ms=offset,
             provider_params=params,
@@ -942,8 +978,20 @@ def merge_per_speaker(
     """
     tol = _number(tolerance_ms, "tolerance_ms", minimum=0.0)
     refs = _references(speaker_references)
-    if scenes is None:
+    if scenes is None or isinstance(scenes, (str, bytes)) or not isinstance(scenes, (list, tuple)):
         raise LipsyncError("scenes must be a sequence", code="LIPSYNC_INVALID_SCENES")
+    for scene_item in scenes:
+        # FIX3：scenes 元素與 shot_id 型別 fail-closed（不洩漏裸 TypeError/AttributeError）
+        if not isinstance(scene_item, ScenePlan):
+            raise LipsyncError(
+                f"scenes elements must be ScenePlan, got {type(scene_item).__name__}",
+                code="LIPSYNC_INVALID_SCENES",
+            )
+        if isinstance(scene_item.shot_id, bool) or not isinstance(scene_item.shot_id, (str, int)):
+            raise LipsyncError(
+                f"scene.shot_id must be str or int, got {type(scene_item.shot_id).__name__}",
+                code="LIPSYNC_INVALID_SHOT_ID",
+            )
     scene_list = tuple(scenes)
     if len(scene_list) > MAX_SHOTS:
         raise LipsyncError(
