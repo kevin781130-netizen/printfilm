@@ -598,3 +598,158 @@ def test_adapter_registered_without_regressions():
                      "comfyui.image.v1", "comfyui.video.v1"):
         assert expected in ids
     assert len(ids) == len(set(ids))
+# ==================== FP180-A1 追加测试（合并块；别名避免与上方导入冲突） ====================
+import unittest as _u180
+from unittest import mock as _m180
+from app.services.engines import adapters as _a180
+
+_M180_MANIFEST = (Path(__file__).resolve().parents[1] / "app" / "services" /
+                  "engines" / "manifests" / "minimax-h3-ref2va-comfyui.json")
+
+
+def _i180_imgs(n):
+    return [f"img_{i}.png" for i in range(n)]
+
+
+def _i180_build(**kw):
+    kw.setdefault("prompt", "test prompt")
+    return _a180.build_h3_ref2va_workflow(**kw)
+
+
+class TestFP180AMediaCaps(_u180.TestCase):
+    def test_caps_constants(self):
+        self.assertEqual(_a180.H3_REF2VA_MAX_REF_IMAGES, 9)
+        self.assertEqual(_a180.H3_REF2VA_MAX_REFERENCE_AUDIOS, 3)
+        self.assertEqual(_a180.H3_REF2VA_MAX_REFERENCE_VIDEOS, 3)
+        self.assertEqual(_a180.H3_REF2VA_MAX_TOTAL_MEDIA, 12)
+        self.assertEqual(_a180.H3_REF2VA_AUDIO_SEGMENT_RANGE, (2.0, 15.0))
+        self.assertEqual(_a180.H3_REF2VA_AUDIO_TOTAL_MAX_SEC, 15.0)
+
+    def test_ten_images_rejected(self):
+        with self.assertRaises(ValueError):
+            _i180_build(reference_images=_i180_imgs(10))
+
+    def test_nine_images_ok(self):
+        g = _i180_build(reference_images=_i180_imgs(9))
+        self.assertEqual(g["media_semantics"]["total_media"], 9)
+
+    def test_four_reference_audios_rejected(self):
+        with self.assertRaises(ValueError):
+            _i180_build(reference_audios=["a1.wav", "a2.wav", "a3.wav", "a4.wav"])
+
+    def test_three_reference_audios_ok(self):
+        g = _i180_build(reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                        reference_images=[])
+        self.assertEqual(len(g["media_semantics"]["reference_audios"]), 3)
+
+    def test_four_reference_videos_rejected(self):
+        with self.assertRaises(ValueError):
+            _i180_build(reference_videos=[f"v{i}.mp4" for i in range(4)])
+
+    def test_three_reference_videos_ok(self):
+        g = _i180_build(reference_videos=["v1.mp4", "v2.mp4", "v3.mp4"],
+                        reference_images=[])
+        self.assertEqual(len(g["media_semantics"]["reference_videos"]), 3)
+
+    def test_mixed_12_ok_13_rejected(self):
+        g = _i180_build(reference_images=_i180_imgs(6),
+                        reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                        reference_videos=["v1.mp4", "v2.mp4", "v3.mp4"])
+        self.assertEqual(g["media_semantics"]["total_media"], 12)
+        with self.assertRaises(ValueError):
+            _i180_build(reference_images=_i180_imgs(6),
+                        reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                        reference_videos=["v1.mp4", "v2.mp4", "v3.mp4", "v4.mp4"])
+
+    def test_no_silent_truncation(self):
+        # 10 圖必拋錯而非默默截斷成 9（不支援默默丟資料）
+        with self.assertRaises(ValueError):
+            _i180_build(reference_images=_i180_imgs(10))
+
+
+class TestFP180AMediaWiring(_u180.TestCase):
+    def test_slot_order_and_types(self):
+        g = _i180_build(reference_images=_i180_imgs(2),
+                        reference_audios=["r1.wav"],
+                        reference_videos=["r1.mp4"],
+                        audio="drive.wav")
+        gen = next(n for n in g["nodes"].values()
+                   if n["class_type"] == _a180.H3_NODE_GENERATE)
+        ins = gen["inputs"]
+        # 順序：圖(media_1..2) → 參考音(media_3) → 參考影(media_4) → 驅動音(media_5)
+        self.assertEqual(ins["media_1"], "img_0.png")
+        self.assertEqual(ins["media_type_1"], _a180.H3_MEDIA_IMAGE)
+        self.assertEqual(ins["media_3"], "r1.wav")
+        self.assertEqual(ins["media_type_3"], _a180.H3_MEDIA_AUDIO)
+        self.assertEqual(ins["media_4"], "r1.mp4")
+        self.assertEqual(ins["media_type_4"], _a180.H3_MEDIA_VIDEO)
+        self.assertEqual(ins["media_5"], "drive.wav")
+        self.assertEqual(ins["media_type_5"], _a180.H3_MEDIA_AUDIO)
+        self.assertEqual(g["task_type"], "Ref2VA")
+
+    def test_reference_drive_separation_recorded(self):
+        g = _i180_build(reference_images=_i180_imgs(1),
+                        reference_audios=["ref.wav"], audio="drive.wav")
+        sem = g["media_semantics"]
+        self.assertEqual(sem["reference_audios"], ["ref.wav"])
+        self.assertEqual(sem["drive_audio"], "drive.wav")
+        # gallery 統一限制明確記錄（不假造節點輸入）
+        self.assertIn(_a180.H3_UNIFIED_GALLERY_LIMITATION, g["limitations"])
+
+    def test_task_type_variants(self):
+        self.assertEqual(_i180_build(reference_videos=["v.mp4"],
+                                     reference_images=[])["task_type"], "Ref2VA")
+        self.assertEqual(_i180_build()["task_type"], "T2VA")
+        g = _i180_build(tail_first=True, tail_frame="last.png",
+                        reference_images=[])
+        self.assertEqual(g["task_type"], "I2VA")
+
+    def test_previous_latent_still_rejected(self):
+        with self.assertRaises(ValueError):
+            _i180_build(previous_latent={"latent": "x"})
+
+
+class TestFP180AAudioDurationRules(_u180.TestCase):
+    def test_segment_too_short_rejected(self):
+        with _m180.patch.object(_a180, "_probe_media_seconds",
+                                lambda p, **kw: 1.0):
+            with self.assertRaises(ValueError):
+                _i180_build(reference_audios=["short.wav"])
+
+    def test_segment_too_long_rejected(self):
+        with _m180.patch.object(_a180, "_probe_media_seconds",
+                                lambda p, **kw: 20.0):
+            with self.assertRaises(ValueError):
+                _i180_build(reference_audios=["long.wav"])
+
+    def test_total_exceeded_rejected(self):
+        with _m180.patch.object(_a180, "_probe_media_seconds",
+                                lambda p, **kw: 9.0):
+            with self.assertRaises(ValueError):
+                _i180_build(reference_audios=["a.wav", "b.wav"])  # 9+9=18>15
+
+    def test_probe_unavailable_marks_limitation(self):
+        with _m180.patch.object(_a180, "_probe_media_seconds",
+                                lambda p, **kw: None):
+            g = _i180_build(reference_audios=["x.wav"])
+        self.assertIn(_a180.H3_AUDIO_DURATION_UNVERIFIED, g["limitations"])
+
+    def test_valid_durations_pass(self):
+        with _m180.patch.object(_a180, "_probe_media_seconds",
+                                lambda p, **kw: 5.0):
+            g = _i180_build(reference_audios=["a.wav", "b.wav"])  # 5+5=10<=15
+        self.assertNotIn(_a180.H3_AUDIO_DURATION_UNVERIFIED, g["limitations"])
+
+
+class TestFP180AManifestConsistency(_u180.TestCase):
+    def test_manifest_caps_match_constants(self):
+        data = json.loads(_M180_MANIFEST.read_text(encoding="utf-8"))
+        limits = data["input_limits"]
+        self.assertEqual(limits["max_reference_images"], _a180.H3_REF2VA_MAX_REF_IMAGES)
+        self.assertEqual(limits["max_reference_audios"], _a180.H3_REF2VA_MAX_REFERENCE_AUDIOS)
+        self.assertEqual(limits["max_reference_videos"], _a180.H3_REF2VA_MAX_REFERENCE_VIDEOS)
+        self.assertEqual(limits["max_total_media"], _a180.H3_REF2VA_MAX_TOTAL_MEDIA)
+        ids = {c["id"] for c in data["components"]}
+        self.assertIn("reference_audio_slots", ids)
+        self.assertIn("reference_video_slots", ids)
+        self.assertTrue(data["unsupported"])
