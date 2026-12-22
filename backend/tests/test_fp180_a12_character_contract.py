@@ -511,7 +511,7 @@ def test_fix3_bundle_structure_guards():
     for bad in (None, [], "x"):  # slots 非 dict
         _reject(lambda bad=bad: _adapt({**rec, "slots": bad}), needle="slots")
     for bad in ("x", None, [1], 5):  # N14：entry 非 dict
-        _reject(lambda bad=bad: _adapt({**rec, "slots": {**rec["slots"], "front": bad}}), needle="slots.front")
+        _reject(lambda bad=bad: _adapt({**rec, "slots": {**rec["slots"], "front": bad}}), needle="須為 dict")
     extra = {**rec, "slots": {**rec["slots"], "evil": rec["slots"]["front"]}}  # N11：非 K03 槽鍵
     _reject(lambda: _adapt(extra), code="INVALID_FIELD", needle="K03")
     ok_optional = {**rec, "slots": {**rec["slots"], "pose": {**rec["slots"]["front"]}}}
@@ -533,7 +533,7 @@ def test_fix3_digest_length_and_format_boundaries():
                 "SHA256:" + good, "sha512:" + good, "sha256:sha256:" + good, " " + good):
         broken = copy.deepcopy(rec)
         broken["slots"]["front"]["digest"] = bad
-        _reject(lambda broken=broken: _adapt(broken), needle="digest")
+        _reject(lambda broken=broken: _adapt(broken), needle=".digest 須為")  # 格式拒絕（非集合摘要不符）
 
 
 def _turn_lock(spec, imgs=("front", "side", "back"), **override):
@@ -588,6 +588,7 @@ def test_fix3_turnaround_sha_format_and_counts():
         entries = [{"filename": "f.png", "sha256": bad}] + [
             {"filename": f"{v}.png", "sha256": hashlib.sha256(v.encode()).hexdigest()} for v in ("side", "back")]
         _reject(lambda entries=entries: _turn(spec, _turn_lock(spec, approved_images=entries)), needle="sha256")
+    _reject(lambda: _turn(spec, _turn_lock(spec, imgs=("front", "side", "back", "x"))), needle="多於 views")  # 恰多 1
     _reject(lambda: _turn(spec, _turn_lock(spec, imgs=("front", "side", "back", "x", "y"))), needle="多於 views")
     # 少於 views → 仍為缺件（CHARACTER_INVALID 之外的既有語意）
     raw = _turn(spec, _turn_lock(spec, imgs=("front",)))
@@ -608,6 +609,11 @@ def test_fix3_turnaround_views_and_object_types():
     duck_lock = SimpleNamespace(**{**_turn_lock(spec).__dict__}, compute_lock_hash=lambda: "x")  # N02
     _reject(lambda: _turn(spec, duck_lock), needle="LockRecord")
     _reject(lambda: _turn(spec, {"approved_images": []}), needle="LockRecord")
+
+
+def test_fix3_ref_videos_over_cap_code_pinned():
+    for videos in (4, 99, -1, True, 1.5):  # 輸入層先拒（INVALID_FIELD），不依賴後段備援檢查
+        _reject(lambda videos=videos: allocate_h3_ref_slots(_pkgs(1), ref_videos=videos), code="INVALID_FIELD")
 
 
 def test_fix3_c1_control_boundary_and_c0_c1_ranges():
