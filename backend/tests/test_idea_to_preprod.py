@@ -267,5 +267,148 @@ def test_write_plan_invalid_plan_rejected():
         write_plan_to_project(_project(), "not-a-plan", session=FakeSession())
 
 
+# ---------------------------------------------------------------------------
+# FP180-A5-FIX1（只追加）：F1 上限、F2 寫入重驗、F3 asset_type、F4 冪等、F5 project.id
+# ---------------------------------------------------------------------------
+
+
+def test_f1_shot_count_cap_rejects_50000():
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        plan_from_idea(idea="超量鏡頭", format="short_drama",
+                       llm=_fake_llm(n_shots=50_000, per_sec=1))
+    assert ctx.value.code == "LIMIT_EXCEEDED"
+
+
+def test_f1_single_shot_duration_cap_rejects_1e9():
+    def _mutate(result, payload):
+        result["shots"] = [{"order": 1, "duration_sec": 10**9, "dialogue": "",
+                            "audio_requirement": "", "aspect_ratio": "16:9"}]
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        plan_from_idea(idea="超長單鏡", format="short_drama",
+                       llm=_fake_llm(n_shots=1, per_sec=1, mutate=_mutate))
+    assert ctx.value.code == "LIMIT_EXCEEDED"
+
+
+def test_f1_character_cap_rejects_20000():
+    def _mutate(result, payload):
+        result["characters"] = [{"name": f"角色{i}", "role": "", "voice_requirement": ""}
+                                for i in range(20_000)]
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        plan_from_idea(idea="超量角色", format="mv",
+                       llm=_fake_llm(n_shots=1, per_sec=181, mutate=_mutate))
+    assert ctx.value.code == "LIMIT_EXCEEDED"
+
+
+def test_f1_string_len_cap_rejects_2m_dialogue():
+    def _mutate(result, payload):
+        result["shots"][0]["dialogue"] = "爆" * 2_000_000
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        plan_from_idea(idea="超長對白", format="mv",
+                       llm=_fake_llm(n_shots=1, per_sec=181, mutate=_mutate))
+    assert ctx.value.code == "LIMIT_EXCEEDED"
+
+
+def test_f1_nesting_depth_cap_rejects():
+    def _mutate(result, payload):
+        deep = result["shots"][0]
+        for _ in range(12):
+            deep = {"a": deep}
+        result["shots"][0] = deep
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        plan_from_idea(idea="深巢狀", format="mv",
+                       llm=_fake_llm(n_shots=1, per_sec=181, mutate=_mutate))
+    assert ctx.value.code == "LIMIT_EXCEEDED"
+
+
+def test_f2_write_rejects_gap_plan_below_181_with_gap_sec():
+    res = plan_from_idea(idea="缺口", format="short_drama",
+                         llm=_fake_llm(n_shots=4, per_sec=25))  # Σ=100，gap
+    assert res["status"] == "gap"
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        write_plan_to_project(_project(), res["plan"], session=FakeSession())
+    assert ctx.value.code == "PLAN_NOT_READY"
+    assert "81" in str(ctx.value)  # 缺口秒數 181-100
+
+
+def test_f2_write_rejects_duplicate_order_not_silently_reindexed():
+    res = plan_from_idea(idea="重複 order", format="short_drama",
+                         llm=_fake_llm(n_shots=7, per_sec=26))
+    plan = res["plan"]
+    plan["shots"][1]["order"] = plan["shots"][0]["order"]  # 手寫計畫注入重複
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        write_plan_to_project(_project(), plan, session=FakeSession())
+    assert ctx.value.code == "DUPLICATE_SHOT_ORDER"
+
+
+def test_f2_write_rejects_vertical_ad_with_16_9_shot():
+    res = plan_from_idea(idea="畫幅鎖", format="vertical_ad",
+                         llm=_fake_llm(n_shots=7, per_sec=26))
+    plan = res["plan"]
+    plan["shots"][0]["aspect_ratio"] = "16:9"  # 手寫計畫違反 9:16 鎖
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        write_plan_to_project(_project(), plan, session=FakeSession())
+    assert ctx.value.code == "ASPECT_LOCKED"
+
+
+def test_f2_write_rejects_non_whitelisted_format():
+    res = plan_from_idea(idea="格式", format="short_drama",
+                         llm=_fake_llm(n_shots=7, per_sec=26))
+    plan = res["plan"]
+    plan["format"] = "hologram"
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        write_plan_to_project(_project(), plan, session=FakeSession())
+    assert ctx.value.code == "INVALID_PLAN"
+
+
+def test_f3_character_asset_type_is_image():
+    res = plan_from_idea(idea="角色資產", format="short_drama",
+                         llm=_fake_llm(n_shots=7, per_sec=26))
+    session = FakeSession()
+    out = write_plan_to_project(_project(), res["plan"], session=session)
+    assets = [o for o in session.added if isinstance(o, DramaAsset)]
+    assert assets
+    assert all(a.type == "character" for a in assets)
+    assert all(a.asset_type == "image" for a in assets)  # 媒體種類依既有慣例
+    assert len(assets) == len(res["plan"]["characters"])
+    assert out["total_sec"] == res["total_sec"]
+
+
+def test_f4_second_write_same_project_returns_already_exists():
+    res = plan_from_idea(idea="冪等", format="short_drama",
+                         llm=_fake_llm(n_shots=7, per_sec=26))
+    project = _project()
+    session = FakeSession()
+    write_plan_to_project(project, res["plan"], session=session)
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        write_plan_to_project(project, res["plan"], session=session)
+    assert ctx.value.code == "PREPROD_PLAN_ALREADY_EXISTS"
+
+
+def test_f5_real_session_rejects_unpersisted_project():
+    res = plan_from_idea(idea="未持久化", format="short_drama",
+                         llm=_fake_llm(n_shots=7, per_sec=26))
+    project = DramaProject(title="未持久化專案")  # id=None
+    assert project.id is None
+
+    class _RealishSession:
+        def add(self, obj):
+            raise AssertionError("未持久化專案不得進入 add")
+
+        def execute(self, *_a, **_k):  # 模擬真實 session 能力面
+            raise AssertionError("不應走到查詢")
+
+    with pytest.raises(IdeaToPreprodError) as ctx:
+        write_plan_to_project(project, res["plan"], session=_RealishSession())
+    assert ctx.value.code == "PLAN_REQUIRES_PERSISTED_PROJECT"
+
+
+def test_f2_write_ok_plan_still_passes_after_revalidation():
+    res = plan_from_idea(idea="合規寫入", format="short_drama",
+                         llm=_fake_llm(n_shots=7, per_sec=26))
+    out = write_plan_to_project(_project(), res["plan"], session=FakeSession())
+    assert out["total_sec"] == 182
+    assert len(out["fragments"]) == 7
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
