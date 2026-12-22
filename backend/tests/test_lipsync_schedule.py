@@ -216,9 +216,17 @@ def test_validate_dialogue_duration_consistency() -> None:
         duration_s=4.0,
         audio_end=3500.0,
     )
+    # D4: audio shorter than the shot is allowed (partial track), not an error.
+    assert validate_dialogue_duration(mismatched) == (1000.0, 4000.0)
+    longer = _scene(
+        17,
+        [_line(17, "alice", 0, 1000, "x")],
+        duration_s=4.0,
+        audio_end=4500.0,
+    )
     with pytest.raises(LipsyncError) as exc:
-        validate_dialogue_duration(mismatched)
-    assert exc.value.code == "LIPSYNC_AUDIO_DURATION_MISMATCH"
+        validate_dialogue_duration(longer)
+    assert exc.value.code == "LIPSYNC_AUDIO_LONGER_THAN_SHOT"
 
 
 def test_merge_per_speaker_order_and_missing_reference() -> None:
@@ -253,15 +261,15 @@ def test_merge_missing_audio_and_audio_length_fails_closed() -> None:
         merge_per_speaker([missing_track], speaker_references={"alice": "r"})
     assert exc.value.code == "LIPSYNC_MISSING_AUDIO_TRACK"
 
-    bad_length = _scene(
+    # D4: audio shorter than the shot is valid in merge too (partial track).
+    shorter = _scene(
         23,
         [_line(23, "alice", 0, 1000, "x")],
         duration_s=4.0,
         audio_end=3000.0,
     )
-    with pytest.raises(LipsyncError) as exc:
-        merge_per_speaker([bad_length], speaker_references={"alice": "r"})
-    assert exc.value.code == "LIPSYNC_AUDIO_DURATION_MISMATCH"
+    merged = merge_per_speaker([shorter], speaker_references={"alice": "r"})
+    assert merged.entries[0].audio_end_ms == 3000.0
 
 
 def test_merge_count_limits() -> None:
