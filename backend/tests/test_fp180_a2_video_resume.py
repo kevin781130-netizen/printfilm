@@ -213,3 +213,280 @@ def test_timeout_daemon_thread_does_not_block_exit(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert "STATUS failed" in proc.stdout
     assert elapsed < 8  # 非 daemon 會卡到 30s
+
+
+# ---------- FP180-A2-FIX2 追加测试（B1/B2/边界；只追加零弱化既有 9 支） ----------
+class PhantomProvider:
+    """provider 回傳**不存在**的路徑（B1 负向）。記錄每次收到的冪等 key。"""
+
+    def __init__(self, phantom: str = "/nonexistent/phantom.mp4"):
+        self.phantom = phantom
+        self.calls: list[str] = []
+        self.keys: list = []
+
+    def __call__(self, shot) -> str:
+        self.calls.append(shot.id)
+        self.keys.append(shot.idempotency_key)
+        return self.phantom
+
+
+class HangingProvider:
+    """永不返回（B2 逾時）。記錄冪等 key。"""
+
+    def __init__(self):
+        self.calls: list[str] = []
+        self.keys: list = []
+
+    def __call__(self, shot) -> str:
+        self.calls.append(shot.id)
+        self.keys.append(shot.idempotency_key)
+        time.sleep(30)  # daemon 線程；run_job timeout 後進程仍可退出
+        return "/out/x.mp4"
+
+
+class OkFileProvider:
+    """写实体档成功（验证用）。"""
+
+    def __init__(self, out_dir: Path):
+        self.out_dir = out_dir
+        self.calls: list[str] = []
+
+    def __call__(self, shot) -> str:
+        self.calls.append(shot.id)
+        artifact = self.out_dir / f"{shot.id}.mp4"
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_bytes(b"real-bytes")
+        return str(artifact)
+
+
+# ---------- B1：phantom artifact 不得標 done；attempts 計數；上限可达 ----------
+
+def test_b1_phantom_artifact_not_done_and_counts_attempts(tmp_path):
+    shots = plan_shots(1)
+    # Windows 盘符绝对路径且不存在 → ARTIFACT_MISSING（POSIX 风格路径在
+    # Windows 为相对语义，引擎以 ARTIFACT_BASE_REQUIRED fail-closed，见另测）
+    provider = PhantomProvider(phantom=str(tmp_path / "phantom_missing.mp4"))
+    cp = run_job(job_id="job-1", shots=shots, provider=provider,
+                 checkpoint_path=tmp_path / "ck.json",
+                 timeout_sec=5.0, max_attempts=2)
+    state = cp.shots[0]
+    assert state.status == STATUS_FAILED          # 缺檔不得標 done
+    assert "ARTIFACT_MISSING" in (state.error or "")
+    assert state.attempts == 2                    # 计满 attempts
+    assert summary(cp)["complete"] is False
+
+
+def test_b1_phantom_artifact_cap_reachable_across_resumes(tmp_path):
+    # QA 实测缺陷路径：每次续跑不得重置 attempts（否则 max_attempts 失效）
+    shots = plan_shots(1)
+    provider = PhantomProvider(phantom=str(tmp_path / "phantom_missing.mp4"))
+    ck = tmp_path / "ck.json"
+    calls_history = []
+    for _ in range(4):
+        cp = run_job(job_id="job-1", shots=shots, provider=provider,
+                     checkpoint_path=ck, timeout_sec=5.0, max_attempts=2)
+        calls_history.append(len(provider.calls))
+    assert cp.shots[0].status == STATUS_FAILED
+    assert cp.shots[0].attempts == 2              # 停在上限，不無限归零
+    # 首轮即耗满 max_attempts（2 次呼叫）；后续续跑全部跳过（不无限重置）
+    assert calls_history == [2, 2, 2, 2]
+
+
+def test_b1_relative_artifact_without_base_fail_closed(tmp_path):
+    class RelativeProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def __call__(self, shot):
+            self.calls += 1
+            return "relative/out.mp4"  # 相对路径、无 base → fail-closed
+
+    provider = RelativeProvider()
+    cp = run_job(job_id="job-1", shots=plan_shots(1), provider=provider,
+                 checkpoint_path=tmp_path / "ck.json",
+                 timeout_sec=5.0, max_attempts=1)
+    assert cp.shots[0].status == STATUS_FAILED
+    assert "ARTIFACT_BASE_REQUIRED" in (cp.shots[0].error or "")
+    assert provider.calls == 1
+
+
+def test_b1_relative_artifact_with_base_resolved(tmp_path):
+    base = tmp_path / "artifacts"
+    base.mkdir()
+    (base / "shot_0.mp4").write_bytes(b"real")
+
+    class RelativeOkProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def __call__(self, shot):
+            self.calls += 1
+            return "shot_0.mp4"  # 相对路径，以 artifact_base_dir 解析
+
+    cp = run_job(job_id="job-1", shots=plan_shots(1),
+                 provider=RelativeOkProvider(),
+                 checkpoint_path=tmp_path / "ck.json",
+                 timeout_sec=5.0, max_attempts=1,
+                 artifact_base_dir=base)
+    assert cp.shots[0].status == STATUS_DONE
+    assert cp.shots[0].artifact == "shot_0.mp4"  # 原始回传保留
+
+
+def test_b1_zero_byte_and_directory_artifacts_invalid(tmp_path):
+    base = tmp_path / "artifacts"
+    base.mkdir()
+    (base / "empty.mp4").write_bytes(b"")
+    (base / "adir").mkdir()
+
+    for name, expect in (("empty.mp4", "ARTIFACT_EMPTY"),
+                         ("adir", "ARTIFACT_MISSING")):
+        class OneShot:
+            def __init__(self):
+                self.n = 0
+
+            def __call__(self, shot):
+                self.n += 1
+                return str(base / name)
+
+        p = OneShot()
+        cp = run_job(job_id="job-1", shots=plan_shots(1), provider=p,
+                     checkpoint_path=tmp_path / f"ck_{name}.json",
+                     timeout_sec=5.0, max_attempts=1,
+                     artifact_base_dir=base)
+        assert cp.shots[0].status == STATUS_FAILED
+        assert expect in (cp.shots[0].error or "")
+
+
+def test_b1_done_artifact_strict_verify_on_resume(tmp_path):
+    # done 镜的 artifact 为 0 位元组 → 续跑不得引用，改判重跑（严格验证）
+    out = tmp_path / "out"
+    out.mkdir()
+    zero = out / "shot_0.mp4"
+    zero.write_bytes(b"")
+    ck = tmp_path / "ck.json"
+    save_checkpoint(ck, JobCheckpoint(job_id="job-1", shots=[
+        ShotState(shot_id="shot_0", index=0, status=STATUS_DONE, attempts=1,
+                  artifact=str(zero)),
+        ShotState(shot_id="shot_1", index=1, status=STATUS_DONE, attempts=1,
+                  artifact=str(out / "shot_1.mp4")),
+    ]))
+    good = out / "shot_1.mp4"
+    good.write_bytes(b"real")
+    provider = OkFileProvider(out)
+    cp = run_job(job_id="job-1", shots=plan_shots(2), provider=provider,
+                 checkpoint_path=ck, timeout_sec=5.0, max_attempts=2)
+    assert provider.calls == ["shot_0"]           # 0 位元组镜重跑、正常镜引用
+    assert cp.shots[0].status == STATUS_DONE
+    assert cp.shots[0].attempts == 2              # attempts 不归零（1→2）
+
+
+# ---------- B2：TIMEOUT 计入 attempts＋冪等 key＋在飞标记；不无限重提交 ----------
+
+def test_b2_timeout_counts_attempts_and_cap_reachable(tmp_path):
+    shots = plan_shots(1)
+    provider = HangingProvider()
+    ck = tmp_path / "ck.json"
+    calls_history = []
+    for _ in range(4):
+        cp = run_job(job_id="job-1", shots=shots, provider=provider,
+                     checkpoint_path=ck, timeout_sec=0.3, max_attempts=2)
+        calls_history.append(len(provider.calls))
+    state = cp.shots[0]
+    assert state.status == STATUS_FAILED
+    assert state.error.startswith(ERROR_TIMEOUT)
+    assert state.attempts == 2                    # TIMEOUT 计入且可达上限
+    assert calls_history == [1, 2, 2, 2]          # 第 3/4 次续跑不再提交
+
+
+def test_b2_resume_carries_same_idempotency_key_while_inflight(tmp_path):
+    provider = HangingProvider()
+    ck = tmp_path / "ck.json"
+    shots = plan_shots(1)
+    run_job(job_id="job-1", shots=shots, provider=provider,
+            checkpoint_path=ck, timeout_sec=0.3, max_attempts=3)
+    # 在飞标记持久化（TIMEOUT 後保留，供 provider 去重／取消）
+    persisted = load_checkpoint(ck)
+    assert persisted.shots[0].inflight_key is not None
+    first_key = persisted.shots[0].inflight_key
+    assert first_key == "job-1:shot_0:1"
+    run_job(job_id="job-1", shots=shots, provider=provider,
+            checkpoint_path=ck, timeout_sec=0.3, max_attempts=3)
+    persisted2 = load_checkpoint(ck)
+    # 同镜续跑带同 key（在飞未清除）
+    assert persisted2.shots[0].inflight_key == first_key
+    assert provider.keys[1] == first_key          # provider 收到同 key（可去重/取消）
+    assert persisted2.shots[0].attempts == 2
+
+
+def test_b2_inflight_cleared_on_terminal_done(tmp_path):
+    out = tmp_path / "out"
+    provider = OkFileProvider(out)
+    ck = tmp_path / "ck.json"
+    cp = run_job(job_id="job-1", shots=plan_shots(1), provider=provider,
+                 checkpoint_path=ck, timeout_sec=5.0, max_attempts=2)
+    persisted = load_checkpoint(ck)
+    assert persisted.shots[0].inflight_key is None  # terminal done 清除在飞标记
+    assert cp.shots[0].status == STATUS_DONE
+    # 成功後重跑带全新确定性 key（不再沿用旧 in-flight key）
+    run_job(job_id="job-1", shots=plan_shots(1), provider=PhantomProvider(),
+            checkpoint_path=ck, timeout_sec=5.0, max_attempts=2)
+
+
+# ---------- 边界：attempts==max-1 重跑；==max 与 >max 不重跑 ----------
+
+def _failing_provider():
+    class Failing:
+        def __init__(self):
+            self.calls = 0
+
+        def __call__(self, shot):
+            self.calls += 1
+            raise RuntimeError("always-fail")
+    return Failing()
+
+
+def test_boundary_attempts_max_minus_1_reruns(tmp_path):
+    # max=3：failed attempts=2（==max-1）→ 重跑 1 次至 attempts=3
+    ck = tmp_path / "ck.json"
+    save_checkpoint(ck, JobCheckpoint(job_id="job-1", shots=[
+        ShotState(shot_id="shot_0", index=0, status=STATUS_FAILED, attempts=2,
+                  error="boom"),
+    ]))
+    provider = _failing_provider()
+    cp = run_job(job_id="job-1", shots=plan_shots(1), provider=provider,
+                 checkpoint_path=ck, timeout_sec=5.0, max_attempts=3)
+    assert provider.calls == 1                    # 重跑一次
+    assert cp.shots[0].attempts == 3
+    assert cp.shots[0].status == STATUS_FAILED
+    assert [f["shot_id"] for f in summary(cp, max_attempts=3)["failed_at_max"]] == ["shot_0"]
+
+
+def test_boundary_attempts_at_max_not_rerun(tmp_path):
+    ck = tmp_path / "ck.json"
+    save_checkpoint(ck, JobCheckpoint(job_id="job-1", shots=[
+        ShotState(shot_id="shot_0", index=0, status=STATUS_FAILED, attempts=3,
+                  error="boom"),
+    ]))
+    provider = _failing_provider()
+    cp = run_job(job_id="job-1", shots=plan_shots(1), provider=provider,
+                 checkpoint_path=ck, timeout_sec=5.0, max_attempts=3)
+    assert provider.calls == 0                    # ==max 不重跑
+    assert cp.shots[0].attempts == 3
+    assert cp.shots[0].error == "boom"            # 失败纪录保留
+
+
+def test_boundary_attempts_above_max_not_rerun(tmp_path):
+    ck = tmp_path / "ck.json"
+    save_checkpoint(ck, JobCheckpoint(job_id="job-1", shots=[
+        ShotState(shot_id="shot_0", index=0, status=STATUS_FAILED, attempts=8,
+                  error="boom"),
+    ]))
+    provider = _failing_provider()
+    cp = run_job(job_id="job-1", shots=plan_shots(1), provider=provider,
+                 checkpoint_path=ck, timeout_sec=5.0, max_attempts=3)
+    assert provider.calls == 0                    # >max 不重跑
+    assert cp.shots[0].attempts == 8
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

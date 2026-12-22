@@ -16,7 +16,7 @@ import threading
 import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -38,6 +38,8 @@ class CheckpointError(ValueError):
 class ShotSpec:
     id: str
     index: int
+    # FP180-A2-FIX2 B2：冪等 key（同鏡續跑帶同 key 供 provider 去重／取消）。
+    idempotency_key: Optional[str] = None
 
 
 @dataclass
@@ -49,6 +51,8 @@ class ShotState:
     artifact: Optional[str] = None
     error: Optional[str] = None
     updated_at: float = 0.0
+    # FP180-A2-FIX2 B2：在飞标记（提交前持久化；terminal 後清除；TIMEOUT 保留）。
+    inflight_key: Optional[str] = None
 
 
 @dataclass
@@ -86,6 +90,7 @@ class JobCheckpoint:
                     artifact=item.get("artifact"),
                     error=item.get("error"),
                     updated_at=float(item.get("updated_at", 0.0)),
+                    inflight_key=item.get("inflight_key"),
                 ))
             except (KeyError, TypeError, ValueError) as exc:
                 raise CheckpointError(f"檢查點 shots 格式錯誤：{exc}") from exc
@@ -153,15 +158,50 @@ def _run_call_with_timeout(fn: Callable[[], str], timeout_sec: float) -> tuple[O
 
     thread = threading.Thread(target=_worker, name="fp180-a2-provider", daemon=True)
     thread.start()
+    # 不 join（daemon 線程可能仍在跑；避免逾時時阻塞）。
     try:
         return future.result(timeout=timeout_sec), None
     except FutureTimeout:
         return None, f"{ERROR_TIMEOUT}: exceeded {timeout_sec}s"
     except Exception as exc:
         return None, f"{type(exc).__name__}: {exc}"
-    finally:
-        # 不 join（daemon 線程可能仍在跑；避免逾時時阻塞）
-        pass
+
+
+def _resolve_artifact(artifact: str,
+                      base_dir: Optional[Path]) -> Optional[Path]:
+    """FP180-A2-FIX2 B1：解析 artifact 路徑。
+
+    絕對路徑直接使用；相對路徑以**明確 base 目錄**解析（不依賴 cwd）；
+    base 目錄未提供時回 None（fail-closed——呼叫端記為失敗，绝不猜 cwd）。
+    """
+    path = Path(artifact)
+    if path.is_absolute():
+        return path
+    if base_dir is None:
+        return None
+    return base_dir / path
+
+
+def _verify_artifact(artifact: str,
+                     base_dir: Optional[Path]) -> Optional[str]:
+    """驗證 provider 回傳產物：必须為实体檔且 size>0。
+
+    回傳 None＝有效；否則回傳穩定錯誤碼字串（ARTIFACT_*）。
+    """
+    if not isinstance(artifact, str) or not artifact.strip():
+        return "ARTIFACT_MISSING: provider 回傳空路徑"
+    resolved = _resolve_artifact(artifact, base_dir)
+    if resolved is None:
+        return ("ARTIFACT_BASE_REQUIRED: 相對路徑 artifact 需明確 "
+                "artifact_base_dir（不依賴 cwd）")
+    try:
+        if not resolved.is_file():
+            return f"ARTIFACT_MISSING: 產物不存在或非檔案：{resolved}"
+        if resolved.stat().st_size <= 0:
+            return f"ARTIFACT_EMPTY: 產物為 0 位元組：{resolved}"
+    except OSError as exc:
+        return f"ARTIFACT_UNREADABLE: {exc}"
+    return None
 
 
 def run_job(
@@ -174,20 +214,28 @@ def run_job(
     max_attempts: int = 2,
     should_abort: Optional[Callable[[], bool]] = None,
     clock: Callable[[], float] = time.time,
+    artifact_base_dir: Optional[str | Path] = None,
 ) -> JobCheckpoint:
     """執行/續跑工作流；每鏡結果即時持久化。
 
-    - done 鏡頭：跳過（只引用 artifact）。
+    - done 鏡頭：跳過（只引用 artifact；**实体档验证** is_file 且 size>0，
+      相對路徑以 artifact_base_dir 解析，不依賴 cwd）。
     - pending/failed(attempts<max_attempts)：執行；running 視為未完成 → 重跑；
     failed(attempts>=max_attempts)：跳過（C1，保留失敗紀錄）；
-    done 但 artifact 缺失：重置 pending 並重跑（C2(a)）。
-    - 每鏡逾時 → failed/TIMEOUT（不重試逾時，避免堆積執行緒）。
+    done 但 artifact 缺失：改判 pending 重跑（C2(a)），**attempts 不归零**
+    （上限仍可达）。
+    - B1：provider 回傳後立即驗实体檔；產物不存在/0 位元組/相對路徑無 base
+      → 記 failed 並計入 attempts（max_attempts 上限對此路徑仍有效）。
+    - B2：每鏡每次提交前持久化在飞标记（inflight_key）與冪等 key；
+      TIMEOUT 計入 attempts（可達上限→C1 跳過，不再無限重新提交）；
+      同鏡續跑在在飞标记未清除時**帶同 key** 供 provider 去重／取消。
     - should_abort() 為 True → 立即停止並保存，回傳目前檢查點。
     """
     if not shots:
         raise ValueError("shots 不可為空")
     if max_attempts < 1:
         raise ValueError("max_attempts 須 >= 1")
+    base_dir = Path(artifact_base_dir) if artifact_base_dir is not None else None
     path = Path(checkpoint_path)
     existing = load_checkpoint(path)
     if existing is not None:
@@ -204,48 +252,76 @@ def run_job(
             checkpoint.shots.append(state)
             by_id[shot.id] = state
     checkpoint.shots.sort(key=lambda s: (s.index, s.shot_id))
+    specs_by_id = {s.id: s for s in shots}
 
     for state in checkpoint.shots:
         if state.status == STATUS_DONE:
-            if state.artifact and Path(state.artifact).exists():
-                continue  # 僅引用，不重算
-            # C2(a)：done 但 artifact 檔案缺失 → 改判未完成，重新生成（不靜默引用）
+            if state.artifact and _verify_artifact(state.artifact, base_dir) is None:
+                continue  # 僅引用，不重算（实体档已验证）
+            # C2(a)：done 但 artifact 实体缺失 → 改判未完成重跑；attempts 不归零
             state.status = STATUS_PENDING
             state.artifact = None
-            state.attempts = 0
             state.error = "ARTIFACT_MISSING: 續跑重新生成"
             state.updated_at = clock()
             save_checkpoint(path, checkpoint)
         elif state.status == STATUS_FAILED and state.attempts >= max_attempts:
-            # C1：已達 max_attempts 的永久失敗 → 續跑不重跑（避免重複計費），保留失敗紀錄
+            # C1：已達 max_attempts 的永久失敗 → 續跑不重跑（避免重複計費）
             continue
         if should_abort is not None and should_abort():
             save_checkpoint(path, checkpoint)
             return checkpoint
 
-        spec = ShotSpec(state.shot_id, state.index)
+        if state.attempts >= max_attempts:
+            # attempts 已達上限（如 done→缺檔重置後、或 running 中斷已達上限）：
+            # fail-closed 不重跑，保留失敗紀錄（上限可达语义不变）。
+            state.status = STATUS_FAILED
+            state.error = ("ATTEMPTS_AT_MAX: attempts 已達上限，不重跑"
+                           if state.error is None else state.error)
+            state.updated_at = clock()
+            save_checkpoint(path, checkpoint)
+            continue
+
+        base_spec = specs_by_id.get(state.shot_id) or ShotSpec(state.shot_id, state.index)
         last_error: Optional[str] = None
-        for attempt in range(1, max_attempts + 1):
+        for attempt in range(state.attempts + 1, max_attempts + 1):
+            # B2：冪等 key——在飞标记未清除时沿用同 key（provider 去重／取消），
+            # 否则用确定性新 key（job_id:shot_id:attempt，可重现）。
+            key = state.inflight_key or f"{job_id}:{state.shot_id}:{attempt}"
             state.attempts = attempt
             state.status = STATUS_RUNNING
             state.error = None
+            state.inflight_key = key
             state.updated_at = clock()
+            save_checkpoint(path, checkpoint)  # 提交前持久化在飞标记
+            spec = replace(base_spec, idempotency_key=key)
             artifact, error = _run_call_with_timeout(lambda s=spec: provider(s), timeout_sec)
             if error is not None and error.startswith(ERROR_TIMEOUT):
+                # B2：TIMEOUT 計入 attempts（state.attempts 已递增）→ 可達上限；
+                # 在飞标记保留（task 可能仍在 provider 运行，供续跑去重／取消）。
                 last_error = error
                 state.status = STATUS_FAILED
                 state.error = last_error
-                break  # 逾時不重試
+                break  # 单次运行内不重试逾时（避免堆叠线程）
             if error is None:
+                # B1：provider 回傳後立即驗实体檔；缺檔/0 位元組/無 base → 失敗計數。
+                verify_error = _verify_artifact(str(artifact), base_dir)
+                if verify_error is not None:
+                    last_error = verify_error
+                    state.status = STATUS_FAILED
+                    state.error = verify_error
+                    state.inflight_key = None
+                    continue  # 计为一次失败尝试，重试至上限
                 state.status = STATUS_DONE
                 state.artifact = str(artifact)
                 state.error = None
+                state.inflight_key = None
                 last_error = None
                 break
             last_error = error
             state.status = STATUS_FAILED
             state.error = error
-        if state.status != STATUS_DONE:
+            state.inflight_key = None
+        if state.status == STATUS_RUNNING:  # 安全网（正常路径不触发）
             state.status = STATUS_FAILED
             state.error = last_error or state.error or "unknown"
         state.updated_at = clock()
