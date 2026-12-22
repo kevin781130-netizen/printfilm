@@ -6,9 +6,9 @@
 - 三視圖 spec/lock（character_turnaround_service.TurnaroundSpec/LockRecord）：
   views、costume_version、approved_images＋sha、compute_lock_hash。
 - reference_bundle（compute_asset_set_digest）的 canonical digest 慣例。
-- H3 上限（adapters.py 9 圖/3 音/3 視頻/混合 12）與槽位算式
-  （FP180_A9_VACE_DESIGN_v3.md §6.2）：每人 front 1 張預設、升級 +2/人；
-  1 人 3+tail+drive=5、3 人 9+tail+drive=11；加參考視頻即觸頂。
+- H3 上限 9 圖/3 音/3 視頻/混合 12 **僅存在 A1 分支 1e820bd（base 的 adapters.py
+  只有節點名常數）**；槽位算式（FP180_A9_VACE_DESIGN_v3.md §6.2）：每人 front 1 張
+  預設、升級 +2/人；1 人 3+tail+drive=5、3 人 9+tail+drive=11；加參考視頻即觸頂。
 - A3 契約缺口對應：④（resolve 單圖→本契約以 K03 槽位表達完整視圖集）、
   ③（refs→dispatch 槽位分配契約）、②（relay 設定驗證模型，僅驗證不改 API）。
 
@@ -290,10 +290,10 @@ def allocate_h3_ref_slots(packages: list[dict[str, Any]], *, mode: str = "ref2va
     per_character: list[dict[str, Any]] = []
     images = 0
     for package in packages:
-        cid = package["character_id"]
+        cid = _field(package, "character_id")  # F4：屬性物件亦安全（不裸 subscript TypeError）
         entry = {"character_id": cid, "slots": ["front"], "images": 1}
         if cid in upgrades:
-            slots_map = package["slots"]
+            slots_map = _field(package, "slots")
             missing_views = [v for v in ("side", "back") if not isinstance(_field(slots_map, v), dict)]
             if missing_views:
                 raise CharacterContractError("CHARACTER_INCOMPLETE",
@@ -418,11 +418,12 @@ def package_from_reference_bundle_character(record: Any, *, name: Any = None,
             raise CharacterContractError("CHARACTER_INVALID",
                                          f"{cid}.slots.{key_text}：approval_status={status!r} 須為 APPROVED/LOCKED",
                                          details={"character": cid, "slot": key_text, "approval_status": status})
-        digest = _clean_text(_field(entry, "digest"), f"slots.{key_text}.digest")
-        if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        digest = _field(entry, "digest")
+        # M7：digest 嚴格 64 小寫 hex（拒長度不對／非 hex／大寫／空／None）
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise CharacterContractError("CHARACTER_INVALID",
-                                         f"{cid}.slots.{key_text}.digest 須為 64 hex",
-                                         details={"character": cid, "slot": key_text})
+                                         f"{cid}.slots.{key_text}.digest 須為 64 小寫 hex（拒長度不對／非 hex／大寫／空／None）",
+                                         details={"character": cid, "slot": key_text, "digest": digest})
         slots[key_text] = {"version": record_version, "asset_id": digest}
     display_name = _clean_text(name, "name", allow_empty=True) or f"character-{cid}"
     return {"character_id": cid, "name": display_name, "slots": slots,
