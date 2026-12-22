@@ -1,0 +1,69 @@
+# FILMPRINT ComfyUI Runtime 引用設定（Phase 3；ComfyUI 審計報告 §3.2）
+# 纯 Python stdlib 載入（config/__init__.py load_runtime_config）；本檔為唯讀設定引用——
+# 不複製任何模型大檔、不啟動 ComfyUI、不碰 GPU（GPU 工作一律經 gpu_mutex 互斥）。
+# 重錨：2026-12-22 審計 D:\AI\tmp\COMFYUI_INTEGRATION_AUDIT.md
+schema_version: 1
+runtime:
+  name: szd-bundled-comfyui
+  root: E:\ShuZhidaoyan\app\comfyui
+  comfyui_dir: E:\ShuZhidaoyan\app\comfyui\ComfyUI
+  python_embedded: E:\ShuZhidaoyan\app\comfyui\python_embeded
+  ffmpeg_dir: E:\ShuZhidaoyan\app\comfyui\ffmpeg-8.0.1-full_build
+  custom_nodes_dir: E:\ShuZhidaoyan\app\comfyui\ComfyUI\custom_nodes
+  launchers:
+    gpu: E:\ShuZhidaoyan\app\comfyui\run_nvidia_gpu.bat
+    gpu_fast_fp16: E:\ShuZhidaoyan\app\comfyui\run_nvidia_gpu_fast_fp16_accumulation.bat
+    cpu: E:\ShuZhidaoyan\app\comfyui\run_cpu.bat
+  note: SZD 內建 ComfyUI 0.45 世代＋embed Python＋ffmpeg＋~75 custom_nodes（含 H3 影片/音訊/TTS/上採樣節點）
+models:
+  szd:
+    base_dir: E:\ShuZhidaoyan\app\comfyui\ComfyUI\models
+    entries:
+      - name: minimax_h3_hybrid_video_audio
+        path: E:\ShuZhidaoyan\app\comfyui\ComfyUI\models\diffusion_models\minimax
+        size_gb: 20.0
+      - name: qwen3vl_32b_text_encoder
+        path: E:\ShuZhidaoyan\app\comfyui\ComfyUI\models\text_encoders\qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+      - name: qwen3_5_9b_text_encoder
+        path: E:\ShuZhidaoyan\app\comfyui\ComfyUI\models\text_encoders\qwen3.5_9b_int8_convrot.safetensors
+      - name: qwen_image_2_1
+        path: E:\ShuZhidaoyan\app\comfyui\ComfyUI\models\diffusion_models\qwen_image_2.1_int8_convrot.safetensors
+      - name: minimax_h3_video_vae
+        path: E:\ShuZhidaoyan\app\comfyui\ComfyUI\models\vae\minimax_h3_video_vae_int8_convrot.safetensors
+      - name: seedvr2_upscaler
+        path: E:\ShuZhidaoyan\app\comfyui\ComfyUI\models\SEEDVR2\seedvr2_ema_3b_fp8_e4m3fn.safetensors
+      - name: vosr2_upscaler
+        path: E:\ShuZhidaoyan\app\comfyui\ComfyUI\models\vosr2\VOSR2\checkpoints\ema_model.safetensors
+  mh3_lightweight:
+    base_dir: E:\Minimax-H3-Image\ComfyUI\models
+    entries:
+      - name: minimax_h3_image_unet_w4a8_pruned
+        path: E:\Minimax-H3-Image\ComfyUI\models\unet\minimax_h3_image_pruned_w4a8.safetensors
+        size_gb: 12.0
+      - name: minimax_h3_image_text_encoder_w4a8
+        path: E:\Minimax-H3-Image\ComfyUI\models\text_encoders\p-h3-image_text_encoder_w4a8.safetensors
+        size_gb: 3.4
+      - name: minimax_h3_image_vae_fp16
+        path: E:\Minimax-H3-Image\ComfyUI\models\vae\minimax_h3_image_vae_fp16.safetensors
+        size_gb: 1.1
+      - name: minimax_h3_pdmd_2nfe_lora
+        path: E:\Minimax-H3-Image\ComfyUI\models\loras\minimax_h3_pdmd_2nfe_comfyui.safetensors
+        size_gb: 1.9
+      - name: h3_character_swap_lora
+        path: E:\Minimax-H3-Image\ComfyUI\models\loras\h3_character_swap_v1.5.safetensors
+        size_mb: 148
+gpu_mutex:
+  lock_path: D:\AI\cache\gpu.lock
+  mutex_script: D:\AI\orca-dispatch\gpu_mutex.py
+  owner: filmprint-director
+  default_ttl_sec: 900
+  heartbeat_sec: 30
+  flow: acquire_before_call_release_after
+  rules:
+    - 每次 ComfyUI 呼叫前必經 gpu_mutex.py acquire（fail-closed：GPU_LOCK_BUSY 即拒，绝不排隊強佔）
+    - 長任务以 heartbeat 續約（HEARTBEAT_STALE=60s）
+    - 完成（含失敗）必 release；release 只核 owner+task，絕不刪對方鎖
+    - 本設定僅引用路徑；FILMPRINT 管线未获用户授权前不得实际启动 ComfyUI（L5 GATED NOT RUN）
+workflow_templates:
+  dir: backend/app/services/director_modes/templates/comfyui_workflows
+  note: 9 支 MH3 workflow JSON＋README（#W1238/#W1239 入庫 commit 04fc8829）
