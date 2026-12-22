@@ -1,7 +1,9 @@
 """S3：Production 影片派發 REST（使用者範圍；與 MCP 共用 production_dispatch 服務）。"""
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import os
 from pathlib import Path
 from typing import Annotated
@@ -9,6 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -34,6 +37,14 @@ from app.services.preprod_budget import (
     MIN_TOTAL_SHOT_LENGTH_SEC,
     PreprodBudgetError,
     total_shot_length_sec,
+)
+from app.services import llm_client
+from app.services.idea_to_preprod import (
+    MAX_TARGET,
+    MIN_TOTAL_SEC,
+    IdeaToPreprodError,
+    plan_from_idea,
+    write_plan_to_project_async,
 )
 from app.services.audio_driven_timeline import (
     AudioDrivenBuildOptions,
@@ -917,3 +928,119 @@ async def rebind_shot_source_route(
     return {"shot_id": shot_id, "enabled": True, "storyboard_source": shot["storyboard_source"],
             "needs_update": shot["needs_update"], "approval_status": shot.get("approval_status"),
             "document_version": new_version}
+
+
+# ── FP180-A7：一句構想 → 前製規劃（REST 兩階段：plan 預覽 / commit 寫入）─────────
+class PreprodPlanRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    idea: str = Field(min_length=1, max_length=4000)
+    format: str
+    target_total_sec: int = Field(default=MIN_TOTAL_SEC, ge=MIN_TOTAL_SEC, le=MAX_TARGET)
+
+
+class PreprodCommitRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    plan: dict
+    episode_name: str = Field(default="第 1 集", max_length=128)
+
+
+async def _load_owned_project(db: AsyncSession, project_id: int, user: User) -> DramaProject:
+    """專案存在＋權限（owner 或有效 team member）；未經授權一律 403，不繞過既有授權檢查。"""
+    from app.models_drama import DramaProject
+    from app.models_teams import TeamMember
+
+    project = await db.get(DramaProject, project_id)
+    if project is None:
+        raise HTTPException(404, {"code": "PROJECT_NOT_FOUND", "message": "專案不存在"})
+    if project.user_id == user.id:
+        return project
+    if project.team_id is not None:
+        member = await db.scalar(
+            select(TeamMember).where(
+                TeamMember.team_id == project.team_id,
+                TeamMember.user_id == user.id,
+                TeamMember.active.is_(True),
+            )
+        )
+        if member is not None:
+            return project
+    raise HTTPException(403, {"code": "FORBIDDEN", "message": "無權存取此專案"})
+
+
+async def _plan_with_default_llm(idea: str, fmt: str, target: int) -> dict:
+    """預設走專案既有 LLM 設定（llm_client 依設定解析路由）；LLM 例外包成穩定碼且不洩漏內部。"""
+
+    def _llm(payload: dict) -> dict:
+        text = asyncio.run(
+            llm_client.chat_completions(
+                system="You are a film preproduction planner. Return ONLY the JSON plan object.",
+                user=json.dumps(payload, ensure_ascii=False),
+                response_format={"type": "json_object"},
+                timeout=120.0,
+            )
+        )
+        try:
+            return json.loads(text)
+        except Exception:
+            raise IdeaToPreprodError("LLM_CALL_FAILED", "文字模型回傳非 JSON") from None
+
+    try:
+        return await asyncio.to_thread(
+            plan_from_idea, idea=idea, format=fmt, target_total_sec=target, llm=_llm
+        )
+    except IdeaToPreprodError:
+        raise
+    except Exception:
+        raise IdeaToPreprodError("LLM_CALL_FAILED", "文字模型呼叫或解析失敗") from None
+
+
+@router.post("/projects/{project_id}/preprod/plan")
+async def preprod_plan_preview_route(
+    project_id: Annotated[int, Path(gt=0)],
+    body: PreprodPlanRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """階段一：只生成計畫（不寫庫）；ok/gap 由 plan_from_idea 決定，gap 含 gap_sec。"""
+    await _load_owned_project(db, project_id, user)
+    try:
+        return await _plan_with_default_llm(body.idea, body.format, body.target_total_sec)
+    except IdeaToPreprodError as exc:
+        raise HTTPException(422, {"code": exc.code, "message": exc.message}) from None
+
+
+@router.post("/projects/{project_id}/preprod/plan/commit")
+async def preprod_plan_commit_route(
+    project_id: Annotated[int, Path(gt=0)],
+    body: PreprodCommitRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """階段二：以 plan 寫入（前製規劃＋分鏡＋角色），冪等；IntegrityError 並發衝突→409＋rollback。"""
+    project = await _load_owned_project(db, project_id, user)
+    try:
+        result = await write_plan_to_project_async(
+            project, body.plan, session=db, episode_name=body.episode_name,
+            source="rest:preprod_plan",
+        )
+    except IdeaToPreprodError as exc:
+        await db.rollback()
+        code = 409 if exc.code == "PREPROD_PLAN_ALREADY_EXISTS" else 422
+        raise HTTPException(code, {"code": exc.code, "message": exc.message}) from None
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            409, {"code": "PREPROD_CONFLICT", "message": "並發寫入衝突；請重新取得計畫後重試"}
+        ) from None
+    except Exception:
+        await db.rollback()
+        raise
+    return {
+        "status": "committed",
+        "script_id": result["script"].id,
+        "total_sec": result["total_sec"],
+        "fragment_count": len(result["fragments"]),
+        "asset_count": len(result["assets"]),
+    }
