@@ -5,13 +5,15 @@
  * 3) IndexTTS 配音 + ASR 逐字／MV 歌詞時間軸預覽（音色下拉，支援自訂情感）
  * 4) 5090 video_gate 單卡排隊狀態燈：輪詢 + 手動刷新 GET /api/printfilm-studio/gpu-gate/status（失敗安全降級為「待機」，不報紅錯）
  *
- * 範圍說明：本面板為純前端狀態 UI，除 GPU 閘門唯讀查詢外不對後端寫入；
- * 接力／參考槽位／配音設定暫存於本機元件狀態，後端契約就緒後於此接線。
+ * 範圍說明（FP180-A3 接線更新）：GPU 閘門唯讀查詢＋音色試聽（api.previewVoice →
+ * POST /api/voices/preview，非計費）已接真實後端；接力設定／9 圖參考槽位／配音逐字稿
+ * 仍暫存本機元件狀態，待後端契約就緒後於此接線。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { CharacterLockAndQcPanel } from '../production/CharacterLockAndQcPanel'
 import { MvBeatAndRelayPanel } from '../production/MvBeatAndRelayPanel'
+import { api } from '../../../api'
 
 export type RelayContextSlotState = 'filled' | 'empty' | 'reserved'
 
@@ -224,8 +226,37 @@ function TtsAsrPanel() {
     [lyrics],
   )
   const voice = TTS_VOICES.find((option) => option.id === voiceId)
+  // 聲音預覽（FP180-A3）：連既有後端試聽端點（api.previewVoice → POST /api/voices/preview，非計費）；
+  // 自訂情感音色尚無 voice_id 契約，不送出，僅預設音色可試聽。
+  const [previewUrl, setPreviewUrl] = useState('')
+  const [previewing, setPreviewing] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const previewVoiceSample = useCallback(async () => {
+    if (!voice || voice.customEmotion) return
+    setPreviewing(true); setPreviewError('')
+    try {
+      const out = await api.previewVoice(voiceId)
+      setPreviewUrl(out.url || '')
+    } catch (cause) {
+      setPreviewError('試聽失敗：' + (cause as Error).message)
+    } finally {
+      setPreviewing(false)
+    }
+  }, [voiceId, voice])
   return (
     <>
+      <div style={styles.row}>
+        <button
+          type="button"
+          onClick={() => { void previewVoiceSample() }}
+          disabled={previewing || !voice || Boolean(voice.customEmotion)}
+          title={voice?.customEmotion ? '自訂情感音色暫無後端試聽契約' : '向後端索取試聽音訊（非計費）'}
+        >
+          {previewing ? '試聽產生中…' : '▶ 試聽音色'}
+        </button>
+        {previewError && <span role="alert" style={{ color: '#c62828', fontSize: 12 }}>{previewError}</span>}
+      </div>
+      {previewUrl && <audio controls preload="none" src={previewUrl} aria-label="音色試聽" style={{ width: '100%' }} />}
       <label style={styles.row}>
         IndexTTS 音色
         <select value={voiceId} onChange={(e) => setVoiceId(e.target.value)}>
