@@ -223,15 +223,19 @@ from app.services.character_turnaround_service import LockRecord  # noqa: E402
 
 
 def _spec(cid=1, costume="v2"):
-    return TurnaroundSpec(project_id=1, character_id=cid, prompt="p", costume_version=costume)
+    # FIX3 fixture：上游僅在 lock 後 status="locked"（character_turnaround_service :439-451）
+    return TurnaroundSpec(project_id=1, character_id=cid, prompt="p", costume_version=costume,
+                          status="locked")
 
 
 def _lock(images, costume="v2"):
     import time as _t
-    return LockRecord(project_id=1, character_id=1, costume_version=costume,
-                      approved_images=[{"filename": f"{v}.png",
-                                        "sha256": hashlib.sha256(v.encode()).hexdigest(),
-                                        "received_at": _t.time()} for v in images])
+    rec = LockRecord(project_id=1, character_id=1, costume_version=costume,
+                     approved_images=[{"filename": f"{v}.png",
+                                       "sha256": hashlib.sha256(v.encode()).hexdigest(),
+                                       "received_at": _t.time()} for v in images])
+    rec.lock_hash = rec.compute_lock_hash()  # FIX3 fixture：上游鎖定時必寫入 lock_hash（:449）
+    return rec
 
 
 def test_f1_turnaround_full_package_via_real_objects():
@@ -267,6 +271,10 @@ def test_f1_reference_bundle_record_adapter():
               "slots": {"front": {"asset_id": digest, "digest": digest, "approval_status": "LOCKED"},
                         "side": {"asset_id": digest, "digest": digest, "approval_status": "APPROVED"},
                         "back": {"asset_id": digest, "digest": digest, "approval_status": "APPROVED"}}}
+    # FIX3 fixture：上游記錄必含 pack 層欄位（reference_bundle._normalize_character）
+    record.update(approval_status="APPROVED_LOCKED", pack_asset_id="pack-c9",
+                  asset_set_digest=compute_asset_set_digest(
+                      {k: {**v, "media_ref": ""} for k, v in record["slots"].items()}))
     pkg = build_character_finalization_package(
         package_from_reference_bundle_character(record, name="配角", voice_version="v1"))
     assert pkg["slots"]["front"]["asset_id"] == digest
@@ -402,3 +410,210 @@ def test_fix2_attribute_object_with_id_works_and_without_id_rejected():
     with pytest.raises(CharacterContractError) as ctx:
         allocate_h3_ref_slots([bad], upgrade_characters=[])
     assert ctx.value.code == "CHARACTER_INVALID" and "character_id" in str(ctx.value)
+
+
+# ---------------------------------------------------------------------------
+# FP180-A12-FIX3（只追加）：真函式輸出相容、核准／完整性驗證、REQA3 存活突變補測
+# ---------------------------------------------------------------------------
+import copy  # noqa: E402
+import time as _time  # noqa: E402
+
+from app.services.reference_bundle import compile_reference_bundle  # noqa: E402
+
+_HEX = hashlib.sha256(b"img").hexdigest()
+
+
+def _real_bundle_record(version=None, prefix="", status="APPROVED_LOCKED", extra_slots=()):
+    """以真實 compile_reference_bundle 產出角色記錄（非手建替身）。"""
+    slots = {k: {"asset_id": f"asset-{k}", "digest": prefix + hashlib.sha256(k.encode()).hexdigest(),
+                 "approval_status": "APPROVED", "media_ref": f"m/{k}.png"}
+             for k in ("front", "side", "back", *extra_slots)}
+    char = {"id": "c1", "pack_asset_id": "pack-1", "approval_status": status, "slots": slots}
+    if version is not None:
+        char["version"] = version
+    out = compile_reference_bundle(project_id=1, shot_id="s1", characters=[char])
+    return copy.deepcopy(out["characters"][0])
+
+
+def _adapt(rec, **kw):
+    return package_from_reference_bundle_character(rec, name="配角", voice_version="v1", **kw)
+
+
+def _reject(fn, code="CHARACTER_INVALID", needle=None):
+    with pytest.raises(CharacterContractError) as ctx:
+        fn()
+    assert ctx.value.code == code
+    if needle:
+        assert needle in str(ctx.value)
+
+
+def test_fix3_real_compile_reference_bundle_output_int_version():
+    rec = _real_bundle_record(version=3)
+    assert isinstance(rec["version"], int)  # 真函式輸出為 int
+    pkg = build_character_finalization_package(_adapt(rec))
+    assert pkg["costume_version"] == "3" and pkg["slots"]["front"]["version"] == "3"
+    assert pkg["slots"]["front"]["asset_id"] == "asset-front"  # 真實 asset_id 保留
+    default = _real_bundle_record()  # 省略 version → 上游預設 1
+    assert build_character_finalization_package(_adapt(default))["costume_version"] == "1"
+
+
+def test_fix3_real_output_with_sha256_prefixed_digest_and_optional_slot():
+    rec = _real_bundle_record(version=2, prefix="sha256:", extra_slots=("face_closeup",))
+    pkg = build_character_finalization_package(_adapt(rec))
+    assert pkg["face_closeup_available"] is True
+    assert pkg["slots"]["face_closeup"]["asset_id"] == "asset-face_closeup"
+
+
+def test_fix3_bundle_version_values():
+    rec = _real_bundle_record(version=5)
+    for bad in (True, 0, -1, 10 ** 12, 10 ** 400, 1.5, None, "", "../x", [1]):
+        _reject(lambda bad=bad: _adapt({**rec, "version": bad}), code="INVALID_FIELD")
+    assert _adapt({**rec, "version": "v7"})["costume_version"] == "v7"  # N15：字串版本原值
+    assert _adapt({**rec, "version": 7})["slots"]["side"]["version"] == "7"
+
+
+def test_fix3_pack_level_tampering_rejected():
+    rec = _real_bundle_record(version=1)
+    for status in ("REJECTED", "", None, "APPROVED", "approved_locked "):
+        if status == "approved_locked ":
+            assert _adapt({**rec, "approval_status": status})  # 大小寫與空白容忍
+            continue
+        _reject(lambda status=status: _adapt({**rec, "approval_status": status}), needle="pack approval_status")
+    no_status = {k: v for k, v in rec.items() if k != "approval_status"}
+    _reject(lambda: _adapt(no_status), needle="pack approval_status")
+    for bad in (None, "", "  ", 5):
+        _reject(lambda bad=bad: _adapt({**rec, "pack_asset_id": bad}), code="INVALID_FIELD")
+    no_pack = {k: v for k, v in rec.items() if k != "pack_asset_id"}
+    _reject(lambda: _adapt(no_pack), code="INVALID_FIELD")
+    for bad in ("sha256:" + "0" * 64, "", None, 7):
+        _reject(lambda bad=bad: _adapt({**rec, "asset_set_digest": bad}), needle="asset_set_digest")
+    no_set = {k: v for k, v in rec.items() if k != "asset_set_digest"}
+    _reject(lambda: _adapt(no_set), needle="asset_set_digest")
+
+
+def test_fix3_slot_content_tamper_breaks_asset_set_digest():
+    rec = _real_bundle_record(version=1)
+    changed_digest = copy.deepcopy(rec)
+    changed_digest["slots"]["front"]["digest"] = hashlib.sha256(b"evil").hexdigest()
+    _reject(lambda: _adapt(changed_digest), needle="asset_set_digest")
+    changed_asset = copy.deepcopy(rec)
+    changed_asset["slots"]["back"]["asset_id"] = "asset-evil"
+    _reject(lambda: _adapt(changed_asset), needle="asset_set_digest")
+    changed_ref = copy.deepcopy(rec)
+    changed_ref["slots"]["side"]["media_ref"] = "m/evil.png"
+    _reject(lambda: _adapt(changed_ref), needle="asset_set_digest")
+
+
+def test_fix3_bundle_structure_guards():
+    rec = _real_bundle_record(version=1)
+    for bad in (None, [], "x", 5, SimpleNamespace(**rec)):  # N12：非 dict record
+        _reject(lambda bad=bad: _adapt(bad))
+    for bad in (None, [], "x"):  # slots 非 dict
+        _reject(lambda bad=bad: _adapt({**rec, "slots": bad}), needle="slots")
+    for bad in ("x", None, [1], 5):  # N14：entry 非 dict
+        _reject(lambda bad=bad: _adapt({**rec, "slots": {**rec["slots"], "front": bad}}), needle="slots.front")
+    extra = {**rec, "slots": {**rec["slots"], "evil": rec["slots"]["front"]}}  # N11：非 K03 槽鍵
+    _reject(lambda: _adapt(extra), code="INVALID_FIELD", needle="K03")
+    ok_optional = {**rec, "slots": {**rec["slots"], "pose": {**rec["slots"]["front"]}}}
+    _reject(lambda: _adapt(ok_optional), needle="asset_set_digest")  # 合法 K03 槽但集合摘要不含 → 竄改被拒
+    for status in (None, "", "REJECTED", "PENDING"):
+        bad = copy.deepcopy(rec)
+        bad["slots"]["front"]["approval_status"] = status
+        _reject(lambda bad=bad: _adapt(bad), needle="approval_status")
+    for bad in (None, "", " "):
+        broken = copy.deepcopy(rec)
+        broken["slots"]["front"]["asset_id"] = bad
+        _reject(lambda broken=broken: _adapt(broken), code="INVALID_FIELD", needle="asset_id")
+
+
+def test_fix3_digest_length_and_format_boundaries():
+    rec = _real_bundle_record(version=1)
+    good = rec["slots"]["front"]["digest"]
+    for bad in (good[:63], good + "a", good.upper(), "sha256:" + good[:63], "sha256:" + good + "a",
+                "SHA256:" + good, "sha512:" + good, "sha256:sha256:" + good, " " + good):
+        broken = copy.deepcopy(rec)
+        broken["slots"]["front"]["digest"] = bad
+        _reject(lambda broken=broken: _adapt(broken), needle="digest")
+
+
+def _turn_lock(spec, imgs=("front", "side", "back"), **override):
+    lock = LockRecord(project_id=override.get("project_id", spec.project_id),
+                      character_id=override.get("character_id", spec.character_id),
+                      costume_version=override.get("costume_version", spec.costume_version),
+                      approved_images=override.get("approved_images", [
+                          {"filename": f"{v}.png", "sha256": hashlib.sha256(v.encode()).hexdigest(),
+                           "received_at": _time.time()} for v in imgs]))
+    lock.lock_hash = override.get("lock_hash", lock.compute_lock_hash())
+    return lock
+
+
+def _turn(spec, lock, **kw):
+    return package_from_turnaround(spec, lock, name="主角", voice_version="v1", **kw)
+
+
+def test_fix3_turnaround_status_must_be_locked():
+    ok = _spec()
+    assert build_character_finalization_package(_turn(ok, _turn_lock(ok)))["character_id"] == "1"
+    for status in ("pending", "queued", "approved", "failed", "LOCKED", "", None, "garbage"):
+        spec = _spec()
+        spec.status = status
+        _reject(lambda spec=spec: _turn(spec, _turn_lock(spec)), needle="status")
+
+
+def test_fix3_turnaround_lock_hash_recomputed():
+    spec = _spec()
+    for bad in ("", "deadbeef", hashlib.sha256(b"other").hexdigest(), None):
+        _reject(lambda bad=bad: _turn(spec, _turn_lock(spec, lock_hash=bad)), needle="lock_hash")
+    lock = _turn_lock(spec)  # 竄改 approved_images 但沿用舊 hash
+    lock.approved_images[0]["sha256"] = hashlib.sha256(b"evil").hexdigest()
+    _reject(lambda: _turn(spec, lock), needle="lock_hash")
+    lock2 = _turn_lock(spec)
+    lock2.approved_images = "not-a-list"
+    _reject(lambda: _turn(spec, lock2), needle="approved_images")
+    lock3 = _turn_lock(spec)
+    lock3.approved_images = [object(), object(), object()]  # 不可序列化 → compute 失敗
+    _reject(lambda: _turn(spec, lock3), needle="lock_hash")
+
+
+def test_fix3_turnaround_lock_spec_consistency():
+    spec = _spec()
+    for field, value in (("project_id", 99), ("character_id", 2), ("costume_version", "v9")):
+        _reject(lambda f=field, v=value: _turn(spec, _turn_lock(spec, **{f: v})), needle=f"lock.{field}")
+
+
+def test_fix3_turnaround_sha_format_and_counts():
+    spec = _spec()
+    good = hashlib.sha256(b"front").hexdigest()
+    for bad in ("x", "AB", good.upper(), good[:63], good + "a", None, 5, ""):
+        entries = [{"filename": "f.png", "sha256": bad}] + [
+            {"filename": f"{v}.png", "sha256": hashlib.sha256(v.encode()).hexdigest()} for v in ("side", "back")]
+        _reject(lambda entries=entries: _turn(spec, _turn_lock(spec, approved_images=entries)), needle="sha256")
+    _reject(lambda: _turn(spec, _turn_lock(spec, imgs=("front", "side", "back", "x", "y"))), needle="多於 views")
+    # 少於 views → 仍為缺件（CHARACTER_INVALID 之外的既有語意）
+    raw = _turn(spec, _turn_lock(spec, imgs=("front",)))
+    _reject(lambda: build_character_finalization_package(raw), code="CHARACTER_INCOMPLETE")
+    # 無 lock（status 已 locked）→ 缺件
+    _reject(lambda: build_character_finalization_package(_turn(spec, None)), code="CHARACTER_INCOMPLETE")
+
+
+def test_fix3_turnaround_views_and_object_types():
+    for views in (["front", "front", "back"], ["front", "evil", "back"], "front", ("front", "side", "back"), [1, 2, 3]):
+        spec = _spec()
+        spec.views = views
+        _reject(lambda spec=spec: _turn(spec, None), needle="views")
+    spec = _spec()
+    duck_spec = SimpleNamespace(**{**spec.__dict__})  # N01：鴨子型別 spec 不得通過
+    _reject(lambda: _turn(duck_spec, None), needle="TurnaroundSpec")
+    _reject(lambda: _turn({"character_id": 1}, None), needle="TurnaroundSpec")
+    duck_lock = SimpleNamespace(**{**_turn_lock(spec).__dict__}, compute_lock_hash=lambda: "x")  # N02
+    _reject(lambda: _turn(spec, duck_lock), needle="LockRecord")
+    _reject(lambda: _turn(spec, {"approved_images": []}), needle="LockRecord")
+
+
+def test_fix3_c1_control_boundary_and_c0_c1_ranges():
+    base = _real_bundle_record(version=1)
+    for code in (0x00, 0x1f, 0x7f, 0x80, 0x9e, 0x9f):  # M40：C1 上界 0x9f 必拒
+        _reject(lambda code=code: build_character_finalization_package(
+            {**_adapt(base), "name": "a" + chr(code) + "b"}), code="INVALID_FIELD")
+    ok = build_character_finalization_package({**_adapt(base), "name": "a b"})  # 0xa0 非控制字元
+    assert ok["name"] == "a b"
