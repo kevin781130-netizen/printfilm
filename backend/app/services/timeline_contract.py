@@ -16,11 +16,25 @@ import hashlib
 import json
 from typing import Any, Optional
 
+# F1：track_kind 合法值**以既有模型实际定义为准**（不自创）——
+# app.models_timeline_v3.TRACK_KINDS = ("video", "audio", "music", "subtitle")。
+from app.models_timeline_v3 import TRACK_KINDS as _MODEL_TRACK_KINDS
+
 MIN_TOTAL_SEC = 180.0
-DEFAULT_AV_TOLERANCE_MS = 40  # ≈ 25fps 一格（明确容差）
+DEFAULT_AV_TOLERANCE_MS = 40  # ≈ 25fps 一格（明确容差；起點偏移同容差，F4）
 DEFAULT_MIN_VISIBLE_MS = 40   # 转场后每镜最小可见时长（≈1 帧 @25fps）
 TRANSITIONS: tuple[str, ...] = ("cut", "fade", "dissolve", "wipe", "slide")
-TRACK_KINDS: tuple[str, ...] = ("video", "audio", "subtitle")
+TRACK_KINDS: tuple[str, ...] = tuple(_MODEL_TRACK_KINDS)
+# F3：上限常数（不误杀 600 秒、数千 clip 的正常案例）。
+MAX_CLIPS = 10000                      # 数千 clip 正常案例必可容纳
+MAX_CLIP_DURATION_MS = 86_400_000      # 24h（600s=600_000ms 远低，不误杀）
+MAX_PROPERTIES_DEPTH = 32
+# clip 键白名单（= TimelineClip 实际栏位子集；未知键如 sourceOutMs 拼字错必拒，F3）。
+CLIP_KEYS: frozenset = frozenset({
+    "track_kind", "track_index", "shot_ref", "clip_ref", "source_version",
+    "media_ref", "source_in_ms", "source_out_ms", "timeline_start_ms",
+    "transition", "transition_duration_ms", "label", "enabled", "properties",
+})
 
 
 class TimelineContractError(ValueError):
@@ -54,10 +68,34 @@ def _require_str(value: Any, name: str) -> str:
     return value.strip()
 
 
+def _check_properties_depth(value: Any, depth: int = 0) -> None:
+    """F3：properties 巢状深度上限（防深巢滥用）。"""
+    if depth > MAX_PROPERTIES_DEPTH:
+        raise TimelineContractError("NESTING_TOO_DEEP",
+                                    f"properties 巢状深度 > {MAX_PROPERTIES_DEPTH}")
+    if isinstance(value, dict):
+        for v in value.values():
+            _check_properties_depth(v, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _check_properties_depth(v, depth + 1)
+
+
 def validate_clip(raw: Any, index: int) -> dict[str, Any]:
-    """逐 clip 严格验证（G6 缺 media/label 于此 fail-closed）。"""
+    """逐 clip 严格验证（G6 缺 media/label 于此 fail-closed）。
+
+    F2：字幕文字以 ``properties["text"]`` 为准（真实管线语意）；``label``
+    仅为识别子，作回退并在 normalized clip 同时保留两者。
+    F3：未知键必拒（CLIP_KEYS 白名单＝TimelineClip 实际栏位）。
+    """
     if not isinstance(raw, dict):
         raise TimelineContractError("CLIP_NOT_OBJECT", f"clips[{index}] 必为 object")
+    extra_keys = set(raw) - CLIP_KEYS
+    if extra_keys:
+        raise TimelineContractError(
+            "SCHEMA_EXTRA_KEYS",
+            f"clips[{index}] 未知键（拼字错？）：{sorted(extra_keys)}；"
+            f"白名单={sorted(CLIP_KEYS)}")
     kind = raw.get("track_kind")
     if kind not in TRACK_KINDS:
         raise TimelineContractError("INVALID_TRACK_KIND",
@@ -87,18 +125,40 @@ def validate_clip(raw: Any, index: int) -> dict[str, Any]:
         raise TimelineContractError("INVALID_MEDIA_REF", f"clips[{index}].media_ref 必为字串")
     media_ref = media_ref.strip()
     tc = timecode_ms(start)
-    # G6：缺镜/缺音轨 fail-closed＋时间码
+    # G6：缺镜/缺音轨 fail-closed＋时间码（F1：music 为 audio 家族，缺 media 同拒）
     if kind == "video" and not media_ref:
         raise TimelineContractError("MISSING_MEDIA",
                                     f"video clip 缺 media_ref @ {tc}（shot_ref={raw.get('shot_ref', '')!r}）")
-    if kind == "audio" and not media_ref:
+    if kind in ("audio", "music") and not media_ref:
         raise TimelineContractError("MISSING_AUDIO",
-                                    f"audio clip 缺 media_ref @ {tc}（shot_ref={raw.get('shot_ref', '')!r}）")
+                                    f"{kind} clip 缺 media_ref @ {tc}（shot_ref={raw.get('shot_ref', '')!r}）")
     label = raw.get("label", "")
     if not isinstance(label, str):
         raise TimelineContractError("INVALID_LABEL", f"clips[{index}].label 必为字串")
-    if kind == "subtitle" and not label.strip():
-        raise TimelineContractError("MISSING_SUBTITLE_TEXT", f"subtitle clip 缺 label @ {tc}")
+    # F2/F3：properties 必为可序列化 object＋深度上限；字幕文字以 properties.text 为准。
+    properties = raw.get("properties")
+    if properties is None:
+        properties = {}
+    if not isinstance(properties, dict):
+        raise TimelineContractError("INVALID_PROPERTIES",
+                                    f"clips[{index}].properties 必为 object 或 null")
+    _check_properties_depth(properties)
+    try:
+        json.dumps(properties, ensure_ascii=True)
+    except (TypeError, ValueError) as exc:
+        raise TimelineContractError("INVALID_PROPERTIES",
+                                    f"clips[{index}].properties 不可 JSON 序列化：{exc}") from exc
+    text = ""
+    if kind == "subtitle":
+        raw_text = properties.get("text")
+        if isinstance(raw_text, str) and raw_text.strip():
+            text = raw_text.strip()  # F2：真实字幕文字在 properties["text"]
+        elif label.strip():
+            text = label.strip()  # F2：label 仅为识别子——作回退（两者皆空才拒）
+        if not text:
+            raise TimelineContractError(
+                "MISSING_SUBTITLE_TEXT",
+                f"subtitle clip 缺文字（properties.text 与 label 皆空）@ {tc}")
     shot_ref = raw.get("shot_ref", "")
     if not isinstance(shot_ref, str):
         raise TimelineContractError("INVALID_SHOT_REF", f"clips[{index}].shot_ref 必为字串")
@@ -106,6 +166,11 @@ def validate_clip(raw: Any, index: int) -> dict[str, Any]:
     if track_index < 1:
         raise TimelineContractError("INVALID_TRACK_INDEX", f"clips[{index}].track_index < 1")
     duration = src_out - src_in
+    # F3：单镜时长上限（600s 正常案例不误杀）。
+    if duration > MAX_CLIP_DURATION_MS:
+        raise TimelineContractError(
+            "CLIP_DURATION_EXCEEDS",
+            f"clips[{index}] 时长 {duration}ms > 上限 {MAX_CLIP_DURATION_MS}ms @ {tc}")
     if kind == "video" and transition != "cut" and trans_ms > duration:
         raise TimelineContractError("TRANSITION_EXCEEDS_DURATION",
                                     f"clips[{index}] transition {trans_ms}ms > 时长 {duration}ms @ {tc}")
@@ -123,6 +188,8 @@ def validate_clip(raw: Any, index: int) -> dict[str, Any]:
         "transition_duration_ms": trans_ms,
         "enabled": enabled,
         "label": label.strip(),
+        "text": text,          # F2：字幕文字（properties.text 优先，label 回退）
+        "properties": properties,
     }
 
 
@@ -134,6 +201,10 @@ def build_and_validate_timeline(clips: Any, *,
         raise TimelineContractError("CLIPS_NOT_LIST", "clips 必为 list")
     if not clips:
         raise TimelineContractError("CLIPS_EMPTY", "clips 不可为空")
+    # F3：clip 数上限（数千正常案例不误杀）。
+    if len(clips) > MAX_CLIPS:
+        raise TimelineContractError("CLIPS_TOO_MANY",
+                                    f"clip 数 {len(clips)} > 上限 {MAX_CLIPS}")
     validated = [validate_clip(c, i) for i, c in enumerate(clips)]
     enabled = [c for c in validated if c["enabled"]]
     if not enabled:
@@ -157,7 +228,12 @@ def build_and_validate_timeline(clips: Any, *,
 def validate_av_alignment(timeline: dict[str, Any], *,
                           tolerance_ms: int = DEFAULT_AV_TOLERANCE_MS,
                           ) -> dict[str, Any]:
-    """G2：逐镜 A/V 长度对齐（video vs audio by shot_ref；明确容差）。"""
+    """G2：逐镜 A/V 对齐（video vs audio by shot_ref；明确容差）。
+
+    F4：除 duration 差外，**起點偏移**（|video_start − audio_start|）同容差比對。
+    F1：``music``（BGM）为 audio 家族但**不属单镜对白轨**——不参与逐镜对齐
+    （BGM 横跨全片，逐镜对齐会误杀），仅参与 G6 media 存在性验证。
+    """
     clips = timeline.get("clips") if isinstance(timeline, dict) else None
     if not isinstance(clips, list):
         raise TimelineContractError("INVALID_TIMELINE", "timeline 缺 clips")
@@ -179,12 +255,21 @@ def validate_av_alignment(timeline: dict[str, Any], *,
             if diff > tolerance_ms:
                 raise TimelineContractError(
                     "AV_MISALIGNED",
-                    f"shot {shot!r} A/V 差 {diff}ms > 容差 {tolerance_ms}ms："
+                    f"shot {shot!r} A/V 时长差 {diff}ms > 容差 {tolerance_ms}ms："
                     f"video {v['duration_ms']}ms @ {timecode_ms(v['timeline_start_ms'])}，"
                     f"audio {a['duration_ms']}ms @ {timecode_ms(a['timeline_start_ms'])}")
+            # F4：起點偏移比对（同容差）。
+            start_diff = abs(v["timeline_start_ms"] - a["timeline_start_ms"])
+            if start_diff > tolerance_ms:
+                raise TimelineContractError(
+                    "AV_START_MISALIGNED",
+                    f"shot {shot!r} A/V 起点偏移 {start_diff}ms > 容差 {tolerance_ms}ms："
+                    f"video start @ {timecode_ms(v['timeline_start_ms'])}，"
+                    f"audio start @ {timecode_ms(a['timeline_start_ms'])}")
             checks.append({"shot_ref": shot, "diff_ms": diff,
+                           "start_diff_ms": start_diff,
                            "timeline_start_ms": v["timeline_start_ms"]})
-    # 孤儿 audio（无对应 video）
+    # 孤儿 audio（无对应 video；music BGM 不在此列——F1）
     video_shots = {v["shot_ref"] for v in videos}
     for a in audios:
         if a["shot_ref"] not in video_shots:
@@ -195,7 +280,13 @@ def validate_av_alignment(timeline: dict[str, Any], *,
 
 
 def validate_subtitles(timeline: dict[str, Any]) -> dict[str, Any]:
-    """G3：字幕安全区——每字幕 clip 必完整落于某 video clip 时间跨度内。"""
+    """G3：字幕安全验证——每字幕 clip 必完整落于某 video clip 时间跨度内。
+
+    **现行定义（F4 载明，避免命名误导）**：安全区＝「含于 video 跨度」
+    （含边界），非像素级 title-safe 边缘——程式库无既有 title-safe 定义
+    （QA grep safe_area/title_safe 于 timeline 为零命中）。若未来需真
+    title-safe（像素边距），应另依分辨率定义并新增验证，勿误用本函数名。
+    """
     clips = timeline.get("clips") if isinstance(timeline, dict) else None
     if not isinstance(clips, list):
         raise TimelineContractError("INVALID_TIMELINE", "timeline 缺 clips")
@@ -357,4 +448,5 @@ __all__ = ["TimelineContractError", "build_and_validate_timeline",
            "align_cuts_to_beats", "align_cuts_to_phrases", "serialize_timeline",
            "deserialize_timeline", "validate_clip", "timecode_ms",
            "MIN_TOTAL_SEC", "DEFAULT_AV_TOLERANCE_MS", "DEFAULT_MIN_VISIBLE_MS",
-           "TRANSITIONS", "TRACK_KINDS"]
+           "TRANSITIONS", "TRACK_KINDS", "MAX_CLIPS", "MAX_CLIP_DURATION_MS",
+           "MAX_PROPERTIES_DEPTH", "CLIP_KEYS"]
