@@ -2,7 +2,8 @@
 
 設計要點：
 - 每鏡獨立狀態（pending/running/done/failed）與 attempts/error；每鏡結束後原子保存檢查點。
-- 續跑時 done 鏡頭**僅引用 artifact、不重算**；running 視為中斷未完成 → 重跑。
+- 續跑時 done 鏡頭**僅引用 artifact、不重算**（artifact 檔案存在時）；缺失則改判未完成重跑；
+  running 視為中斷未完成 → 重跑；failed 已達 max_attempts → 跳過（不重跑/不重費）。
 - 每鏡逾時（thread + result timeout）記錄 TIMEOUT，不靜默截斷；單鏡失敗可重試 max_attempts。
 - 不內建 GPU/ComfyUI 細節；provider 為注入函式（假 provider 即可）。
 """
@@ -11,8 +12,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -134,19 +136,32 @@ def load_checkpoint(path: str | Path) -> Optional[JobCheckpoint]:
 
 
 def _run_call_with_timeout(fn: Callable[[], str], timeout_sec: float) -> tuple[Optional[str], Optional[str]]:
-    """回傳 (artifact, error)；逾時回 (None, TIMEOUT 錯誤)。執行緒不 join（避免卡住）。"""
+    """回傳 (artifact, error)；逾時回 (None, TIMEOUT 錯誤)。
+
+    執行器/執行緒為 **daemon**：provider 永不返回時也不會阻礙進程退出
+   （concurrent.futures 預設非 daemon 執行緒於 interpreter exit 會 join）。
+    """
     if timeout_sec <= 0:
         return None, f"{ERROR_TIMEOUT}: timeout 須 > 0"
-    ex = ThreadPoolExecutor(max_workers=1)
-    fut = ex.submit(fn)
+    future: Future[str] = Future()
+
+    def _worker() -> None:
+        try:
+            future.set_result(fn())
+        except BaseException as exc:  # noqa: BLE001 - 原樣記錄 provider 錯誤
+            future.set_exception(exc)
+
+    thread = threading.Thread(target=_worker, name="fp180-a2-provider", daemon=True)
+    thread.start()
     try:
-        return fut.result(timeout=timeout_sec), None
+        return future.result(timeout=timeout_sec), None
     except FutureTimeout:
         return None, f"{ERROR_TIMEOUT}: exceeded {timeout_sec}s"
-    except Exception as exc:  # noqa: BLE001 - 需原樣記錄 provider 錯誤
+    except Exception as exc:
         return None, f"{type(exc).__name__}: {exc}"
     finally:
-        ex.shutdown(wait=False)
+        # 不 join（daemon 線程可能仍在跑；避免逾時時阻塞）
+        pass
 
 
 def run_job(
@@ -163,7 +178,9 @@ def run_job(
     """執行/續跑工作流；每鏡結果即時持久化。
 
     - done 鏡頭：跳過（只引用 artifact）。
-    - pending/failed(attempts<max_attempts)：執行；running 視為未完成 → 重跑。
+    - pending/failed(attempts<max_attempts)：執行；running 視為未完成 → 重跑；
+    failed(attempts>=max_attempts)：跳過（C1，保留失敗紀錄）；
+    done 但 artifact 缺失：重置 pending 並重跑（C2(a)）。
     - 每鏡逾時 → failed/TIMEOUT（不重試逾時，避免堆積執行緒）。
     - should_abort() 為 True → 立即停止並保存，回傳目前檢查點。
     """
@@ -190,7 +207,18 @@ def run_job(
 
     for state in checkpoint.shots:
         if state.status == STATUS_DONE:
-            continue  # 僅引用，不重算
+            if state.artifact and Path(state.artifact).exists():
+                continue  # 僅引用，不重算
+            # C2(a)：done 但 artifact 檔案缺失 → 改判未完成，重新生成（不靜默引用）
+            state.status = STATUS_PENDING
+            state.artifact = None
+            state.attempts = 0
+            state.error = "ARTIFACT_MISSING: 續跑重新生成"
+            state.updated_at = clock()
+            save_checkpoint(path, checkpoint)
+        elif state.status == STATUS_FAILED and state.attempts >= max_attempts:
+            # C1：已達 max_attempts 的永久失敗 → 續跑不重跑（避免重複計費），保留失敗紀錄
+            continue
         if should_abort is not None and should_abort():
             save_checkpoint(path, checkpoint)
             return checkpoint
@@ -228,10 +256,10 @@ def run_job(
     return checkpoint
 
 
-def summary(checkpoint: JobCheckpoint) -> dict[str, Any]:
+def summary(checkpoint: JobCheckpoint, *, max_attempts: Optional[int] = None) -> dict[str, Any]:
     done = [s for s in checkpoint.shots if s.status == STATUS_DONE]
     failed = [s for s in checkpoint.shots if s.status == STATUS_FAILED]
-    return {
+    result = {
         "job_id": checkpoint.job_id,
         "total": len(checkpoint.shots),
         "done": len(done),
@@ -239,3 +267,9 @@ def summary(checkpoint: JobCheckpoint) -> dict[str, Any]:
         "failed_shots": [{"shot_id": s.shot_id, "attempts": s.attempts, "error": s.error} for s in failed],
         "complete": len(failed) == 0 and len(done) == len(checkpoint.shots),
     }
+    if max_attempts is not None:
+        result["failed_at_max"] = [
+            {"shot_id": s.shot_id, "attempts": s.attempts, "error": s.error}
+            for s in failed if s.attempts >= max_attempts
+        ]
+    return result
