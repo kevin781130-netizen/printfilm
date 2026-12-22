@@ -23,10 +23,18 @@
     （明確回已存在、不安全覆寫——覆寫須級聯刪 script/episode/fragment，風險高）。
   - **F5**：真實 DB session 寫入時 project.id 為 None → PLAN_REQUIRES_PERSISTED_PROJECT
     （fail-closed；fake session 之 CPU 測試不經 DB，不受影響）。
+  - **FIX2（B-A）**：寫入改 async 核心 `write_plan_to_project_async`
+    （await execute/flush/commit）；`write_plan_to_project` 保留同步薄包裝
+    （fake/sync 與既有測試），遇 AsyncSession 立即 TypeError（非 AttributeError）。
+  - **FIX2（B-B）**：write 開頭以 `_validate_plan_envelope` 全量重驗（複用
+    LLM 驗證器）並使用回傳值；任何 session.add 前，失敗零 add／零查詢。
+  - **R2**：`MAX_TOTAL_SEC=10800`／`MAX_ORDER=100000`／`MAX_TARGET=86400`。
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import inspect
 import re
 from typing import Any, Callable, Optional
 
@@ -43,6 +51,10 @@ MAX_SCENES = 500
 MAX_CHARACTERS = 200
 MAX_STRING_LEN = 100_000
 MAX_JSON_DEPTH = 6
+# R2（FIX2）總長／order／target 上限：阻擋極端計畫與目標值（不誤殺 181–600s 正常短劇）
+MAX_TOTAL_SEC = 10_800        # 3 小時
+MAX_ORDER = 100_000
+MAX_TARGET = 86_400           # 24 小時
 FORMATS: tuple[str, ...] = ("short_drama", "manga_drama", "animation", "mv",
                             "vertical_ad")
 FORMAT_PRESETS: dict[str, dict[str, Any]] = {
@@ -71,16 +83,21 @@ class IdeaToPreprodError(ValueError):
         super().__init__(f"{code}: {message}")
 
 
+def _has_bad_chars(value: str) -> bool:
+    """零寬／控制／双向字元（含 BOM、word joiner、bidi 控制）。"""
+    return bool(_ID_BAD_RE.search(value)) or any(
+        0x7f <= ord(ch) <= 0x9f or ord(ch) in (0x200b, 0x200e, 0x200f)
+        or 0x202a <= ord(ch) <= 0x202e or 0x2060 <= ord(ch) <= 0x2064
+        or ord(ch) == 0xfeff for ch in value)
+
+
 def _require_text(value: Any, name: str) -> str:
     if not isinstance(value, str):
         raise IdeaToPreprodError("INVALID_FIELD", f"{name} 必為字串")
     if len(value) > MAX_STRING_LEN:
         raise IdeaToPreprodError("LIMIT_EXCEEDED",
                                  f"{name} 長度 {len(value)} 超過上限 {MAX_STRING_LEN}")
-    if _ID_BAD_RE.search(value) or any(
-            0x7f <= ord(ch) <= 0x9f or ord(ch) in (0x200b, 0x200e, 0x200f)
-            or 0x202a <= ord(ch) <= 0x202e or 0x2060 <= ord(ch) <= 0x2064
-            or ord(ch) == 0xfeff for ch in value):
+    if _has_bad_chars(value):
         raise IdeaToPreprodError("INVALID_FIELD", f"{name} 含零寬／控制／双向字元")
     stripped = value.strip()
     if not stripped:
@@ -102,6 +119,8 @@ def _optional_str(value: Any, name: str, *, default: str = "") -> str:
     if len(value) > MAX_STRING_LEN:
         raise IdeaToPreprodError("LIMIT_EXCEEDED",
                                  f"{name} 長度 {len(value)} 超過上限 {MAX_STRING_LEN}")
+    if _has_bad_chars(value):
+        raise IdeaToPreprodError("INVALID_FIELD", f"{name} 含零寬／控制／双向字元")
     return value
 
 
@@ -119,82 +138,74 @@ def _check_json_depth(raw: Any, *, name: str = "payload",
             _check_json_depth(value, name=f"{name}[{index}]", _depth=_depth + 1)
 
 
-def _validate_plan_payload(raw: Any, *, fmt: str,
-                           preset: dict[str, Any]) -> dict[str, Any]:
-    """LLM 输出之 JSON schema 严格验证（fail-closed；绝不静默修正）。"""
-    if not isinstance(raw, dict):
-        raise IdeaToPreprodError("LLM_INVALID_OUTPUT",
-                                 f"LLM 输出必为 dict（实得 {type(raw).__name__}）")
-    _check_json_depth(raw, name="plan")
-    extra = set(raw) - _TOP_LEVEL_KEYS
-    if extra:
-        raise IdeaToPreprodError("SCHEMA_EXTRA_KEYS",
-                                 f"多餘頂層欄位：{sorted(extra)}")
-    for required in ("characters", "scenes", "shots"):
-        if required not in raw:
-            raise IdeaToPreprodError("SCHEMA_MISSING_KEY", f"缺少 {required}")
-
-    characters_raw = raw["characters"]
-    if not isinstance(characters_raw, list):
+def _validate_characters(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
         raise IdeaToPreprodError("SCHEMA_TYPE", "characters 必為 list")
-    if len(characters_raw) > MAX_CHARACTERS:
+    if len(raw) > MAX_CHARACTERS:
         raise IdeaToPreprodError("LIMIT_EXCEEDED",
-                                 f"characters {len(characters_raw)} 超過上限 {MAX_CHARACTERS}")
-    characters: list[dict[str, Any]] = []
-    for i, ch in enumerate(characters_raw):
+                                 f"characters {len(raw)} 超過上限 {MAX_CHARACTERS}")
+    out: list[dict[str, Any]] = []
+    for i, ch in enumerate(raw):
         if not isinstance(ch, dict):
             raise IdeaToPreprodError("SCHEMA_TYPE", f"characters[{i}] 必為 object")
-        c_extra = set(ch) - _CHARACTER_KEYS
-        if c_extra:
+        extra = set(ch) - _CHARACTER_KEYS
+        if extra:
             raise IdeaToPreprodError("SCHEMA_EXTRA_KEYS",
-                                     f"characters[{i}] 多餘欄位：{sorted(c_extra)}")
-        name = _require_text(ch.get("name"), f"characters[{i}].name")
-        characters.append({
-            "name": name,
+                                     f"characters[{i}] 多餘欄位：{sorted(extra)}")
+        out.append({
+            "name": _require_text(ch.get("name"), f"characters[{i}].name"),
             "role": _optional_str(ch.get("role"), f"characters[{i}].role"),
             "voice_requirement": _optional_str(
                 ch.get("voice_requirement"), f"characters[{i}].voice_requirement"),
         })
+    return out
 
-    scenes_raw = raw["scenes"]
-    if not isinstance(scenes_raw, list):
+
+def _validate_scenes(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
         raise IdeaToPreprodError("SCHEMA_TYPE", "scenes 必為 list")
-    if len(scenes_raw) > MAX_SCENES:
+    if len(raw) > MAX_SCENES:
         raise IdeaToPreprodError("LIMIT_EXCEEDED",
-                                 f"scenes {len(scenes_raw)} 超過上限 {MAX_SCENES}")
-    scenes: list[dict[str, Any]] = []
-    for i, sc in enumerate(scenes_raw):
+                                 f"scenes {len(raw)} 超過上限 {MAX_SCENES}")
+    out: list[dict[str, Any]] = []
+    for i, sc in enumerate(raw):
         if not isinstance(sc, dict):
             raise IdeaToPreprodError("SCHEMA_TYPE", f"scenes[{i}] 必為 object")
-        s_extra = set(sc) - _SCENE_KEYS
-        if s_extra:
+        extra = set(sc) - _SCENE_KEYS
+        if extra:
             raise IdeaToPreprodError("SCHEMA_EXTRA_KEYS",
-                                     f"scenes[{i}] 多餘欄位：{sorted(s_extra)}")
-        scenes.append({
+                                     f"scenes[{i}] 多餘欄位：{sorted(extra)}")
+        out.append({
             "name": _require_text(sc.get("name"), f"scenes[{i}].name"),
             "description": _optional_str(sc.get("description"),
                                          f"scenes[{i}].description"),
         })
+    return out
 
-    shots_raw = raw["shots"]
-    if not isinstance(shots_raw, list):
+
+def _validate_shots(raw: Any, *, preset: dict[str, Any],
+                    fmt: str) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
         raise IdeaToPreprodError("SCHEMA_TYPE", "shots 必為 list")
-    if len(shots_raw) > MAX_SHOTS:
+    if len(raw) > MAX_SHOTS:
         raise IdeaToPreprodError("LIMIT_EXCEEDED",
-                                 f"shots {len(shots_raw)} 超過上限 {MAX_SHOTS}")
-    shots: list[dict[str, Any]] = []
+                                 f"shots {len(raw)} 超過上限 {MAX_SHOTS}")
+    out: list[dict[str, Any]] = []
     seen_orders: set[int] = set()
-    for i, sh in enumerate(shots_raw):
+    for i, sh in enumerate(raw):
         if not isinstance(sh, dict):
             raise IdeaToPreprodError("SCHEMA_TYPE", f"shots[{i}] 必為 object")
-        h_extra = set(sh) - _SHOT_KEYS
-        if h_extra:
+        extra = set(sh) - _SHOT_KEYS
+        if extra:
             raise IdeaToPreprodError("SCHEMA_EXTRA_KEYS",
-                                     f"shots[{i}] 多餘欄位：{sorted(h_extra)}")
+                                     f"shots[{i}] 多餘欄位：{sorted(extra)}")
         order = _strict_int(sh.get("order"), f"shots[{i}].order")
         if order < 1:
             raise IdeaToPreprodError("INVALID_FIELD",
                                      f"shots[{i}].order 必 >= 1")
+        if order > MAX_ORDER:
+            raise IdeaToPreprodError("LIMIT_EXCEEDED",
+                                     f"shots[{i}].order {order} 超過上限 {MAX_ORDER}")
         if order in seen_orders:
             raise IdeaToPreprodError("DUPLICATE_SHOT_ORDER",
                                      f"shot order {order} 重複")
@@ -204,8 +215,9 @@ def _validate_plan_payload(raw: Any, *, fmt: str,
             raise IdeaToPreprodError("INVALID_FIELD",
                                      f"shots[{i}].duration_sec 必 > 0")
         if duration > MAX_SHOT_DURATION_SEC:
-            raise IdeaToPreprodError("LIMIT_EXCEEDED",
-                                     f"shots[{i}].duration_sec {duration} 超過單鏡上限 {MAX_SHOT_DURATION_SEC}")
+            raise IdeaToPreprodError(
+                "LIMIT_EXCEEDED",
+                f"shots[{i}].duration_sec {duration} 超過單鏡上限 {MAX_SHOT_DURATION_SEC}")
         aspect = sh.get("aspect_ratio")
         if aspect is not None:
             if not isinstance(aspect, str) or aspect not in VALID_ASPECTS:
@@ -214,7 +226,7 @@ def _validate_plan_payload(raw: Any, *, fmt: str,
             if preset["locked"] and aspect != preset["aspect_ratio"]:
                 raise IdeaToPreprodError("ASPECT_LOCKED",
                                          f"{fmt} 锁定画幅 {preset['aspect_ratio']}")
-        shots.append({
+        out.append({
             "order": order,
             "duration_sec": duration,
             "dialogue": _optional_str(sh.get("dialogue"), f"shots[{i}].dialogue"),
@@ -222,18 +234,82 @@ def _validate_plan_payload(raw: Any, *, fmt: str,
                 sh.get("audio_requirement"), f"shots[{i}].audio_requirement"),
             "aspect_ratio": aspect if aspect is not None else preset["aspect_ratio"],
         })
-    shots.sort(key=lambda s: s["order"])
+    out.sort(key=lambda s: s["order"])
+    return out
 
-    title = _optional_str(raw.get("title"), "title", default="")
+
+def _validate_plan_payload(raw: Any, *, fmt: str,
+                           preset: dict[str, Any]) -> dict[str, Any]:
+    """LLM 输出之 JSON schema 严格验证（fail-closed；绝不静默修正）。"""
+    if not isinstance(raw, dict):
+        raise IdeaToPreprodError("LLM_INVALID_OUTPUT",
+                                 f"LLM 输出必为 dict（实得 {type(raw).__name__}）")
+    _check_json_depth(raw, name="payload")
+    extra = set(raw) - _TOP_LEVEL_KEYS
+    if extra:
+        raise IdeaToPreprodError("SCHEMA_EXTRA_KEYS",
+                                 f"多餘頂層欄位：{sorted(extra)}")
+    for required in ("characters", "scenes", "shots"):
+        if required not in raw:
+            raise IdeaToPreprodError("SCHEMA_MISSING_KEY", f"缺少 {required}")
     return {
         "format": fmt,
         "format_label": preset["label"],
         "aspect_ratio": preset["aspect_ratio"],
-        "title": title,
-        "characters": characters,
-        "scenes": scenes,
-        "shots": shots,
+        "title": _optional_str(raw.get("title"), "title", default=""),
+        "characters": _validate_characters(raw["characters"]),
+        "scenes": _validate_scenes(raw["scenes"]),
+        "shots": _validate_shots(raw["shots"], preset=preset, fmt=fmt),
     }
+
+
+_PLAN_ENVELOPE_KEYS = {"format", "format_label", "aspect_ratio", "title",
+                       "characters", "scenes", "shots"}
+
+
+def _validate_plan_envelope(plan: Any) -> dict[str, Any]:
+    """write_plan_to_project 全量重驗（B-B）：任何 session.add 之前執行。
+
+    複用 _validate_plan_payload 的同一項驗證器（characters/scenes/shots），
+    再驗 plan 外殼（format/aspect_ratio/總長/order）並回傳規範化計畫；
+    驗證失敗時呼叫端零 add、零查詢。
+    """
+    if not isinstance(plan, dict):
+        raise IdeaToPreprodError("INVALID_PLAN", "plan 必為 dict")
+    extra = set(plan) - _PLAN_ENVELOPE_KEYS
+    if extra:
+        raise IdeaToPreprodError("SCHEMA_EXTRA_KEYS",
+                                 f"plan 多餘欄位：{sorted(extra)}")
+    shots_raw = plan.get("shots")
+    if not shots_raw:
+        # 保留舊行為：空/缺 shots 為 INVALID_PLAN（既有測試斷言）
+        raise IdeaToPreprodError("INVALID_PLAN", "plan 无 shots，拒绝写入")
+    for key in ("characters", "scenes"):
+        if key not in plan:
+            raise IdeaToPreprodError("SCHEMA_MISSING_KEY", f"缺少 {key}")
+    fmt = plan.get("format")
+    if not isinstance(fmt, str) or fmt not in FORMATS:
+        raise IdeaToPreprodError("INVALID_PLAN",
+                                 f"plan.format {fmt!r} 非白名單：{FORMATS}")
+    preset = FORMAT_PRESETS[fmt]
+    aspect = plan.get("aspect_ratio", preset["aspect_ratio"])
+    if aspect != preset["aspect_ratio"]:
+        code = "ASPECT_LOCKED" if preset["locked"] else "INVALID_PLAN"
+        raise IdeaToPreprodError(
+            code, f"plan.aspect_ratio {aspect!r} 與格式 {fmt} 畫幅 "
+                  f"{preset['aspect_ratio']} 不符")
+    _check_json_depth(plan, name="plan")
+    # B-B：重用 _validate_plan_payload（LLM 驗證器）驗證核心欄位，回傳值即寫入依據。
+    core = {key: plan[key] for key in ("characters", "scenes", "shots")}
+    if "title" in plan:
+        core["title"] = plan["title"]
+    normalized = _validate_plan_payload(core, fmt=fmt, preset=preset)
+    total = sum(s["duration_sec"] for s in normalized["shots"])
+    if total > MAX_TOTAL_SEC:
+        raise IdeaToPreprodError(
+            "LIMIT_EXCEEDED",
+            f"計畫總長 {total}s 超過上限 {MAX_TOTAL_SEC}s")
+    return normalized
 
 
 def plan_from_idea(*, idea: str, format: str,
@@ -255,6 +331,10 @@ def plan_from_idea(*, idea: str, format: str,
         raise IdeaToPreprodError(
             "TARGET_BELOW_MIN",
             f"target_total_sec 必 >= {MIN_TOTAL_SEC}（實得 {target}）")
+    if target > MAX_TARGET:
+        raise IdeaToPreprodError(
+            "LIMIT_EXCEEDED",
+            f"target_total_sec 超過上限 {MAX_TARGET}（實得 {target}）")
     if not callable(llm):
         raise IdeaToPreprodError("LLM_REQUIRED", "llm 必為可呼叫物件（可注入介面）")
     preset = FORMAT_PRESETS[format]
@@ -277,6 +357,10 @@ def plan_from_idea(*, idea: str, format: str,
     raw = llm(payload)
     plan = _validate_plan_payload(raw, fmt=format, preset=preset)
     total = sum(s["duration_sec"] for s in plan["shots"])
+    if total > MAX_TOTAL_SEC:
+        raise IdeaToPreprodError(
+            "LIMIT_EXCEEDED",
+            f"計畫總長 {total}s 超過上限 {MAX_TOTAL_SEC}s")
     if total < target:
         return {
             "status": "gap",
@@ -293,100 +377,95 @@ def plan_from_idea(*, idea: str, format: str,
     }
 
 
-def write_plan_to_project(project: Any, plan: dict[str, Any], *,
-                          session: Any, episode_name: str = "第 1 集",
-                          source: str = "") -> dict[str, Any]:
-    """以**既有模型**寫入同一專案（不建重複模型）。
+def _is_db_session(session: Any) -> bool:
+    """真實 DB session（Async/Sync）判定；fake session 測試裝置不視為 DB。"""
+    return callable(getattr(session, "execute", None))
 
-    - ``DramaScript``：episode_content=plan JSON（↔ MCP ``drama_update_script``）
-    - ``DramaEpisode``：name=episode_name
-    - ``DramaEpisodeFragment``：sort_order 连号、content=shot JSON、
-      **duration_sec** 落档（↔ MCP ``production_create_shot.duration``，统一来源）
-    - ``DramaAsset``：type=character（↔ MCP ``production_upsert_asset``）
-    ``session`` 需具 ``add(obj)``（測試用 fake session，免 DB）。
-    """
+
+async def _add_obj(session: Any, obj: Any) -> None:
+    result = session.add(obj)
+    if inspect.isawaitable(result):
+        await result
+
+
+async def _maybe_flush(session: Any) -> None:
+    fn = getattr(session, "flush", None)
+    if callable(fn):
+        result = fn()
+        if inspect.isawaitable(result):
+            await result
+
+
+async def _maybe_commit(session: Any) -> None:
+    fn = getattr(session, "commit", None)
+    if callable(fn):
+        result = fn()
+        if inspect.isawaitable(result):
+            await result
+
+
+async def _write_plan_impl(project: Any, plan: dict[str, Any], *,
+                          session: Any, episode_name: str,
+                          source: str, commit: bool) -> dict[str, Any]:
     from app.models_drama import (DramaAsset, DramaEpisode,
                                   DramaEpisodeFragment, DramaScript)
 
-    if not isinstance(plan, dict) or "shots" not in plan or "format" not in plan:
-        raise IdeaToPreprodError("INVALID_PLAN", "plan 必為已验证之规划 dict")
-    shots = plan["shots"]
-    if not shots:
-        raise IdeaToPreprodError("INVALID_PLAN", "plan 无 shots，拒绝写入")
+    # B-B：先全量驗證（含 F1 上限/型別/零寬），任何 session.add 之前；
+    # 驗證失敗時 session 零 add／零查詢。
+    normalized = _validate_plan_envelope(plan)
 
-    # F5：真實 DB session 寫入時，project 必為已持久化（DramaEpisode.project_id NOT NULL；
-    # fake session 之 CPU 測試不經 DB，不受影響）。
-    if callable(getattr(session, "execute", None)) and getattr(project, "id", None) is None:
-        raise IdeaToPreprodError("PLAN_REQUIRES_PERSISTED_PROJECT",
-                                 "project 必為已持久化（id 不可為 None）再寫入規劃")
+    # F5：真實 DB session 須已持久化 project（DramaEpisode.project_id NOT NULL）。
+    if _is_db_session(session) and getattr(project, "id", None) is None:
+        raise IdeaToPreprodError(
+            "PLAN_REQUIRES_PERSISTED_PROJECT",
+            "project 必為已持久化（id 不可為 None）再寫入規劃")
 
-    # F4 冪等：同 project 已有前製規劃 → 明確回已存在（fail-closed，不安全覆寫：
-    # 覆寫需級聯刪 script/episode/fragment 與既有生成資料，風險高）。
-    if callable(getattr(session, "execute", None)):
+    # F4 冪等：真實 session 查 DramaScript；fake 掃 added。
+    if _is_db_session(session):
         from sqlalchemy import select
-        row = session.execute(select(DramaScript).where(DramaScript.project_id == project.id))
-        if row.scalar_one_or_none() is not None:
-            raise IdeaToPreprodError("PREPROD_PLAN_ALREADY_EXISTS",
-                                     f"project {project.id} 已有前製規劃；不覆寫，如需重寫請先刪除既有規劃")
+        result = session.execute(
+            select(DramaScript).where(DramaScript.project_id == project.id))
+        if inspect.isawaitable(result):
+            result = await result
+        if result.scalar_one_or_none() is not None:
+            raise IdeaToPreprodError(
+                "PREPROD_PLAN_ALREADY_EXISTS",
+                f"project {project.id} 已有前製規劃；不覆寫，如需重寫請先刪除既有規劃")
     else:
         for pending in getattr(session, "added", []) or []:
             if isinstance(pending, DramaScript) and getattr(pending, "project", None) is project:
-                raise IdeaToPreprodError("PREPROD_PLAN_ALREADY_EXISTS",
-                                         "同專案第二次寫入：已有前製規劃（明確回已存在，不覆寫）")
+                raise IdeaToPreprodError(
+                    "PREPROD_PLAN_ALREADY_EXISTS",
+                    "同專案第二次寫入：已有前製規劃（明確回已存在，不覆寫）")
 
-    # F2 寫入前重驗（單一來源＝A4 preprod_budget；呼叫端忽略 status 也不得寫入缺口計畫）。
-    _check_json_depth(plan, name="plan")
-    fmt = plan.get("format")
-    if not isinstance(fmt, str) or fmt not in FORMATS:
-        raise IdeaToPreprodError("INVALID_PLAN", f"plan.format {fmt!r} 非白名單：{FORMATS}")
-    preset = FORMAT_PRESETS[fmt]
-    if plan.get("aspect_ratio") != preset["aspect_ratio"]:
-        raise IdeaToPreprodError("INVALID_PLAN",
-                                 f"plan.aspect_ratio {plan.get('aspect_ratio')!r} 與格式 {fmt} 鎖定畫幅 {preset['aspect_ratio']} 不符")
-    seen_orders: set[int] = set()
-    for i, shot in enumerate(shots):
-        if not isinstance(shot, dict) or "duration_sec" not in shot:
-            raise IdeaToPreprodError("INVALID_PLAN", f"shots[{i}] 必為含 duration_sec 之 dict")
-        duration = shot["duration_sec"]
-        if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
-            raise IdeaToPreprodError("INVALID_PLAN", f"shots[{i}].duration_sec 必為 >0 之 int")
-        if duration > MAX_SHOT_DURATION_SEC:
-            raise IdeaToPreprodError("LIMIT_EXCEEDED", f"shots[{i}].duration_sec {duration} 超過單鏡上限 {MAX_SHOT_DURATION_SEC}")
-        order = shot.get("order")
-        if isinstance(order, bool) or not isinstance(order, int) or order < 1:
-            raise IdeaToPreprodError("INVALID_PLAN", f"shots[{i}].order 必為 >=1 之 int")
-        if order in seen_orders:
-            raise IdeaToPreprodError("DUPLICATE_SHOT_ORDER", f"shots[{i}].order {order} 重複（不得靜默重編）")
-        seen_orders.add(order)
-        aspect = shot.get("aspect_ratio")
-        if aspect is not None and aspect != preset["aspect_ratio"] and preset["locked"]:
-            raise IdeaToPreprodError("ASPECT_LOCKED",
-                                     f"shots[{i}].aspect_ratio {aspect!r} 違反 {fmt} 鎖定畫幅 {preset['aspect_ratio']}")
-    if not check_preprod_total_length(shots):
-        total_sec = sum(s["duration_sec"] for s in shots)
-        raise IdeaToPreprodError("PLAN_NOT_READY",
-                                 f"成片總鏡長 {total_sec} 秒 < 門檻 {MIN_TOTAL_SEC} 秒，尚缺 {MIN_TOTAL_SEC - total_sec} 秒；補足後再寫入")
+    # F2：總長門檻（A4 單一來源）；其餘欄位已由 _validate_plan_envelope 驗證。
+    if not check_preprod_total_length(normalized["shots"]):
+        total_sec = sum(s["duration_sec"] for s in normalized["shots"])
+        raise IdeaToPreprodError(
+            "PLAN_NOT_READY",
+            f"成片總鏡長 {total_sec} 秒 < 門檻 {MIN_TOTAL_SEC} 秒，"
+            f"尚缺 {MIN_TOTAL_SEC - total_sec} 秒；補足後再寫入")
 
     script = DramaScript(
         name="構想前製規劃",
         source=source or None,
-        summary={"format": plan.get("format"),
-                 "aspect_ratio": plan.get("aspect_ratio"),
-                 "title": plan.get("title", "")},
-        episode_content=plan,
+        summary={"format": normalized["format"],
+                 "aspect_ratio": normalized["aspect_ratio"],
+                 "title": normalized["title"]},
+        episode_content=normalized,
         params={"fp180_a5": True},
     )
     script.project = project
-    session.add(script)
+    await _add_obj(session, script)
 
     episode = DramaEpisode(name=episode_name,
                            params={"fp180_a5": True},
                            project_id=project.id if project.id is not None else None)
     episode.project = project
-    session.add(episode)
+    await _add_obj(session, episode)
 
     fragments = []
-    for i, shot in enumerate(shots):
+    for i, shot in enumerate(normalized["shots"]):
         fragment = DramaEpisodeFragment(
             sort_order=i,
             content=json.dumps(shot, ensure_ascii=False, sort_keys=True),
@@ -396,15 +475,14 @@ def write_plan_to_project(project: Any, plan: dict[str, Any], *,
                     "aspect_ratio": shot.get("aspect_ratio")},
         )
         fragment.episode = episode
-        session.add(fragment)
+        await _add_obj(session, fragment)
         fragments.append(fragment)
 
     assets = []
-    for ch in plan.get("characters", []):
+    for ch in normalized["characters"]:
         asset = DramaAsset(
             type="character",
-            # F3：asset_type 是媒體種類（DramaAssetCreate 預設 "image"（schemas_drama:213-220）、
-            # seed.py:526-533 角色資產同為 asset_type="image"）；type 才是角色標記。
+            # F3：asset_type 是媒體種類（DramaAssetCreate 預設 "image"、seed.py 慣例）。
             asset_type="image",
             name=ch.get("name"),
             params={"role": ch.get("role", ""),
@@ -412,17 +490,59 @@ def write_plan_to_project(project: Any, plan: dict[str, Any], *,
                     "fp180_a5": True},
         )
         asset.project = project
-        session.add(asset)
+        await _add_obj(session, asset)
         assets.append(asset)
+
+    if commit:
+        await _maybe_flush(session)
+        await _maybe_commit(session)
 
     return {
         "script": script,
         "episode": episode,
         "fragments": fragments,
         "assets": assets,
-        "total_sec": sum(s["duration_sec"] for s in shots),
+        "total_sec": sum(s["duration_sec"] for s in normalized["shots"]),
     }
 
 
+async def write_plan_to_project_async(
+    project: Any, plan: dict[str, Any], *, session: Any,
+    episode_name: str = "第 1 集", source: str = "",
+) -> dict[str, Any]:
+    """Async 寫入路徑（B-A）：await execute/flush/commit；真實 AsyncSession 正確。"""
+    return await _write_plan_impl(
+        project, plan, session=session, episode_name=episode_name,
+        source=source, commit=True)
+
+
+def write_plan_to_project(
+    project: Any, plan: dict[str, Any], *, session: Any,
+    episode_name: str = "第 1 集", source: str = "",
+) -> dict[str, Any]:
+    """同步薄包裝（向後相容，供 fake/sync session 與既有 CPU 測試）。
+
+    完整 async 實現請用 ``write_plan_to_project_async``；本函式遇
+    AsyncSession 会立即 TypeError（不再 AttributeError），避免在事件迴圈外錯用。
+    """
+    from sqlalchemy.ext.asyncio import AsyncSession
+    if isinstance(session, AsyncSession):
+        raise TypeError(
+            "write_plan_to_project 是同步包裝；AsyncSession 請 "
+            "await write_plan_to_project_async(...)")
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError(
+            "當前有事件迴圈；請 await write_plan_to_project_async(...)")
+    return asyncio.run(_write_plan_impl(
+        project, plan, session=session, episode_name=episode_name,
+        source=source, commit=False))
+
+
 __all__ = ["IdeaToPreprodError", "plan_from_idea", "write_plan_to_project",
-           "FORMATS", "FORMAT_PRESETS", "VALID_ASPECTS", "MIN_TOTAL_SEC"]
+           "write_plan_to_project_async", "FORMATS", "FORMAT_PRESETS",
+           "VALID_ASPECTS", "MIN_TOTAL_SEC", "MAX_TOTAL_SEC", "MAX_ORDER",
+           "MAX_TARGET"]
