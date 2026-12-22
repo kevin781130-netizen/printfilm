@@ -23,12 +23,36 @@ from app.models_timeline_v3 import TRACK_KINDS as _MODEL_TRACK_KINDS
 MIN_TOTAL_SEC = 180.0
 DEFAULT_AV_TOLERANCE_MS = 40  # ≈ 25fps 一格（明确容差；起點偏移同容差，F4）
 DEFAULT_MIN_VISIBLE_MS = 40   # 转场后每镜最小可见时长（≈1 帧 @25fps）
-TRANSITIONS: tuple[str, ...] = ("cut", "fade", "dissolve", "wipe", "slide")
+# F5：transition 單一來源＝編譯器 XFADE_TRANSITIONS（import，不自創）＋cut；
+# "none" 別名映射 cut；wipe/slide 為服務口徑、編譯器要求具方向名（wipeleft…/slideleft…），
+# 故不接受，以 TRANSITION_NOT_COMPILER_SUPPORTED 拒絕並說明。
+TRANSITION_ALIASES: dict[str, str] = {"none": "cut"}
+_XFADE_TRANSITIONS_CACHE: tuple[str, ...] | None = None
+
+
+def _compiler_transitions() -> tuple[str, ...]:
+    """延遲載入編譯器詞彙（避免模組載入時重依賴），結果快取。"""
+    global _XFADE_TRANSITIONS_CACHE
+    if _XFADE_TRANSITIONS_CACHE is None:
+        from app.services.ffmpeg_plan_compiler import XFADE_TRANSITIONS
+
+        _XFADE_TRANSITIONS_CACHE = tuple(sorted(XFADE_TRANSITIONS))
+    return _XFADE_TRANSITIONS_CACHE
+
+
+TRANSITIONS: tuple[str, ...] = ("cut",) + _compiler_transitions()
 TRACK_KINDS: tuple[str, ...] = tuple(_MODEL_TRACK_KINDS)
 # F3：上限常数（不误杀 600 秒、数千 clip 的正常案例）。
 MAX_CLIPS = 10000                      # 数千 clip 正常案例必可容纳
 MAX_CLIP_DURATION_MS = 86_400_000      # 24h（600s=600_000ms 远低，不误杀）
 MAX_PROPERTIES_DEPTH = 32
+# D4/D5：邊界/節拍上限（避免 O(B×N)；5000 邊界×20000 節拍為上限設計）。
+MAX_BOUNDARIES = 5000
+MAX_BEATS = 20000
+# D5：字串長度上限（media_ref 512 為模型欄位；label 200；字幕 text 4000）。
+MAX_MEDIA_REF_LEN = 512
+MAX_LABEL_LEN = 200
+MAX_SUBTITLE_TEXT_LEN = 4000
 # clip 键白名单（= TimelineClip 实际栏位子集；未知键如 sourceOutMs 拼字错必拒，F3）。
 CLIP_KEYS: frozenset = frozenset({
     "track_kind", "track_index", "shot_ref", "clip_ref", "source_version",
@@ -66,6 +90,31 @@ def _require_str(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise TimelineContractError("INVALID_STR", f"{name} 必为非空字串")
     return value.strip()
+
+
+_BAD_CHARS_RE = __import__("re").compile(
+    "[\u00ad\u200b-\u200f\u2028-\u2029\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]"
+)
+
+
+def _has_bad_chars(value: str) -> bool:
+    """D5：零寬/控制/双向字元（含 BOM/word joiner）拒絕。"""
+    return bool(_BAD_CHARS_RE.search(value)) or any(
+        0x7f <= ord(ch) <= 0x9f or ord(ch) in (0x200b, 0x200e, 0x200f)
+        or 0x202a <= ord(ch) <= 0x202e or 0x2060 <= ord(ch) <= 0x2064
+        or ord(ch) == 0xfeff for ch in value
+    )
+
+
+def _require_tolerance(value: Any, name: str) -> int:
+    """D4：tolerance 必為非負有限數（拒 bool/字串/NaN/inf），否則一致契約例外。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TimelineContractError("INVALID_TOLERANCE", f"{name} 必为数字（拒 bool/字符串）")
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        raise TimelineContractError("INVALID_TOLERANCE", f"{name} 不能为 NaN/inf")
+    if value < 0:
+        raise TimelineContractError("INVALID_TOLERANCE", f"{name} 不能为负")
+    return int(value)
 
 
 def _check_properties_depth(value: Any, depth: int = 0) -> None:
@@ -124,6 +173,13 @@ def validate_clip(raw: Any, index: int) -> dict[str, Any]:
     if not isinstance(media_ref, str):
         raise TimelineContractError("INVALID_MEDIA_REF", f"clips[{index}].media_ref 必为字串")
     media_ref = media_ref.strip()
+    # D5：長度上限（模型 512）＋零寬/控制/双向字元拒絕。
+    if len(media_ref) > MAX_MEDIA_REF_LEN:
+        raise TimelineContractError("MEDIA_REF_TOO_LONG",
+                                    f"clips[{index}].media_ref 長度 {len(media_ref)} > {MAX_MEDIA_REF_LEN}")
+    if _has_bad_chars(media_ref):
+        raise TimelineContractError("INVALID_MEDIA_REF",
+                                    f"clips[{index}].media_ref 含零寬/控制/双向字元")
     tc = timecode_ms(start)
     # G6：缺镜/缺音轨 fail-closed＋时间码（F1：music 为 audio 家族，缺 media 同拒）
     if kind == "video" and not media_ref:
@@ -135,6 +191,13 @@ def validate_clip(raw: Any, index: int) -> dict[str, Any]:
     label = raw.get("label", "")
     if not isinstance(label, str):
         raise TimelineContractError("INVALID_LABEL", f"clips[{index}].label 必为字串")
+    # D5：label 長度上限（模型 200）＋零寬/控制/双向字元拒絕。
+    if len(label) > MAX_LABEL_LEN:
+        raise TimelineContractError("LABEL_TOO_LONG",
+                                    f"clips[{index}].label 長度 {len(label)} > {MAX_LABEL_LEN}")
+    if _has_bad_chars(label):
+        raise TimelineContractError("INVALID_LABEL",
+                                    f"clips[{index}].label 含零寬/控制/双向字元")
     # F2/F3：properties 必为可序列化 object＋深度上限；字幕文字以 properties.text 为准。
     properties = raw.get("properties")
     if properties is None:
@@ -144,10 +207,10 @@ def validate_clip(raw: Any, index: int) -> dict[str, Any]:
                                     f"clips[{index}].properties 必为 object 或 null")
     _check_properties_depth(properties)
     try:
-        json.dumps(properties, ensure_ascii=True)
+        json.dumps(properties, ensure_ascii=True, allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise TimelineContractError("INVALID_PROPERTIES",
-                                    f"clips[{index}].properties 不可 JSON 序列化：{exc}") from exc
+                                    f"clips[{index}].properties 不可 JSON 序列化（含 NaN/inf）：{exc}") from exc
     text = ""
     if kind == "subtitle":
         raw_text = properties.get("text")
@@ -233,10 +296,12 @@ def validate_av_alignment(timeline: dict[str, Any], *,
     F4：除 duration 差外，**起點偏移**（|video_start − audio_start|）同容差比對。
     F1：``music``（BGM）为 audio 家族但**不属单镜对白轨**——不参与逐镜对齐
     （BGM 横跨全片，逐镜对齐会误杀），仅参与 G6 media 存在性验证。
+    D4：tolerance_ms 必為非負有限數（NaN/inf/bool/字串一律拒絕）。
     """
     clips = timeline.get("clips") if isinstance(timeline, dict) else None
     if not isinstance(clips, list):
         raise TimelineContractError("INVALID_TIMELINE", "timeline 缺 clips")
+    tolerance_ms = _require_tolerance(tolerance_ms, "tolerance_ms")
     videos = [c for c in clips if c["track_kind"] == "video" and c["enabled"]]
     audios = [c for c in clips if c["track_kind"] == "audio" and c["enabled"]]
     audio_by_shot: dict[str, list[dict]] = {}
@@ -309,6 +374,45 @@ def validate_subtitles(timeline: dict[str, Any]) -> dict[str, Any]:
     return {"placed_subtitles": placed, "count": len(placed)}
 
 
+def _overlapping_pairs(videos: list[dict[str, Any]]):
+    """D1：區間掃描（非只比相鄰）：長鏡內含兩鏡的非相鄰 cut/cut 亦可檢測。"""
+    ordered = sorted(videos, key=lambda c: (c["track_index"], c["timeline_start_ms"], c["timeline_end_ms"]))
+    for i, a in enumerate(ordered):
+        for b in ordered[i + 1:]:
+            if b["track_index"] != a["track_index"]:
+                continue
+            if b["timeline_start_ms"] >= a["timeline_end_ms"]:
+                break  # 同軌後續皆開始於 a 結束後
+            overlap = min(a["timeline_end_ms"], b["timeline_end_ms"]) - b["timeline_start_ms"]
+            if overlap > 0:
+                yield a, b, overlap
+
+
+def _check_video_compiler_parity(videos: list[dict[str, Any]]) -> None:
+    """F5/G4-parity：編譯器會拒的情形合約也拒（多 video 軌／視頻縫隙／cut 帶時長）。"""
+    if any(c["track_index"] != 1 for c in videos):
+        raise TimelineContractError(
+            "MULTI_VIDEO_TRACK",
+            f"video 軌 ≥ 2（track_index≠1）@ {timecode_ms(min(c['timeline_start_ms'] for c in videos))}；"
+            "編譯器僅支援單一 video 軌")
+    for c in videos:
+        if c["transition"] == "cut" and c["transition_duration_ms"] > 0:
+            raise TimelineContractError(
+                "CUT_WITH_DURATION",
+                f"cut 帶 transition_duration_ms={c['transition_duration_ms']}ms @ "
+                f"{timecode_ms(c['timeline_start_ms'])}；cut 須為 0")
+    for track in {c["track_index"] for c in videos}:
+        ordered = sorted((c for c in videos if c["track_index"] == track),
+                         key=lambda c: c["timeline_start_ms"])
+        for prev, nxt in zip(ordered, ordered[1:]):
+            if nxt["timeline_start_ms"] > prev["timeline_end_ms"]:
+                raise TimelineContractError(
+                    "VIDEO_GAP",
+                    f"video 軌 {track} 存在縫隙 {nxt['timeline_start_ms'] - prev['timeline_end_ms']}ms "
+                    f"@ {timecode_ms(prev['timeline_end_ms'])}→{timecode_ms(nxt['timeline_start_ms'])}；"
+                    "編譯器不允許視頻縫隙")
+
+
 def validate_transitions(timeline: dict[str, Any], *,
                          min_visible_ms: int = DEFAULT_MIN_VISIBLE_MS,
                          ) -> dict[str, Any]:
@@ -318,15 +422,10 @@ def validate_transitions(timeline: dict[str, Any], *,
         raise TimelineContractError("INVALID_TIMELINE", "timeline 缺 clips")
     videos = sorted((c for c in clips if c["track_kind"] == "video" and c["enabled"]),
                     key=lambda c: (c["track_index"], c["timeline_start_ms"]))
+    _check_video_compiler_parity(videos)
     absorbed: dict[int, int] = {id(c): 0 for c in videos}
     edges: list[dict[str, Any]] = []
-    for a, b in zip(videos, videos[1:]):
-        if a["track_index"] != b["track_index"]:
-            continue
-        overlap = min(a["timeline_end_ms"], b["timeline_end_ms"]) - \
-            max(a["timeline_start_ms"], b["timeline_start_ms"])
-        if overlap <= 0:
-            continue
+    for a, b, overlap in _overlapping_pairs(videos):
         if a["transition"] == "cut" and b["transition"] == "cut":
             raise TimelineContractError(
                 "CLIP_OVERLAP",
@@ -443,10 +542,85 @@ def deserialize_timeline(blob: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def clip_from_orm(clip: Any) -> dict[str, Any]:
+    """D1：把真實 models_timeline_v3.TimelineClip 轉合約輸入（保留 clip_ref/source_version）。"""
+    return {
+        "track_kind": clip.track_kind,
+        "track_index": int(clip.track_index),
+        "shot_ref": clip.shot_ref or "",
+        "clip_ref": clip.clip_ref or "",
+        "source_version": clip.source_version or "",
+        "media_ref": clip.media_ref or "",
+        "source_in_ms": int(clip.source_in_ms),
+        "source_out_ms": int(clip.source_out_ms),
+        "timeline_start_ms": int(clip.timeline_start_ms),
+        "transition": clip.transition or "cut",
+        "transition_duration_ms": int(clip.transition_duration_ms or 0),
+        "label": clip.label or "",
+        "enabled": bool(clip.enabled),
+        "properties": dict(clip.properties or {}),
+    }
+
+
+def clip_from_manifest(clip: dict[str, Any]) -> dict[str, Any]:
+    """D1：把 pin manifest clip dict（duration_ms/timeline_end_ms）轉合約輸入。
+
+    只輸出 CLIP_KEYS 欄位（duration_ms/timeline_end_ms/text 為合約衍生，不塞入），
+    並保留 clip_ref/source_version；duration 與 timeline_end_ms 衝突時拒絕。
+    """
+    if not isinstance(clip, dict):
+        raise TimelineContractError("MANIFEST_CLIP_NOT_OBJECT", "manifest clip 必为 object")
+    start = int(clip.get("timeline_start_ms", 0))
+    duration = clip.get("duration_ms")
+    if duration is None and clip.get("timeline_end_ms") is not None:
+        duration = int(clip["timeline_end_ms"]) - start
+    if duration is None:
+        raise TimelineContractError("MANIFEST_DURATION_MISSING", "manifest clip 缺 duration_ms/timeline_end_ms")
+    duration = int(duration)
+    if duration <= 0:
+        raise TimelineContractError("MANIFEST_DURATION_INVALID", f"manifest clip duration={duration}")
+    if clip.get("timeline_end_ms") is not None and int(clip["timeline_end_ms"]) - start != duration:
+        raise TimelineContractError("MANIFEST_DURATION_MISMATCH",
+                                    f"duration_ms={duration} 與 timeline_end_ms={clip['timeline_end_ms']} 不符")
+    src_in = int(clip.get("source_in_ms", 0))
+    return {
+        "track_kind": clip["track_kind"],
+        "track_index": int(clip.get("track_index", 1)),
+        "shot_ref": clip.get("shot_ref", ""),
+        "clip_ref": clip.get("clip_ref", ""),
+        "source_version": clip.get("source_version", ""),
+        "media_ref": clip.get("media_ref", ""),
+        "source_in_ms": src_in,
+        "source_out_ms": src_in + duration,
+        "timeline_start_ms": start,
+        "transition": clip.get("transition", "cut"),
+        "transition_duration_ms": int(clip.get("transition_duration_ms", 0)),
+        "label": clip.get("label", ""),
+        "enabled": bool(clip.get("enabled", True)),
+        "properties": clip.get("properties") or {},
+    }
+
+
+def timeline_from_orm(clips: Any) -> dict[str, Any]:
+    """以真實 ORM TimelineClip 清單建構＋驗證合約（G1）。"""
+    if not isinstance(clips, (list, tuple)):
+        raise TimelineContractError("CLIPS_NOT_LIST", "clips 必为 list")
+    return build_and_validate_timeline([clip_from_orm(c) for c in clips])
+
+
+def timeline_from_manifest(clips: Any) -> dict[str, Any]:
+    """以真實 _manifest_clip 輸出（pin manifest clip dict）建構＋驗證合約（G1）。"""
+    if not isinstance(clips, (list, tuple)):
+        raise TimelineContractError("CLIPS_NOT_LIST", "clips 必为 list")
+    return build_and_validate_timeline([clip_from_manifest(c) for c in clips])
+
+
 __all__ = ["TimelineContractError", "build_and_validate_timeline",
            "validate_av_alignment", "validate_subtitles", "validate_transitions",
            "align_cuts_to_beats", "align_cuts_to_phrases", "serialize_timeline",
            "deserialize_timeline", "validate_clip", "timecode_ms",
+           "clip_from_orm", "clip_from_manifest", "timeline_from_orm", "timeline_from_manifest",
            "MIN_TOTAL_SEC", "DEFAULT_AV_TOLERANCE_MS", "DEFAULT_MIN_VISIBLE_MS",
-           "TRANSITIONS", "TRACK_KINDS", "MAX_CLIPS", "MAX_CLIP_DURATION_MS",
-           "MAX_PROPERTIES_DEPTH", "CLIP_KEYS"]
+           "TRANSITIONS", "TRANSITION_ALIASES", "TRACK_KINDS", "MAX_CLIPS",
+           "MAX_CLIP_DURATION_MS", "MAX_PROPERTIES_DEPTH", "MAX_BOUNDARIES", "MAX_BEATS",
+           "MAX_MEDIA_REF_LEN", "MAX_LABEL_LEN", "MAX_SUBTITLE_TEXT_LEN", "CLIP_KEYS"]
