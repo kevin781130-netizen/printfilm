@@ -6,7 +6,10 @@ intervals plus provider parameter fields for the first batch.
 
 Contract:
 1. per-shot schedule: speaker, audio span, dialogue span, subtitle timecode
-   aligned with a 40ms grid tolerance (A6 timeline_contract precedent);
+   compared against the AUDIO-TRACK span (not the dialogue span) with a 40ms
+   tolerance (A6 timeline_contract precedent); a subtitle may therefore drift
+   anywhere inside the audio span and still pass (known limitation, deferred
+   to the wiring slice);
 2. role/time restriction: lip modification is allowed only inside that
    speaker's speaking intervals; other characters and non-speaking time
    are never modified (1/2/3 speakers per shot);
@@ -34,7 +37,7 @@ A6 timeline_contract semantics difference (for integrators):
   (internal comparisons stay float/integer ms, never the formatted string).
 - A6 rejects clip overflow into the video track; A11 does not trim clips,
   it only validates dialogue/subtitle/audio spans.
-- A6 `TimelineContractError(code, detail)`; A11 `LipsyncError(code,
+- A6 `TimelineContractError(code, message)` (attributes `.code`/`.detail`); A11 `LipsyncError(code,
   shot_id, timecode)` — callers must map by code, not type/message.
 - A6 REJECTS zero-width/bidi/BOM/C0/C1 control characters in clip text
   (`_BAD_CHARS_RE` + Cc range) — it does not merely count them; A11
@@ -707,7 +710,7 @@ def _normalize_first_batch(
             shot_id=shot_id,
             timecode=timecode,
         )
-    if keys <= _FIRST_BATCH_OUTPUT_KEYS:
+    if keys <= _FIRST_BATCH_OUTPUT_KEYS and keys & (_FIRST_BATCH_OUTPUT_KEYS - _FIRST_BATCH_INPUT_KEYS):
         values: dict[str, float | str] = {}
         for key in _FIRST_BATCH_OUTPUT_KEYS & keys:
             value = mapping[key]
@@ -744,7 +747,12 @@ def _normalize_first_batch(
                 shot_id=shot_id,
                 timecode=timecode,
             )
-        return values
+        # 輸出鍵 mapping 未給的欄位補預設（與 {} 及輸入鍵路徑一致，不回半套參數）
+        defaults = _first_batch_values(
+            leading_silence_ms=0.0, padding_ms=0.0, guidance_scale=1.0,
+            dtype="fp32", unet_cfg=1.0, shot_id=shot_id, timecode=timecode,
+        )
+        return {**defaults, **values}
     if not keys <= _FIRST_BATCH_INPUT_KEYS:
         unknown = sorted(keys - _FIRST_BATCH_INPUT_KEYS - _FIRST_BATCH_OUTPUT_KEYS)
         raise LipsyncError(
@@ -1034,6 +1042,7 @@ def merge_per_speaker(
                     line_end_ms=line.end_ms,
                     subtitle_start_ms=line.subtitle_start_ms,
                     subtitle_end_ms=line.subtitle_end_ms,
+                    subtitle_text=line.subtitle_text,
                     tolerance_ms=tol,
                     offset_ms=offset,
                     provider_params=params,
