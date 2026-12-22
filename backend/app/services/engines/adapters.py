@@ -377,6 +377,11 @@ H3_UNIFIED_GALLERY_LIMITATION = (
 H3_AUDIO_DURATION_UNVERIFIED = (
     "AUDIO_DURATION_UNVERIFIED: ffprobe 不可用，音訊時長（每段 2–15 秒、"
     "總計 ≤15 秒）未驗證")
+# B2：驅動音訊與參考音訊同一路徑時的去重標記（既有去重語意＝首次出現優先）。
+H3_DRIVE_AUDIO_DEDUPED = (
+    "DRIVE_AUDIO_DEDUPED_INTO_REFERENCE: 驅動音訊與參考音訊為同一路徑；"
+    "依去重語意（首次出現優先）僅保留一個參考音訊槽——不加Duplicate槽、"
+    "時長加總不重複計入")
 
 # 真實本機節點／權重（來源：E:\ShuZhidaoyan\app\comfyui\ComfyUI\custom_nodes\
 # ComfyUI-FeiHou-Easy-H3\nodes.py 的 NODE_CLASS_MAPPINGS 與 INPUT_TYPES，
@@ -442,8 +447,24 @@ def _probe_media_seconds(path: Path, *, ffprobe: str = "ffprobe") -> float | Non
         return None
 
 
-def normalize_h3_ref2va_references(reference_images: Any) -> tuple[tuple[int, str], ...]:
-    """正規化參考圖：(slot, path/url)；去重、上限 9、slot 缺號依序補（P1-2）。"""
+def _extract_media_value(entry: Any, kind: str) -> Any:
+    """从 dict／(slot, value) pair／纯值中取出媒体路径值（去重抽取，FP180-A1-FIX1）。"""
+    if isinstance(entry, dict):
+        return entry.get("url") or entry.get("path") or entry.get(kind)
+    if isinstance(entry, (list, tuple)) and len(entry) == 2:
+        return entry[1]
+    return entry
+
+
+def normalize_h3_ref2va_references(reference_images: Any, *,
+                                   max_count: int | None = None,
+                                   ) -> tuple[tuple[int, str], ...]:
+    """正規化參考圖：(slot, path/url)；去重、slot 缺號依序補（P1-2）。
+
+    ``max_count=None``（legacy 語意，向後兼容）：截断於
+    ``H3_REF2VA_MAX_REF_IMAGES``。``max_count=N``：去重後超過 N 即
+    ``ValueError`` fail-closed（絕不默默截断）。
+    """
     if reference_images is None:
         return ()
     if isinstance(reference_images, (str, bytes)):
@@ -451,12 +472,9 @@ def normalize_h3_ref2va_references(reference_images: Any) -> tuple[tuple[int, st
     out: list[tuple[int, str]] = []
     seen: set[str] = set()
     for index, entry in enumerate(reference_images):
-        if isinstance(entry, dict):
-            slot, value = entry.get("slot"), entry.get("url") or entry.get("path") or entry.get("image")
-        elif isinstance(entry, (list, tuple)) and len(entry) == 2:
-            slot, value = entry
-        else:
-            slot, value = None, entry
+        slot = entry.get("slot") if isinstance(entry, dict) else (
+            entry[0] if isinstance(entry, (list, tuple)) and len(entry) == 2 else None)
+        value = _extract_media_value(entry, "image")
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"參考圖 #{index} 缺少有效路徑")
         value = value.strip()
@@ -468,10 +486,13 @@ def normalize_h3_ref2va_references(reference_images: Any) -> tuple[tuple[int, st
         if isinstance(slot, bool) or not isinstance(slot, int) or slot < 0:
             raise ValueError(f"參考圖 slot 非法: {slot!r}")
         out.append((slot, value))
-        if len(out) >= H3_REF2VA_MAX_REF_IMAGES:
-            break
+    if max_count is not None and len(out) > max_count:
+        raise ValueError(
+            f"參考圖超過上限 {max_count}（去重後實得 {len(out)}）；"
+            "fail-closed 拒止，絕不默默截断")
+    limit = H3_REF2VA_MAX_REF_IMAGES if max_count is None else max_count
     out.sort(key=lambda item: item[0])
-    return tuple(out)
+    return tuple(out[:limit])
 
 
 def h3_ref2va_task_type(*, has_references: bool, tail_first: bool, audio: Any = None) -> str:
@@ -494,9 +515,7 @@ def _normalize_media_paths(entries: Any, *, max_count: int, kind: str) -> list[s
     out: list[str] = []
     seen: set[str] = set()
     for index, entry in enumerate(entries):
-        value = entry
-        if isinstance(entry, dict):
-            value = entry.get("url") or entry.get("path") or entry.get(kind)
+        value = _extract_media_value(entry, kind)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{kind} #{index} 缺少有效路徑")
         value = value.strip()
@@ -517,66 +536,56 @@ def normalize_h3_ref2va_media(
     reference_audios: Any = (),
     reference_videos: Any = (),
     audio: Any = None,
+    tail_frame: Any = None,
 ) -> dict[str, Any]:
     """FP180-A1：嚴格 9 圖／3 參考音訊／3 參考視頻＋混合最多 12 的正規化。
 
     回傳 dict：``images``（slot, path）tuple、``reference_audios``、
-    ``reference_videos``、``drive_audio``、``total``。任一上限超過即
-    ``ValueError``（fail-closed；不支援默默截斷）。
+    ``reference_videos``、``drive_audio``、``tail_frame``、``total``、
+    ``dedup_note``。任一上限超過（**含尾幀**，B1）即 ``ValueError``
+    fail-closed；``total`` 等於圖內實際媒體數。
     """
-    # 嚴格預計數：legacy normalize_h3_ref2va_references 會默默截斷於 9，
-    # 此處先數出去重後的有效值總數，超過上限即拒止（不默默丟資料）。
-    if reference_images is not None:
-        _raw = reference_images
-        if isinstance(_raw, (str, bytes)):
-            _raw = [_raw]
-        if not isinstance(_raw, (list, tuple)):
-            raise ValueError("reference_images 必為序列")
-        _seen: set[str] = set()
-        for _entry in _raw:
-            _value = _entry
-            if isinstance(_entry, dict):
-                _value = (_entry.get("url") or _entry.get("path")
-                          or _entry.get("image"))
-            elif isinstance(_entry, (list, tuple)) and len(_entry) == 2:
-                _value = _entry[1]
-            if not isinstance(_value, str) or not _value.strip():
-                continue
-            _seen.add(_value.strip())
-        if len(_seen) > H3_REF2VA_MAX_REF_IMAGES:
-            raise ValueError(
-                f"參考圖超過上限 {H3_REF2VA_MAX_REF_IMAGES}"
-                f"（去重後實得 {len(_seen)}）；fail-closed 拒止，絕不默默截斷")
-    images = normalize_h3_ref2va_references(reference_images)
-    if len(images) > H3_REF2VA_MAX_REF_IMAGES:
-        raise ValueError(
-            f"參考圖超過上限 {H3_REF2VA_MAX_REF_IMAGES}；fail-closed 拒止")
+    images = normalize_h3_ref2va_references(
+        reference_images, max_count=H3_REF2VA_MAX_REF_IMAGES)
     ref_audios = _normalize_media_paths(
-        reference_audios, max_count=H3_REF2VA_MAX_REFERENCE_AUDIOS, kind="reference_audios")
+        reference_audios, max_count=H3_REF2VA_MAX_REFERENCE_AUDIOS,
+        kind="reference_audios")
     ref_videos = _normalize_media_paths(
-        reference_videos, max_count=H3_REF2VA_MAX_REFERENCE_VIDEOS, kind="reference_videos")
+        reference_videos, max_count=H3_REF2VA_MAX_REFERENCE_VIDEOS,
+        kind="reference_videos")
     drive = None
     if audio is not None:
-        if isinstance(audio, (str, bytes)) and audio.strip():
-            drive = str(audio).strip()
-        elif isinstance(audio, dict):
-            v = audio.get("url") or audio.get("path") or audio.get("audio")
-            if not isinstance(v, str) or not v.strip():
-                raise ValueError("drive audio 缺少有效路徑")
-            drive = v.strip()
-        else:
-            raise ValueError("drive audio 必為路徑字串或 dict")
-    total = len(images) + len(ref_audios) + len(ref_videos) + (1 if drive else 0)
+        raw = _extract_media_value(audio, "audio")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("drive audio 缺少有效路徑或型別非法")
+        drive = raw.strip()
+    # B2：驅動音訊與參考音訊同一路徑 → 依既有去重語意（首次出現優先）僅
+    # 保留一個參考音訊槽，並誠實標記（不默默丟資料、不加 Duplicate 槽）。
+    dedup_note: str | None = None
+    if drive is not None and drive in ref_audios:
+        dedup_note = H3_DRIVE_AUDIO_DEDUPED
+        drive = None
+    # B1：尾幀計入混合上限（tail_first 時尾幀也是媒體槽之一）。
+    tail = None
+    if tail_frame is not None:
+        raw = _extract_media_value(tail_frame, "image")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("tail_frame 缺少有效路徑或型別非法")
+        tail = raw.strip()
+    total = (len(images) + len(ref_audios) + len(ref_videos)
+             + (1 if drive else 0) + (1 if tail else 0))
     if total > H3_REF2VA_MAX_TOTAL_MEDIA:
         raise ValueError(
             f"混合媒體總數超過上限 {H3_REF2VA_MAX_TOTAL_MEDIA}"
-            f"（實得 {total}）；官方模型規格為硬上限，fail-closed 拒止")
+            f"（實得 {total}，含尾幀）；官方模型規格為硬上限，fail-closed 拒止")
     return {
         "images": images,
         "reference_audios": ref_audios,
         "reference_videos": ref_videos,
         "drive_audio": drive,
+        "tail_frame": tail,
         "total": total,
+        "dedup_note": dedup_note,
     }
 
 
@@ -652,14 +661,18 @@ def build_h3_ref2va_workflow(
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt 不可為空")
     # FP180-A1：嚴格 9 圖／3 參考音訊／3 參考視頻＋混合 ≤12（fail-closed）。
+    # B1：尾幀（tail_first 時）計入混合上限；B2：驅動音訊與參考音訊去重。
     media_spec = normalize_h3_ref2va_media(
         reference_images=reference_images, reference_audios=reference_audios,
-        reference_videos=reference_videos, audio=audio)
+        reference_videos=reference_videos, audio=audio,
+        tail_frame=tail_frame if tail_first else None)
     refs = media_spec["images"]
     ref_audios = media_spec["reference_audios"]
     ref_videos = media_spec["reference_videos"]
     drive_audio = media_spec["drive_audio"]
     limitations: list[str] = [H3_UNIFIED_GALLERY_LIMITATION]
+    if media_spec["dedup_note"]:
+        limitations.append(media_spec["dedup_note"])
     all_audio = list(ref_audios) + ([drive_audio] if drive_audio else [])
     _, duration_limitations = _check_audio_durations(all_audio)
     limitations.extend(duration_limitations)
@@ -774,7 +787,8 @@ def build_h3_ref2va_workflow(
             "reference_audios": ref_audios,
             "reference_videos": ref_videos,
             "drive_audio": drive_audio,
-            "total_media": media_spec["total"],
+            "tail_frame": media_spec["tail_frame"],
+            "total_media": media_spec["total"],  # B1：等於圖內實際媒體數（含尾幀）
             "caps": {
                 "images": H3_REF2VA_MAX_REF_IMAGES,
                 "reference_audios": H3_REF2VA_MAX_REFERENCE_AUDIOS,
