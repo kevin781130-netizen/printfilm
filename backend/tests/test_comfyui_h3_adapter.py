@@ -854,3 +854,226 @@ def test_fp180_b2_dedup_duration_counted_once(monkeypatch):
     g = _fp180_build(reference_images=[], reference_audios=["same.wav"],
                      audio="same.wav")
     assert H3_AUDIO_DURATION_UNVERIFIED not in g["limitations"]
+
+
+# ==================== FP180-A10 FL2VA 追加测试（last_frame 支援；A1 原 47 支零弱化） ====================
+
+from typing import get_args as _a10_get_args
+
+from app.schemas_media_references import MediaReferenceRole as _A10Role
+from app.services.engines.adapters import (
+    FL2VA_FRAME_EXTENSIONS,
+    FL2VA_GRAPH_BASE_LIMITATION,
+    FL2VA_LENGTH_ASSUMPTION,
+    FL2VA_MODES,
+    FL2VA_REFERENCE_NOT_WIRED,
+    build_h3_fl2va_workflow,
+)
+
+
+def _a10_img(tmp_path, name="frame.png", data=b"img-bytes"):
+    p = tmp_path / name
+    p.write_bytes(data)
+    return str(p)
+
+
+# ---------- 模式与接线（镜像 comfy.py:611-644；不启动 ComfyUI） ----------
+
+def test_a10_last_frame_alone_mode_and_wiring(tmp_path):
+    last = _a10_img(tmp_path, "last.png")
+    g = build_h3_fl2va_workflow(prompt="p", last_frame=last)
+    assert g["mode"] == "last_frame"
+    assert g["task_type"] == "FL2VA"
+    # comfy.py:636-637：last_frame 模式以 LoadImage 900 接 last_frame
+    assert g["nodes"]["900"]["class_type"] == "LoadImage"
+    assert g["nodes"]["900"]["inputs"]["image"] == last
+    assert g["nodes"]["133"]["inputs"]["last_frame"] == ["900", 0]
+    assert "first_frame" not in g["nodes"]["133"]["inputs"]
+    assert "901" not in g["nodes"]
+
+
+def test_a10_first_frame_only_wiring(tmp_path):
+    first = _a10_img(tmp_path, "first.png")
+    g = build_h3_fl2va_workflow(prompt="p", first_frame=first)
+    assert g["mode"] == "first_frame"
+    assert g["nodes"]["133"]["inputs"]["first_frame"] == ["900", 0]
+    assert "last_frame" not in g["nodes"]["133"]["inputs"]
+
+
+def test_a10_first_last_mode_two_loaders(tmp_path):
+    first = _a10_img(tmp_path, "first.png")
+    last = _a10_img(tmp_path, "last.png")
+    g = build_h3_fl2va_workflow(prompt="p", first_frame=first, last_frame=last)
+    assert g["mode"] == "first_last"
+    # comfy.py:639-643：first_last 另建节点 901 接 last_frame
+    assert g["nodes"]["900"]["inputs"]["image"] == first
+    assert g["nodes"]["133"]["inputs"]["first_frame"] == ["900", 0]
+    assert g["nodes"]["901"]["inputs"]["image"] == last
+    assert g["nodes"]["133"]["inputs"]["last_frame"] == ["901", 0]
+
+
+def test_a10_provider_input_construction_contract(tmp_path):
+    # provider 输入构造（不启动 ComfyUI）：节点 133 仅实测槽位，length=秒×25fps
+    first = _a10_img(tmp_path, "first.png")
+    g = build_h3_fl2va_workflow(prompt="hello", first_frame=first,
+                                width=864, height=480, length_sec=6)
+    node = g["nodes"]["133"]
+    assert node["class_type"] == "MiniMaxH3ImageToVideo"
+    assert node["inputs"]["prompt"] == "hello"
+    assert node["inputs"]["width"] == 864
+    assert node["inputs"]["height"] == 480
+    assert node["inputs"]["length"] == 150  # 6s × 25fps（FL2VA_LENGTH_ASSUMPTION）
+    assert FL2VA_LENGTH_ASSUMPTION in g["limitations"]
+    assert FL2VA_GRAPH_BASE_LIMITATION in g["limitations"]
+
+
+def test_a10_tail_frame_exclusive(tmp_path):
+    first = _a10_img(tmp_path, "first.png")
+    with pytest.raises(ValueError) as ctx:
+        build_h3_fl2va_workflow(prompt="p", first_frame=first,
+                                tail_frame="tail.png")
+    assert "FL2VA_TAIL_FRAME_EXCLUSIVE" in str(ctx.value)
+
+
+def test_a10_no_frames_rejected():
+    with pytest.raises(ValueError) as ctx:
+        build_h3_fl2va_workflow(prompt="p")
+    assert "FL2VA_FRAME_REQUIRED" in str(ctx.value)
+
+
+# ---------- 帧档案 fail-closed（缺档/目录/0 位元组/_bad 副档名） ----------
+
+def test_a10_missing_frame_file(tmp_path):
+    with pytest.raises(ValueError) as ctx:
+        build_h3_fl2va_workflow(prompt="p",
+                                first_frame=str(tmp_path / "nope.png"))
+    assert "FL2VA_FRAME_MISSING" in str(ctx.value)
+
+
+def test_a10_frame_zero_bytes(tmp_path):
+    p = tmp_path / "empty.png"
+    p.write_bytes(b"")
+    with pytest.raises(ValueError) as ctx:
+        build_h3_fl2va_workflow(prompt="p", first_frame=str(p))
+    assert "FL2VA_FRAME_EMPTY" in str(ctx.value)
+
+
+def test_a10_frame_bad_extension(tmp_path):
+    bmp = tmp_path / "frame.bmp"
+    bmp.write_bytes(b"xx")
+    with pytest.raises(ValueError) as ctx:
+        build_h3_fl2va_workflow(prompt="p", first_frame=str(bmp))
+    assert "FL2VA_FRAME_BAD_EXT" in str(ctx.value)
+    # 合法副档名通过
+    png = _a10_img(tmp_path, "ok.png")
+    assert build_h3_fl2va_workflow(prompt="p", first_frame=png)["mode"] == "first_frame"
+
+
+def test_a10_frame_directory(tmp_path):
+    d = tmp_path / "adir"
+    d.mkdir()
+    with pytest.raises(ValueError) as ctx:
+        build_h3_fl2va_workflow(prompt="p", first_frame=str(d))
+    assert "FL2VA_FRAME_NOT_FILE" in str(ctx.value)
+
+
+def test_a10_length_bounds():
+    # length 检查先于帧档案验证：非法 length 即拒（0/16/-1/bool）
+    for bad in (0, 16, -1, True):
+        with pytest.raises(ValueError):
+            build_h3_fl2va_workflow(prompt="p", first_frame="x.png",
+                                    length_sec=bad)
+    # 合法 length 通过型别检查（帧档案不存在 → 缺档拒，证 length 检查先行）
+    with pytest.raises(ValueError) as ctx:
+        build_h3_fl2va_workflow(prompt="p", first_frame="x.png", length_sec=6)
+    assert "FL2VA_FRAME_MISSING" in str(ctx.value)
+
+
+# ---------- 上限边界（12 通过／13 拒绝；含 9 图加首尾帧组合） ----------
+
+def test_a10_cap_12_ok(tmp_path):
+    g = build_h3_fl2va_workflow(
+        prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
+        reference_images=[f"img_{i}.png" for i in range(6)],
+        reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+        reference_videos=["v1.mp4", "v2.mp4"])
+    assert g["media_semantics"]["total_media"] == 12  # 6+3+2+1帧
+
+
+def test_a10_cap_13_rejected(tmp_path):
+    with pytest.raises(ValueError) as ctx:
+        build_h3_fl2va_workflow(
+            prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
+            reference_images=[f"img_{i}.png" for i in range(6)],
+            reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+            reference_videos=["v1.mp4", "v2.mp4", "v3.mp4"])
+    assert "混合媒體總數超過上限 12" in str(ctx.value)
+
+
+def test_a10_cap_9img_plus_first_last(tmp_path):
+    # 9 图 + first + last = 11 ≤ 12 → 通过
+    g = build_h3_fl2va_workflow(
+        prompt="p",
+        first_frame=_a10_img(tmp_path, "f.png"),
+        last_frame=_a10_img(tmp_path, "l.png"),
+        reference_images=[f"img_{i}.png" for i in range(9)])
+    assert g["media_semantics"]["total_media"] == 11
+    # 9 图 + 3 音 + first = 13 → 拒绝（帧不得绕过上限）
+    with pytest.raises(ValueError):
+        build_h3_fl2va_workflow(
+            prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
+            reference_images=[f"img_{i}.png" for i in range(9)],
+            reference_audios=["a1.wav", "a2.wav", "a3.wav"])
+
+
+def test_a10_total_equals_actual_submitted(tmp_path):
+    g = build_h3_fl2va_workflow(
+        prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
+        reference_images=["i1.png", "i2.png"],
+        reference_audios=["a1.wav"])
+    sem = g["media_semantics"]
+    assert sem["total_media"] == 4  # 2 图 + 1 音 + 1 帧
+    # 图内实际接线槽仅帧（节点无参考槽）
+    assert sem["wired_graph_slots"] == 1
+    assert FL2VA_REFERENCE_NOT_WIRED in g["limitations"]
+    # 图内无参考音讯节点（不假造）
+    audio_nodes = [n for n in g["nodes"].values()
+                   if "Audio" in str(n.get("class_type", ""))]
+    assert audio_nodes == []
+
+
+# ---------- Ref2VA 拒止 first/last（comfy.py:371-373 pop 语义锁定） ----------
+
+def test_a10_ref2va_rejects_first_last(tmp_path):
+    f = _a10_img(tmp_path, "f.png")
+    with pytest.raises(ValueError) as ctx:
+        _fp180_build(prompt="p", first_frame=f)
+    assert "FL2VA_NOT_ALLOWED_IN_REF2VA" in str(ctx.value)
+    with pytest.raises(ValueError) as ctx:
+        _fp180_build(prompt="p", last_frame=f)
+    assert "FL2VA_NOT_ALLOWED_IN_REF2VA" in str(ctx.value)
+
+
+# ---------- 词彙与时长 ----------
+
+def test_a10_roles_use_media_reference_role_vocabulary(tmp_path):
+    # first/last 沿用 schemas_media_references.MediaReferenceRole 既有词彙（不自创）
+    roles = set(_a10_get_args(_A10Role))
+    assert "first_frame" in roles and "last_frame" in roles
+    g = build_h3_fl2va_workflow(
+        prompt="p",
+        first_frame=_a10_img(tmp_path, "f.png"),
+        last_frame=_a10_img(tmp_path, "l.png"))
+    assert g["media_semantics"]["first_frame"]["role"] in roles
+    assert g["media_semantics"]["last_frame"]["role"] in roles
+    assert tuple(g["media_semantics"]["caps"]["fl2va_modes"]) == FL2VA_MODES
+
+
+def test_a10_reference_audio_duration_still_validated(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "app.services.engines.adapters._probe_media_seconds",
+        lambda p, **kw: 1.0)
+    with pytest.raises(ValueError):
+        build_h3_fl2va_workflow(
+            prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
+            reference_audios=["short.wav"])
