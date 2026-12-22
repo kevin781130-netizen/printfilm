@@ -13,6 +13,8 @@ from app.services.character_contract import (
     build_character_finalization_package,
     build_finalization_packages,
     mark_regeneration_impact,
+    package_from_reference_bundle_character,
+    package_from_turnaround,
     validate_relay_settings,
 )
 from app.services.character_slot_model import OPTIONAL_SLOTS, REQUIRED_SLOTS, SLOT_BY_KEY
@@ -207,3 +209,154 @@ def test_relay_settings_validate_and_reject():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# ---------------------------------------------------------------------------
+# FP180-A12-FIX1（只追加）：F1 真實物件轉接、F2 邊界、F3 C0/C1、F4/F5、F6 語意
+# ---------------------------------------------------------------------------
+
+import hashlib  # noqa: E402
+
+from app.services.character_turnaround_service import LockRecord  # noqa: E402
+
+
+def _spec(cid=1, costume="v2"):
+    return TurnaroundSpec(project_id=1, character_id=cid, prompt="p", costume_version=costume)
+
+
+def _lock(images, costume="v2"):
+    import time as _t
+    return LockRecord(project_id=1, character_id=1, costume_version=costume,
+                      approved_images=[{"filename": f"{v}.png",
+                                        "sha256": hashlib.sha256(v.encode()).hexdigest(),
+                                        "received_at": _t.time()} for v in images])
+
+
+def test_f1_turnaround_full_package_via_real_objects():
+    pkg = build_character_finalization_package(
+        package_from_turnaround(_spec(), _lock(["front", "side", "back"]),
+                                name="主角", voice_version="voice-7"))
+    assert pkg["character_id"] == "1" and pkg["costume_version"] == "v2"
+    assert all(pkg["slots"][v]["asset_id"] for v in ("front", "side", "back"))
+    assert pkg["face_closeup_available"] is False  # turnaround 無特寫＝可選槽缺
+
+
+def test_f1_turnaround_missing_side_fails_closed():
+    raw = package_from_turnaround(_spec(), _lock(["front"]), name="主角", voice_version="voice-7")
+    with pytest.raises(CharacterContractError) as ctx:
+        build_character_finalization_package(raw)
+    assert ctx.value.code == "CHARACTER_INCOMPLETE"
+    assert any("side" in m and "back" in joined for m, joined in [(m, " ".join(ctx.value.details["missing"])) for m in ctx.value.details["missing"]])
+
+
+def test_f1_closeup_optional_and_version_regen_from_real_objects():
+    raw = package_from_turnaround(_spec(), _lock(["front", "side", "back"]),
+                                  name="主角", voice_version="voice-7", closeup_version="cu1")
+    pkg = build_character_finalization_package(raw)
+    assert pkg["face_closeup_available"] is True and pkg["slots"]["face_closeup"]["version"] == "cu1"
+    out = mark_regeneration_impact(pkg, character_id="1", view="front",
+                                   new_version="v3", downstream_refs=[])
+    assert out["old_version"] == "v2" and out["new_version"] == "v3"
+
+
+def test_f1_reference_bundle_record_adapter():
+    digest = hashlib.sha256(b"x").hexdigest()
+    record = {"id": "c9", "version": "v5",
+              "slots": {"front": {"asset_id": digest, "digest": digest, "approval_status": "LOCKED"},
+                        "side": {"asset_id": digest, "digest": digest, "approval_status": "APPROVED"},
+                        "back": {"asset_id": digest, "digest": digest, "approval_status": "APPROVED"}}}
+    pkg = build_character_finalization_package(
+        package_from_reference_bundle_character(record, name="配角", voice_version="v1"))
+    assert pkg["slots"]["front"]["asset_id"] == digest
+    bad = {**record, "slots": {**record["slots"],
+                               "back": {**record["slots"]["back"], "approval_status": "REJECTED"}}}
+    with pytest.raises(CharacterContractError) as ctx:
+        build_character_finalization_package(
+            package_from_reference_bundle_character(bad, name="配角", voice_version="v1"))
+    assert ctx.value.code == "CHARACTER_INVALID"
+
+
+def test_f2_total_12_ok_13_rejected():
+    ok = allocate_h3_ref_slots(_pkgs(3), upgrade_characters=["c0", "c1", "c2"],
+                               tail_frame=True, drive_audio=True, ref_videos=1)
+    assert ok["total_media"] == 12  # 恰好滿載
+    with pytest.raises(CharacterContractError) as ctx:
+        allocate_h3_ref_slots(_pkgs(3), upgrade_characters=["c0", "c1", "c2"],
+                              tail_frame=True, drive_audio=True, ref_videos=2)
+    assert ctx.value.details["over"]["total"]["used"] == 13
+
+
+@pytest.mark.parametrize("sec,ok", [(3.999, False), (4, True), (15, True), (15.001, False)])
+def test_f2_relay_segment_boundaries(sec, ok):
+    if ok:
+        assert validate_relay_settings({"enabled": True, "segment_sec": sec, "tail_first": False})["segment_sec"] == float(sec)
+    else:
+        with pytest.raises(CharacterContractError):
+            validate_relay_settings({"enabled": True, "segment_sec": sec, "tail_first": False})
+
+
+def test_f2_upgrade_missing_only_side_or_only_back():
+    raw_side = {"character_id": "c0", "slots": {"front": {"version": "v1"}, "back": {"version": "v1"}}}
+    with pytest.raises(CharacterContractError) as c1:
+        allocate_h3_ref_slots([raw_side], upgrade_characters=["c0"])
+    assert c1.value.code == "CHARACTER_INCOMPLETE" and "side" in str(c1.value.details)
+    raw_back = {"character_id": "c0", "slots": {"front": {"version": "v1"}, "side": {"version": "v1"}}}
+    with pytest.raises(CharacterContractError) as c2:
+        allocate_h3_ref_slots([raw_back], upgrade_characters=["c0"])
+    assert "back" in str(c2.value.details)
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "a\nb", "a\u0085b", "主\u200b角"])
+def test_f3_c0_c1_zero_width_rejected(bad):
+    with pytest.raises(CharacterContractError):
+        build_character_finalization_package(_char(name=bad))
+    with pytest.raises(CharacterContractError):
+        build_character_finalization_package(
+            _char(slots={**_char()["slots"], "front": {"version": f"v1{bad}"}}))
+
+
+def test_f2_character_and_version_caps_64_65():
+    chars = [_char(character_id=f"c{i}", name=f"角色{i}") for i in range(64)]
+    assert len(build_finalization_packages(chars)) == 64
+    with pytest.raises(CharacterContractError):
+        build_finalization_packages(chars + [_char(character_id="c64", name="多餘")])
+    v64 = "v" * 64
+    ok = build_character_finalization_package(
+        _char(slots={**_char()["slots"], "front": {"version": v64}}))
+    assert ok["slots"]["front"]["version"] == v64
+    with pytest.raises(CharacterContractError):
+        build_character_finalization_package(
+            _char(slots={**_char()["slots"], "front": {"version": "v" * 65}}))
+
+
+def test_f2_closeup_invalid_version_is_invalid_field():
+    with pytest.raises(CharacterContractError) as ctx:
+        build_character_finalization_package(
+            _char(slots={**_char()["slots"], "face_closeup": {"version": "v 1!"}}))
+    assert ctx.value.code == "INVALID_FIELD"
+
+
+def test_f4_non_dict_package_rejected():
+    with pytest.raises(CharacterContractError) as ctx:
+        allocate_h3_ref_slots(["x"], upgrade_characters=[])
+    assert ctx.value.code == "CHARACTER_INVALID"
+    with pytest.raises(CharacterContractError) as ctx2:
+        allocate_h3_ref_slots([{"character_id": "c0"}], upgrade_characters=[])
+    assert ctx2.value.code == "CHARACTER_INVALID"
+
+
+def test_f5_upgrade_unknown_and_string_rejected():
+    with pytest.raises(CharacterContractError) as ctx:
+        allocate_h3_ref_slots(_pkgs(2), upgrade_characters=["c9"])
+    assert ctx.value.code == "UNKNOWN_CHARACTER"
+    with pytest.raises(CharacterContractError):
+        allocate_h3_ref_slots(_pkgs(2), upgrade_characters="c0")
+
+
+def test_f6_malformed_version_not_reported_as_missing():
+    raw = package_from_turnaround(_spec(), _lock(["front", "side", "back"]),
+                                  name="主角", voice_version="voice-7")
+    raw["slots"]["front"]["version"] = "v 1!"
+    with pytest.raises(CharacterContractError) as ctx:
+        build_character_finalization_package(raw)
+    assert ctx.value.code == "INVALID_FIELD" and "front" in str(ctx.value.details)

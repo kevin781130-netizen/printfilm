@@ -14,6 +14,31 @@
 
 fail-closed：缺件（列角色名＋缺項）、重複版本引用、NaN/inf/bool/字串數字、
 零寬/控制字元、超長字串、數量上限，一律 CharacterContractError。
+
+FP180-A12-FIX1（REQA1 F1–F7）：
+- **F1 真實物件轉接（正式函式，本模組內）**：``package_from_turnaround(spec, lock, …)``
+  （真實 TurnaroundSpec＋LockRecord；approved_images[i] ↔ spec.views[i] 映射，
+  asset_id＝sha256、版本＝costume_version）與
+  ``package_from_reference_bundle_character(record, …)``（bundle 角色記錄
+  slots{asset_id,digest,approval_status}；approval_status 須 approved/locked、
+  digest 須 64 hex）。輸出皆再走 build_character_finalization_package 全量驗證。
+- **F3**：C0（\x00、\n 等 ord<0x20）與 C1（0x7f–0x9f）控制字元全拒。
+- **F4**：allocate 的 package 非 dict／缺 slots → CHARACTER_INVALID（不裸 TypeError）。
+- **F5**：upgrade_characters 須為 str 集合；未知 id → UNKNOWN_CHARACTER。
+- **F6**：畸形版本報 INVALID_FIELD（含角色名＋欄位），不誤報「缺件」。
+  **caps 來源更正**：base fa8ec33 的 adapters.py:368-371 只有 H3 節點名常數；
+  9 圖/3 音/3 視頻/混合 12 上限**只存在 A1 分支（wt-fp180-a1-h3 @1e820bd）**，
+  本模組常數與 A1 FIX1 對齊——A1 接線時應改 import 單一事實來源。
+  **本模組僅支援 ref2va**（FL2VA first+last 算術延後，見
+  FP180_A9_VACE_DESIGN_v3.md §6.2）；A1 的 ``tail_first`` 實為 **I2VA 語意**
+  （ref2va+tail＝I2VA 起鏡），本契約的 tail_frame 對應該語意。
+- **F7（文件）slot→asset_id→路徑解析層最小規格**：本模組止於 asset_id/版本；
+  A1 ``normalize_h3_ref2va_media`` 吃**路徑**。最小解析層＝
+  (a) slot 視圖 → K03 candidate/LockRecord approved_images 取 media_ref/檔名；
+  (b) asset_id/sha256 比對（scene3d_exchange.validate_3d_asset_file 同級驗證）；
+  (c) 輸出絕對路徑清單（allowed_root 內）→ 餵 A1；缺檔/sha 不符 fail-closed。
+  另注意 A1 對 drive/reference audio 去重，實際音訊數可能少於本模組預估
+  （不變量：A12 預估 total ≥ A1 實際 total，接線時做差分測試）。
 """
 from __future__ import annotations
 
@@ -52,7 +77,7 @@ def _clean_text(value: Any, name: str, *, allow_empty: bool = False) -> str:
     if isinstance(value, bool) or not isinstance(value, str):
         raise CharacterContractError("INVALID_FIELD", f"{name} 必為字串",
                                      details={"field": name})
-    if _ZERO_WIDTH_RE.search(value) or any(0x7f <= ord(ch) <= 0x9f for ch in value):
+    if _ZERO_WIDTH_RE.search(value) or any(ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f for ch in value):
         raise CharacterContractError("INVALID_FIELD", f"{name} 含零寬／控制字元",
                                      details={"field": name})
     stripped = value.strip()
@@ -97,11 +122,11 @@ def build_character_finalization_package(character: Any) -> dict[str, Any]:
     for view in REQUIRED_VIEWS:
         entry = _field(slots_raw, view)
         version = _field(entry, "version") if isinstance(entry, dict) else entry
-        try:
-            version_text = _version_value(version, f"slots.{view}.version")
-        except CharacterContractError:
+        if entry is None or version is None or (isinstance(version, str) and not version.strip()):
             missing.append(f"slots.{view}（三視圖必填）")
             continue
+        # F6：畸形版本（非空但格式錯）＝INVALID_FIELD（含角色名＋欄位），不得誤報成「缺件」
+        version_text = _version_value(version, f"slots.{view}.version")
         asset_id = _field(entry, "asset_id") if isinstance(entry, dict) else None
         asset_text = _clean_text(asset_id, f"slots.{view}.asset_id", allow_empty=True) or ""
         slots[view] = {"version": version_text, "asset_id": asset_text or None}
@@ -131,12 +156,13 @@ def build_character_finalization_package(character: Any) -> dict[str, Any]:
         prop_name = _clean_text(_field(prop, "name"), "prop.name")
         props[prop_name] = _version_value(_field(prop, "version"), f"prop[{prop_name}].version")
 
-    # 聲線／服裝為必填定稿項：缺件一併列入 missing（角色名＋缺項），不提前拋型別錯
+    # 聲線／服裝為必填定稿項：**缺**（None/空）列入 missing；**畸形**（格式錯）→ INVALID_FIELD（F6）
     for field_name in ("voice_version", "costume_version"):
-        try:
-            _version_value(_field(character, field_name), f"character.{field_name}")
-        except CharacterContractError:
+        value = _field(character, field_name)
+        if value is None or (isinstance(value, str) and not value.strip()):
             missing.append(field_name)
+        else:
+            _version_value(value, f"character.{field_name}")
 
     if missing:
         raise CharacterContractError("CHARACTER_INCOMPLETE",
@@ -227,6 +253,15 @@ def allocate_h3_ref_slots(packages: list[dict[str, Any]], *, mode: str = "ref2va
         raise CharacterContractError("INVALID_FIELD", f"mode {mode!r} 僅支援 ref2va（FL2VA 另行）")
     if not isinstance(packages, list) or not packages:
         raise CharacterContractError("INVALID_FIELD", "packages 必為非空 list")
+    for index, package in enumerate(packages):
+        # F4：package 須為含 slots dict 的物件，否則契約例外（不得裸 TypeError／靜默 front-only）
+        slots_map = _field(package, "slots")
+        if not isinstance(package, dict) and not hasattr(package, "slots"):
+            raise CharacterContractError("CHARACTER_INVALID",
+                                         f"packages[{index}] 須為 package dict（實得 {type(package).__name__}）")
+        if not isinstance(slots_map, dict) or not isinstance(_field(package, "character_id"), str):
+            raise CharacterContractError("CHARACTER_INVALID",
+                                         f"packages[{index}] 缺 slots dict 或 character_id")
     if len(packages) > 3:
         raise CharacterContractError("SLOT_BUDGET_EXCEEDED",
                                      f"H3 ref2va 最多 3 人（實得 {len(packages)}）",
@@ -234,19 +269,36 @@ def allocate_h3_ref_slots(packages: list[dict[str, Any]], *, mode: str = "ref2va
     videos = ref_videos if isinstance(ref_videos, int) and not isinstance(ref_videos, bool) else -1
     if videos < 0 or videos > MAX_REF_VIDEOS:
         raise CharacterContractError("INVALID_FIELD", f"ref_videos 須為 0..{MAX_REF_VIDEOS} 整數")
-    upgrades = set(upgrade_characters or ())
+    # F5：upgrade_characters 須為字串集合；未知 id fail-closed（不得靜默忽略／誤當字元集合）
+    if upgrade_characters is None:
+        upgrades: set[str] = set()
+    elif isinstance(upgrade_characters, str) or not isinstance(upgrade_characters, (list, tuple, set, frozenset)):
+        raise CharacterContractError("INVALID_FIELD",
+                                     "upgrade_characters 須為字串集合（不得傳單一字串）")
+    else:
+        upgrades = set()
+        for cid in upgrade_characters:
+            if not isinstance(cid, str) or not cid.strip():
+                raise CharacterContractError("INVALID_FIELD", f"upgrade_characters 元素須為非空字串：{cid!r}")
+            upgrades.add(cid)
+        known = {_field(p, "character_id") for p in packages}
+        unknown = upgrades - known
+        if unknown:
+            raise CharacterContractError("UNKNOWN_CHARACTER",
+                                         f"upgrade_characters 含未知 character_id：{sorted(unknown)}",
+                                         details={"unknown": sorted(unknown)})
     per_character: list[dict[str, Any]] = []
     images = 0
     for package in packages:
         cid = package["character_id"]
         entry = {"character_id": cid, "slots": ["front"], "images": 1}
         if cid in upgrades:
-            side = package["slots"].get("side")
-            back = package["slots"].get("back")
-            if not (isinstance(side, dict) and isinstance(back, dict)):
+            slots_map = package["slots"]
+            missing_views = [v for v in ("side", "back") if not isinstance(_field(slots_map, v), dict)]
+            if missing_views:
                 raise CharacterContractError("CHARACTER_INCOMPLETE",
-                                             f"{cid}：升級需 side/back 已在定稿包",
-                                             details={"character": cid})
+                                             f"{cid}：升級需 side/back 已在定稿包（缺 {missing_views}）",
+                                             details={"character": cid, "missing_views": missing_views})
             entry["slots"] = ["front", "side", "back"]
             entry["images"] = 3
         images += entry["images"]
@@ -298,7 +350,88 @@ def validate_relay_settings(relay: Any) -> dict[str, Any]:
     return {"enabled": enabled, "segment_sec": value, "tail_first": tail_first}
 
 
+def package_from_turnaround(spec: Any, lock: Any = None, *, name: Any = None,
+                            voice_version: Any, prop_versions: Any = (),
+                            closeup_version: Any = None) -> dict[str, Any]:
+    """F1：真實 TurnaroundSpec（＋LockRecord）→ 合約輸入 dict。
+
+    映射規則（文件載明）：LockRecord.approved_images[i] ↔ spec.views[i]；
+    asset_id＝approved_images[i].sha256（內容身份）；視圖版本＝spec.costume_version。
+    lock 為 None 或 approved_images 不足以涵蓋三視圖 → side/back 進 missing（fail-closed
+    由 build_character_finalization_package 統一拋 CHARACTER_INCOMPLETE）。
+    特寫非 turnaround 產物：以 closeup_version 呼叫端另行提供（可選槽）。
+    """
+    from app.services.character_turnaround_service import LockRecord, TurnaroundSpec
+    if not isinstance(spec, TurnaroundSpec):
+        raise CharacterContractError("CHARACTER_INVALID",
+                                     f"spec 須為 TurnaroundSpec（實得 {type(spec).__name__}）")
+    if lock is not None and not isinstance(lock, LockRecord):
+        raise CharacterContractError("CHARACTER_INVALID",
+                                     f"lock 須為 LockRecord 或 None（實得 {type(lock).__name__}）")
+    cid = str(spec.character_id)
+    images = list(lock.approved_images) if lock is not None else []
+    slots: dict[str, Any] = {}
+    for index, view in enumerate(spec.views):
+        entry = images[index] if index < len(images) else None
+        if entry is None:
+            slots[view] = None  # 進 missing（三視圖必填）
+            continue
+        sha = _field(entry, "sha256")
+        slots[view] = {"version": spec.costume_version,
+                       "asset_id": _clean_text(sha, f"approved_images[{index}].sha256")}
+    display_name = _clean_text(name, "name", allow_empty=True) or f"character-{cid}"
+    if closeup_version not in (None, ""):
+        slots[OPTIONAL_CLOSEUP] = {"version": _version_value(closeup_version, "closeup_version"),
+                                   "asset_id": None}
+    return {"character_id": cid, "name": display_name, "slots": slots,
+            "voice_version": voice_version, "costume_version": spec.costume_version,
+            "prop_versions": list(prop_versions or ())}
+
+
+def package_from_reference_bundle_character(record: Any, *, name: Any = None,
+                                            voice_version: Any,
+                                            prop_versions: Any = ()) -> dict[str, Any]:
+    """F1＋F6：reference_bundle 角色記錄（id/version/slots{asset_id,digest,approval_status}）→ 合約輸入。
+
+    approval_status 須為 APPROVED／LOCKED（sha 由 digest 欄承載：須 64 hex；
+    檔案級 sha 驗證屬 §F7 解析層）；槽鍵限定 K03 視圖（front/side/back/face_closeup…）。
+    """
+    from app.services.character_slot_model import SLOT_BY_KEY
+    if not isinstance(record, dict):
+        raise CharacterContractError("CHARACTER_INVALID",
+                                     f"record 須為 bundle 角色記錄 dict（實得 {type(record).__name__}）")
+    cid = str(_clean_text(_field(record, "id"), "record.id"))
+    record_version = _version_value(_field(record, "version"), "record.version")
+    slots_raw = _field(record, "slots")
+    if not isinstance(slots_raw, dict):
+        raise CharacterContractError("CHARACTER_INVALID", f"{cid}：slots 必為 dict",
+                                     details={"character": cid})
+    slots: dict[str, Any] = {}
+    for key, entry in slots_raw.items():
+        key_text = _clean_text(key, "slot key")
+        if key_text not in SLOT_BY_KEY:
+            raise CharacterContractError("INVALID_FIELD", f"{cid}：slot {key_text!r} 非 K03 視圖")
+        if not isinstance(entry, dict):
+            raise CharacterContractError("CHARACTER_INVALID", f"{cid}.slots.{key_text} 須為 dict")
+        status = str(_field(entry, "approval_status") or "").strip().upper()
+        if status not in ("APPROVED", "LOCKED"):
+            raise CharacterContractError("CHARACTER_INVALID",
+                                         f"{cid}.slots.{key_text}：approval_status={status!r} 須為 APPROVED/LOCKED",
+                                         details={"character": cid, "slot": key_text, "approval_status": status})
+        digest = _clean_text(_field(entry, "digest"), f"slots.{key_text}.digest")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+            raise CharacterContractError("CHARACTER_INVALID",
+                                         f"{cid}.slots.{key_text}.digest 須為 64 hex",
+                                         details={"character": cid, "slot": key_text})
+        slots[key_text] = {"version": record_version, "asset_id": digest}
+    display_name = _clean_text(name, "name", allow_empty=True) or f"character-{cid}"
+    return {"character_id": cid, "name": display_name, "slots": slots,
+            "voice_version": voice_version, "costume_version": record_version,
+            "prop_versions": list(prop_versions or ())}
+
+
 __all__ = ["CharacterContractError", "REQUIRED_VIEWS", "OPTIONAL_CLOSEUP",
            "MAX_CHARACTERS", "MAX_PROPS_PER_CHARACTER", "H3_MAX_TOTAL_MEDIA",
            "build_character_finalization_package", "build_finalization_packages",
+           "package_from_turnaround", "package_from_reference_bundle_character",
            "mark_regeneration_impact", "allocate_h3_ref_slots", "validate_relay_settings"]
