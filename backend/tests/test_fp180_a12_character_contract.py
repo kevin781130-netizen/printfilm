@@ -1,9 +1,11 @@
-"""FP180-A12 CPU 合約測試：角色定稿包／重生影響／H3 槽位分配／relay 驗證模型。
+﻿"""FP180-A12 CPU 合約測試：角色定稿包／重生影響／H3 槽位分配／relay 驗證模型。
 
 沿用既有真實物件：character_slot_model.SLOT_SPECS（face_closeup 可選槽）、
 character_turnaround_service.TurnaroundSpec、reference_bundle.compute_asset_set_digest。
 """
 from __future__ import annotations
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -360,3 +362,43 @@ def test_f6_malformed_version_not_reported_as_missing():
     with pytest.raises(CharacterContractError) as ctx:
         build_character_finalization_package(raw)
     assert ctx.value.code == "INVALID_FIELD" and "front" in str(ctx.value.details)
+
+
+# ---------------------------------------------------------------------------
+# FP180-A12-FIX2（只追加）：M7 digest 變體、F4 屬性物件 character_id 缺失
+# ---------------------------------------------------------------------------
+
+def _bundle_record(digest_value, status="LOCKED"):
+    return {"id": "c9", "version": "v5",
+            "slots": {"front": {"asset_id": digest_value if isinstance(digest_value, str) and not isinstance(digest_value, bool) else digest_value,
+                                "digest": digest_value, "approval_status": status}}}
+
+
+@pytest.mark.parametrize("digest_value", [
+    "abc123",                                  # 長度不對
+    hashlib.sha256(b"x").hexdigest().replace("a", "g", 1),  # 非 hex
+    hashlib.sha256(b"x").hexdigest().upper(),  # 大寫
+    "",                                        # 空字串
+    None,                                      # None
+])
+def test_m7_bad_digest_rejected(digest_value):
+    record = {"id": "c9", "version": "v5",
+              "slots": {"front": {"asset_id": "a", "digest": digest_value, "approval_status": "LOCKED"}}}
+    with pytest.raises(CharacterContractError) as ctx:
+        build_character_finalization_package(
+            package_from_reference_bundle_character(record, name="配角", voice_version="v1"))
+    assert ctx.value.code == "CHARACTER_INVALID" and "digest" in str(ctx.value)
+
+
+def _attr_object(**kwargs):
+    return SimpleNamespace(**kwargs)
+
+
+def test_fix2_attribute_object_with_id_works_and_without_id_rejected():
+    good = _attr_object(character_id="c0", slots={"front": {"version": "v1", "asset_id": None}})
+    out = allocate_h3_ref_slots([good], upgrade_characters=[])
+    assert out["per_character"][0]["character_id"] == "c0"
+    bad = _attr_object(slots={"front": {"version": "v1", "asset_id": None}})  # 有 slots 無 character_id
+    with pytest.raises(CharacterContractError) as ctx:
+        allocate_h3_ref_slots([bad], upgrade_characters=[])
+    assert ctx.value.code == "CHARACTER_INVALID" and "character_id" in str(ctx.value)
