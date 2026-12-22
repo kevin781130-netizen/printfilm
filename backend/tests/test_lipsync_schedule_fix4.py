@@ -228,6 +228,12 @@ def test_output_key_mapping_missing_fields_filled_with_defaults():
     assert [full[k] for k in ("first_batch_leading_silence_ms", "preroll_padding_ms", "boundary_padding_ms",
                               "guidance_scale_first_batch", "dtype", "unet_cfg")] == [10.0, 20.0, 30.0, 1.5, "bf16", 3.0]
     assert set(_fb({}).entries[0].provider_params) == set(full)  # 三種路徑鍵集合一致
+    q = _fb({"preroll_padding_ms": 20.0}).entries[0].provider_params  # 不含 guidance／dtype／unet_cfg
+    assert (float(q["guidance_scale_first_batch"]), q["dtype"], float(q["unet_cfg"])) == (1.0, "fp32", 1.0)
+    assert float(q["preroll_padding_ms"]) == 20.0 and float(q["boundary_padding_ms"]) == 0.0
+    for ambiguous in ({"dtype": "bf16"}, {"unet_cfg": 2.0}, {"dtype": "bf16", "unet_cfg": 2.0}):
+        r = _fb(ambiguous).entries[0].provider_params  # 輸入／輸出兩鍵集共有的鍵不得回半套參數
+        assert float(r["guidance_scale_first_batch"]) == 1.0 and set(r) == set(full)
 
 
 def test_empty_first_batch_defaults_exact():

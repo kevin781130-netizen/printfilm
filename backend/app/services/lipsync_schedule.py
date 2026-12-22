@@ -710,7 +710,7 @@ def _normalize_first_batch(
             shot_id=shot_id,
             timecode=timecode,
         )
-    if keys <= _FIRST_BATCH_OUTPUT_KEYS and keys & (_FIRST_BATCH_OUTPUT_KEYS - _FIRST_BATCH_INPUT_KEYS):
+    if keys <= _FIRST_BATCH_OUTPUT_KEYS:
         values: dict[str, float | str] = {}
         for key in _FIRST_BATCH_OUTPUT_KEYS & keys:
             value = mapping[key]
