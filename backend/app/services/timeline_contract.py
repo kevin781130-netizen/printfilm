@@ -779,14 +779,18 @@ def clip_from_manifest(clip: dict[str, Any]) -> dict[str, Any]:
 
 
 def timeline_from_orm(clips: Any) -> dict[str, Any]:
-    """以真實 ORM TimelineClip 清單建構＋驗證合約（G1）。"""
+    """以真實 ORM TimelineClip 清單（或 TimelineCut，取其 .clips）建構＋驗證合約（G1）。"""
+    if not isinstance(clips, (list, tuple)) and hasattr(clips, "clips"):
+        clips = list(clips.clips)
     if not isinstance(clips, (list, tuple)):
         raise TimelineContractError("CLIPS_NOT_LIST", "clips 必为 list")
     return build_and_validate_timeline([clip_from_orm(c) for c in clips])
 
 
 def timeline_from_manifest(clips: Any) -> dict[str, Any]:
-    """以真實 _manifest_clip 輸出（pin manifest clip dict）建構＋驗證合約（G1）。"""
+    """以真實 _manifest_clip 輸出（clip dict 清單，或含 "clips" 的完整 pin manifest）建構＋驗證合約（G1）。"""
+    if isinstance(clips, dict) and isinstance(clips.get("clips"), list):
+        clips = clips["clips"]
     if not isinstance(clips, (list, tuple)):
         raise TimelineContractError("CLIPS_NOT_LIST", "clips 必为 list")
     return build_and_validate_timeline([clip_from_manifest(c) for c in clips])
