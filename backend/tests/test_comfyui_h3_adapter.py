@@ -23,6 +23,19 @@ from app.services.engines.adapters import (
     build_h3_ref2va_workflow,
     h3_ref2va_task_type,
     normalize_h3_ref2va_references,
+    normalize_h3_ref2va_media,
+    H3_NODE_GENERATE,
+    H3_MEDIA_IMAGE,
+    H3_MEDIA_AUDIO,
+    H3_MEDIA_VIDEO,
+    H3_REF2VA_MAX_REFERENCE_AUDIOS,
+    H3_REF2VA_MAX_REFERENCE_VIDEOS,
+    H3_REF2VA_MAX_TOTAL_MEDIA,
+    H3_REF2VA_AUDIO_SEGMENT_RANGE,
+    H3_REF2VA_AUDIO_TOTAL_MAX_SEC,
+    H3_UNIFIED_GALLERY_LIMITATION,
+    H3_AUDIO_DURATION_UNVERIFIED,
+    H3_DRIVE_AUDIO_DEDUPED,
 )
 from app.services.engines.manifest import load_manifests
 from app.services.provider_adapters import ProviderRequest
@@ -598,3 +611,246 @@ def test_adapter_registered_without_regressions():
                      "comfyui.image.v1", "comfyui.video.v1"):
         assert expected in ids
     assert len(ids) == len(set(ids))
+# ==================== FP180-A1 追加測試（FIX1：統一 pytest 風格；斷言等價整併） ====================
+# FIX1 說明：原 FP180-A1 追加塊以 unittest＋_u180/_m180/_a180 別名混入，與檔內
+# pytest 風格不一致；本塊等價整併為 pytest 函式（斷言逐條保留，無弱化），
+# mock 改用 pytest monkeypatch（字串目標，免別名），並新增 B1／B2 負向測試。
+
+
+def _fp180_imgs(n):
+    return [f"img_{i}.png" for i in range(n)]
+
+
+def _fp180_build(**kw):
+    kw.setdefault("prompt", "test prompt")
+    return build_h3_ref2va_workflow(**kw)
+
+
+def _fp180_generate_node(graph):
+    return next(n for n in graph["nodes"].values()
+                if n["class_type"] == H3_NODE_GENERATE)
+
+
+def _fp180_media_slot_count(gen_inputs):
+    return len([k for k in gen_inputs if k.startswith("media_")
+                and not k.startswith("media_type_")])
+
+
+# ---------- caps（等價整併自原 TestFP180AMediaCaps） ----------
+
+def test_fp180_caps_constants():
+    assert H3_REF2VA_MAX_REF_IMAGES == 9
+    assert H3_REF2VA_MAX_REFERENCE_AUDIOS == 3
+    assert H3_REF2VA_MAX_REFERENCE_VIDEOS == 3
+    assert H3_REF2VA_MAX_TOTAL_MEDIA == 12
+    assert H3_REF2VA_AUDIO_SEGMENT_RANGE == (2.0, 15.0)
+    assert H3_REF2VA_AUDIO_TOTAL_MAX_SEC == 15.0
+
+
+def test_fp180_ten_images_rejected():
+    with pytest.raises(ValueError):
+        _fp180_build(reference_images=_fp180_imgs(10))
+
+
+def test_fp180_nine_images_ok():
+    g = _fp180_build(reference_images=_fp180_imgs(9))
+    assert g["media_semantics"]["total_media"] == 9
+
+
+def test_fp180_four_reference_audios_rejected():
+    with pytest.raises(ValueError):
+        _fp180_build(reference_audios=["a1.wav", "a2.wav", "a3.wav", "a4.wav"])
+
+
+def test_fp180_three_reference_audios_ok():
+    g = _fp180_build(reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                     reference_images=[])
+    assert len(g["media_semantics"]["reference_audios"]) == 3
+
+
+def test_fp180_four_reference_videos_rejected():
+    with pytest.raises(ValueError):
+        _fp180_build(reference_videos=[f"v{i}.mp4" for i in range(4)])
+
+
+def test_fp180_three_reference_videos_ok():
+    g = _fp180_build(reference_videos=["v1.mp4", "v2.mp4", "v3.mp4"],
+                     reference_images=[])
+    assert len(g["media_semantics"]["reference_videos"]) == 3
+
+
+def test_fp180_mixed_12_ok_13_rejected():
+    g = _fp180_build(reference_images=_fp180_imgs(6),
+                     reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                     reference_videos=["v1.mp4", "v2.mp4", "v3.mp4"])
+    assert g["media_semantics"]["total_media"] == 12
+    with pytest.raises(ValueError):
+        _fp180_build(reference_images=_fp180_imgs(6),
+                     reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                     reference_videos=["v1.mp4", "v2.mp4", "v3.mp4", "v4.mp4"])
+
+
+def test_fp180_no_silent_truncation():
+    # 10 圖必拋錯而非默默截斷成 9（不支援默默丟資料）
+    with pytest.raises(ValueError):
+        _fp180_build(reference_images=_fp180_imgs(10))
+
+
+# ---------- wiring（等價整併自原 TestFP180AMediaWiring） ----------
+
+def test_fp180_slot_order_and_types():
+    g = _fp180_build(reference_images=_fp180_imgs(2),
+                     reference_audios=["r1.wav"],
+                     reference_videos=["r1.mp4"],
+                     audio="drive.wav")
+    ins = _fp180_generate_node(g)["inputs"]
+    # 順序：圖(media_1..2) → 參考音(media_3) → 參考影(media_4) → 驅動音(media_5)
+    assert ins["media_1"] == "img_0.png"
+    assert ins["media_type_1"] == H3_MEDIA_IMAGE
+    assert ins["media_3"] == "r1.wav"
+    assert ins["media_type_3"] == H3_MEDIA_AUDIO
+    assert ins["media_4"] == "r1.mp4"
+    assert ins["media_type_4"] == H3_MEDIA_VIDEO
+    assert ins["media_5"] == "drive.wav"
+    assert ins["media_type_5"] == H3_MEDIA_AUDIO
+    assert g["task_type"] == "Ref2VA"
+
+
+def test_fp180_reference_drive_separation_recorded():
+    g = _fp180_build(reference_images=_fp180_imgs(1),
+                     reference_audios=["ref.wav"], audio="drive.wav")
+    sem = g["media_semantics"]
+    assert sem["reference_audios"] == ["ref.wav"]
+    assert sem["drive_audio"] == "drive.wav"
+    # gallery 統一限制明確記錄（不假造節點輸入）
+    assert H3_UNIFIED_GALLERY_LIMITATION in g["limitations"]
+
+
+def test_fp180_task_type_variants():
+    assert _fp180_build(reference_videos=["v.mp4"],
+                        reference_images=[])["task_type"] == "Ref2VA"
+    assert _fp180_build()["task_type"] == "T2VA"
+    g = _fp180_build(tail_first=True, tail_frame="last.png",
+                     reference_images=[])
+    assert g["task_type"] == "I2VA"
+
+
+def test_fp180_previous_latent_still_rejected():
+    with pytest.raises(ValueError):
+        _fp180_build(previous_latent={"latent": "x"})
+
+
+# ---------- audio duration（等價整併自原 TestFP180AAudioDurationRules） ----------
+
+def test_fp180_segment_too_short_rejected(monkeypatch):
+    monkeypatch.setattr("app.services.engines.adapters._probe_media_seconds",
+                        lambda p, **kw: 1.0)
+    with pytest.raises(ValueError):
+        _fp180_build(reference_audios=["short.wav"])
+
+
+def test_fp180_segment_too_long_rejected(monkeypatch):
+    monkeypatch.setattr("app.services.engines.adapters._probe_media_seconds",
+                        lambda p, **kw: 20.0)
+    with pytest.raises(ValueError):
+        _fp180_build(reference_audios=["long.wav"])
+
+
+def test_fp180_total_exceeded_rejected(monkeypatch):
+    monkeypatch.setattr("app.services.engines.adapters._probe_media_seconds",
+                        lambda p, **kw: 9.0)
+    with pytest.raises(ValueError):
+        _fp180_build(reference_audios=["a.wav", "b.wav"])  # 9+9=18>15
+
+
+def test_fp180_probe_unavailable_marks_limitation(monkeypatch):
+    monkeypatch.setattr("app.services.engines.adapters._probe_media_seconds",
+                        lambda p, **kw: None)
+    g = _fp180_build(reference_audios=["x.wav"])
+    assert H3_AUDIO_DURATION_UNVERIFIED in g["limitations"]
+
+
+def test_fp180_valid_durations_pass(monkeypatch):
+    monkeypatch.setattr("app.services.engines.adapters._probe_media_seconds",
+                        lambda p, **kw: 5.0)
+    g = _fp180_build(reference_audios=["a.wav", "b.wav"])  # 5+5=10<=15
+    assert H3_AUDIO_DURATION_UNVERIFIED not in g["limitations"]
+
+
+# ---------- manifest（等價整併自原 TestFP180AManifestConsistency） ----------
+
+def test_fp180_manifest_caps_match_constants():
+    data = json.loads(MANIFEST_DIR.joinpath(
+        "minimax-h3-ref2va-comfyui.json").read_text(encoding="utf-8"))
+    limits = data["input_limits"]
+    assert limits["max_reference_images"] == H3_REF2VA_MAX_REF_IMAGES
+    assert limits["max_reference_audios"] == H3_REF2VA_MAX_REFERENCE_AUDIOS
+    assert limits["max_reference_videos"] == H3_REF2VA_MAX_REFERENCE_VIDEOS
+    assert limits["max_total_media"] == H3_REF2VA_MAX_TOTAL_MEDIA
+    ids = {c["id"] for c in data["components"]}
+    assert "reference_audio_slots" in ids
+    assert "reference_video_slots" in ids
+    assert data["unsupported"]
+
+
+# ---------- B1：尾幀計入混合上限（FIX1 新增；負向＋total 等实际數） ----------
+
+def test_fp180_b1_tail_bypass_6_3_3_rejected():
+    # QA2 B1 實測案例：6 圖＋3 參考音訊＋3 參考視頻＋尾幀＝13 → 必拒
+    with pytest.raises(ValueError):
+        _fp180_build(reference_images=_fp180_imgs(6),
+                     reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                     reference_videos=["v1.mp4", "v2.mp4", "v3.mp4"],
+                     tail_first=True, tail_frame="tail.png")
+
+
+def test_fp180_b1_tail_bypass_9_3_rejected():
+    # QA2 B1 實測案例：9 圖＋3 音訊＋尾幀＝13 → 必拒
+    with pytest.raises(ValueError):
+        _fp180_build(reference_images=_fp180_imgs(9),
+                     reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                     tail_first=True, tail_frame="tail.png")
+
+
+def test_fp180_b1_tail_within_cap_total_equals_actual():
+    # 尾幀在上限內：total_media 必須等於圖內實際 media_N 槽數（含尾幀）
+    g = _fp180_build(reference_images=_fp180_imgs(5),
+                     tail_first=True, tail_frame="tail.png")
+    ins = _fp180_generate_node(g)["inputs"]
+    assert g["media_semantics"]["total_media"] == 6
+    assert g["media_semantics"]["tail_frame"] == "tail.png"
+    assert _fp180_media_slot_count(ins) == g["media_semantics"]["total_media"]
+    # 12 上限含尾幀的边界：6 圖＋3 音＋2 影＋尾幀＝12 → 通過且 total==12
+    g2 = _fp180_build(reference_images=_fp180_imgs(6),
+                      reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                      reference_videos=["v1.mp4", "v2.mp4"],
+                      tail_first=True, tail_frame="tail.png")
+    ins2 = _fp180_generate_node(g2)["inputs"]
+    assert g2["media_semantics"]["total_media"] == 12
+    assert _fp180_media_slot_count(ins2) == 12
+
+
+# ---------- B2：驅動音訊與參考音訊同路徑去重（FIX1 新增） ----------
+
+def test_fp180_b2_drive_same_path_as_reference_deduped():
+    g = _fp180_build(reference_images=[], reference_audios=["same.wav"],
+                     audio="same.wav")
+    sem = g["media_semantics"]
+    # 既有去重語意（首次出現優先）：參考音訊保留、驅動音訊不重複建槽
+    assert sem["reference_audios"] == ["same.wav"]
+    assert sem["drive_audio"] is None
+    assert H3_DRIVE_AUDIO_DEDUPED in g["limitations"]
+    ins = _fp180_generate_node(g)["inputs"]
+    audio_slots = [k for k in ins if ins.get(k) == "same.wav"
+                   and not k.startswith("media_type_")]
+    assert len(audio_slots) == 1  # 只一個槽，不加 Duplicate
+    assert sem["total_media"] == 1
+
+
+def test_fp180_b2_dedup_duration_counted_once(monkeypatch):
+    # 去重後時長只計一次：8s×1 通過；若重複計入 8+8=16>15 必拒
+    monkeypatch.setattr("app.services.engines.adapters._probe_media_seconds",
+                        lambda p, **kw: 8.0)
+    g = _fp180_build(reference_images=[], reference_audios=["same.wav"],
+                     audio="same.wav")
+    assert H3_AUDIO_DURATION_UNVERIFIED not in g["limitations"]
