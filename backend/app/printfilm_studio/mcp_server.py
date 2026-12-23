@@ -968,6 +968,57 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             "properties": {"project_id": {"type": "integer"}},
         },
     ),
+    # FP180-S2（MCP_DEFERRED §2.1/§2.2；Chief 核准 2026-12-23，lease f19-l9y4z70t）：
+    # preprod_plan／preprod_commit 重進——宿主 _project_data 已實作（app/api/agent/mcp.py）
+    # ＋三支計數測試同步；REST 兩階段語意同源（plan 不寫庫、commit 冪等寫入）。
+    McpToolSpec(
+        name="preprod_plan",
+        description=(
+            "Stage one (read-only): generate a structured preproduction plan from a one-line idea. "
+            "Same service as REST /preprod/plan (injectable LLM routing); the preview NEVER writes to "
+            "DB; returns the plan or a gap report (gap_sec) — no silent truncation. Host-side "
+            "per-project rate limiting applies (a real LLM call runs per request)."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "idea", "format"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "idea": {"type": "string", "minLength": 1, "maxLength": 4000},
+                "format": {
+                    "type": "string",
+                    "enum": ["short_drama", "manga_drama", "animation", "mv", "vertical_ad"],
+                },
+                "target_total_sec": {
+                    "type": "integer", "minimum": 181, "maximum": 86400, "default": 181,
+                },
+            },
+        },
+    ),
+    McpToolSpec(
+        name="preprod_commit",
+        description=(
+            "Stage two (write): persist a previously generated plan into the project "
+            "(preproduction plan + storyboard + characters, via the same write_plan_to_project as REST). "
+            "Idempotent: a second commit reports PREPROD_PLAN_ALREADY_EXISTS; concurrent write conflicts "
+            "roll back (PREPROD_CONFLICT). Requires confirm=True — strict boolean True only "
+            "(False/'true'/1/None are all rejected). This tool commits data; it never approves content."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "plan", "confirm"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "plan": {"type": "object"},
+                "episode_name": {"type": "string", "maxLength": 128},
+                "confirm": {"type": "boolean", "const": True},
+            },
+        },
+    ),
 )
 
 _TOOL_RISK_LEVELS = {
@@ -1018,6 +1069,9 @@ _TOOL_RISK_LEVELS = {
     "shot_resolve_identity": RISK_READ_ONLY,
     "evaluate_identity_qc": RISK_READ_ONLY,
     "assembly_render": RISK_READ_ONLY,
+    # FP180-S2：preprod 重進（DEFERRED §2.1 read-only／§2.2 RISK_EDIT）。
+    "preprod_plan": RISK_READ_ONLY,
+    "preprod_commit": RISK_EDIT,
 }
 if set(_TOOL_RISK_LEVELS) != {spec.name for spec in MCP_TOOLS}:
     raise RuntimeError("Every MCP tool must have exactly one risk classification")
@@ -1281,6 +1335,9 @@ _PROJECT_DATA_ACTIONS = {
     "shot_resolve_identity": "shot_resolve_identity",
     "evaluate_identity_qc": "evaluate_identity_qc",
     "assembly_render": "assembly_render",
+    # FP180-S2：A7 preprod 重進（DEFERRED §2.3；宿主實作＝app/api/agent/mcp.py _project_data）。
+    "preprod_plan": "preprod_plan",
+    "preprod_commit": "preprod_commit",
 }
 
 CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
@@ -1526,6 +1583,17 @@ class UniversalDirectorMcpServer:
             return get_gpu_lease_manager().snapshot()
 
         project_id = int(args["project_id"])
+        # FP180-S2（MCP_DEFERRED §2.2）：preprod_commit 的 confirm 嚴格 True gate——
+        # 缺 confirm → MISSING_REQUIRED_ARGUMENT；False/"true"/1/"yes"/None 與任何
+        # 非 Python 嚴格 True 一律拒（CONFIRM_REQUIRED）。不得放寬；核准只由人類 UI 完成。
+        if name == "preprod_commit":
+            if "confirm" not in args:
+                raise ValueError(
+                    "MISSING_REQUIRED_ARGUMENT: confirm is required for tool 'preprod_commit'")
+            if args["confirm"] is not True:
+                raise ValueError(
+                    "CONFIRM_REQUIRED: preprod_commit requires confirm=True "
+                    "(strict boolean True; False/'true'/1/None are all rejected)")
         if name in _PRODUCTION_SERVICE_ACTIONS:
             return await self._production_call(_PRODUCTION_SERVICE_ACTIONS[name], project_id, args)
         if name in _PROJECT_DATA_ACTIONS:
