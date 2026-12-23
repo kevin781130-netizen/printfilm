@@ -141,5 +141,16 @@ async def test_gpu_gate_status_structure(client_data):
         )
 
 
+def test_fp180_s2_fix1_preprod_schema_contract():
+    """FIX1 schema 契約：preprod_commit confirm 為 {"type":"boolean","const":True}
+    且 "confirm" ∈ required；preprod_plan idea maxLength=4000、target 預設 181。"""
+    commit = _TOOLS_BY_NAME["preprod_commit"].input_schema
+    assert commit["properties"]["confirm"] == {"type": "boolean", "const": True}
+    assert "confirm" in commit["required"]
+    plan = _TOOLS_BY_NAME["preprod_plan"].input_schema
+    assert plan["properties"]["idea"]["maxLength"] == 4000
+    assert plan["properties"]["target_total_sec"]["default"] == 181
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

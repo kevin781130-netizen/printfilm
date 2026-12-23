@@ -31,6 +31,7 @@ _GENERATE_TOKEN = "agent-generate-token-for-tests-0003"
 _REVOKED_TOKEN = "agent-revoked-token-for-tests-0004"
 _EXPIRED_TOKEN = "agent-expired-token-for-tests-0005"
 _EMPTY_SCOPE_TOKEN = "agent-empty-scope-token-for-tests-0006"
+_DUAL_TOKEN = "agent-dual-token-for-tests-0007"  # 授權 proj 與 proj2（限流隔離測試）
 
 
 async def _seed(db):
@@ -50,6 +51,7 @@ async def _seed(db):
         AgentServiceToken(name="revoked", token_hash=hash_agent_token(_REVOKED_TOKEN), allowed_project_ids=[proj.id], scopes=["read", "write", "generate"], revoked_at=now - timedelta(seconds=1)),
         AgentServiceToken(name="expired", token_hash=hash_agent_token(_EXPIRED_TOKEN), allowed_project_ids=[proj.id], scopes=["read"], expires_at=now - timedelta(seconds=1)),
         AgentServiceToken(name="empty", token_hash=hash_agent_token(_EMPTY_SCOPE_TOKEN), allowed_project_ids=[proj.id], scopes=[]),
+        AgentServiceToken(name="dual", token_hash=hash_agent_token(_DUAL_TOKEN), allowed_project_ids=[proj.id, proj2.id], scopes=["read"]),
     ]
     db.add_all(tokens)
     await db.commit()
@@ -390,9 +392,8 @@ async def test_s2_preprod_commit_confirm_strict_rejections(agent_env):
     assert "MISSING_REQUIRED_ARGUMENT" in r.text and "confirm" in r.text
 
     # None：平台通用 required 驗證器（call_tool）對所有 required 欄位「None≡缺失」→
-    # MISSING_REQUIRED_ARGUMENT（早於本 gate；DEFERRED §2.2 預期的 CONFIRM_REQUIRED
-    # 代碼因平台行為不适用——两码同为 -32602 fail-closed 拒绝，None 绝不放行这一
-    # 安全性质成立；gate 内仍保留 None→CONFIRM_REQUIRED 分支作纵深防御）。
+    # MISSING_REQUIRED_ARGUMENT（早於本 gate；两码同为 -32602 fail-closed 拒绝，
+    # None 绝不放行这一安全性质成立；gate 内不可達的 None 分支已於 FP180-S2-FIX1 刪除）。
     rn = await _call(client, _WRITE_TOKEN, "preprod_commit",
                      {"project_id": proj_id, "plan": {"episode": {}}, "confirm": None})
     assert rn.json()["error"]["code"] == -32602
@@ -494,3 +495,161 @@ async def test_s2_preprod_commit_maps_service_errors(agent_env, monkeypatch):
     from app.models_drama import DramaProject
     async with agent_env["SessionLocal"]() as db:
         assert await db.get(DramaProject, proj_id) is not None
+
+
+async def test_s2_preprod_plan_validation_before_rate_limit_and_default_target(agent_env, monkeypatch):
+    """FIX1 入口驗證（先於限流）：無效 idea/format/target 皆 -32602 且不呼叫 LLM
+    （不扣限流額度）；缺 target 時預設 181（MIN_TOTAL_SEC）。"""
+    from app.api.agent import mcp as agent_route
+
+    calls = []
+
+    async def fake_plan(idea, fmt, target):
+        calls.append((idea, fmt, target))
+        return {"status": "ok", "plan": {"title": "t"}}
+
+    monkeypatch.setattr("app.printfilm_studio.production_routes._plan_with_default_llm", fake_plan)
+    agent_route.reset_preprod_plan_rate_limiter()
+    try:
+        client = agent_env["client"]
+        proj_id = agent_env["proj_id"]
+        base = {"project_id": proj_id, "idea": "構想", "format": "short_drama"}
+        bad_cases = [
+            ({"idea": "x" * 4001}, "INVALID_IDEA"),
+            ({"idea": ""}, "INVALID_IDEA"),
+            ({"format": "not_a_format"}, "FORMAT_UNSUPPORTED"),
+            ({"target_total_sec": 180}, "TARGET_OUT_OF_RANGE"),
+            ({"target_total_sec": 86401}, "TARGET_OUT_OF_RANGE"),
+            ({"target_total_sec": "181"}, "TARGET_OUT_OF_RANGE"),
+            ({"target_total_sec": True}, "TARGET_OUT_OF_RANGE"),
+        ]
+        for overrides, code in bad_cases:
+            args = {**base, **overrides}
+            r = await _call(client, _READ_TOKEN, "preprod_plan", args)
+            assert r.json()["error"]["code"] == -32602, (overrides, r.text)
+            assert code in r.text, (overrides, r.text)
+        assert calls == [], "無效輸入不得呼叫 LLM"
+        # capacity 3：驗證失敗未扣額度 → 3 次有效（缺 target）呼叫全過且皆預設 181
+        for _ in range(3):
+            r = await _call(client, _READ_TOKEN, "preprod_plan", base)
+            assert r.json()["result"]["isError"] is False, r.text
+        assert calls == [("構想", "short_drama", 181)] * 3
+    finally:
+        agent_route.reset_preprod_plan_rate_limiter()
+
+
+async def test_s2_preprod_plan_rate_limit_isolated_per_project(agent_env, monkeypatch):
+    """FIX1 限流 per-project 隔離：proj 耗盡（capacity 3）後 proj2 仍可用。"""
+    from app.api.agent import mcp as agent_route
+
+    async def fake_plan(idea, fmt, target):
+        return {"status": "ok", "plan": {"title": "t"}}
+
+    monkeypatch.setattr("app.printfilm_studio.production_routes._plan_with_default_llm", fake_plan)
+    agent_route.reset_preprod_plan_rate_limiter()
+    try:
+        client = agent_env["client"]
+        for _ in range(3):
+            r = await _call(client, _DUAL_TOKEN, "preprod_plan",
+                            {"project_id": agent_env["proj_id"], "idea": "構想", "format": "short_drama"})
+            assert r.json()["result"]["isError"] is False, r.text
+        r = await _call(client, _DUAL_TOKEN, "preprod_plan",
+                        {"project_id": agent_env["proj_id"], "idea": "構想", "format": "short_drama"})
+        assert "PREPROD_PLAN_RATE_LIMITED" in r.text
+        r2 = await _call(client, _DUAL_TOKEN, "preprod_plan",
+                         {"project_id": agent_env["proj2_id"], "idea": "構想", "format": "short_drama"})
+        assert r2.json()["result"]["isError"] is False, r2.text
+    finally:
+        agent_route.reset_preprod_plan_rate_limiter()
+
+
+async def test_s2_preprod_commit_rollback_called_and_session_usable(agent_env, monkeypatch):
+    """FIX1：preprod_commit IntegrityError → commit-local rollback＋外層 ValueError
+    handler rollback 計 2 次（Q6 刪 commit-local rollback 時僅剩 1 次）＋PREPROD_CONFLICT；
+    隨後第二次 commit 成功且 episode_name 預設「第 1 集」。"""
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.exc import IntegrityError
+    from app.services import idea_to_preprod as i2p
+
+    rollbacks = []
+    rollback_exc_types = []
+    orig_rollback = AsyncSession.rollback
+
+    import sys as _sys
+
+    async def counting_rollback(self, *a, **kw):
+        rollback_exc_types.append(_sys.exc_info()[1])
+        rollbacks.append(1)
+        return await orig_rollback(self, *a, **kw)
+
+    class _FakeScript:
+        id = 7
+
+    calls = []
+
+    async def fake_write(project, plan, *, session, episode_name="", source=""):
+        calls.append(episode_name)
+        if len(calls) == 1:
+            raise IntegrityError("INSERT INTO drama_scripts ...", {}, Exception("UNIQUE constraint"))
+        return {"script": _FakeScript(), "total_sec": 181}
+
+    monkeypatch.setattr(AsyncSession, "rollback", counting_rollback)
+    monkeypatch.setattr(i2p, "write_plan_to_project_async", fake_write)
+    client = agent_env["client"]
+    base = {"project_id": agent_env["proj_id"], "plan": {"episode": {}}, "confirm": True}
+    r1 = await _call(client, _WRITE_TOKEN, "preprod_commit", base)
+    assert r1.json()["error"]["code"] == -32602 and "PREPROD_CONFLICT" in r1.text, r1.text
+    assert len(rollbacks) >= 2, "IntegrityError 後 commit-local rollback＋外層 handler rollback 各一次"
+    from sqlalchemy.exc import IntegrityError as _IntegrityError
+    assert isinstance(rollback_exc_types[0], _IntegrityError), (
+        f"first rollback must run under IntegrityError, got {rollback_exc_types[0]!r}"
+    )
+    r2 = await _call(client, _WRITE_TOKEN, "preprod_commit", base)
+    assert r2.json()["result"]["isError"] is False, r2.text
+    assert r2.json()["result"]["structuredContent"]["script_id"] == 7
+    assert calls == ["第 1 集", "第 1 集"]
+
+
+async def test_s2_preprod_commit_scope_and_read_denied(agent_env):
+    """FIX1：read token 對 mutating preprod_commit → MCP_WRITE_FORBIDDEN；
+    token 僅授權 proj 對 proj2 的 commit → AGENT_SCOPE_DENIED。"""
+    client = agent_env["client"]
+    proj_id = agent_env["proj_id"]
+    base = {"project_id": proj_id, "plan": {"episode": {}}, "confirm": True}
+    r = await _call(client, _READ_TOKEN, "preprod_commit", base)
+    assert r.json()["error"]["code"] == -32003
+    assert r.json()["error"]["data"]["code"] == "MCP_WRITE_FORBIDDEN"
+    r2 = await _call(client, _WRITE_TOKEN, "preprod_commit",
+                     {"project_id": agent_env["proj2_id"], "plan": {"episode": {}}, "confirm": True})
+    assert r2.json()["error"]["code"] == -32003
+    assert r2.json()["error"]["data"]["code"] == "AGENT_SCOPE_DENIED"
+
+
+async def test_s2_other_tool_integrity_error_not_preprod_conflict(agent_env, monkeypatch):
+    """FIX1：非 preprod_commit 工具的 IntegrityError 不得映射 PREPROD_CONFLICT
+    （逸出 → 端點 -32603）。"""
+    from app.services import timeline_v3 as tl
+    from sqlalchemy.exc import IntegrityError
+
+    async def boom(*a, **kw):
+        raise IntegrityError("INSERT INTO timeline_cuts ...", {}, Exception("UNIQUE constraint"))
+
+    monkeypatch.setattr(tl, "create_timeline_cut", boom)
+    r = await _call(agent_env["client"], _WRITE_TOKEN, "timeline_create_cut",
+                    {"project_id": agent_env["proj_id"], "name": "cut1"})
+    assert r.json()["error"]["code"] == -32603, r.text
+    assert "PREPROD_CONFLICT" not in r.text
+
+
+async def test_s2_preprod_commit_project_not_found(agent_env):
+    """FIX1（Q4）：token 授權了不存在的專案 → preprod_commit → -32002 PROJECT_NOT_FOUND。"""
+    from app.services import agent_token_admin as admin
+
+    async with agent_env["SessionLocal"]() as db:
+        issued = await admin.issue_agent_token(db, "ghost", ["read", "write"], [999999])
+        await db.commit()
+        ghost_token = issued.plaintext
+    r = await _call(agent_env["client"], ghost_token, "preprod_commit",
+                    {"project_id": 999999, "plan": {"episode": {}}, "confirm": True})
+    assert r.json()["error"]["code"] == -32002, r.text
+    assert "PROJECT_NOT_FOUND" in r.text

@@ -564,16 +564,30 @@ def _build_agent_mcp_server(
             if action == "preprod_plan":
                 # 階段一：只生成計畫（**不寫庫**）；與 REST 同源（复用 production_routes.
                 # _plan_with_default_llm：injectable LLM 路由＋穩定錯誤碼＋asyncio.to_thread）。
+                # 入口驗證先於限流：驗證失敗不扣限流額度、也不呼叫 LLM（fail-closed）。
+                from app.printfilm_studio.production_routes import _plan_with_default_llm
+                from app.services.idea_to_preprod import FORMATS, MAX_TARGET, MIN_TOTAL_SEC
+                idea = args.get("idea")
+                if not isinstance(idea, str) or not 1 <= len(idea) <= 4000:
+                    raise ValueError("INVALID_IDEA: idea must be a string of 1-4000 characters")
+                fmt = args.get("format")
+                if not isinstance(fmt, str) or fmt not in FORMATS:
+                    raise ValueError(f"FORMAT_UNSUPPORTED: format {fmt!r} must be one of {FORMATS}")
+                if args.get("target_total_sec") is not None:
+                    target = args["target_total_sec"]
+                    if (isinstance(target, bool) or not isinstance(target, int)
+                            or not MIN_TOTAL_SEC <= target <= MAX_TARGET):
+                        raise ValueError(
+                            f"TARGET_OUT_OF_RANGE: target_total_sec must be an int in "
+                            f"[{MIN_TOTAL_SEC}, {MAX_TARGET}]")
+                else:
+                    target = MIN_TOTAL_SEC
                 # 宿主側 per-project 限流（§4.1）：plan 每次真 LLM 呼叫，防計費暴衝。
-                if not _preprod_plan_rate_limiter.allow(pid):
+                # key 以 project_id 隔離，跨專案互不扣額度。
+                if not _preprod_plan_rate_limiter.allow(f"preprod_plan:{pid}"):
                     raise ValueError(
                         "PREPROD_PLAN_RATE_LIMITED: per-project rate limit exceeded for "
                         f"preprod plan (project {pid}); retry later")
-                from app.printfilm_studio.production_routes import _plan_with_default_llm
-                idea = str(args.get("idea") or "")
-                fmt = str(args.get("format") or "")
-                target = (int(args["target_total_sec"])
-                          if args.get("target_total_sec") is not None else 181)
                 return await _plan_with_default_llm(idea, fmt, target)
             if action == "preprod_commit":
                 # 階段二：以 plan 寫入專案（前製規劃＋分鏡＋角色，走既有
@@ -588,10 +602,19 @@ def _build_agent_mcp_server(
                 if "plan" not in args or not isinstance(args["plan"], dict) or not args["plan"]:
                     raise ValueError("MISSING_REQUIRED_ARGUMENT: plan is required for preprod_commit")
                 episode_name = str(args.get("episode_name") or "第 1 集")
-                result = await write_plan_to_project_async(
-                    project, args["plan"], session=db, episode_name=episode_name,
-                    source="mcp:preprod_commit",
-                )
+                try:
+                    result = await write_plan_to_project_async(
+                        project, args["plan"], session=db, episode_name=episode_name,
+                        source="mcp:preprod_commit",
+                    )
+                except IntegrityError:
+                    # 僅 preprod_commit 的並發寫入衝突映射為 PREPROD_CONFLICT（REST 409
+                    # 同語意）；其他工具的 IntegrityError 不在此映射。
+                    await db.rollback()
+                    raise ValueError(
+                        "PREPROD_CONFLICT: concurrent write conflict; "
+                        "retry after re-fetching the plan"
+                    ) from None
                 return {
                     "status": "committed",
                     "script_id": result["script"].id,
@@ -610,11 +633,6 @@ def _build_agent_mcp_server(
                 sa.AssemblyIntegrityError) as exc:
             await db.rollback()
             raise ValueError(f"{exc.code}: {exc}") from None
-        except IntegrityError:  # FP180-S2（DEFERRED §4.2）：並發寫入衝突→REST 409 同語意
-            await db.rollback()  # （穩定 CODE＋rollback；MCP 信封以 -32602 承載）
-            raise ValueError(
-                "PREPROD_CONFLICT: concurrent write conflict; retry after re-fetching the plan"
-            ) from None
         except ValueError as exc:  # domain validation errors (pm/tl/sa are ValueError subclasses)
             await db.rollback()
             raise ValueError(f"{getattr(exc, 'code', 'VALIDATION_ERROR')}: {exc}") from None

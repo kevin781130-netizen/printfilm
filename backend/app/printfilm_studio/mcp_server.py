@@ -1587,9 +1587,8 @@ class UniversalDirectorMcpServer:
         # 缺 confirm → MISSING_REQUIRED_ARGUMENT；False/"true"/1/"yes"/None 與任何
         # 非 Python 嚴格 True 一律拒（CONFIRM_REQUIRED）。不得放寬；核准只由人類 UI 完成。
         if name == "preprod_commit":
-            if "confirm" not in args:
-                raise ValueError(
-                    "MISSING_REQUIRED_ARGUMENT: confirm is required for tool 'preprod_commit'")
+            # 「confirm 缺失」已由上方 required_fields 通用驗證攔下（None 亦視為缺失），
+            # 此處僅保留嚴格 True 檢查。
             if args["confirm"] is not True:
                 raise ValueError(
                     "CONFIRM_REQUIRED: preprod_commit requires confirm=True "

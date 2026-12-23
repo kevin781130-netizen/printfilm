@@ -454,3 +454,18 @@ async def test_per_token_rate_limit_registry(env):
     # Other tokens use the global limiter and remain unaffected.
     still_ok = _structured(await _call(env, env.read_token, "memory_get_context", {"project_id": env.pid}))
     assert still_ok["project_id"] == env.pid
+
+
+async def test_fp180_s2_fix1_preprod_tools_listed_with_confirm_schema(env):
+    """FIX1（HTTP 層）：tools/list 含 preprod_plan/preprod_commit；preprod_commit
+    inputSchema confirm 為 const True 且 required 含 confirm。"""
+    resp = await env.client.post(
+        "/api/agent/mcp", headers=_headers(env.read_token),
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    )
+    assert resp.status_code == 200, resp.text
+    rows = {r["name"]: r for r in resp.json()["result"]["tools"]}
+    assert "preprod_plan" in rows and "preprod_commit" in rows
+    schema = rows["preprod_commit"]["inputSchema"]
+    assert schema["properties"]["confirm"] == {"type": "boolean", "const": True}
+    assert "confirm" in schema["required"]
