@@ -21,6 +21,8 @@ export type ControllerState = {
   quote: WorkflowQuote | null; quoteError: string; quoting: boolean
   /** 報價所屬鏡頭與模型：僅當與目前選定鏡頭／模型一致時才可顯示（切鏡／換模型／換專案一律作廢）。 */
   quoteShotId: string | null; quoteModelId: string | null
+  /** 報價可用性探查（畫布 video 節點）：no-node=未生成、quotable=有節點無媒體、written-back=已有成片。 */
+  quoteAvailability: 'unknown' | 'no-node' | 'quotable' | 'written-back'; quoteAvailabilityShotId: string | null
 }
 export type ControllerDeps = {
   api: ProductionApi
@@ -31,7 +33,14 @@ export type ControllerDeps = {
 }
 export type GenerateOptions = { model_id: string; resolution?: string; aspect_ratio?: string; generate_audio?: boolean }
 
-const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '', shotAssets: null, assetsError: '', sessions: [], sessionsError: '', activeSessionId: null, quote: null, quoteError: '', quoting: false, quoteShotId: null, quoteModelId: null })
+const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '', shotAssets: null, assetsError: '', sessions: [], sessionsError: '', activeSessionId: null, quote: null, quoteError: '', quoting: false, quoteShotId: null, quoteModelId: null, quoteAvailability: 'unknown', quoteAvailabilityShotId: null })
+
+/** 畫布影片節點是否已有成片媒體（與後端 plan_nodes ready() 的 mediaUrl/url/mediaUrls 三欄位一致）。 */
+function canvasNodeHasMedia(node: { data?: Record<string, unknown> } | undefined): boolean {
+  if (!node) return false
+  const data = node.data ?? {}
+  return Boolean(data.mediaUrl || data.url || data.mediaUrls)
+}
 
 export class ProductionController {
   state: ControllerState = initial()
@@ -111,17 +120,17 @@ export class ProductionController {
     this.set({ view, shotId })
   }
 
-  /** 作廢既有報價（切鏡／換模型／換專案共用）：在途報價回來時以 quoteSeq 丟棄。 */
+  /** 作廢既有報價（切鏡／換模型／換專案共用）：在途報價回來時以 quoteSeq 丟棄；作廢即重置 quoting，避免在途回應被 finally 條件擋住而卡死。 */
   invalidateQuote(): void {
     this.quoteSeq += 1
-    this.set({ quote: null, quoteError: '', quoteShotId: null, quoteModelId: null })
+    this.set({ quote: null, quoteError: '', quoteShotId: null, quoteModelId: null, quoting: false })
   }
 
-  /** 選擇 Shot 並載入其任務狀態；切鏡一律作廢舊報價。 */
+  /** 選擇 Shot 並載入其任務狀態；切鏡一律作廢舊報價並重置報價可用性探查。 */
   async selectShot(shotId: string): Promise<void> {
     if (!this.state.view?.shots[shotId]) return
     this.quoteSeq += 1
-    this.set({ shotId, status: null, notice: '', shotAssets: null, assetsError: '', quote: null, quoteError: '', quoteShotId: null, quoteModelId: null })
+    this.set({ shotId, status: null, notice: '', shotAssets: null, assetsError: '', quote: null, quoteError: '', quoteShotId: null, quoteModelId: null, quoting: false, quoteAvailability: 'unknown', quoteAvailabilityShotId: null })
     await Promise.all([this.refreshTask(shotId), this.refreshShotAssets(shotId)])
     this.schedulePolling()
   }
@@ -182,6 +191,23 @@ export class ProductionController {
     }
   }
 
+  /** 探查目前鏡頭的報價可用性（供面板決定是否顯示報價按鈕）；只認目前專案／目前鏡頭的回應。 */
+  async refreshQuoteAvailability(shotId: string): Promise<void> {
+    const { projectId } = this.state
+    if (projectId === null) return
+    const epoch = this.epoch
+    try {
+      const canvas = await this.api.canvas(projectId)
+      if (epoch !== this.epoch || this.state.shotId !== shotId) return
+      const node = (canvas.document?.nodes ?? []).find((n) => n.id === videoNodeIdForShot(shotId))
+      const availability = !node ? 'no-node' : canvasNodeHasMedia(node) ? 'written-back' : 'quotable'
+      this.set({ quoteAvailability: availability, quoteAvailabilityShotId: shotId })
+    } catch {
+      if (epoch !== this.epoch) return
+      this.set({ quoteAvailability: 'unknown', quoteAvailabilityShotId: null })
+    }
+  }
+
   /**
    * 生成前報價預估：報價端點吃畫布 node id，先取畫布定位 `video:{shot_id}`；
    * 找不到節點時明示錯誤且不呼叫報價（不以 shot_id 冒充 node id）；節點已有成片媒體時
@@ -202,14 +228,14 @@ export class ProductionController {
       const nodeId = videoNodeIdForShot(shotId)
       const node = (canvas.document?.nodes ?? []).find((n) => n.id === nodeId)
       if (!node) {
-        this.set({ quote: null, quoteError: '此鏡頭尚未生成，無法預估', quoteShotId: null, quoteModelId: null })
+        this.set({ quote: null, quoteError: '此鏡頭尚未生成，無法預估', quoteShotId: null, quoteModelId: null, quoteAvailability: 'no-node', quoteAvailabilityShotId: shotId })
         return null
       }
-      const data = (node.data ?? {}) as Record<string, unknown>
-      if (data.mediaUrl || data.url || data.mediaUrls) {
-        this.set({ quote: null, quoteError: '已有成片，無需報價', quoteShotId: null, quoteModelId: null })
+      if (canvasNodeHasMedia(node)) {
+        this.set({ quote: null, quoteError: '已有成片，無需報價', quoteShotId: null, quoteModelId: null, quoteAvailability: 'written-back', quoteAvailabilityShotId: shotId })
         return null
       }
+      this.set({ quoteAvailability: 'quotable', quoteAvailabilityShotId: shotId })
       const quote = await this.api.quoteWorkflow(projectId, {
         target_ids: [nodeId], settings: { videoModel: modelId }, expected_version: view.document_version,
       })
