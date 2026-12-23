@@ -30,6 +30,11 @@ from app.printfilm_studio.story_source_tracking import (
     tracking_enabled,
 )
 from app.services import storage
+from app.services.preprod_budget import (
+    MIN_TOTAL_SHOT_LENGTH_SEC,
+    PreprodBudgetError,
+    total_shot_length_sec,
+)
 from app.services.audio_driven_timeline import (
     AudioDrivenBuildOptions,
     ScriptSceneInput,
@@ -395,6 +400,29 @@ async def assemble_episode(
             {"code": "NO_DISPATCHABLE_SHOTS", "message": "沒有可派發的鏡頭（需 approval_status=approved 且 execution_mode!=skip）"},
         )
 
+    # FP180-A4 前製預算閘門（審核包送審＝真實成片渲染前）：成片總鏡長 >= 181 秒才可送審。
+    # render_mp4=False 僅產出時間軸 pin/plan（內部準備，非送審），不觸發本閘門。
+    if body.render_mp4:
+        try:
+            preprod_total = total_shot_length_sec(dispatchable)
+        except PreprodBudgetError as exc:
+            raise HTTPException(
+                422,
+                {"code": "PREPROD_TOTAL_LENGTH_INVALID", "message": f"成片總鏡長無法計算（缺 duration/非法值）：{exc}"},
+            ) from None
+        if preprod_total < MIN_TOTAL_SHOT_LENGTH_SEC:
+            gap = MIN_TOTAL_SHOT_LENGTH_SEC - preprod_total
+            raise HTTPException(
+                422,
+                {
+                    "code": "PREPROD_TOTAL_LENGTH_INSUFFICIENT",
+                    "message": (
+                        f"成片總鏡長 {preprod_total} 秒 < 前製預算門檻 {MIN_TOTAL_SHOT_LENGTH_SEC} 秒，"
+                        f"尚缺 {gap} 秒；送審前請補足鏡長（fail-closed）"
+                    ),
+                },
+            )
+
     # 將可派發鏡頭轉為音驅時間軸場景
     scenes = []
     for idx, shot in enumerate(dispatchable, start=1):
@@ -443,8 +471,13 @@ async def assemble_episode(
         )
 
     # 檢查素材可讀性並決定是否可渲染
+    # 既有潛藏 bug（FP180-A4-WIRE 修復）：模組頂層 fastapi Path 遮蔽 pathlib.Path，
+    # L475 原 `Path(storage.project_dir(...))` 實際呼叫 fastapi.params.Path 必 AssertionError；
+    # 改用檔內既有慣例 FsPath（同 L588/L628）。
+    from pathlib import Path as FsPath
+
     media_refs = list(plan.media_refs)
-    project_media_dir = Path(storage.project_dir(project_id))
+    project_media_dir = FsPath(storage.project_dir(project_id))
     resolved_map: dict[str, str] = dict(body.media_path_map or {})
     missing: list[str] = []
 
