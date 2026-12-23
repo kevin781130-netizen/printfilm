@@ -80,3 +80,8 @@ async def test_requires_authentication(d):
 async def test_other_project_shot_does_not_leak(d):
     res = await d.client.get(_url(d.other_pid), headers=d.hdr(d.owner))
     assert res.status_code in (403, 404)
+
+
+async def test_project_without_canvas_is_404_canvas_not_found(d):
+    res = await d.client.get(_url(d.other_pid), headers=d.hdr(d.outsider))
+    assert res.status_code == 404 and res.json()["detail"]["code"] == "CANVAS_NOT_FOUND"
