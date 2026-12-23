@@ -19,6 +19,8 @@ export type ControllerState = {
   sessions: AgentSessionSummary[]; sessionsError: string; activeSessionId: string | null
   /** 生成前報價預估（POST …/workflow/quote）；quoteError 非空代表報價失敗或無對應畫布節點。 */
   quote: WorkflowQuote | null; quoteError: string; quoting: boolean
+  /** 報價所屬鏡頭與模型：僅當與目前選定鏡頭／模型一致時才可顯示（切鏡／換模型／換專案一律作廢）。 */
+  quoteShotId: string | null; quoteModelId: string | null
 }
 export type ControllerDeps = {
   api: ProductionApi
@@ -29,12 +31,13 @@ export type ControllerDeps = {
 }
 export type GenerateOptions = { model_id: string; resolution?: string; aspect_ratio?: string; generate_audio?: boolean }
 
-const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '', shotAssets: null, assetsError: '', sessions: [], sessionsError: '', activeSessionId: null, quote: null, quoteError: '', quoting: false })
+const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '', shotAssets: null, assetsError: '', sessions: [], sessionsError: '', activeSessionId: null, quote: null, quoteError: '', quoting: false, quoteShotId: null, quoteModelId: null })
 
 export class ProductionController {
   state: ControllerState = initial()
   private listeners = new Set<() => void>()
   private epoch = 0
+  private quoteSeq = 0
   private timer: unknown = null
   private intents = new Map<string, string>()
   private readonly api: ProductionApi
@@ -58,6 +61,7 @@ export class ProductionController {
   /** 開啟（或切換）專案：丟棄舊專案的一切在途結果與意圖。 */
   async open(projectId: number | null, shotId?: string | null): Promise<void> {
     this.epoch += 1
+    this.quoteSeq += 1
     this.stopPolling()
     this.intents.clear()
     this.state = { ...initial(), projectId, loading: projectId !== null, shotId: shotId ?? null }
@@ -107,10 +111,17 @@ export class ProductionController {
     this.set({ view, shotId })
   }
 
-  /** 選擇 Shot 並載入其任務狀態。 */
+  /** 作廢既有報價（切鏡／換模型／換專案共用）：在途報價回來時以 quoteSeq 丟棄。 */
+  invalidateQuote(): void {
+    this.quoteSeq += 1
+    this.set({ quote: null, quoteError: '', quoteShotId: null, quoteModelId: null })
+  }
+
+  /** 選擇 Shot 並載入其任務狀態；切鏡一律作廢舊報價。 */
   async selectShot(shotId: string): Promise<void> {
     if (!this.state.view?.shots[shotId]) return
-    this.set({ shotId, status: null, notice: '', shotAssets: null, assetsError: '' })
+    this.quoteSeq += 1
+    this.set({ shotId, status: null, notice: '', shotAssets: null, assetsError: '', quote: null, quoteError: '', quoteShotId: null, quoteModelId: null })
     await Promise.all([this.refreshTask(shotId), this.refreshShotAssets(shotId)])
     this.schedulePolling()
   }
@@ -173,7 +184,9 @@ export class ProductionController {
 
   /**
    * 生成前報價預估：報價端點吃畫布 node id，先取畫布定位 `video:{shot_id}`；
-   * 找不到節點時明示錯誤且不呼叫報價（不以 shot_id 冒充 node id）。報價僅供參考，不阻塞派發。
+   * 找不到節點時明示錯誤且不呼叫報價（不以 shot_id 冒充 node id）；節點已有成片媒體時
+   * 後端 plan_nodes 會回空並 422，前端比照 ready() 以媒體欄位本地攔截、不呼叫端點。
+   * 報價僅供參考，不阻塞派發；切鏡／換模型／換專案時在途結果一律丟棄。
    */
   async quoteCurrentShot(modelId: string): Promise<WorkflowQuote | null> {
     const { projectId, shotId, view } = this.state
@@ -181,28 +194,34 @@ export class ProductionController {
     if (!modelId) { this.set({ quote: null, quoteError: '請先選擇視頻模型' }); return null }
     if (this.state.quoting) return null
     const epoch = this.epoch
+    const seq = this.quoteSeq
     this.set({ quoting: true, quoteError: '' })
     try {
       const canvas = await this.api.canvas(projectId)
-      if (epoch !== this.epoch) return null
+      if (epoch !== this.epoch || seq !== this.quoteSeq) return null
       const nodeId = videoNodeIdForShot(shotId)
-      const exists = (canvas.document?.nodes ?? []).some((n) => n.id === nodeId)
-      if (!exists) {
-        this.set({ quote: null, quoteError: '尚無對應的畫布影片節點，無法報價' })
+      const node = (canvas.document?.nodes ?? []).find((n) => n.id === nodeId)
+      if (!node) {
+        this.set({ quote: null, quoteError: '此鏡頭尚未生成，無法預估', quoteShotId: null, quoteModelId: null })
+        return null
+      }
+      const data = (node.data ?? {}) as Record<string, unknown>
+      if (data.mediaUrl || data.url || data.mediaUrls) {
+        this.set({ quote: null, quoteError: '已有成片，無需報價', quoteShotId: null, quoteModelId: null })
         return null
       }
       const quote = await this.api.quoteWorkflow(projectId, {
         target_ids: [nodeId], settings: { videoModel: modelId }, expected_version: view.document_version,
       })
-      if (epoch !== this.epoch || this.state.shotId !== shotId) return null
-      this.set({ quote, quoteError: '' })
+      if (epoch !== this.epoch || seq !== this.quoteSeq || this.state.shotId !== shotId) return null
+      this.set({ quote, quoteError: '', quoteShotId: shotId, quoteModelId: modelId })
       return quote
     } catch (cause) {
-      if (epoch !== this.epoch) return null
-      this.set({ quote: null, quoteError: message(cause) })
+      if (epoch !== this.epoch || seq !== this.quoteSeq) return null
+      this.set({ quote: null, quoteError: message(cause), quoteShotId: null, quoteModelId: null })
       return null
     } finally {
-      if (epoch === this.epoch) this.set({ quoting: false })
+      if (epoch === this.epoch && seq === this.quoteSeq) this.set({ quoting: false })
     }
   }
 
