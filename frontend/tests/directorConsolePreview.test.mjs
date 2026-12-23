@@ -460,3 +460,68 @@ test('FIX1: runNodeTest adapter exits 1 on failing file; count-missing branch pi
   assert.ok(!src.includes('result.status ?? 1'),
     'old pass-through exit(result.status ?? 1) must be gone')
 })
+
+// ==================== FU2（#W1787）存活突變／P3 競態的紅燈測試 ====================
+
+test('FU2 U2: A→B→A keeps the preview stale until regeneration (kills missing setPreviewFor)', async () => {
+  const h = await mountLipsync(async () => AUDIO_OK())
+  try {
+    await h.renderWith(SHOTS, 'narrator_calm')
+    await h.clickAria('播放預覽') // 產生 A 預覽
+    const exportButton = [...h.doc.querySelectorAll('button')]
+      .find((b) => b.textContent.includes('匯出成片'))
+    assert.equal(exportButton.disabled, false, 'fresh A preview enables export')
+    await h.renderWith(SHOTS, 'warm_storyteller') // B → 過期
+    assert.equal(exportButton.disabled, true, 'B must invalidate the preview')
+    await h.renderWith(SHOTS, 'narrator_calm') // 回到 A
+    assert.equal(exportButton.disabled, true,
+      'returning to the original voice must NOT revive the old preview (kills missing setPreviewFor)')
+    assert.match(h.doc.body.textContent, /已過期/)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('FU2 U4: play is disabled while generating; duplicate click issues no second request (kills missing disabled={audioBusy})', async () => {
+  let releaseAudio = null
+  const audioBodies = []
+  const h = await mountLipsync(async (url, init) => {
+    if (String(url).includes('/assemble-episode')) return Response.json(EXPORT_OK)
+    audioBodies.push(init && init.body)
+    return new Promise((resolve) => { releaseAudio = () => resolve(AUDIO_OK()) })
+  })
+  try {
+    await h.renderWith(SHOTS, 'narrator_calm')
+    await h.clickAria('播放預覽') // 生成進行中
+    const playButton = h.doc.querySelector('[aria-label="播放預覽"]')
+    assert.equal(playButton.disabled, true, 'play must be disabled while audio is generating')
+    await h.clickAria('播放預覽') // 額外點擊：disabled 應拋棄
+    assert.equal(audioBodies.length, 1,
+      'duplicate click while generating must not fire a second audio request')
+    await act(async () => { if (releaseAudio) releaseAudio() })
+    assert.equal(audioBodies.length, 1, 'no duplicate request after generation completes')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('FU2 P3: late resolve of a stale play() must not leave playing=true (kills missing fingerprint re-check)', async () => {
+  let resolvePlay = null
+  const h = await mountLipsync(async () => AUDIO_OK())
+  try {
+    await h.renderWith(SHOTS, 'narrator_calm')
+    await h.clickAria('播放預覽') // 產生 A 預覽
+    h.dom.window.HTMLMediaElement.prototype.play = () => new Promise((resolve) => { resolvePlay = resolve })
+    await h.clickAria('播放預覽') // play() 進行中（pending）
+    await h.renderWith(SHOTS, 'warm_storyteller') // B → 過期
+    await h.renderWith(SHOTS, 'narrator_calm') // 回 A 仍過期（setPreviewFor('')）
+    assert.ok(!h.doc.querySelector('[aria-label="暫停預覽"]'),
+      'must not show 暫停預覽 while the preview is stale')
+    await act(async () => { if (resolvePlay) resolvePlay() })
+    assert.ok(!h.doc.querySelector('[aria-label="暫停預覽"]'),
+      'late resolve of a stale play() must not set playing=true (P3)')
+    assert.ok(h.doc.querySelector('[aria-label="播放預覽"]'))
+  } finally {
+    await h.cleanup()
+  }
+})

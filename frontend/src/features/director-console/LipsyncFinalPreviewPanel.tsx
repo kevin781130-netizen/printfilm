@@ -35,10 +35,7 @@ export function asrCueAt(cues: readonly AsrCue[], seconds: number): number {
  * preset-female/preset-male/custom-emotion 不在其中，送出去必被後端拒
  * （「不支持的音色」），致 audioReady 永遠 false、匯出永遠不可啟用。
  */
-import { TTS_VOICES, TTS_VOICE_IDS, normalizeTtsVoice } from '../printfilm-studio/canvas/ttsVoices'
-
-/** FE-FU1：單一來源（ttsVoices.ts）；此別名供既有匯出/測試相容。 */
-export const BACKEND_VOICES = TTS_VOICE_IDS as readonly unknown[] as readonly string[]
+import { TTS_VOICES, normalizeTtsVoice } from '../printfilm-studio/canvas/ttsVoices'
 
 /**
  * 音色正規化（FP180-FE4-FIX1 缺口1；FIX2 修訂）：
@@ -100,6 +97,11 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
   // 缺口3：預覽音訊與鏡頭/音色綁定——指紋變動即過期，audioReady=false，匯出重新禁用。
   const fingerprint = previewFingerprint(shots, voice)
   const previewStale = Boolean(previewUrl) && previewFor !== fingerprint
+  // FIX2（P3 競態）：最新指紋／預覽指紋。play() 解析前若指紋或預覽已變動
+  // （含 A→B→A 仍過期），不得以舊 resolve 殘留 playing=true；refs 在 render
+  // 週期內更新，事件處理與 await 之間可讀到最新值。
+  const freshnessRef = useRef({ fingerprint, previewFor })
+  freshnessRef.current = { fingerprint, previewFor }
   const blockers = exportBlockers(shots, {
     locked,
     audioReady: Boolean(previewUrl) && !previewStale,
@@ -126,8 +128,17 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
       } else {
         // 缺口4（REQA-A 觀察）：setPlaying 只在 play() resolve 後執行；
         // 被拒分支只設錯誤、不改 playing 狀態（狀態不說謊）。
+        // FIX2（P3）：play() 解析前若指紋／預覽變動，舊 resolve 禁止置
+        // playing=true，否則 A→B→A 競態會讓過期預覽顯示「暫停預覽」。
+        const fingerprintAtStart = fingerprint
+        const previewForAtStart = previewFor
         try {
           await audioRef.current?.play()
+          const fresh = freshnessRef.current
+          if (fresh.fingerprint !== fingerprintAtStart || fresh.previewFor !== previewForAtStart) {
+            setPlaying(false)
+            return
+          }
           setPlaying(true)
         } catch {
           setAudioError('預覽音訊播放失敗')
