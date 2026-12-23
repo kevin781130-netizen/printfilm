@@ -26,7 +26,8 @@ const seconds = ((Date.now() - started) / 1000).toFixed(2)
 if (result.status !== 0 || !passMatch || !failMatch) {
   process.stdout.write(output)
   console.error('runNodeTest: child failed or TAP counts missing')
-  process.exit(result.status ?? 1)
+  // 計數缺失一律 exit(1)，不因子行程 exit 0 而放行（fail-closed）。
+  process.exit(1)
 }
 if (Number(failMatch[1]) > 0 || Number(passMatch[1]) === 0) {
   process.stdout.write(output)
