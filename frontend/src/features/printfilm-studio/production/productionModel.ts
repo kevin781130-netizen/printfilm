@@ -85,6 +85,25 @@ export function shotAssetIssues(shot: Pick<ProductionShot, 'asset_ids' | 'asset_
   return { missing, unconfirmed, outdated }
 }
 
+/** GET/POST …/agent/sessions 單一會話摘要（backend agent/routes.py `_session_out` 契約）。 */
+export type AgentSessionSummary = { id: string; project_id: number; title: string; model_id: string | null; status: string; created_at?: number; updated_at?: number }
+export type AgentSessionsResponse = { sessions: AgentSessionSummary[] }
+/** POST …/workflow/quote 回應（backend workflow.py 契約；items[].input 帶 id/label/kind/model）。 */
+export type QuoteItem = { input: { id: string; label?: string; kind?: string; model?: string | null }; yuan: number }
+export type WorkflowQuote = { runId: string; items: QuoteItem[]; total: number; settings: Record<string, unknown>; planIds: string[] }
+/** 後端回寫成片時建立的畫布影片節點 id（production_pipeline.py：`video:{shot_id}`）。 */
+export function videoNodeIdForShot(shotId: string) { return `video:${shotId}` }
+/** 會話狀態顯示字；未知狀態原樣顯示，不臆測語意。 */
+export function agentSessionStatusLabel(status: string): string {
+  const m: Record<string, string> = { active: '連線中', idle: '閒置', archived: '已封存' }
+  return m[status] ?? status
+}
+/** 報價總額顯示（yuan）；無報價或非有限數值時回空字串。 */
+export function quoteTotalLabel(quote: WorkflowQuote | null | undefined): string {
+  if (!quote || !Number.isFinite(quote.total)) return ''
+  return `預估 ¥${quote.total.toFixed(2)}`
+}
+
 /** 後端判定「Shot 影片已就緒」：completed 任務、QC PASS，且成片屬於該任務（已回寫）。 */
 export function isVideoWrittenBack(shot: ProductionShot): boolean {
   const task = shot.video_task, video = shot.video
