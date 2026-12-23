@@ -112,7 +112,7 @@ async def test_all_tools_have_standard_annotations_and_output_schema(tmp_path):
     # PORT-S3：+ 4 支 longstory 工具（plan/upload_ref/generate/read_context）= 33；
     # SHUZHIDAOYAN-PORT-20261217（FP-INT-01 整併基準）：+ 6 支 turnaround/identity = 39；
     # FP-INT-01：+ 1 支 export_preview_board（圖片預覽看板匯出）= 40。
-    assert len(tools) == 42 == len(MCP_TOOLS)  # 40 + G2 production_compose_video + G3 production_request_first_frame_approval
+    assert len(tools) == 44 == len(MCP_TOOLS)  # 40 + G2 production_compose_video + G3 production_request_first_frame_approval + S2 preprod_plan + preprod_commit
     assert {t["name"] for t in tools} == {spec.name for spec in MCP_TOOLS}
 
     for tool in tools:
