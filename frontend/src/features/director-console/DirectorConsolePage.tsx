@@ -32,7 +32,7 @@ export default function DirectorConsolePage() {
   const [script, setScript] = useState(SAMPLE_SCRIPT)
   const [shots, setShots] = useState<DirectorShot[]>(() => parseDirectorScript(SAMPLE_SCRIPT))
   const [locked, setLocked] = useState(false)
-  const [voice, setVoice] = useState('preset-female')
+  const [voice, setVoice] = useState('narrator_calm')
   // FE-1：後端鏡頭載入狀態；本機編輯後 dirty=true 標「未存檔」（本版不新增存檔 API）。
   const [backendLoaded, setBackendLoaded] = useState(false)
   const [backendError, setBackendError] = useState(false)
@@ -76,6 +76,7 @@ export default function DirectorConsolePage() {
     setDirty(true)
     setShots(next)
   }
+
   const active = selectedShots(shots)
   const currentIndex = stepIndex(step)
   const blocked = useMemo(() => !canProceed(step, shots), [step, shots])

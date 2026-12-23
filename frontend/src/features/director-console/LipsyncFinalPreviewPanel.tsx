@@ -35,7 +35,10 @@ export function asrCueAt(cues: readonly AsrCue[], seconds: number): number {
  * preset-female/preset-male/custom-emotion 不在其中，送出去必被後端拒
  * （「不支持的音色」），致 audioReady 永遠 false、匯出永遠不可啟用。
  */
-export const BACKEND_VOICES = ['narrator_calm', 'warm_storyteller', 'teacher_clear'] as const
+import { TTS_VOICES, TTS_VOICE_IDS, normalizeTtsVoice } from '../printfilm-studio/canvas/ttsVoices'
+
+/** FE-FU1：單一來源（ttsVoices.ts）；此別名供既有匯出/測試相容。 */
+export const BACKEND_VOICES = TTS_VOICE_IDS as readonly unknown[] as readonly string[]
 
 /**
  * 音色正規化（FP180-FE4-FIX1 缺口1；FIX2 修訂）：
@@ -48,8 +51,7 @@ export const BACKEND_VOICES = ['narrator_calm', 'warm_storyteller', 'teacher_cle
  *   属 FE-1 档（本单不可改）：面板对其明示不支援并引导重选，不再假装有声音。
  */
 export function normalizeVoice(voice: string): string | null {
-  if ((BACKEND_VOICES as readonly string[]).includes(voice)) return voice
-  return null
+  return normalizeTtsVoice(voice)
 }
 
 /**
@@ -108,7 +110,10 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
   // FIX2（P3）：預覽過期 → 音訊控制隱藏（below）＋playing 狀態重設，
   // 避免「已過期但按鈕仍顯示暫停中」的不一致。
   useEffect(() => {
-    if (previewStale) setPlaying(false)
+    if (previewStale) {
+      setPlaying(false)
+      setPreviewFor('')
+    }
   }, [previewStale])
 
   const playPreview = async () => {
@@ -222,7 +227,7 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
       <div className="pf-card dc-export">
         <div className="pf-section-head">
           <h2>配音與輸出</h2>
-          <p>音色＝後端 VOICES 三值（studio_generation.py）；自訂情感無後端參數已移除（拼進 prompt 會被 TTS 唸出來）。</p>
+          <p>音色＝單一來源 TTS_VOICES（打算改由後端 GET /voices 驅動，見 ttsVoices.ts TODO）；自訂情感無後端參數已移除（拼進 prompt 會被 TTS 唸出來）。</p>
         </div>
         <label className="dc-label" htmlFor="dc-voice">
           音色
@@ -233,9 +238,9 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
           value={normalizeVoice(voice) ?? ''}
           onChange={(event) => onVoiceChange(event.target.value)}>
           <option value="" disabled>— 請選取有效音色 —</option>
-          <option value="narrator_calm">冷靜旁白（後端預設）</option>
-          <option value="warm_storyteller">溫暖說書</option>
-          <option value="teacher_clear">清晰教師</option>
+          {TTS_VOICES.map((option) => (
+            <option key={option.id} value={option.id}>{option.label}</option>
+          ))}
         </select>
         {normalizeVoice(voice) === null && (
           <p className="dc-hint" role="alert">
