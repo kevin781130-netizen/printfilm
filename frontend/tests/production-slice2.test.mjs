@@ -181,3 +181,19 @@ test('面板接線：ShotInfo 資產只來自 shotAssets（後端端點），不
   assert.match(panel, /shotAssets=\{state\.shotAssets\} assetsError=\{state\.assetsError\}/)
   assert.doesNotMatch(panel, /function shotAssetIssues/)        // 單一來源：productionModel.shotAssetIssues
 })
+
+test('控制器：失敗後再成功會清掉 assetsError', async () => {
+  let fail = true
+  const { api } = fakeApi({ shotAssets: async () => { if (fail) throw new Error('暫時失敗'); return assetsResponse() } })
+  const c = new ProductionController({ api, ...nothing })
+  await c.open(1)
+  assert.match(c.state.assetsError, /暫時失敗/)
+  fail = false
+  await c.refreshShotAssets(SHOT)
+  assert.equal(c.state.assetsError, '')
+  assert.equal(c.state.shotAssets.shot_id, SHOT)
+})
+test('面板接線：只採用「屬於目前鏡頭」的資產回應；不可選模型以 disabled 呈現', () => {
+  assert.match(panel, /shotAssets && shotAssets\.shot_id === shot\.shot_id \? shotAssetsInput\(shotAssets\) : null/)
+  assert.match(panel, /<option key=\{m\.id\} value=\{m\.id\} disabled=\{m\.disabled\}/)
+})
