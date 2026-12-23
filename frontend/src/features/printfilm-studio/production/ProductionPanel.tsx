@@ -7,7 +7,7 @@ import { resolveToolMediaUrl } from '../../../api/tools'
 import { ProductionController } from './productionController'
 import { productionApi } from './productionClient'
 import type { ShotDirectorFields } from './productionApi'
-import { deriveStages, failureText, isVideoWrittenBack, shotApprovalStatus, shotExecutionMode, shotIsDispatchable, shotTargetDurationSec, shotAssetIssues, shotAssetsInput, type ShotAssetsResponse, type StageInfo, type ProductionShot } from './productionModel'
+import { deriveStages, failureText, isVideoWrittenBack, shotApprovalStatus, shotExecutionMode, shotIsDispatchable, shotTargetDurationSec, shotAssetIssues, shotAssetsInput, agentSessionStatusLabel, quoteTotalLabel, type ShotAssetsResponse, type StageInfo, type ProductionShot } from './productionModel'
 import './production.css'
 import { ProductionIdentity } from '../../character-identity/CharacterIdentityStatus'
 import { LongstoryAndGatePanel } from '../canvas/LongstoryAndGatePanel'
@@ -28,7 +28,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
   const models = useMemo(() => productionVideoModelOptions(library), [library])
   const [modelId, setModelId] = useState('')
   // 每次掛載都（重新）開啟：StrictMode 會模擬卸載後重掛，卸載只作廢在途請求（dispose），重掛必須重新載入
-  useEffect(() => { void controller.open(projectId); return () => controller.dispose() }, [controller, projectId])
+  useEffect(() => { void controller.open(projectId).then(() => controller.refreshSessions()); return () => controller.dispose() }, [controller, projectId])
   useEffect(() => {
     const next = resolveProductionModelId(modelId, models)
     if (next !== modelId) setModelId(next)
@@ -120,6 +120,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
       {state.loading && <p className="pf-muted" role="status">正在读取产线状态…</p>}
       {state.error && <p role="alert" className="pf-production-error">{state.error}</p>}
       {state.notice && <p role="status" className="pf-production-notice">{state.notice}</p>}
+      {view && <SessionStrip state={state} canEdit={canEdit} controller={controller} />}
       {view && !shots.length && <p className="pf-muted">项目还没有分镜。资产确认、分镜与 3D 预演目前由导演 Agent / MCP 工具写入；写入后此处会显示。</p>}
       {view && shots.length > 0 && <>
         <ol className="pf-production-stages" aria-label="四阶段">{stages.map((stage, index) => <StageCard key={stage.key} index={index + 1} stage={stage} />)}</ol>
@@ -141,12 +142,19 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
             <div className="pf-production-controls">
               <label>视频模型<select value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={state.busy}>{models.map((m) => <option key={m.id} value={m.id} disabled={m.disabled} title={m.hint}>{m.label}{m.disabled ? `（${m.hint}）` : ''}</option>)}</select>{libraryError && <small role="alert"> {libraryError}</small>}</label>
               <div className="pf-production-buttons">
+                <button type="button" disabled={!canEdit || state.busy || state.quoting || !modelId} title={!modelId ? '請先選擇視頻模型' : ''} onClick={() => void controller.quoteCurrentShot(modelId)}>{state.quoting ? '報價中…' : '報價預估'}</button>
                 <button type="button" className="pf-primary" disabled={!actions.generate.enabled} title={actions.generate.reason} onClick={() => void controller.generate(options)}>生成视频</button>
                 <button type="button" className="pf-primary" disabled={!canEdit || state.busy || !shots.some(s => shotIsDispatchable(s) && s.previs)} onClick={() => void dispatchAllApproved()}>只派發已核准鏡頭</button>
                 <button type="button" className="pf-primary" disabled={!canEdit || state.busy || assembling} onClick={() => void assembleEpisode()}>🎬 一鍵合成成片 MP4</button>
                 <button type="button" disabled={!actions.cancel.enabled} title={actions.cancel.reason} onClick={() => { if (window.confirm('取消该镜头进行中的视频任务？')) void controller.cancel() }}>取消</button>
                 <button type="button" disabled={!actions.retry.enabled} title={actions.retry.reason} onClick={() => void controller.retry(options)}>{actions.retry.mode === 'recover_giveup' ? '恢复' : '重试'}</button>
               </div>
+              {state.quote && <div className="pf-production-quote">
+                <b>報價預估（{shot.shot_id}）</b><span>{quoteTotalLabel(state.quote)}</span>
+                <ul>{state.quote.items.map((item) => <li key={item.input.id}>{item.input.label || item.input.id}{item.input.model ? ` · ${item.input.model}` : ''} · ¥{item.yuan.toFixed(2)}</li>)}</ul>
+                <small>僅供生成前參考，實際計費以派發後端回應為準</small>
+              </div>}
+              {state.quoteError && <p role="alert" className="pf-production-error">報價失敗：{state.quoteError}</p>}
               {[actions.generate, actions.cancel, actions.retry].some((a) => a.reason) && <small className="pf-muted pf-production-reasons">{!actions.generate.enabled && `生成：${actions.generate.reason}　`}{!actions.cancel.enabled && shot.video_task && `取消：${actions.cancel.reason}　`}{!actions.retry.enabled && shot.video_task && `重试：${actions.retry.reason}`}</small>}
               {assembleResult && <div className="pf-production-assemble-result">
                 {assembleResult.rendered && assembleResult.output_mp4 && <>
@@ -179,6 +187,25 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
       </details>
     </div>
   </WorkspaceDialog>
+}
+
+/** Agent 會話狀態條：列表＋目前會話＋快速重新連線（建立新會話）。 */
+function SessionStrip({ state, canEdit, controller }: { state: ReturnType<ProductionController['getSnapshot']>; canEdit: boolean; controller: ProductionController }) {
+  return <section className="pf-production-sessions" aria-label="Agent 會話">
+    <div className="pf-production-sessions-head">
+      <b>Agent 會話</b>
+      <button type="button" disabled={!canEdit || state.busy} onClick={() => void controller.reconnectSession()}>重新連線</button>
+    </div>
+    {state.sessionsError && <p role="alert" className="pf-production-error">會話讀取失敗：{state.sessionsError}</p>}
+    {!state.sessions.length && !state.sessionsError && <p className="pf-muted">尚未建立 Agent 會話。</p>}
+    <ul className="pf-production-session-list">
+      {state.sessions.map((s) => <li key={s.id}>
+        <button type="button" aria-pressed={s.id === state.activeSessionId} disabled={state.busy} onClick={() => controller.selectSession(s.id)}>
+          <b>{s.title}</b><span>{agentSessionStatusLabel(s.status)}</span>{s.model_id && <small>{s.model_id}</small>}
+        </button>
+      </li>)}
+    </ul>
+  </section>
 }
 
 function StageCard({ stage, index }: { stage: StageInfo; index: number }) {

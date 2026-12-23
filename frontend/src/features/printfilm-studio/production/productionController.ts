@@ -5,8 +5,8 @@
  *  - 專案切換隔離：切換後舊專案的在途回應一律丟棄
  *  - 冪等：同一使用者意圖重送沿用同一個 client_request_id，直到後端明確回應
  */
-import { actionState, intentKey, isGiveup, isNewerOrSame, newClientRequestId, reconcileShotTask, TERMINAL_SHOT_TASK, ACTIVE_SHOT_TASK } from './productionModel.ts'
-import type { ProductionView, TaskStatusView, ShotAssetsResponse } from './productionModel.ts'
+import { actionState, intentKey, isGiveup, isNewerOrSame, newClientRequestId, reconcileShotTask, TERMINAL_SHOT_TASK, ACTIVE_SHOT_TASK, videoNodeIdForShot } from './productionModel.ts'
+import type { ProductionView, TaskStatusView, ShotAssetsResponse, AgentSessionSummary, WorkflowQuote } from './productionModel.ts'
 import type { ProductionApi, DispatchResult, CancelResult } from './productionApi.ts'
 import { ProductionApiError } from './productionApi.ts'
 
@@ -15,6 +15,10 @@ export type ControllerState = {
   shotId: string | null; status: TaskStatusView | null; busy: boolean; notice: string
   /** 後端單鏡資產（GET …/shots/{id}/assets）；assetsError 非空代表讀取失敗（不回退到本地組合）。 */
   shotAssets: ShotAssetsResponse | null; assetsError: string
+  /** Agent 會話（GET …/agent/sessions）；sessionsError 非空代表讀取失敗（保留既有列表）。 */
+  sessions: AgentSessionSummary[]; sessionsError: string; activeSessionId: string | null
+  /** 生成前報價預估（POST …/workflow/quote）；quoteError 非空代表報價失敗或無對應畫布節點。 */
+  quote: WorkflowQuote | null; quoteError: string; quoting: boolean
 }
 export type ControllerDeps = {
   api: ProductionApi
@@ -25,7 +29,7 @@ export type ControllerDeps = {
 }
 export type GenerateOptions = { model_id: string; resolution?: string; aspect_ratio?: string; generate_audio?: boolean }
 
-const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '', shotAssets: null, assetsError: '' })
+const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '', shotAssets: null, assetsError: '', sessions: [], sessionsError: '', activeSessionId: null, quote: null, quoteError: '', quoting: false })
 
 export class ProductionController {
   state: ControllerState = initial()
@@ -125,6 +129,80 @@ export class ProductionController {
     } catch (cause) {
       if (epoch !== this.epoch || this.state.shotId !== shotId) return
       this.set({ assetsError: message(cause) })
+    }
+  }
+
+  /** 讀取 Agent 會話列表；失敗只記錯誤、保留既有列表（不清空會話狀態）。 */
+  async refreshSessions(): Promise<void> {
+    const { projectId } = this.state
+    if (projectId === null) return
+    const epoch = this.epoch
+    try {
+      const resp = await this.api.agentSessions(projectId)
+      if (epoch !== this.epoch) return
+      const active = this.state.activeSessionId && resp.sessions.some((s) => s.id === this.state.activeSessionId) ? this.state.activeSessionId : null
+      this.set({ sessions: resp.sessions, sessionsError: '', activeSessionId: active })
+    } catch (cause) {
+      if (epoch !== this.epoch) return
+      this.set({ sessionsError: message(cause) })
+    }
+  }
+
+  /** 本地切換目前會話（只影響面板顯示，不改後端）。 */
+  selectSession(sessionId: string): void {
+    if (this.state.sessions.some((s) => s.id === sessionId)) this.set({ activeSessionId: sessionId })
+  }
+
+  /** 快速重新連線：建立新會話並設為目前會話，再重新讀取列表。 */
+  async reconnectSession(): Promise<AgentSessionSummary | null> {
+    const { projectId } = this.state
+    if (projectId === null) return null
+    const epoch = this.epoch
+    try {
+      const created = await this.api.createAgentSession(projectId)
+      if (epoch !== this.epoch) return null
+      this.set({ activeSessionId: created.id, sessionsError: '' })
+      await this.refreshSessions()
+      return created
+    } catch (cause) {
+      if (epoch !== this.epoch) return null
+      this.set({ sessionsError: message(cause) })
+      return null
+    }
+  }
+
+  /**
+   * 生成前報價預估：報價端點吃畫布 node id，先取畫布定位 `video:{shot_id}`；
+   * 找不到節點時明示錯誤且不呼叫報價（不以 shot_id 冒充 node id）。報價僅供參考，不阻塞派發。
+   */
+  async quoteCurrentShot(modelId: string): Promise<WorkflowQuote | null> {
+    const { projectId, shotId, view } = this.state
+    if (projectId === null || !shotId || !view) return null
+    if (!modelId) { this.set({ quote: null, quoteError: '請先選擇視頻模型' }); return null }
+    if (this.state.quoting) return null
+    const epoch = this.epoch
+    this.set({ quoting: true, quoteError: '' })
+    try {
+      const canvas = await this.api.canvas(projectId)
+      if (epoch !== this.epoch) return null
+      const nodeId = videoNodeIdForShot(shotId)
+      const exists = (canvas.document?.nodes ?? []).some((n) => n.id === nodeId)
+      if (!exists) {
+        this.set({ quote: null, quoteError: '尚無對應的畫布影片節點，無法報價' })
+        return null
+      }
+      const quote = await this.api.quoteWorkflow(projectId, {
+        target_ids: [nodeId], settings: { videoModel: modelId }, expected_version: view.document_version,
+      })
+      if (epoch !== this.epoch || this.state.shotId !== shotId) return null
+      this.set({ quote, quoteError: '' })
+      return quote
+    } catch (cause) {
+      if (epoch !== this.epoch) return null
+      this.set({ quote: null, quoteError: message(cause) })
+      return null
+    } finally {
+      if (epoch === this.epoch) this.set({ quoting: false })
     }
   }
 

@@ -3,7 +3,8 @@
  * 以注入的 request 函式發送請求（正式環境為帶登入 token 的 JSON requester），方便測試。
  * 注意：請求 body 絕不包含 billing_owner_id／operator_user_id——計費歸屬由後端依專案所有權與登入身分推導。
  */
-import type { ProductionView, ProductionShot, TaskStatusView, RetryVerdict, ShotAssetsResponse } from './productionModel.ts'
+import type { ProductionView, ProductionShot, TaskStatusView, RetryVerdict, ShotAssetsResponse, AgentSessionSummary, AgentSessionsResponse, WorkflowQuote } from './productionModel.ts'
+import type { CanvasResponse } from '../types.ts'
 
 export type Request = <T>(path: string, init?: RequestInit) => Promise<T>
 
@@ -93,6 +94,15 @@ export function createProductionApi(request: Request) {
     /** 一鍵合成成片 MP4（W296 缺口 3）：收集可派發鏡頭、建立時間軸 pin、組裝 plan，可選真實 FFmpeg 渲染。 */
     assembleEpisode: (projectId: number, options: AssembleEpisodeOptions) =>
       post<AssembleEpisodeResult>(`${base(projectId)}/assemble-episode`, options),
+    /** 畫布文件：報價端點以畫布 node id 為目標，故先取畫布定位 `video:{shot_id}` 節點。 */
+    canvas: (projectId: number, signal?: AbortSignal) => get<CanvasResponse>(`/api/printfilm-studio/projects/${projectId}/canvas`, signal),
+    /** Agent 會話列表（狀態顯示與快速重新連線）。 */
+    agentSessions: (projectId: number, signal?: AbortSignal) => get<AgentSessionsResponse>(`/api/printfilm-studio/projects/${projectId}/agent/sessions`, signal),
+    /** 建立新 Agent 會話（重新連線：以新會話取代失效連線）。 */
+    createAgentSession: (projectId: number) => post<AgentSessionSummary>(`/api/printfilm-studio/projects/${projectId}/agent/sessions`, {}),
+    /** 生成前報價預估：target_ids 為畫布 node id；expected_version 不符時後端回 409。 */
+    quoteWorkflow: (projectId: number, params: { target_ids: string[]; settings?: Record<string, unknown>; expected_version?: number; text_only?: boolean }) =>
+      post<WorkflowQuote>(`/api/printfilm-studio/projects/${projectId}/workflow/quote`, params),
   }
 }
 export type ProductionApi = ReturnType<typeof createProductionApi>
