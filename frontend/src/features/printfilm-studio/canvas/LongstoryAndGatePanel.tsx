@@ -60,11 +60,9 @@ const RELAY_CONTEXT_SLOT_LABELS: readonly string[] = [
  * 唯讀對照，後端檔不改）。FP180-FE4-FIX1 缺口1：旧前端值 preset-female/
  * preset-male/custom-emotion 不在後端清單，送出去必被拒「不支持的音色」。
  */
-export const BACKEND_TTS_VOICES: readonly TtsVoiceOption[] = [
-  { id: 'narrator_calm', label: '冷靜旁白（後端預設）' },
-  { id: 'warm_storyteller', label: '溫暖說書' },
-  { id: 'teacher_clear', label: '清晰教師' },
-]
+import { TTS_VOICES } from './ttsVoices'
+
+export const BACKEND_TTS_VOICES = TTS_VOICES
 
 const GPU_GATE_ENDPOINT = '/api/printfilm-studio/gpu-gate/status'
 const GPU_GATE_POLL_MS = 15000
@@ -320,7 +318,7 @@ function TtsAsrPanel() {
   return (
     <>
       <label style={styles.row}>
-        IndexTTS 音色（後端 VOICES）
+        音色（後端提供；單一來源 ttsVoices）
         <select value={voiceId} onChange={(e) => setVoiceId(e.target.value)}>
           {BACKEND_TTS_VOICES.map((option) => (
             <option key={option.id} value={option.id}>{option.label}</option>

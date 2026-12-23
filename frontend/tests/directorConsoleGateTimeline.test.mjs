@@ -67,12 +67,17 @@ test('FIX1 gate: tts timeline shows no fabricated seconds; backend voices; no em
       'both lyric lines listed')
 
     // 缺口1/3：音色选项＝後端三值；自訂情感输入已移除
+    const tts = await server.ssrLoadModule('/src/features/printfilm-studio/canvas/ttsVoices.ts')
     const select = doc.querySelector('select')
     assert.deepEqual([...select.options].map((o) => o.value),
-      ['narrator_calm', 'warm_storyteller', 'teacher_clear'],
-      'voice options must be the backend VOICES')
+      [...tts.TTS_VOICE_IDS],
+      'voice options must equal the single-source ttsVoices list (kills duplicated list)')
     assert.ok(!doc.body.textContent.includes('自訂情感'),
       'custom-emotion input must be gone (no backend param; TTS would read it)')
+    // FU1 G2：面板資料來源即 ttsVoices 模組（單一來源）
+    assert.match(readFileSync(PANEL_SOURCE, 'utf8'),
+      /from ['"]\.\/ttsVoices['"]/,
+      'gate panel must import the voice list from ttsVoices.ts')
 
     // 源級钉住：憑空總時長已自原始碼移除；秒數渲染以 audioDuration 守卫
     const src = readFileSync(PANEL_SOURCE, 'utf8')

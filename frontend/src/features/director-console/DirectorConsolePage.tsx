@@ -29,7 +29,7 @@ export default function DirectorConsolePage() {
   const [script, setScript] = useState(SAMPLE_SCRIPT)
   const [shots, setShots] = useState<DirectorShot[]>(() => parseDirectorScript(SAMPLE_SCRIPT))
   const [locked, setLocked] = useState(false)
-  const [voice, setVoice] = useState('preset-female')
+  const [voice, setVoice] = useState('narrator_calm')
   const active = selectedShots(shots)
   const currentIndex = stepIndex(step)
   const blocked = useMemo(() => !canProceed(step, shots), [step, shots])

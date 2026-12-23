@@ -394,6 +394,46 @@ test('FIX1: play() rejection sets error and keeps playing state false', async ()
   }
 })
 
+test('FU1 L1: stale preview resets playing and hides audio controls', async () => {
+  const h = await mountLipsync(async () => AUDIO_OK())
+  try {
+    await h.renderWith(SHOTS, 'narrator_calm')
+    await h.clickAria('播放預覽') // 產生預覽
+    h.dom.window.HTMLMediaElement.prototype.play = async () => {}
+    await h.clickAria('播放預覽') // 播放 → playing=true
+    assert.ok(h.doc.querySelector('[aria-label="暫停預覽"]'), 'should be playing')
+    // 音色變動 → 指紋過期（L1：effect 須重設 playing 並隱藏音訊控制）
+    await h.renderWith(SHOTS, 'warm_storyteller')
+    assert.ok(!h.doc.querySelector('audio[aria-label="配音預覽音訊"]'),
+      'stale preview must hide audio controls')
+    assert.ok(h.doc.querySelector('[aria-label="播放預覽"]'),
+      'stale preview must reset playing (L1)')
+    assert.match(h.doc.body.textContent, /已過期/)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('FU1 L7: select does not fall back to narrator_calm for invalid/empty voice', async () => {
+  const h = await mountLipsync(async () => AUDIO_OK())
+  try {
+    for (const bad of ['preset-male', 'custom-emotion', '']) {
+      await h.renderWith(SHOTS, bad)
+      const select = h.doc.querySelector('#dc-voice')
+      assert.ok(select, 'voice select must exist')
+      assert.equal(select.value, '',
+        `voice=${bad} must render the empty placeholder, not narrator_calm`)
+      assert.match(h.doc.body.textContent, /不受支援|不支持/,
+        `voice=${bad} must show explicit unsupported alert`)
+    }
+    // 有效音色仍正確選中（未釘的回退不應影響正常路徑）
+    await h.renderWith(SHOTS, 'teacher_clear')
+    assert.equal(h.doc.querySelector('#dc-voice').value, 'teacher_clear')
+  } finally {
+    await h.cleanup()
+  }
+})
+
 // 缺口2 的 gate 面板時間軸測試（含 textarea 输入）移至独立档
 // tests/directorConsoleGateTimeline.test.mjs：react/react-dom 必须於 JSDOM
 // 全域安装後動態 import（静态早期初始化会令 onChange 输入路径失效——
