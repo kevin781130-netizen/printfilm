@@ -35,8 +35,9 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
   }, [models, modelId])
   // 換模型一律作廢舊報價（報價綁定所選模型；初次掛載無報價時無副作用）
   useEffect(() => { controller.invalidateQuote() }, [controller, modelId])
-
   const { view, shotId, status } = state
+  // 切鏡探查報價可用性（無節點／有成片時不顯示必然失敗的報價按鈕）
+  useEffect(() => { if (shotId) void controller.refreshQuoteAvailability(shotId) }, [controller, shotId])
   const shots = view ? Object.values(view.shots).sort((a, b) => a.order - b.order) : []
   const shot = shotId && view ? view.shots[shotId] : null
   const stages = view ? deriveStages(view, shotId, status) : []
@@ -144,7 +145,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
             <div className="pf-production-controls">
               <label>视频模型<select value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={state.busy}>{models.map((m) => <option key={m.id} value={m.id} disabled={m.disabled} title={m.hint}>{m.label}{m.disabled ? `（${m.hint}）` : ''}</option>)}</select>{libraryError && <small role="alert"> {libraryError}</small>}</label>
               <div className="pf-production-buttons">
-                {isVideoWrittenBack(shot) ? <span className="pf-muted" role="status">已有成片，無需報價</span> : <button type="button" disabled={!canEdit || state.busy || state.quoting || !modelId} title={!modelId ? '請先選擇視頻模型' : ''} onClick={() => void controller.quoteCurrentShot(modelId)}>{state.quoting ? '報價中…' : '報價預估'}</button>}
+                {isVideoWrittenBack(shot) || (state.quoteAvailabilityShotId === shot.shot_id && state.quoteAvailability === 'written-back') ? <span className="pf-muted" role="status">已有成片，無需報價</span> : state.quoteAvailabilityShotId === shot.shot_id && state.quoteAvailability === 'no-node' ? <span className="pf-muted" role="status">此鏡頭尚未生成，生成前無法預估；成片後可報價</span> : state.quoteAvailabilityShotId === shot.shot_id && state.quoteAvailability === 'quotable' ? <button type="button" disabled={!canEdit || state.busy || state.quoting || !modelId} title={!modelId ? '請先選擇視頻模型' : ''} onClick={() => void controller.quoteCurrentShot(modelId)}>{state.quoting ? '報價中…' : '報價預估'}</button> : <span className="pf-muted" role="status">檢查報價狀態…</span>}
                 <button type="button" className="pf-primary" disabled={!actions.generate.enabled} title={actions.generate.reason} onClick={() => void controller.generate(options)}>生成视频</button>
                 <button type="button" className="pf-primary" disabled={!canEdit || state.busy || !shots.some(s => shotIsDispatchable(s) && s.previs)} onClick={() => void dispatchAllApproved()}>只派發已核准鏡頭</button>
                 <button type="button" className="pf-primary" disabled={!canEdit || state.busy || assembling} onClick={() => void assembleEpisode()}>🎬 一鍵合成成片 MP4</button>
