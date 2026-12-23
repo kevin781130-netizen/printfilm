@@ -9,6 +9,10 @@
   的紀錄不可再核准。狀態轉移一律以條件式 UPDATE 執行，並發時輸家得 409。
 - 核准時 current_version 必須等於紀錄版本（已改稿即拒），且不得有較新版本的
   已核准紀錄（舊版核准不可續跑）；申請舊版時若已有較新版本核准亦直接拒絕。
+  此守衛只保證「舊版不得晚於新版核准」，不保證「同一 artifact 至多一個
+  approved」：先核准舊版再核准新版時兩者仍可同時 approved（is_dispatchable
+  須由呼叫端傳真實當前版本）。PostgreSQL 並發下的跨列原子性未驗證
+  （PG NOT VERIFIED），本守衛僅以 SQLite 驗證。
 - 派單守衛 is_dispatchable：只有該版本紀錄狀態為 approved 才可派單。
 
 人類來源閘門（FIX1，對應 REQA-B B1）：
@@ -80,7 +84,9 @@ async def _load_scoped_record(db: AsyncSession, project_id: int, record_id: str)
 def _no_newer_version_approved(record: ApprovalRecord):
     """條件式：同一 project/artifact 下不存在版本 > record.version 且已核准的紀錄。
 
-    讓「舊版核准」在新版先被核准後也被原子拒絕（兩個 pending 版本不得同時 approved）。
+    只套用於進入 approved 的轉移（approve）：舊版不得晚於新版核准。
+    不擋「先核准舊版、後核准新版」——故不宣稱同一 artifact 至多一個 approved；
+    PostgreSQL 並發原子性未驗證（PG NOT VERIFIED）。
     """
     return (
         select(1)
@@ -108,15 +114,18 @@ async def _transition(
     """條件式 UPDATE：僅當紀錄仍處於 allowed_statuses 才轉移。
 
     並發時若狀態已被他人改走，rowcount 為 0 → rollback 並回 409，
-    不以讀後寫的舊值覆蓋。
+    不以讀後寫的舊值覆蓋。較新版本已核准的條件（stale 守衛）只套用於
+    進入 approved 的轉移；reject／withdraw 不受新版核准影響。
     """
+    conditions = [
+        ApprovalRecord.id == record.id,
+        ApprovalRecord.status.in_(allowed_statuses),
+    ]
+    if new_status == STATUS_APPROVED:
+        conditions.append(~_no_newer_version_approved(record))
     result = await db.execute(
         update(ApprovalRecord)
-        .where(
-            ApprovalRecord.id == record.id,
-            ApprovalRecord.status.in_(allowed_statuses),
-            ~_no_newer_version_approved(record),
-        )
+        .where(*conditions)
         .values(
             status=new_status,
             decided_by=user.id,
@@ -136,6 +145,13 @@ async def _transition(
             # rollback 可能把已載入物件 expire，重新載入當前狀態。
             await db.refresh(fresh)
             current = fresh.status
+        # 狀態仍在允許集合內而 rowcount 為 0：只能是進入 approved 時被
+        # 較新版本已核准的 stale 守衛擋下，與狀態不符分開報。
+        if current in allowed_statuses and new_status == STATUS_APPROVED:
+            raise HTTPException(
+                409,
+                {"code": "STALE_VERSION", "message": "a newer version is already approved"},
+            )
         code = "APPROVAL_NOT_PENDING" if allowed_statuses == (STATUS_PENDING,) else "APPROVAL_NOT_WITHDRAWABLE"
         raise HTTPException(
             409,

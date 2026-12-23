@@ -475,6 +475,118 @@ async def test_approval_guard_transition_old_version_blocked_when_newer_approved
                 raise AssertionError("old version transition must be rejected")
             except HTTPException as exc:
                 assert exc.status_code == 409
-                assert exc.detail["code"] == "APPROVAL_NOT_PENDING"
+                # 狀態仍 pending，拒絕原因是較新版本已核准，須報 STALE_VERSION
+                # 而非誤報狀態不符。
+                assert exc.detail["code"] == "STALE_VERSION"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_old_pending_rejectable_after_newer_approved(tmp_path):
+    """新版已核准後，舊版 pending 仍可 reject（stale 守衛不套 reject）。"""
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            old = await _request(client, proj_a, version=1)
+            new = await _request(client, proj_a, version=2)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{new['id']}/approve",
+                json={"current_version": 2},
+            )
+            assert resp.status_code == 200
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{old['id']}/reject")
+            assert resp.status_code == 200 and resp.json()["status"] == "rejected"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_old_pending_withdrawable_after_newer_approved(tmp_path):
+    """新版已核准後，舊版 pending 仍可 withdraw（stale 守衛不套 withdraw）。"""
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            old = await _request(client, proj_a, version=1)
+            new = await _request(client, proj_a, version=2)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{new['id']}/approve",
+                json={"current_version": 2},
+            )
+            assert resp.status_code == 200
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{old['id']}/withdraw")
+            assert resp.status_code == 200 and resp.json()["status"] == "withdrawn"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_superseded_approved_withdrawable(tmp_path):
+    """先核准舊版、後核准新版（兩者皆 approved）後，舊版 approved 仍可 withdraw。"""
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            old = await _request(client, proj_a, version=1)
+            new = await _request(client, proj_a, version=2)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{old['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 200
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{new['id']}/approve",
+                json={"current_version": 2},
+            )
+            assert resp.status_code == 200
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{old['id']}/withdraw")
+            assert resp.status_code == 200 and resp.json()["status"] == "withdrawn"
+            async with async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)() as db:
+                assert await svc.is_dispatchable(db, project_id=proj_a, artifact_kind="shot",
+                                                artifact_id="shot-01", version=1) is False
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_other_artifact_newer_approved_does_not_block(tmp_path):
+    """T9：他 artifact 的較新版本核准不得擋本 artifact 的核准。"""
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            other_new = await _request(client, proj_a, artifact="shot-02", version=2)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{other_new['id']}/approve",
+                json={"current_version": 2},
+            )
+            assert resp.status_code == 200
+            mine = await _request(client, proj_a, artifact="shot-01", version=1)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{mine['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 200, resp.text
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_other_project_newer_approved_does_not_block(tmp_path):
+    """T10：他專案的較新版本核准不得擋本專案的核准。"""
+    engine, app, _state, (owner_id, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+        async with SessionLocal() as db:
+            proj2 = DramaProject(user_id=owner_id, title="S1 Project A2")
+            db.add(proj2)
+            await db.commit()
+            proj2_id = proj2.id
+        async with _client(app) as client:
+            other_new = await _request(client, proj2_id, version=2)
+            resp = await client.post(
+                f"/api/drama/projects/{proj2_id}/approvals/{other_new['id']}/approve",
+                json={"current_version": 2},
+            )
+            assert resp.status_code == 200
+            mine = await _request(client, proj_a, version=1)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{mine['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 200, resp.text
     finally:
         await engine.dispose()

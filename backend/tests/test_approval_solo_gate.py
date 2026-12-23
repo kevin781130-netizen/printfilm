@@ -248,6 +248,24 @@ async def test_solo_gate_non_http_scheme_origin_denied(tmp_path, monkeypatch):
         await engine.dispose()
 
 
+async def test_solo_gate_empty_or_null_origin_with_good_referer_denied(tmp_path, monkeypatch):
+    """T3：空字串／'null' Origin 視為已帶 Origin（以 Origin 為準），
+    即使 Referer 合法也 403，不得回落 Referer。"""
+    engine, _SessionLocal, app, (_c, _o, proj_chief, _p) = await _setup(tmp_path, monkeypatch)
+    try:
+        async with _client(app) as client:
+            for value in ("", "null"):
+                resp = await client.post(
+                    f"/api/drama/projects/{proj_chief}/approvals",
+                    json=await _request_body(proj_chief),
+                    headers={"Origin": value, "Referer": "http://localhost:5173/d"},
+                )
+                assert resp.status_code == 403, (value, resp.status_code, resp.text)
+                assert resp.json()["detail"]["code"] == "SOLO_BROWSER_ORIGIN_REQUIRED", value
+    finally:
+        await engine.dispose()
+
+
 async def test_solo_gate_audit_origin_truncated_to_512(tmp_path, monkeypatch):
     """審計表 origin 寫入前截斷至 512。"""
     engine, SessionLocal, app, (_c, _o, proj_chief, _p) = await _setup(tmp_path, monkeypatch)
