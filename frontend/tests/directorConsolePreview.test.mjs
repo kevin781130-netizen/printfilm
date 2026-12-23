@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { createServer } from 'vite'
@@ -76,13 +79,27 @@ test('buildAsrTimeline splits total time by text length and stays contiguous', a
   }
 })
 
-test('previewAudioPayload targets the audio tool with voice and custom emotion', async () => {
+// FP180-FE4-FIX1 缺口1/3：旧版此测试钉死错误口径（voice='preset-male' 直通＋
+// custom-emotion 拼「（情感：溫柔）」进 prompt——後端 VOICES 只收
+// narrator_calm/warm_storyteller/teacher_clear，且情感文字会被 TTS 唸出来）。
+// 依工单改用後端口径并加「不在後端音色清单就拒」断言（非弱化：新断言更严）。
+test('previewAudioPayload uses backend voice list, rejects others, never concatenates emotion', async () => {
   const { server, gate } = await loadModules()
   try {
-    assert.deepEqual(gate.previewAudioPayload('preset-male', '你好'), { toolId: 'audio', prompt: '你好', voice: 'preset-male' })
-    const withEmotion = gate.previewAudioPayload('custom-emotion', '你好', '溫柔')
-    assert.equal(withEmotion.toolId, 'audio')
-    assert.match(withEmotion.prompt, /情感：溫柔/)
+    // 後端三值直通（镜像 studio_generation.py:23 VOICES）
+    assert.deepEqual(gate.BACKEND_TTS_VOICES.map((option) => option.id),
+      ['narrator_calm', 'warm_storyteller', 'teacher_clear'])
+    for (const voice of ['narrator_calm', 'warm_storyteller', 'teacher_clear']) {
+      assert.deepEqual(gate.previewAudioPayload(voice, '你好'),
+        { toolId: 'audio', prompt: '你好', voice })
+    }
+    // 不在後端音色清单→拒绝（fail-closed；旧前端值绝不再送出）
+    for (const bad of ['preset-female', 'preset-male', 'custom-emotion', 'other', '']) {
+      assert.throws(() => gate.previewAudioPayload(bad, '你好'), /不支持的音色/)
+    }
+    // custom-emotion 不再拼进 prompt：prompt 即输入文字（trim），无「情感：」
+    assert.equal(gate.previewAudioPayload('narrator_calm', '  你好  ').prompt, '你好')
+    assert.ok(!JSON.stringify(gate.previewAudioPayload('narrator_calm', '你好')).includes('情感'))
   } finally {
     await server.close()
   }
@@ -141,4 +158,191 @@ test('preview panel enables export only after audio preview generation', async (
       else delete globalThis[name]
     }
   }
+})
+
+// ==================== FP180-FE4-FIX1 新增測試（元件級：JSDOM+vite+act；真實斷言） ====================
+
+const AUDIO_OK = () => Response.json({ kind: 'audio', urls: ['/static/mock/audio.mp3'], status: 'completed', preview_url: null })
+const EXPORT_OK = { pin_id: 1, plan_digest: 'digest', rendered: true, output_mp4: 'out.mp4' }
+
+async function mountLipsync(fetchImpl) {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' })
+  const previous = new Map()
+  const install = (name, value) => {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value })
+  }
+  for (const name of ['window', 'document', 'localStorage']) install(name, dom.window[name])
+  install('IS_REACT_ACT_ENVIRONMENT', true)
+  install('fetch', fetchImpl)
+  const server = await createServer({
+    configFile: false,
+    root: fileURLToPath(new URL('..', import.meta.url)),
+    plugins: [react()],
+    cacheDir: '.tmp/vite-director-console-preview-tests',
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+  })
+  const { default: Panel } = await server.ssrLoadModule('/src/features/director-console/LipsyncFinalPreviewPanel.tsx')
+  const doc = dom.window.document
+  const root = createRoot(doc.querySelector('#root'))
+  const renderWith = async (shots, voice) => {
+    await act(async () => root.render(createElement(
+      MemoryRouter,
+      { initialEntries: ['/drama/projects/42/director-console'] },
+      createElement(Routes, null,
+        createElement(Route, { path: '/drama/projects/:id/director-console', element: createElement(Panel, { shots, locked: true, voice, onVoiceChange: () => {} }) }),
+      ),
+    )))
+  }
+  const clickAria = async (label) => {
+    const el = doc.querySelector(`[aria-label="${label}"]`)
+    assert.ok(el, `aria-label element not found: ${label}`)
+    await act(async () => el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
+    return el
+  }
+  const clickText = async (needle) => {
+    const el = [...doc.querySelectorAll('button')].find((b) => b.textContent.includes(needle))
+    assert.ok(el, `button not found: ${needle}`)
+    await act(async () => el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
+    return el
+  }
+  const cleanup = async () => {
+    await act(async () => root.unmount())
+    await server.close()
+    dom.window.close()
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else delete globalThis[name]
+    }
+  }
+  return { dom, doc, renderWith, clickAria, clickText, cleanup }
+}
+
+test('FIX1: preview sends backend voice and selected-only prompt; export requests render_mp4=true', async () => {
+  const audioBodies = []
+  const exportBodies = []
+  const h = await mountLipsync(async (url, init) => {
+    if (String(url).includes('/assemble-episode')) {
+      exportBodies.push(init && init.body)
+      return Response.json(EXPORT_OK)
+    }
+    audioBodies.push(init && init.body)
+    return AUDIO_OK()
+  })
+  try {
+    await h.renderWith(SHOTS, 'preset-female') // 父層旧值 → 必正規化為後端 narrator_calm
+    await h.clickAria('播放預覽')
+    assert.equal(audioBodies.length, 1)
+    assert.equal(audioBodies[0].get('voice'), 'narrator_calm',
+      'legacy voice must be normalized to backend value (kills 音色改回前端舊值)')
+    const prompt = audioBodies[0].get('prompt')
+    assert.equal(prompt, '第一鏡旁白\n第二鏡旁白')
+    assert.ok(!prompt.includes('未選鏡'), 'unselected shots must not enter the prompt (kills M7)')
+    await h.clickText('匯出成片')
+    assert.equal(exportBodies.length, 1)
+    assert.equal(JSON.parse(exportBodies[0]).render_mp4, true,
+      'export must request render_mp4=true (kills M10)')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('FIX1: export disabled while busy; second click cannot duplicate the request', async () => {
+  let releaseExport = null
+  const exportBodies = []
+  const h = await mountLipsync(async (url, init) => {
+    if (String(url).includes('/assemble-episode')) {
+      exportBodies.push(init && init.body)
+      return new Promise((resolve) => {
+        releaseExport = () => resolve(Response.json(EXPORT_OK))
+      })
+    }
+    return AUDIO_OK()
+  })
+  try {
+    await h.renderWith(SHOTS, 'narrator_calm')
+    await h.clickAria('播放預覽')
+    const exportButton = [...h.doc.querySelectorAll('button')]
+      .find((b) => b.textContent.includes('匯出成片'))
+    assert.equal(exportButton.disabled, false)
+    await act(async () => exportButton.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })))
+    assert.equal(exportButton.disabled, true,
+      'export must be disabled while busy (kills 匯出忽略 busy)')
+    await act(async () => exportButton.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })))
+    assert.equal(exportBodies.length, 1,
+      'second click while busy must not fire a duplicate export')
+    await act(async () => { if (releaseExport) releaseExport() })
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('FIX1: preview invalidates when shots or voice change; play regenerates stale preview', async () => {
+  const h = await mountLipsync(async () => AUDIO_OK())
+  try {
+    await h.renderWith(SHOTS, 'narrator_calm')
+    await h.clickAria('播放預覽')
+    const exportButton = [...h.doc.querySelectorAll('button')]
+      .find((b) => b.textContent.includes('匯出成片'))
+    assert.equal(exportButton.disabled, false, 'fresh preview enables export')
+    // 鏡頭變動 → 過期 → 匯出重新禁用（kills 預覽音訊不隨鏡頭失效）
+    const mutated = SHOTS.map((s) => (s.id === 's1' ? { ...s, narration: '第一鏡旁白（改）' } : s))
+    await h.renderWith(mutated, 'narrator_calm')
+    assert.equal(exportButton.disabled, true,
+      'stale preview after shots change must disable export')
+    assert.match(h.doc.body.textContent, /已過期/)
+    // 過期時點擊播放 → 重新產生 → 恢復可用（不留死路）
+    await h.clickAria('播放預覽')
+    assert.equal(exportButton.disabled, false, 'regenerated preview re-enables export')
+    // 音色變動 → 又過期
+    await h.renderWith(mutated, 'teacher_clear')
+    assert.equal(exportButton.disabled, true,
+      'stale preview after voice change must disable export')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('FIX1: play() rejection sets error and keeps playing state false', async () => {
+  const h = await mountLipsync(async () => AUDIO_OK())
+  try {
+    await h.renderWith(SHOTS, 'narrator_calm')
+    await h.clickAria('播放預覽') // 產生預覽
+    h.dom.window.HTMLMediaElement.prototype.play = async () => { throw new Error('not allowed') }
+    await h.clickAria('播放預覽') // 播放分支 → play() 被拒
+    assert.match(h.doc.body.textContent, /預覽音訊播放失敗/,
+      'rejection branch must surface the error')
+    assert.ok(h.doc.querySelector('[aria-label="播放預覽"]'),
+      'label must stay 播放預覽 — setPlaying must not run before play() resolves')
+    assert.ok(!h.doc.querySelector('[aria-label="暫停預覽"]'))
+  } finally {
+    await h.cleanup()
+  }
+})
+
+// 缺口2 的 gate 面板時間軸測試（含 textarea 输入）移至独立档
+// tests/directorConsoleGateTimeline.test.mjs：react/react-dom 必须於 JSDOM
+// 全域安装後動態 import（静态早期初始化会令 onChange 输入路径失效——
+// 2026-12-23 探针实证；click 路径不受影响，故本档 T6-T9 维持静态 import）。
+
+test('FIX1: runNodeTest adapter exits 1 on failing file; count-missing branch pinned to exit(1)', async () => {
+  const frontendRoot = fileURLToPath(new URL('..', import.meta.url))
+  const adapter = join(frontendRoot, 'tests', 'runNodeTest.mjs')
+  const tmp = join(frontendRoot, '.tmp', 'adapter-fix1')
+  mkdirSync(tmp, { recursive: true })
+  // 行為：失敗測試檔 → adapter exit 1（counts 存在、fail>0 分支）
+  const failFile = join(tmp, 'failing.mjs')
+  writeFileSync(failFile,
+    "import test from 'node:test'\ntest('boom', () => { throw new Error('x') })\n",
+    'utf8')
+  const proc = spawnSync(process.execPath, [adapter, failFile],
+    { cwd: frontendRoot, encoding: 'utf8' })
+  assert.equal(proc.status, 1, 'failing test file must make the adapter exit 1')
+  // 源級钉住：計數缺失分支一律 exit(1)（不再 result.status ?? 1 放行）。
+  // 誠實揭露：node --test 的 TAP runner 下「status 0＋計數缺失」實際不可達
+  // （REQA-B 亦標 NOT VERIFIED）；此修為防禦性加固，以源級断言钉住。
+  const src = readFileSync(adapter, 'utf8')
+  assert.match(src, /child failed or TAP counts missing'[\s\S]{0,240}process\.exit\(1\)/)
+  assert.ok(!src.includes('result.status ?? 1'),
+    'old pass-through exit(result.status ?? 1) must be gone')
 })

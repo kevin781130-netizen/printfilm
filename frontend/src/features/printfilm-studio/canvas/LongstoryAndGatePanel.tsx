@@ -2,7 +2,9 @@
  * LongstoryAndGatePanel — 導演台進化整合面板（W401）：
  * 1) 長篇接力（4–15s Motion-Context Latent Relay）控制列：接力連拍開關、段長設定、尾幀銜接（tail_first）、上下文槽位狀態
  * 2) 角色 9 圖參考鎖定（MAX_REF_IMAGES=9；槽位 0–2 主圖、3–8 輔助圖；N/9 計數與上傳／移除互動）
- * 3) IndexTTS 配音 + ASR 逐字／MV 歌詞時間軸預覽（音色下拉，支援自訂情感）
+ * 3) IndexTTS 配音（後端 VOICES 三值）+ 估算時間軸／MV 歌詞預覽
+ *    （FP180-FE4-FIX1：自訂情感無後端參數已移除——拼進 prompt 會被 TTS 唸出來；
+ *    時間軸總長以試聽音訊實際長度為準，未載入時不顯示秒數，移除 lines.length*4 憑空總時長）
  * 4) 5090 video_gate 單卡排隊狀態燈：輪詢 + 手動刷新 GET /api/printfilm-studio/gpu-gate/status（失敗安全降級為「待機」，不報紅錯）
  *
  * 範圍說明：接力／參考槽位暫存於本機元件狀態；GPU 閘門唯讀查詢；
@@ -32,7 +34,6 @@ export interface ReferenceSlot {
 export interface TtsVoiceOption {
   id: string
   label: string
-  customEmotion?: boolean
 }
 
 export interface AsrPreviewLine {
@@ -54,10 +55,15 @@ const RELAY_CONTEXT_SLOT_LABELS: readonly string[] = [
   '場景錨定',
 ]
 
-const TTS_VOICES: readonly TtsVoiceOption[] = [
-  { id: 'preset-female', label: '預設女聲' },
-  { id: 'preset-male', label: '預設男聲' },
-  { id: 'custom-emotion', label: '自訂情感…', customEmotion: true },
+/**
+ * 後端音色清單（镜像 backend/app/services/studio_generation.py:23 的 VOICES——
+ * 唯讀對照，後端檔不改）。FP180-FE4-FIX1 缺口1：旧前端值 preset-female/
+ * preset-male/custom-emotion 不在後端清單，送出去必被拒「不支持的音色」。
+ */
+export const BACKEND_TTS_VOICES: readonly TtsVoiceOption[] = [
+  { id: 'narrator_calm', label: '冷靜旁白（後端預設）' },
+  { id: 'warm_storyteller', label: '溫暖說書' },
+  { id: 'teacher_clear', label: '清晰教師' },
 ]
 
 const GPU_GATE_ENDPOINT = '/api/printfilm-studio/gpu-gate/status'
@@ -212,7 +218,11 @@ function ReferencesPanel() {
   )
 }
 
-/** ASR 時間軸：依每行字元數比例分配總時長（估算），連續不重疊。 */
+/**
+ * 估算時間軸：依每行字元數比例分配**已知**總時長，連續不重疊。
+ * FP180-FE4-FIX1 缺口2：總時長只来自試聽音訊實際長度（onLoadedMetadata duration）；
+ * 未知時 UI 不顯示秒數——旧版 lines.length*4 憑空總時長已移除。
+ */
 export interface AsrTimelineCue extends AsrPreviewLine {
   start: number
   end: number
@@ -231,18 +241,26 @@ export function buildAsrTimeline(lines: readonly AsrPreviewLine[], totalSec: num
   })
 }
 
-export function previewAudioPayload(voiceId: string, text: string, customEmotion = ''): ToolRunPayload {
-  const trimmed = text.trim()
-  const prompt = customEmotion.trim() ? `${trimmed}（情感：${customEmotion.trim()}）` : trimmed
-  return { toolId: 'audio', prompt, voice: voiceId }
+/**
+ * TTS 試聽 payload（FP180-FE4-FIX1 缺口1/3）：
+ * - voiceId 必須在後端 VOICES 清單，否则 throw（fail-closed；旧前端值绝不再送出）；
+ * - custom-emotion 不再拼進 prompt（後端無情感參數；拼進去的字 TTS 會直接唸出來）
+ *   ——旧签名第三參數 customEmotion 已移除。
+ */
+export function previewAudioPayload(voiceId: string, text: string): ToolRunPayload {
+  const backendIds = BACKEND_TTS_VOICES.map((option) => option.id)
+  if (!backendIds.includes(voiceId)) {
+    throw new Error(`不支持的音色：${voiceId}（後端 VOICES：${backendIds.join('、')}）`)
+  }
+  return { toolId: 'audio', prompt: text.trim(), voice: voiceId }
 }
 
-/** 3) IndexTTS 配音 + ASR 歌詞／字幕時間軸預覽（試聽走 toolsApi audio 真生成） */
+/** 3) IndexTTS 配音（後端 VOICES）+ 估算時間軸／MV 歌詞預覽（試聽走 toolsApi audio 真生成） */
 function TtsAsrPanel() {
-  const [voiceId, setVoiceId] = useState('preset-female')
-  const [customEmotion, setCustomEmotion] = useState('')
+  const [voiceId, setVoiceId] = useState('narrator_calm')
   const [lyrics, setLyrics] = useState('')
   const [previewUrl, setPreviewUrl] = useState('')
+  const [audioDuration, setAudioDuration] = useState<number | null>(null)
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewError, setPreviewError] = useState('')
   const lines = useMemo<AsrPreviewLine[]>(
@@ -252,8 +270,15 @@ function TtsAsrPanel() {
       .filter((line) => line.text.trim().length > 0),
     [lyrics],
   )
-  const timeline = useMemo(() => buildAsrTimeline(lines, lines.length * 4), [lines])
-  const voice = TTS_VOICES.find((option) => option.id === voiceId)
+  // 缺口2：總時長只来自試聽音訊實際長度；未載入（null）時 UI 不顯示秒數
+  // （列表照樣渲染行內容，秒數留白——不憑空造假總時長）。
+  const timeline = useMemo(
+    () => (audioDuration === null ? [] : buildAsrTimeline(lines, audioDuration)),
+    [lines, audioDuration],
+  )
+  const displayCues: AsrTimelineCue[] = audioDuration !== null
+    ? timeline
+    : lines.map((line) => ({ ...line, start: 0, end: 0 }))
 
   const playPreview = async () => {
     if (!lyrics.trim()) {
@@ -263,10 +288,11 @@ function TtsAsrPanel() {
     setPreviewBusy(true)
     setPreviewError('')
     try {
-      const result = await runStudioTool(previewAudioPayload(voiceId, lyrics, customEmotion))
+      const result = await runStudioTool(previewAudioPayload(voiceId, lyrics))
       const url = resolveToolMediaUrl(result.preview_url || result.urls?.[0] || '')
       if (!url) throw new Error('未回傳音訊位址')
       setPreviewUrl(url)
+      setAudioDuration(null) // 新音訊：等實際時長載入後才顯示秒數
     } catch {
       setPreviewError('配音試聽產生失敗，請稍後重試')
     } finally {
@@ -277,22 +303,15 @@ function TtsAsrPanel() {
   return (
     <>
       <label style={styles.row}>
-        IndexTTS 音色
+        IndexTTS 音色（後端 VOICES）
         <select value={voiceId} onChange={(e) => setVoiceId(e.target.value)}>
-          {TTS_VOICES.map((option) => (
+          {BACKEND_TTS_VOICES.map((option) => (
             <option key={option.id} value={option.id}>{option.label}</option>
           ))}
         </select>
-        {voice?.customEmotion && (
-          <input
-            value={customEmotion}
-            onChange={(e) => setCustomEmotion(e.target.value)}
-            placeholder="自訂情感描述（例如：溫柔、低語）"
-          />
-        )}
       </label>
       <label style={styles.row}>
-        歌詞／逐字稿（每行一句，供 ASR 時間軸與 MV 字幕預覽）
+        歌詞／逐字稿（每行一句，供估算時間軸與 MV 字幕預覽）
         <textarea rows={4} value={lyrics} onChange={(e) => setLyrics(e.target.value)} />
       </label>
       <div style={styles.row}>
@@ -300,14 +319,35 @@ function TtsAsrPanel() {
           {previewBusy ? '產生中…' : '試聽配音'}
         </button>
         {previewError && <span role="alert">{previewError}</span>}
-        {previewUrl && <audio src={previewUrl} controls aria-label="配音試聽音訊" />}
+        {previewUrl && (
+          <audio
+            src={previewUrl}
+            controls
+            aria-label="配音試聽音訊"
+            onLoadedMetadata={(event) => {
+              const seconds = event.currentTarget.duration
+              setAudioDuration(Number.isFinite(seconds) && seconds > 0 ? seconds : null)
+            }}
+          />
+        )}
       </div>
-      {timeline.length > 0 ? (
-        <ol style={{ margin: 0, paddingLeft: 20 }}>
-          {timeline.map((cue) => (
-            <li key={cue.index}><b>#{cue.index}</b> · {cue.start}s–{cue.end}s · {cue.text}</li>
-          ))}
-        </ol>
+      {lines.length > 0 ? (
+        <>
+          <p style={{ margin: 0 }}>
+            估算時間軸（依字數比例{audioDuration !== null
+              ? `；總長 ${audioDuration.toFixed(1)}s＝試聽音訊實際長度`
+              : '；秒數待試聽音訊載入後顯示'}）
+          </p>
+          <ol style={{ margin: 0, paddingLeft: 20 }}>
+            {displayCues.map((cue) => (
+              <li key={cue.index}>
+                <b>#{cue.index}</b>
+                {audioDuration !== null ? ` · ${cue.start.toFixed(1)}s–${cue.end.toFixed(1)}s` : ''}
+                {' · '}{cue.text}
+              </li>
+            ))}
+          </ol>
+        </>
       ) : (
         <p style={{ margin: 0 }}>尚無逐字／歌詞內容可預覽。</p>
       )}
