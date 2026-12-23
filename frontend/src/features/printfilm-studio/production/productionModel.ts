@@ -60,8 +60,21 @@ export type StageInfo = { key: StageKey; state: StageState; label: string; detai
 const STATE_LABEL: Record<StageState, string> = { NOT_STARTED: '未开始', READY: '可进行', RUNNING: '进行中', COMPLETED: '已完成', FAILED: '失败', BLOCKED: '受阻' }
 export const stateLabel = (state: StageState) => STATE_LABEL[state]
 
+/** GET …/production/shots/{shotId}/assets：asset_ids 順序；present=false 代表畫布找不到該資產。 */
+export type ShotAssetEntry = Partial<ProductionAsset> & { asset_id: string; present: boolean }
+export type ShotAssetsResponse = {
+  project_id: number; shot_id: string; document_version: number
+  asset_ids: string[]; asset_revisions: Record<string, number>; assets: ShotAssetEntry[]
+}
+/** 由後端單鏡資產回應還原成 shotAssetIssues 所需的輸入（缺少的資產不放進 map，語意維持「缺少」）。 */
+export function shotAssetsInput(resp: ShotAssetsResponse): { shot: Pick<ProductionShot, 'asset_ids' | 'asset_revisions'>; assets: Record<string, ProductionAsset> } {
+  const assets: Record<string, ProductionAsset> = {}
+  for (const entry of resp.assets) if (entry.present) assets[entry.asset_id] = entry as ProductionAsset
+  return { shot: { asset_ids: resp.asset_ids, asset_revisions: resp.asset_revisions }, assets }
+}
+
 /** 單鏡引用的資產狀態：缺少／未確認／版本過期。 */
-export function shotAssetIssues(shot: ProductionShot, assets: Record<string, ProductionAsset>) {
+export function shotAssetIssues(shot: Pick<ProductionShot, 'asset_ids' | 'asset_revisions'>, assets: Record<string, ProductionAsset>) {
   const missing: string[] = [], unconfirmed: string[] = [], outdated: string[] = []
   for (const id of shot.asset_ids || []) {
     const asset = assets[id]

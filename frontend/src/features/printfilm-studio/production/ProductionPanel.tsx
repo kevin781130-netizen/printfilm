@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { WorkspaceDialog } from '../WorkspacePanels'
-import { catalogVideoModels, resolveCatalogModelSelection, useMediaModelsCatalog } from '../../../hooks/useMediaModelsCatalog'
+import { getModelLibraryCatalog } from '../modelLibraryStore'
+import type { ModelLibraryCatalog } from '../api'
+import { productionVideoModelOptions, resolveProductionModelId } from './productionModelOptions'
 import { resolveToolMediaUrl } from '../../../api/tools'
 import { ProductionController } from './productionController'
 import { productionApi } from './productionClient'
 import type { ShotDirectorFields } from './productionApi'
-import { deriveStages, failureText, isVideoWrittenBack, shotApprovalStatus, shotExecutionMode, shotIsDispatchable, shotTargetDurationSec, type StageInfo, type ProductionShot } from './productionModel'
+import { deriveStages, failureText, isVideoWrittenBack, shotApprovalStatus, shotExecutionMode, shotIsDispatchable, shotTargetDurationSec, shotAssetIssues, shotAssetsInput, type ShotAssetsResponse, type StageInfo, type ProductionShot } from './productionModel'
 import './production.css'
 import { ProductionIdentity } from '../../character-identity/CharacterIdentityStatus'
 import { LongstoryAndGatePanel } from '../canvas/LongstoryAndGatePanel'
@@ -14,16 +16,23 @@ import { LongstoryAndGatePanel } from '../canvas/LongstoryAndGatePanel'
 export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: number; canEdit: boolean; onClose: () => void }) {
   const controller = useMemo(() => new ProductionController({ api: productionApi }), [])
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
-  const catalog = useMediaModelsCatalog()
-  const models = catalogVideoModels(catalog).filter((m) => !('available' in m) || m.available !== false)
+  // 影片模型一律來自 modelLibrary API（不從總目錄篩選、不寫死檔名路徑）
+  const [library, setLibrary] = useState<ModelLibraryCatalog | null>(null)
+  const [libraryError, setLibraryError] = useState('')
+  useEffect(() => {
+    let alive = true
+    getModelLibraryCatalog().then((value) => { if (alive) { setLibrary(value); setLibraryError('') } },
+      (cause) => { if (alive) setLibraryError(cause instanceof Error ? cause.message : '模型庫讀取失敗') })
+    return () => { alive = false }
+  }, [])
+  const models = useMemo(() => productionVideoModelOptions(library), [library])
   const [modelId, setModelId] = useState('')
   // 每次掛載都（重新）開啟：StrictMode 會模擬卸載後重掛，卸載只作廢在途請求（dispose），重掛必須重新載入
   useEffect(() => { void controller.open(projectId); return () => controller.dispose() }, [controller, projectId])
   useEffect(() => {
-    if (modelId && models.some((m) => m.id === modelId)) return
-    const next = resolveCatalogModelSelection(catalog, 'video', modelId) || models[0]?.id || ''
-    if (next && next !== modelId) setModelId(next)
-  }, [catalog, models, modelId])
+    const next = resolveProductionModelId(modelId, models)
+    if (next !== modelId) setModelId(next)
+  }, [models, modelId])
 
   const { view, shotId, status } = state
   const shots = view ? Object.values(view.shots).sort((a, b) => a.order - b.order) : []
@@ -74,7 +83,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     setSaving(true)
     try {
       for (const _shot of dispatchable) {
-        await controller.generate({ model_id: modelId || models[0]?.id || '' })
+        await controller.generate({ model_id: modelId })
         // 等待畫面重載後再處理下一鏡，避免 client_request_id 衝突
         await controller.reload()
       }
@@ -121,7 +130,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
             </button>)}
           </nav>
           {shot && <section className="pf-production-detail" aria-label="镜头详情">
-            <ShotInfo shot={shot} view={view} />
+            <ShotInfo shot={shot} view={view} shotAssets={state.shotAssets} assetsError={state.assetsError} />
             <DirectorFields
               shot={shot}
               canEdit={canEdit}
@@ -130,7 +139,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
               onInit={initEdit} onSave={saveShotDirector} saving={saving} />
             <VideoSection shot={shot} />
             <div className="pf-production-controls">
-              <label>视频模型<select value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={state.busy}>{models.map((m) => <option key={m.id} value={m.id}>{m.label || m.id}</option>)}</select></label>
+              <label>视频模型<select value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={state.busy}>{models.map((m) => <option key={m.id} value={m.id} disabled={m.disabled} title={m.hint}>{m.label}{m.disabled ? `（${m.hint}）` : ''}</option>)}</select>{libraryError && <small role="alert"> {libraryError}</small>}</label>
               <div className="pf-production-buttons">
                 <button type="button" className="pf-primary" disabled={!actions.generate.enabled} title={actions.generate.reason} onClick={() => void controller.generate(options)}>生成视频</button>
                 <button type="button" className="pf-primary" disabled={!canEdit || state.busy || !shots.some(s => shotIsDispatchable(s) && s.previs)} onClick={() => void dispatchAllApproved()}>只派發已核准鏡頭</button>
@@ -179,29 +188,21 @@ function StageCard({ stage, index }: { stage: StageInfo; index: number }) {
   </li>
 }
 
-function ShotInfo({ shot, view }: { shot: ProductionShot; view: NonNullable<ReturnType<ProductionController['getSnapshot']>['view']> }) {
-  const issues = shotAssetIssues(shot, view.assets)
+function ShotInfo({ shot, view, shotAssets, assetsError }: { shot: ProductionShot; view: NonNullable<ReturnType<ProductionController['getSnapshot']>['view']>; shotAssets: ShotAssetsResponse | null; assetsError: string }) {
+  // 資產一律取自後端單鏡資產端點；尚未載入／讀取失敗時明示，不在前端自行組合鏡頭與視圖資產表
+  const input = shotAssets && shotAssets.shot_id === shot.shot_id ? shotAssetsInput(shotAssets) : null
+  const issues = input ? shotAssetIssues(input.shot, input.assets) : { missing: [], unconfirmed: [], outdated: [] }
   return <div className="pf-production-shotinfo">
     <h3>{shot.shot_id} · {shot.title}</h3>
     <p>{shot.prompt}</p>
-    <ul className="pf-production-assets">{shot.asset_ids.map((id) => {
-      const asset = view.assets[id]
+    {!input && <p className="pf-muted" role={assetsError ? 'alert' : undefined} data-assets-state={assetsError ? 'error' : 'loading'}>{assetsError ? `资产读取失败：${assetsError}` : '资产载入中…'}</p>}
+    {input && <ul className="pf-production-assets">{input.shot.asset_ids.map((id) => {
+      const asset = input.assets[id]
       const warn = issues.missing.includes(id) ? '缺少' : issues.unconfirmed.includes(id) ? '待确认' : issues.outdated.includes(id) ? '版本过期' : '已确认'
       return <li key={id}>{asset ? `${asset.name}（${asset.kind}）v${asset.revision}` : id}<em data-warn={warn !== '已确认'}>{warn}</em>{asset && <ProductionIdentity asset={asset} version={view.document_version} />}</li>
-    })}</ul>
+    })}</ul>}
     {shot.previs && <p className="pf-production-previs"><img alt={`${shot.shot_id} Previs`} src={resolveToolMediaUrl(shot.previs.artifact_url) || shot.previs.artifact_url} /><small>SHA256 {shot.previs.sha256}<br />分镜修订 r{shot.previs.storyboard_revision}{shot.previs.stale ? ` · 已过期：${shot.previs.stale_reason}` : ''}</small></p>}
   </div>
-}
-
-function shotAssetIssues(shot: ProductionShot, assets: Record<string, { status: string; revision: number; name: string; kind: string } | undefined>) {
-  const missing: string[] = [], unconfirmed: string[] = [], outdated: string[] = []
-  for (const id of shot.asset_ids || []) {
-    const asset = assets[id]
-    if (!asset) { missing.push(id); continue }
-    if (asset.status !== 'confirmed') unconfirmed.push(id)
-    else if (Number(shot.asset_revisions?.[id]) !== Number(asset.revision)) outdated.push(id)
-  }
-  return { missing, unconfirmed, outdated }
 }
 
 function DirectorFields({
