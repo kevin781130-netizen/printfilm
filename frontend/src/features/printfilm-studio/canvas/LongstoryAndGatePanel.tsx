@@ -5,13 +5,14 @@
  * 3) IndexTTS 配音 + ASR 逐字／MV 歌詞時間軸預覽（音色下拉，支援自訂情感）
  * 4) 5090 video_gate 單卡排隊狀態燈：輪詢 + 手動刷新 GET /api/printfilm-studio/gpu-gate/status（失敗安全降級為「待機」，不報紅錯）
  *
- * 範圍說明：本面板為純前端狀態 UI，除 GPU 閘門唯讀查詢外不對後端寫入；
- * 接力／參考槽位／配音設定暫存於本機元件狀態，後端契約就緒後於此接線。
+ * 範圍說明：接力／參考槽位暫存於本機元件狀態；GPU 閘門唯讀查詢；
+ * TTS 試聽經 toolsApi audio 真生成預覽音訊（計費行為由後端處理）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { CharacterLockAndQcPanel } from '../production/CharacterLockAndQcPanel'
 import { MvBeatAndRelayPanel } from '../production/MvBeatAndRelayPanel'
+import { resolveToolMediaUrl, runStudioTool, type ToolRunPayload } from '../../../api/tools.ts'
 
 export type RelayContextSlotState = 'filled' | 'empty' | 'reserved'
 
@@ -211,11 +212,39 @@ function ReferencesPanel() {
   )
 }
 
-/** 3) IndexTTS 配音 + ASR 歌詞／字幕時間軸預覽 */
+/** ASR 時間軸：依每行字元數比例分配總時長（估算），連續不重疊。 */
+export interface AsrTimelineCue extends AsrPreviewLine {
+  start: number
+  end: number
+}
+
+export function buildAsrTimeline(lines: readonly AsrPreviewLine[], totalSec: number): AsrTimelineCue[] {
+  if (!lines.length || !(totalSec > 0)) return []
+  const weights = lines.map((line) => Math.max(1, line.text.trim().length))
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0)
+  let cursor = 0
+  return lines.map((line, position) => {
+    const end = position === lines.length - 1 ? totalSec : cursor + (totalSec * weights[position]) / totalWeight
+    const cue = { ...line, start: cursor, end }
+    cursor = end
+    return cue
+  })
+}
+
+export function previewAudioPayload(voiceId: string, text: string, customEmotion = ''): ToolRunPayload {
+  const trimmed = text.trim()
+  const prompt = customEmotion.trim() ? `${trimmed}（情感：${customEmotion.trim()}）` : trimmed
+  return { toolId: 'audio', prompt, voice: voiceId }
+}
+
+/** 3) IndexTTS 配音 + ASR 歌詞／字幕時間軸預覽（試聽走 toolsApi audio 真生成） */
 function TtsAsrPanel() {
   const [voiceId, setVoiceId] = useState('preset-female')
   const [customEmotion, setCustomEmotion] = useState('')
   const [lyrics, setLyrics] = useState('')
+  const [previewUrl, setPreviewUrl] = useState('')
+  const [previewBusy, setPreviewBusy] = useState(false)
+  const [previewError, setPreviewError] = useState('')
   const lines = useMemo<AsrPreviewLine[]>(
     () => lyrics
       .split('\n')
@@ -223,7 +252,28 @@ function TtsAsrPanel() {
       .filter((line) => line.text.trim().length > 0),
     [lyrics],
   )
+  const timeline = useMemo(() => buildAsrTimeline(lines, lines.length * 4), [lines])
   const voice = TTS_VOICES.find((option) => option.id === voiceId)
+
+  const playPreview = async () => {
+    if (!lyrics.trim()) {
+      setPreviewError('請先輸入歌詞／逐字稿')
+      return
+    }
+    setPreviewBusy(true)
+    setPreviewError('')
+    try {
+      const result = await runStudioTool(previewAudioPayload(voiceId, lyrics, customEmotion))
+      const url = resolveToolMediaUrl(result.preview_url || result.urls?.[0] || '')
+      if (!url) throw new Error('未回傳音訊位址')
+      setPreviewUrl(url)
+    } catch {
+      setPreviewError('配音試聽產生失敗，請稍後重試')
+    } finally {
+      setPreviewBusy(false)
+    }
+  }
+
   return (
     <>
       <label style={styles.row}>
@@ -245,10 +295,17 @@ function TtsAsrPanel() {
         歌詞／逐字稿（每行一句，供 ASR 時間軸與 MV 字幕預覽）
         <textarea rows={4} value={lyrics} onChange={(e) => setLyrics(e.target.value)} />
       </label>
-      {lines.length > 0 ? (
+      <div style={styles.row}>
+        <button type="button" onClick={() => void playPreview()} disabled={previewBusy}>
+          {previewBusy ? '產生中…' : '試聽配音'}
+        </button>
+        {previewError && <span role="alert">{previewError}</span>}
+        {previewUrl && <audio src={previewUrl} controls aria-label="配音試聽音訊" />}
+      </div>
+      {timeline.length > 0 ? (
         <ol style={{ margin: 0, paddingLeft: 20 }}>
-          {lines.map((line) => (
-            <li key={line.index}><b>#{line.index}</b> · {line.text}</li>
+          {timeline.map((cue) => (
+            <li key={cue.index}><b>#{cue.index}</b> · {cue.start}s–{cue.end}s · {cue.text}</li>
           ))}
         </ol>
       ) : (
