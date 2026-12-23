@@ -247,3 +247,157 @@ async def test_approval_guard_survives_restart(tmp_path):
         await engine2.dispose()
     finally:
         await engine.dispose()
+
+
+async def test_approval_guard_list_non_owner_forbidden(tmp_path):
+    engine, app, state, (_o, other_id, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            await _request(client, proj_a)
+            state["user_id"] = other_id
+            resp = await client.get(f"/api/drama/projects/{proj_a}/approvals")
+            assert resp.status_code == 403
+            assert resp.json()["detail"]["code"] == "NOT_PROJECT_OWNER"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_get_non_owner_forbidden(tmp_path):
+    engine, app, state, (_o, other_id, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a)
+            state["user_id"] = other_id
+            resp = await client.get(f"/api/drama/projects/{proj_a}/approvals/{record['id']}")
+            assert resp.status_code == 403
+            assert resp.json()["detail"]["code"] == "NOT_PROJECT_OWNER"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_reject_only_pending(tmp_path):
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            approved = await _request(client, proj_a, artifact="shot-01")
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{approved['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 200
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{approved['id']}/reject")
+            assert resp.status_code == 409
+            assert resp.json()["detail"]["code"] == "APPROVAL_NOT_PENDING"
+            withdrawn = await _request(client, proj_a, artifact="shot-02")
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{withdrawn['id']}/withdraw")
+            assert resp.status_code == 200
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{withdrawn['id']}/reject")
+            assert resp.status_code == 409
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_withdraw_from_rejected_forbidden(tmp_path):
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a)
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{record['id']}/reject")
+            assert resp.status_code == 200 and resp.json()["status"] == "rejected"
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{record['id']}/withdraw")
+            assert resp.status_code == 409
+            assert resp.json()["detail"]["code"] == "APPROVAL_NOT_WITHDRAWABLE"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_request_old_version_after_newer_approved(tmp_path):
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            new = await _request(client, proj_a, version=2)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{new['id']}/approve",
+                json={"current_version": 2},
+            )
+            assert resp.status_code == 200
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals",
+                json={"artifact_kind": "shot", "artifact_id": "shot-01", "version": 1},
+            )
+            assert resp.status_code == 409
+            assert resp.json()["detail"]["code"] == "STALE_VERSION"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_race_insert_returns_existing(tmp_path):
+    """模擬檢查後、插入前被搶先：另一 session 先建同一唯一鍵，
+    本 session 插入撞 IntegrityError → rollback 後回既有紀錄（並發冪等）。"""
+    from app.models_approval import ApprovalRecord
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 's1-race.db').as_posix()}", future=True)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    async with SessionLocal() as db:
+        owner = User(email="race-owner@example.com", hashed_password=_HASH, role="user")
+        db.add(owner)
+        await db.flush()
+        proj = DramaProject(user_id=owner.id, title="Race Project")
+        db.add(proj)
+        await db.commit()
+        owner_id, proj_id = owner.id, proj.id
+    try:
+        async with SessionLocal() as session:
+            owner = await session.get(User, owner_id)
+            state = {"done": False}
+            orig_scalar = session.scalar
+
+            async def racing_scalar(*args, **kwargs):
+                if not state["done"]:
+                    state["done"] = True
+                    async with SessionLocal() as other:
+                        other.add(ApprovalRecord(
+                            project_id=proj_id, artifact_kind="shot", artifact_id="shot-01",
+                            version=1, status="pending", requested_by=owner_id,
+                        ))
+                        await other.commit()
+                    return None  # 假裝檢查時尚未存在
+                return await orig_scalar(*args, **kwargs)
+
+            session.scalar = racing_scalar
+            record = await svc.request_approval(
+                session, project_id=proj_id, artifact_kind="shot",
+                artifact_id="shot-01", version=1, user=owner,
+            )
+            assert record.status == "pending"
+            from sqlalchemy import func, select as sa_select
+
+            count = await session.scalar(
+                sa_select(func.count()).select_from(ApprovalRecord).where(
+                    ApprovalRecord.project_id == proj_id))
+            assert count == 1
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_approve_requires_human_origin(tmp_path):
+    engine, app, _state, (owner_id, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a)
+        SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+        async with SessionLocal() as db:
+            owner = await db.get(User, owner_id)
+            try:
+                await svc.approve(
+                    db, project_id=proj_a, record_id=record["id"],
+                    current_version=1, user=owner,
+                )
+                raise AssertionError("approve without human_origin must be rejected")
+            except Exception as exc:  # noqa: BLE001
+                assert getattr(exc, "status_code", None) == 403
+                assert exc.detail["code"] == "HUMAN_ORIGIN_REQUIRED"  # type: ignore[attr-defined]
+    finally:
+        await engine.dispose()
