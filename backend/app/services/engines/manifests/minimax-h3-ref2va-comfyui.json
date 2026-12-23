@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "manifest_id": "minimax-h3-ref2va-comfyui",
-  "manifest_version": "1.1.0",
+  "manifest_version": "1.0.0",
   "engine_id": "minimax-h3-ref2va",
   "engine_version": "h3-ref2va",
   "model_id": "minimax-h3-ref2va",
@@ -105,28 +105,8 @@
     "max_total_media": 12,
     "audio_segment_range_sec": [2.0, 15.0],
     "audio_total_max_sec": 15.0,
-    "enforcement": "fail-closed（超過上限拒止，絕不默默截斷丟資料）",
-    "fl2va": {
-      "modes": ["first_frame", "last_frame", "first_last"],
-      "max_frames": 2,
-      "frames_counted_in_total_media": true,
-      "frame_extensions": [".png", ".jpg", ".jpeg", ".webp"],
-      "frame_file_checks": "is_file 且 size>0（缺檔/目錄/0 位元組/_bad 副檔名 fail-closed）",
-      "tail_frame_exclusive": true,
-      "length_sec_range": [1, 15]
-    }
+    "enforcement": "fail-closed（超過上限拒止，絕不默默截斷丟資料）"
   },
-  "fl2va_media_semantics": {
-    "first_frame_role": "first_frame（schemas_media_references.MediaReferenceRole 词彙）",
-    "last_frame_role": "last_frame（同上）",
-    "wiring": "LoadImage 900/901 → MiniMaxH3ImageToVideo.first_frame/last_frame（comfy.py:611-644 镜像）",
-    "ref2va_forbidden": "Ref2VA 不得接 first/last（comfy.py:371-373 pop 语义；显式拒止 FL2VA_NOT_ALLOWED_IN_REF2VA）"
-  },
-  "fl2va_limitations": [
-    "FL2VA_GRAPH_BASE_REQUIRED：完整图需 SZD 基础工作流 h3_basic_i2v.json（节点 133，clip/vae/model 由基础图供给）＋adapt_h3_graph；本 adapter 仅帧接线契约与验证（CPU 合约层）",
-    "FL2VA_REFERENCE_MEDIA_NOT_WIRED：MiniMaxH3ImageToVideo 节点无参考媒体槽位（实测 inputs=prompt/width/height/length/clip/vae/first_frame）；参考音讯/视频计入 ≤12 上限但不接进图",
-    "FL2VA_LENGTH_ASSUMPTION：length=秒×25fps 假设（实图核对前不夸称）"
-  ],
   "unsupported": [
     "previous_latent（Motion-Context 單段接力）：build 回 ValueError fail-closed，不拼半套鏈段圖",
     "REFERENCE_DRIVE_AUDIO_GALLERY_UNIFIED：flat gallery 不區分參考音訊與驅動音軌；語意區分僅記錄於 media_semantics",
