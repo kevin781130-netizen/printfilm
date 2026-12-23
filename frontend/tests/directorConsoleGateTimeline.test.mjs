@@ -78,13 +78,150 @@ test('FIX1 gate: tts timeline shows no fabricated seconds; backend voices; no em
     const src = readFileSync(PANEL_SOURCE, 'utf8')
     assert.ok(!src.includes('lines.length * 4'),
       'fabricated total duration must be gone from source')
-    assert.match(src, /buildAsrTimeline\(lines, audioDuration\)/,
-      'timeline must use the real audio duration')
-    assert.match(src, /audioDuration !== null \? ` · \$\{cue\.start/,
-      'seconds rendering must be guarded by known audio duration')
+    // FIX2：時長以 effectiveDuration（指紋綁定＋有限正數守衛）驅動
+    assert.match(src, /buildAsrTimeline\(lines, effectiveDuration\)/,
+      'timeline must use the fingerprint-bound effective audio duration')
+    assert.match(src, /effectiveDuration !== null \? ` · \$\{cue\.start/,
+      'seconds rendering must be guarded by the effective duration')
+    assert.match(src, /Number\.isFinite\(seconds\) && seconds > 0/,
+      'non-finite durations must be rejected (Q9 guard)')
   } finally {
     if (root) await act(async () => root.unmount())
     await server.close()
     dom.window.close()
+  }
+})
+
+// ---- FIX2 共用 mount harness（動態 import 順序同首測：全域安装後才載入 React） ----
+async function mountGate(fetchImpl) {
+  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' })
+  for (const name of ['window', 'document', 'localStorage']) {
+    Object.defineProperty(globalThis, name, {
+      configurable: true, writable: true, value: dom.window[name],
+    })
+  }
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+    configurable: true, writable: true, value: true,
+  })
+  globalThis.fetch = fetchImpl
+  const { createServer } = await import('vite')
+  const react = (await import('@vitejs/plugin-react')).default
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const server = await createServer({
+    configFile: false,
+    root: fileURLToPath(new URL('..', import.meta.url)),
+    plugins: [react()],
+    cacheDir: '.tmp/vite-director-console-gate-timeline-tests',
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+  })
+  const { default: GatePanel } = await server.ssrLoadModule('/src/features/printfilm-studio/canvas/LongstoryAndGatePanel.tsx')
+  const doc = dom.window.document
+  const root = createRoot(doc.querySelector('#root'))
+  await act(async () => root.render(createElement(GatePanel, { projectId: 42 })))
+  const tab = [...doc.querySelectorAll('[role="tab"]')]
+    .find((b) => b.textContent.includes('配音／字幕'))
+  assert.ok(tab, 'tts tab not found')
+  await act(async () => tab.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
+  const setLyrics = async (text) => {
+    const textarea = doc.querySelector('textarea')
+    const setter = Object.getOwnPropertyDescriptor(
+      dom.window.HTMLTextAreaElement.prototype, 'value').set
+    setter.call(textarea, text)
+    await act(async () => textarea.dispatchEvent(new dom.window.Event('input', { bubbles: true })))
+  }
+  const setVoice = async (value) => {
+    const select = doc.querySelector('select')
+    const setter = Object.getOwnPropertyDescriptor(
+      dom.window.HTMLSelectElement.prototype, 'value').set
+    setter.call(select, value)
+    await act(async () => select.dispatchEvent(new dom.window.Event('change', { bubbles: true })))
+  }
+  const clickPreview = async () => {
+    const btn = [...doc.querySelectorAll('button')]
+      .find((b) => b.textContent.includes('試聽配音'))
+    assert.ok(btn, 'preview button not found')
+    await act(async () => btn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
+  }
+  const fireMetadata = async (duration) => {
+    const audio = doc.querySelector('audio[aria-label="配音試聽音訊"]')
+    assert.ok(audio, 'audio element not found')
+    Object.defineProperty(audio, 'duration', { configurable: true, value: duration })
+    await act(async () => audio.dispatchEvent(new dom.window.Event('loadedmetadata')))
+  }
+  const cleanup = async () => {
+    await act(async () => root.unmount())
+    await server.close()
+    dom.window.close()
+  }
+  return { dom, doc, act, setLyrics, setVoice, clickPreview, fireMetadata, cleanup }
+}
+
+const AUDIO_JSON = { kind: 'audio', urls: ['/static/mock/a.mp3'], status: 'completed', preview_url: null }
+const SECONDS_ITEM_RE = /\d+\.\d+s–\d+\.\d+s/
+
+test('FIX2 gate: duration bound to lyrics/voice fingerprint; stale hides audio and seconds; non-finite rejected (kills Q8/Q9)', async () => {
+  const h = await mountGate(async () => Response.json(AUDIO_JSON))
+  try {
+    await h.setLyrics('短句\n另一句')
+    await h.clickPreview()
+    assert.ok(h.doc.querySelector('audio[aria-label="配音試聽音訊"]'),
+      'audio appears after preview generation')
+    assert.match(h.doc.body.textContent, /秒數待試聽音訊載入後顯示/,
+      'no seconds before real metadata')
+    await h.fireMetadata(10)
+    assert.match(h.doc.body.textContent, /總長 10\.0s＝試聽音訊實際長度/)
+    assert.match(h.doc.body.textContent, SECONDS_ITEM_RE, 'per-line seconds shown with real duration')
+    // 歌词变动 → 过期：秒数隐藏＋音讯控制停用＋提示（P2/Q8 指紋綁定）
+    await h.setLyrics('完全不同且長得多的歌詞內容啊啊啊啊')
+    assert.equal(h.doc.querySelector('audio[aria-label="配音試聽音訊"]'), null,
+      'stale preview must hide audio controls (P2)')
+    assert.match(h.doc.body.textContent, /預覽已過期/)
+    assert.ok(!SECONDS_ITEM_RE.test(h.doc.body.textContent),
+      'seconds must be hidden while stale (kills Q8 fingerprint binding)')
+    // 重新產生：新音訊但秒数仍隐藏（audioDuration 重置——kills Q8 no-reset）
+    await h.clickPreview()
+    assert.ok(h.doc.querySelector('audio[aria-label="配音試聽音訊"]'),
+      'regenerated preview shows audio')
+    assert.ok(!SECONDS_ITEM_RE.test(h.doc.body.textContent),
+      'stale duration must not leak into the new preview (kills Q8)')
+    assert.match(h.doc.body.textContent, /秒數待試聽音訊載入後顯示/)
+    await h.fireMetadata(5)
+    assert.match(h.doc.body.textContent, /總長 5\.0s/, 'fresh duration shown after metadata')
+    // Q9：非有限時長不接受（NaN/Infinity 不渲染秒数、不洩漏字樣）
+    await h.fireMetadata(Number.NaN)
+    assert.ok(!SECONDS_ITEM_RE.test(h.doc.body.textContent),
+      'NaN duration must not render seconds (kills Q9)')
+    assert.ok(!h.doc.body.textContent.includes('NaN'), 'NaN must not leak into UI')
+    await h.fireMetadata(Number.POSITIVE_INFINITY)
+    assert.ok(!h.doc.body.textContent.includes('Infinity'),
+      'Infinity must not leak into UI (kills Q9)')
+    // 音色变动 → 又过期（fingerprint 含 voice）
+    await h.fireMetadata(5)
+    await h.setVoice('teacher_clear')
+    assert.equal(h.doc.querySelector('audio[aria-label="配音試聽音訊"]'), null,
+      'voice change must invalidate the preview')
+    assert.match(h.doc.body.textContent, /預覽已過期/)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('FIX2 gate: in-flight result for old lyrics cannot become the fresh preview', async () => {
+  let resolve1 = null
+  const h = await mountGate(async () => new Promise((resolve) => {
+    resolve1 = () => resolve(Response.json(AUDIO_JSON))
+  }))
+  try {
+    await h.setLyrics('第一版歌詞')
+    await h.clickPreview() // 請求 in flight
+    await h.setLyrics('第二版歌詞') // 飞行中内容变动
+    assert.ok(resolve1, 'request must be in flight')
+    await h.act(async () => { resolve1() }) // 旧结果迟到
+    assert.equal(h.doc.querySelector('audio[aria-label="配音試聽音訊"]'), null,
+      'stale in-flight result must not become the fresh preview (P2)')
+    assert.match(h.doc.body.textContent, /預覽已過期|秒數待試聽音訊載入後顯示/)
+  } finally {
+    await h.cleanup()
   }
 })

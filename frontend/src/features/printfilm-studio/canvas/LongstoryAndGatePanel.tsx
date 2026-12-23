@@ -260,9 +260,11 @@ function TtsAsrPanel() {
   const [voiceId, setVoiceId] = useState('narrator_calm')
   const [lyrics, setLyrics] = useState('')
   const [previewUrl, setPreviewUrl] = useState('')
+  const [previewFor, setPreviewFor] = useState('')
   const [audioDuration, setAudioDuration] = useState<number | null>(null)
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewError, setPreviewError] = useState('')
+  const seqRef = useRef(0)
   const lines = useMemo<AsrPreviewLine[]>(
     () => lyrics
       .split('\n')
@@ -270,13 +272,21 @@ function TtsAsrPanel() {
       .filter((line) => line.text.trim().length > 0),
     [lyrics],
   )
-  // 缺口2：總時長只来自試聽音訊實際長度；未載入（null）時 UI 不顯示秒數
-  // （列表照樣渲染行內容，秒數留白——不憑空造假總時長）。
-  const timeline = useMemo(
-    () => (audioDuration === null ? [] : buildAsrTimeline(lines, audioDuration)),
-    [lines, audioDuration],
+  // FIX2（P2/Q8）：預覽音訊與時長綁定（歌詞,音色）指紋——內容或聲線變動即過期：
+  // 秒數隱藏、音訊控制停用、需重新預覽。總時長只来自試聽音訊實際長度
+  // （onLoadedMetadata）；未載入/過期時 UI 不顯示秒數（不憑空造假總時長）。
+  const currentKey = useMemo(
+    () => JSON.stringify({ lyrics, voice: voiceId }),
+    [lyrics, voiceId],
   )
-  const displayCues: AsrTimelineCue[] = audioDuration !== null
+  const previewStale = Boolean(previewUrl) && previewFor !== currentKey
+  const effectiveDuration =
+    !previewStale && audioDuration !== null ? audioDuration : null
+  const timeline = useMemo(
+    () => (effectiveDuration === null ? [] : buildAsrTimeline(lines, effectiveDuration)),
+    [lines, effectiveDuration],
+  )
+  const displayCues: AsrTimelineCue[] = effectiveDuration !== null
     ? timeline
     : lines.map((line) => ({ ...line, start: 0, end: 0 }))
 
@@ -285,18 +295,25 @@ function TtsAsrPanel() {
       setPreviewError('請先輸入歌詞／逐字稿')
       return
     }
+    // FIX2（P2 飛行中守衛）：序號＋指紋——過期請求的結果丟棄，不得以旧文字/
+    // 旧音色的音訊或其時長覆蓋目前狀態。
+    seqRef.current += 1
+    const mySeq = seqRef.current
+    const keyAtStart = currentKey
     setPreviewBusy(true)
     setPreviewError('')
     try {
       const result = await runStudioTool(previewAudioPayload(voiceId, lyrics))
+      if (mySeq !== seqRef.current) return // 已被更新的請求取代：丟棄
       const url = resolveToolMediaUrl(result.preview_url || result.urls?.[0] || '')
       if (!url) throw new Error('未回傳音訊位址')
       setPreviewUrl(url)
+      setPreviewFor(keyAtStart)
       setAudioDuration(null) // 新音訊：等實際時長載入後才顯示秒數
     } catch {
-      setPreviewError('配音試聽產生失敗，請稍後重試')
+      if (mySeq === seqRef.current) setPreviewError('配音試聽產生失敗，請稍後重試')
     } finally {
-      setPreviewBusy(false)
+      if (mySeq === seqRef.current) setPreviewBusy(false)
     }
   }
 
@@ -319,7 +336,9 @@ function TtsAsrPanel() {
           {previewBusy ? '產生中…' : '試聽配音'}
         </button>
         {previewError && <span role="alert">{previewError}</span>}
-        {previewUrl && (
+        {/* FIX2（P3 同向）：過期時停用音訊控制（隱藏元素）——旧音訊不得原生播放；
+            重新「試聽配音」後恢復。Q9：只接受有限正數時長（NaN/Infinity 不生效）。 */}
+        {previewUrl && !previewStale && (
           <audio
             src={previewUrl}
             controls
@@ -330,19 +349,24 @@ function TtsAsrPanel() {
             }}
           />
         )}
+        {previewStale && (
+          <span role="status">預覽已過期（歌詞或音色變動），請重新「試聽配音」。</span>
+        )}
       </div>
       {lines.length > 0 ? (
         <>
           <p style={{ margin: 0 }}>
-            估算時間軸（依字數比例{audioDuration !== null
-              ? `；總長 ${audioDuration.toFixed(1)}s＝試聽音訊實際長度`
-              : '；秒數待試聽音訊載入後顯示'}）
+            估算時間軸（依字數比例{effectiveDuration !== null
+              ? `；總長 ${effectiveDuration.toFixed(1)}s＝試聽音訊實際長度`
+              : previewStale
+                ? '；預覽已過期——重新預覽並載入後才顯示秒數'
+                : '；秒數待試聽音訊載入後顯示'}）
           </p>
           <ol style={{ margin: 0, paddingLeft: 20 }}>
             {displayCues.map((cue) => (
               <li key={cue.index}>
                 <b>#{cue.index}</b>
-                {audioDuration !== null ? ` · ${cue.start.toFixed(1)}s–${cue.end.toFixed(1)}s` : ''}
+                {effectiveDuration !== null ? ` · ${cue.start.toFixed(1)}s–${cue.end.toFixed(1)}s` : ''}
                 {' · '}{cue.text}
               </li>
             ))}

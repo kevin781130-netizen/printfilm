@@ -136,7 +136,10 @@ test('preview panel enables export only after audio preview generation', async (
       MemoryRouter,
       { initialEntries: ['/drama/projects/42/director-console'] },
       createElement(Routes, null,
-        createElement(Route, { path: '/drama/projects/:id/director-console', element: createElement(Panel, { shots: SHOTS, locked: true, voice: 'preset-female', onVoiceChange: () => {} }) }),
+        // FIX2 規格變更：旧值 preset-female 不再静默映射（REQA_B：narrator_calm 為
+        // 女聲，「男聲/預設」静默映射属误导）→ 本测试改用有效後端音色跑原有
+        // 「預覽後才解锁匯出」流程（测试目的不变，非弱化）。
+        createElement(Route, { path: '/drama/projects/:id/director-console', element: createElement(Panel, { shots: SHOTS, locked: true, voice: 'narrator_calm', onVoiceChange: () => {} }) }),
       ),
     )))
     const exportButton = [...document.querySelectorAll('button')].find((button) => button.textContent.includes('匯出成片'))
@@ -218,7 +221,9 @@ async function mountLipsync(fetchImpl) {
   return { dom, doc, renderWith, clickAria, clickText, cleanup }
 }
 
-test('FIX1: preview sends backend voice and selected-only prompt; export requests render_mp4=true', async () => {
+// FIX1 原 T6（preset-female→narrator_calm 静默映射）依 FIX2 規格改寫：旧值不再
+// 映射、明示不支援（REQA_B 小疵：narrator_calm 為女聲，静默映射属误导）。
+test('FIX2: legacy voices are explicitly unsupported (no fetch, alert shown); valid voice sends backend values', async () => {
   const audioBodies = []
   const exportBodies = []
   const h = await mountLipsync(async (url, init) => {
@@ -230,11 +235,29 @@ test('FIX1: preview sends backend voice and selected-only prompt; export request
     return AUDIO_OK()
   })
   try {
-    await h.renderWith(SHOTS, 'preset-female') // 父層旧值 → 必正規化為後端 narrator_calm
+    // 旧值 preset-male：明示不支援——不送出任何音訊請求＋警示文字
+    await h.renderWith(SHOTS, 'preset-male')
+    assert.match(h.doc.body.textContent, /不受支援/, 'legacy voice must show explicit unsupported alert')
+    await h.clickAria('播放預覽')
+    assert.equal(audioBodies.length, 0, 'legacy voice must not trigger any audio request')
+    assert.match(h.doc.body.textContent, /不支持的音色/, 'play click must surface the rejection')
+    // normalizeVoice 单元口径：後端三值直通；一切旧值/未知 → null（ kills 静默映射回归）
+    const { server, lipsync } = await loadModules()
+    try {
+      for (const v of ['narrator_calm', 'warm_storyteller', 'teacher_clear']) {
+        assert.equal(lipsync.normalizeVoice(v), v)
+      }
+      for (const bad of ['preset-female', 'preset-male', 'custom-emotion', 'other', '']) {
+        assert.equal(lipsync.normalizeVoice(bad), null, bad)
+      }
+    } finally {
+      await server.close()
+    }
+    // 有效音色：正常送出後端口徑＋僅已選鏡頭 prompt＋render_mp4=true
+    await h.renderWith(SHOTS, 'narrator_calm')
     await h.clickAria('播放預覽')
     assert.equal(audioBodies.length, 1)
-    assert.equal(audioBodies[0].get('voice'), 'narrator_calm',
-      'legacy voice must be normalized to backend value (kills 音色改回前端舊值)')
+    assert.equal(audioBodies[0].get('voice'), 'narrator_calm')
     const prompt = audioBodies[0].get('prompt')
     assert.equal(prompt, '第一鏡旁白\n第二鏡旁白')
     assert.ok(!prompt.includes('未選鏡'), 'unselected shots must not enter the prompt (kills M7)')
@@ -298,6 +321,57 @@ test('FIX1: preview invalidates when shots or voice change; play regenerates sta
     await h.renderWith(mutated, 'teacher_clear')
     assert.equal(exportButton.disabled, true,
       'stale preview after voice change must disable export')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('FIX2: durationSec change invalidates preview and hides stale audio controls (kills Q3/P3)', async () => {
+  const h = await mountLipsync(async () => AUDIO_OK())
+  try {
+    await h.renderWith(SHOTS, 'narrator_calm')
+    await h.clickAria('播放預覽')
+    const exportButton = [...h.doc.querySelectorAll('button')]
+      .find((b) => b.textContent.includes('匯出成片'))
+    assert.equal(exportButton.disabled, false, 'fresh preview enables export')
+    assert.ok(h.doc.querySelector('audio[aria-label="配音預覽音訊"]'),
+      'fresh preview shows audio controls')
+    // Q3：已选镜头 durationSec 变动 → 指紋变 → 过期（匯出重锁＋音讯控制隐藏）
+    const durationMutated = SHOTS.map((s) =>
+      (s.id === 's1' ? { ...s, durationSec: 9 } : s))
+    await h.renderWith(durationMutated, 'narrator_calm')
+    assert.equal(exportButton.disabled, true,
+      'durationSec change must invalidate the preview (kills Q3)')
+    assert.equal(h.doc.querySelector('audio[aria-label="配音預覽音訊"]'), null,
+      'stale preview must hide audio controls (kills P3 regression)')
+    assert.match(h.doc.body.textContent, /已過期/)
+    // 重新產生 → 恢復
+    await h.clickAria('播放預覽')
+    assert.equal(exportButton.disabled, false, 'regenerated preview re-enables export')
+    assert.ok(h.doc.querySelector('audio[aria-label="配音預覽音訊"]'),
+      'regenerated preview restores audio controls')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('FIX2: onEnded resets playing state (kills Q5)', async () => {
+  const h = await mountLipsync(async () => AUDIO_OK())
+  try {
+    await h.renderWith(SHOTS, 'narrator_calm')
+    await h.clickAria('播放預覽') // 產生預覽
+    const audio = h.doc.querySelector('audio[aria-label="配音預覽音訊"]')
+    assert.ok(audio, 'audio element must exist after generation')
+    // play() 成功解析 → playing=true（aria-label 暫停預覽）
+    h.dom.window.HTMLMediaElement.prototype.play = async () => {}
+    await h.clickAria('播放預覽')
+    assert.ok(h.doc.querySelector('[aria-label="暫停預覽"]'),
+      'playing state true after play() resolves')
+    // 播放結束事件 → playing 重設（Q5：onEnded 不重設 → 此断言红）
+    await act(async () => audio.dispatchEvent(new h.dom.window.Event('ended')))
+    assert.ok(h.doc.querySelector('[aria-label="播放預覽"]'),
+      'ended event must reset playing state (kills Q5)')
+    assert.ok(!h.doc.querySelector('[aria-label="暫停預覽"]'))
   } finally {
     await h.cleanup()
   }
