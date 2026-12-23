@@ -29,6 +29,42 @@ export function asrCueAt(cues: readonly AsrCue[], seconds: number): number {
   return cues.findIndex((cue) => seconds >= cue.start && seconds < cue.end)
 }
 
+/**
+ * 後端音色清單（镜像 backend/app/services/studio_generation.py:23 的 VOICES——
+ * 唯讀對照，後端檔不改）。FP180-FE4-FIX1 缺口1：前端旧值
+ * preset-female/preset-male/custom-emotion 不在其中，送出去必被後端拒
+ * （「不支持的音色」），致 audioReady 永遠 false、匯出永遠不可啟用。
+ */
+export const BACKEND_VOICES = ['narrator_calm', 'warm_storyteller', 'teacher_clear'] as const
+
+/**
+ * 音色正規化（FP180-FE4-FIX1 缺口1）：
+ * - 後端三值 → 原样通過；
+ * - 前端旧值（preset-female/preset-male/custom-emotion；DirectorConsolePage 預設
+ *   preset-female 且該檔屬 FE-1 不可改）→ 回退後端自身預設 narrator_calm
+ *   （studio_generation.py:90 的 default）；custom-emotion 绝不再原样送出、
+ *   绝不得拼進 prompt（TTS 會把它唸出來）；
+ * - 其他未知值 → null（呼叫端拒绝、不送出——fail-closed）。
+ */
+export function normalizeVoice(voice: string): string | null {
+  if ((BACKEND_VOICES as readonly string[]).includes(voice)) return voice
+  if (voice === 'preset-female' || voice === 'preset-male' || voice === 'custom-emotion') {
+    return 'narrator_calm'
+  }
+  return null
+}
+
+/**
+ * 預覽指紋（FP180-FE4-FIX1 缺口3）：已選鏡頭（id/鏡號/時長/旁白）＋正規化音色。
+ * 任一變動 → 旧預覽音訊即失效（不得再用旧預覽解鎖匯出）。
+ */
+export function previewFingerprint(shots: readonly DirectorShot[], voice: string): string {
+  const selected = shots
+    .filter((shot) => shot.selected)
+    .map((shot) => `${shot.id}:${shot.shot_no}:${shot.durationSec}:${shot.narration}`)
+  return `${normalizeVoice(voice) ?? '?'}|${selected.join('|')}`
+}
+
 export type ExportReadiness = { locked: boolean; audioReady: boolean; hasProject: boolean }
 
 /** 匯出啟用條件（全部滿足才啟用）：有已選鏡頭、已選鏡頭時長皆 > 0、臉型已鎖定、已產生配音預覽、已載入專案。 */
@@ -53,6 +89,7 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
   const projectId = Number(id ?? projectIdParam) || null
   const [playing, setPlaying] = useState(false)
   const [previewUrl, setPreviewUrl] = useState('')
+  const [previewFor, setPreviewFor] = useState('')
   const [audioBusy, setAudioBusy] = useState(false)
   const [audioError, setAudioError] = useState('')
   const [exportState, setExportState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle')
@@ -60,18 +97,39 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const duration = totalDuration(shots)
   const cues = useMemo(() => buildAsrCues(shots), [shots])
-  const blockers = exportBlockers(shots, { locked, audioReady: Boolean(previewUrl), hasProject: Boolean(projectId) })
+  // 缺口3：預覽音訊與鏡頭/音色綁定——指紋變動即過期，audioReady=false，匯出重新禁用。
+  const fingerprint = previewFingerprint(shots, voice)
+  const previewStale = Boolean(previewUrl) && previewFor !== fingerprint
+  const blockers = exportBlockers(shots, {
+    locked,
+    audioReady: Boolean(previewUrl) && !previewStale,
+    hasProject: Boolean(projectId),
+  })
   const exportEnabled = blockers.length === 0 && exportState !== 'busy'
 
   const playPreview = async () => {
-    if (previewUrl) {
+    // 缺口3：已有「fresh」預覽才走播放/暫停；無預覽或已過期→重新產生
+    // （否則過期預覽成为死路：匯出被鎖卻無按鈕可重新產生）。
+    if (previewUrl && !previewStale) {
       if (playing) {
         audioRef.current?.pause()
         setPlaying(false)
       } else {
-        await audioRef.current?.play().catch(() => setAudioError('預覽音訊播放失敗'))
-        setPlaying(true)
+        // 缺口4（REQA-A 觀察）：setPlaying 只在 play() resolve 後執行；
+        // 被拒分支只設錯誤、不改 playing 狀態（狀態不說謊）。
+        try {
+          await audioRef.current?.play()
+          setPlaying(true)
+        } catch {
+          setAudioError('預覽音訊播放失敗')
+        }
       }
+      return
+    }
+    // 缺口1：音色不在後端清單（含未知值）→ 拒绝、不送出。
+    const normalized = normalizeVoice(voice)
+    if (!normalized) {
+      setAudioError('不支持的音色：不在後端 VOICES 清單，未送出')
       return
     }
     const text = shots.filter((shot) => shot.selected).map((shot) => shot.narration).join('\n')
@@ -79,14 +137,17 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
       setAudioError('尚未選取任何鏡頭，無法產生配音預覽')
       return
     }
+    const fingerprintAtStart = previewFingerprint(shots, voice)
     setAudioBusy(true)
     setAudioError('')
     try {
-      const result = await runStudioTool({ projectId: projectId ?? undefined, toolId: 'audio', prompt: text, voice })
+      const result = await runStudioTool({ projectId: projectId ?? undefined, toolId: 'audio', prompt: text, voice: normalized })
       const url = resolveToolMediaUrl(result.preview_url || result.urls?.[0] || '')
       if (!url) throw new Error('配音預覽未回傳音訊位址')
       setPreviewUrl(url)
-      setPlaying(true)
+      setPreviewFor(fingerprintAtStart)
+      // 缺口4：生成後不自動宣稱 playing（音訊元素尚未播放）——播放由使用者點擊，
+      // 狀態與實際同步。
     } catch {
       setAudioError('配音預覽產生失敗，請稍後重試')
     } finally {
@@ -129,7 +190,11 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
           <span className="dc-stage-time">{formatDuration(duration)}</span>
         </div>
         {previewUrl && (
-          <audio ref={audioRef} className="dc-audio-preview" src={previewUrl} controls aria-label="配音預覽音訊" />
+          <audio ref={audioRef} className="dc-audio-preview" src={previewUrl} controls aria-label="配音預覽音訊"
+            onEnded={() => setPlaying(false)} />
+        )}
+        {previewStale && (
+          <p className="dc-hint" role="status">預覽音訊已過期（鏡頭或音色變動），請重新產生後再匯出。</p>
         )}
         {audioError && <p className="dc-hint" role="alert">{audioError}</p>}
         <ol className="dc-timeline">
@@ -151,15 +216,19 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
       <div className="pf-card dc-export">
         <div className="pf-section-head">
           <h2>配音與輸出</h2>
-          <p>音色下拉保留自訂情感欄位（與既有配音面板一致）。</p>
+          <p>音色＝後端 VOICES 三值（studio_generation.py）；自訂情感無後端參數已移除（拼進 prompt 會被 TTS 唸出來）。</p>
         </div>
         <label className="dc-label" htmlFor="dc-voice">
           音色
         </label>
-        <select id="dc-voice" className="dc-select" value={voice} onChange={(event) => onVoiceChange(event.target.value)}>
-          <option value="preset-female">預設女聲</option>
-          <option value="preset-male">預設男聲</option>
-          <option value="custom-emotion">自訂情感…</option>
+        {/* 缺口1：选项＝後端三值；父層旧值（如 preset-female）經 normalizeVoice
+            显示实际送出值（narrator_calm），onChange 只回後端口徑。 */}
+        <select id="dc-voice" className="dc-select"
+          value={normalizeVoice(voice) ?? 'narrator_calm'}
+          onChange={(event) => onVoiceChange(event.target.value)}>
+          <option value="narrator_calm">冷靜旁白（後端預設）</option>
+          <option value="warm_storyteller">溫暖說書</option>
+          <option value="teacher_clear">清晰教師</option>
         </select>
         <div className="dc-actions">
           <button type="button" className="pf-btn" disabled={!exportEnabled} onClick={() => void handleExport()}>
