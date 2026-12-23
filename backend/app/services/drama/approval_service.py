@@ -77,6 +77,24 @@ async def _load_scoped_record(db: AsyncSession, project_id: int, record_id: str)
     return _get_record_or_404(records, record_id)
 
 
+def _no_newer_version_approved(record: ApprovalRecord):
+    """條件式：同一 project/artifact 下不存在版本 > record.version 且已核准的紀錄。
+
+    讓「舊版核准」在新版先被核准後也被原子拒絕（兩個 pending 版本不得同時 approved）。
+    """
+    return (
+        select(1)
+        .where(
+            ApprovalRecord.project_id == record.project_id,
+            ApprovalRecord.artifact_kind == record.artifact_kind,
+            ApprovalRecord.artifact_id == record.artifact_id,
+            ApprovalRecord.version > record.version,
+            ApprovalRecord.status == STATUS_APPROVED,
+        )
+        .exists()
+    )
+
+
 async def _transition(
     db: AsyncSession,
     *,
@@ -97,6 +115,7 @@ async def _transition(
         .where(
             ApprovalRecord.id == record.id,
             ApprovalRecord.status.in_(allowed_statuses),
+            ~_no_newer_version_approved(record),
         )
         .values(
             status=new_status,
@@ -107,9 +126,16 @@ async def _transition(
         )
     )
     if result.rowcount != 1:
+        # rollback 前先保存 record.id：rollback 會 expire 原物件，
+        # 之後取 record.id 會因 MissingGreenlet 而 500。
+        rid = record.id
         await db.rollback()
-        fresh = await db.get(ApprovalRecord, record.id)
-        current = fresh.status if fresh else "missing"
+        fresh = await db.get(ApprovalRecord, rid)
+        current = "missing"
+        if fresh is not None:
+            # rollback 可能把已載入物件 expire，重新載入當前狀態。
+            await db.refresh(fresh)
+            current = fresh.status
         code = "APPROVAL_NOT_PENDING" if allowed_statuses == (STATUS_PENDING,) else "APPROVAL_NOT_WITHDRAWABLE"
         raise HTTPException(
             409,

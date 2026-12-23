@@ -401,3 +401,80 @@ async def test_approval_guard_approve_requires_human_origin(tmp_path):
                 assert exc.detail["code"] == "HUMAN_ORIGIN_REQUIRED"  # type: ignore[attr-defined]
     finally:
         await engine.dispose()
+
+
+async def test_approval_guard_transition_lost_returns_409(tmp_path):
+    """並發：紀錄狀態被他人改走後，_transition 的 rowcount 為 0 → rollback
+    後重讀狀態不得 MissingGreenlet 500，而是 409。"""
+    from fastapi import HTTPException
+    from app.models_approval import ApprovalRecord
+    from sqlalchemy import update as sa_update
+
+    engine, app, _state, (owner_id, _other, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a)
+            rid = record["id"]
+        SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+        async with SessionLocal() as db:
+            owner = await db.get(User, owner_id)
+            record_obj = await db.get(ApprovalRecord, rid)
+            assert record_obj.status == "pending"
+            async with SessionLocal() as other:
+                await other.execute(
+                    sa_update(ApprovalRecord).where(ApprovalRecord.id == rid).values(status="rejected")
+                )
+                await other.commit()
+            try:
+                await svc._transition(
+                    db, record=record_obj,
+                    allowed_statuses=(svc.STATUS_PENDING,),
+                    new_status=svc.STATUS_APPROVED,
+                    user=owner,
+                    approval_channel="api",
+                    actor_source="none",
+                )
+                raise AssertionError("lost transition must raise 409")
+            except HTTPException as exc:
+                assert exc.status_code == 409
+                assert exc.detail["code"] == "APPROVAL_NOT_PENDING"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_transition_old_version_blocked_when_newer_approved(tmp_path):
+    """v2 已核准後，v1（仍 pending）的條件式 transition（approve 的 UPDATE）
+    不得成功：兩個 pending 版本不得同時 approved。"""
+    from fastapi import HTTPException
+    from app.models_approval import ApprovalRecord
+
+    engine, app, _state, (owner_id, _other, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            old = await _request(client, proj_a, version=1)
+            new = await _request(client, proj_a, version=2)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{new['id']}/approve",
+                json={"current_version": 2},
+            )
+            assert resp.status_code == 200
+        SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+        async with SessionLocal() as db:
+            owner = await db.get(User, owner_id)
+            old_obj = await db.get(ApprovalRecord, old["id"])
+            assert old_obj.status == "pending"
+            try:
+                await svc._transition(
+                    db, record=old_obj,
+                    allowed_statuses=(svc.STATUS_PENDING,),
+                    new_status=svc.STATUS_APPROVED,
+                    user=owner,
+                    approval_channel="api",
+                    actor_source="none",
+                )
+                raise AssertionError("old version transition must be rejected")
+            except HTTPException as exc:
+                assert exc.status_code == 409
+                assert exc.detail["code"] == "APPROVAL_NOT_PENDING"
+    finally:
+        await engine.dispose()

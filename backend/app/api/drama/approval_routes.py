@@ -57,24 +57,34 @@ def _frontend_ports() -> tuple[int, ...]:
     return _DEFAULT_FRONTEND_PORTS
 
 
+def _audit_header(value: str | None) -> str | None:
+    """審計表 origin/referer 欄為 String(512)，寫入前截斷至 512。"""
+    if value is None:
+        return None
+    return value[:512]
+
+
 def _is_browser_origin(value: str | None) -> bool:
     if not value:
         return False
     try:
         parsed = urlsplit(value)
+        return (
+            parsed.scheme in ("http", "https")
+            and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+            and parsed.port in _frontend_ports()
+        )
     except ValueError:
+        # urlsplit／parsed.port 對畸形來源（如 http://localhost:abc）拋 ValueError：
+        # 視為非瀏覽器來源，走「審計後 403」，不讓例外外洩成 500。
         return False
-    return (
-        parsed.scheme in ("http", "https")
-        and parsed.hostname in ("localhost", "127.0.0.1", "::1")
-        and parsed.port in _frontend_ports()
-    )
 
 
 def _browser_origin_present(request: Request) -> bool:
-    return _is_browser_origin(request.headers.get("origin")) or _is_browser_origin(
-        request.headers.get("referer")
-    )
+    # Origin 存在時以 Origin 為準，無 Origin 才看 Referer。
+    if request.headers.get("origin") is not None:
+        return _is_browser_origin(request.headers.get("origin"))
+    return _is_browser_origin(request.headers.get("referer"))
 
 
 def _channel_and_actor(request: Request) -> tuple[str, str]:
@@ -97,8 +107,8 @@ async def _require_browser_origin_in_solo(
     event = ApprovalAuditEvent(
         action="solo_gate_denied",
         path=str(request.url.path),
-        origin=request.headers.get("origin"),
-        referer=request.headers.get("referer"),
+        origin=_audit_header(request.headers.get("origin")),
+        referer=_audit_header(request.headers.get("referer")),
         has_authorization=bool(request.headers.get("authorization")),
         result="denied",
     )
