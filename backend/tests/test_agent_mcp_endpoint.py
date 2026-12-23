@@ -147,7 +147,9 @@ async def test_agent_endpoint_read_scope_and_query_allow_write_is_ignored(agent_
     # COMMERCIAL-SPRINT-1：18 支既有 + 8 支 Memory/Timeline/Assembly + 3 支 Drama (W296) = 29；
     # PORT-S3 longstory +4、SHUZHIDAOYAN-PORT-20261217 turnaround/identity +6、
     # FP-INT-01 export_preview_board +1（整併基準）= 40。
-    assert len(tool_rows) == 42  # 40 + G2 production_compose_video + G3 production_request_first_frame_approval
+    # FP180-S2 計數同步（MCP_DEFERRED §3）：42 基線（1631d2d 實測綠）＋ preprod_plan/
+    # preprod_commit +2（A7 重進；宿主 _project_data 已實作＋confirm gate）= 44。
+    assert len(tool_rows) == 44  # 42 (G2+G3) + FP180-S2 preprod_plan/preprod_commit +2
     for row in tool_rows:
         assert row["outputSchema"]["type"] == "object"
         for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
@@ -351,3 +353,144 @@ async def test_agent_endpoint_notification_and_resources_catalog(agent_env):
     prompts = await _rpc(client, _READ_TOKEN, "prompts/list")
     assert prompts.status_code == 200, prompts.text
     assert prompts.json()["result"] == {"prompts": []}
+
+
+# ==================== FP180-S2：A7 preprod MCP 重進（MCP_DEFERRED §2/§4；lease f19-l9y4z70t） ====================
+
+async def test_s2_preprod_tools_registered_and_no_approve_entry(agent_env):
+    """工具清單審計：preprod_plan（READ_ONLY/readOnlyHint）與 preprod_commit（EDIT）
+    已註冊、計數=44；清單不含任何 approve 核准類工具；唯一名稱含「approval」的
+    production_request_first_frame_approval 其 decision enum 僅 ["rejected"]
+    （結構上不能核准——描述明載 can NEVER approve；核准只由人類 UI 完成，S1 另案）。"""
+    client = agent_env["client"]
+    tools = await _rpc(client, _READ_TOKEN, "tools/list")
+    rows = tools.json()["result"]["tools"]
+    assert len(rows) == 44  # 42 基線 + FP180-S2 preprod_plan/preprod_commit +2
+    by_name = {r["name"]: r for r in rows}
+    assert by_name["preprod_plan"]["risk_level"] == "READ_ONLY"
+    assert by_name["preprod_plan"]["annotations"]["readOnlyHint"] is True
+    assert by_name["preprod_commit"]["risk_level"] == "EDIT"
+    assert by_name["preprod_commit"]["annotations"]["readOnlyHint"] is False
+    approve_like = [n for n in by_name if n.startswith("approve")]
+    assert approve_like == [], f"MCP must not expose approve tools: {approve_like}"
+    approval_row = by_name["production_request_first_frame_approval"]
+    assert approval_row["inputSchema"]["properties"]["decision"]["enum"] == ["rejected"]
+
+
+async def test_s2_preprod_commit_confirm_strict_rejections(agent_env):
+    """confirm 嚴格 True（MCP_DEFERRED §2.2）：缺 confirm → MISSING_REQUIRED_ARGUMENT；
+    False/"true"/1/"yes"/None/0/""/"True"/2 → CONFIRM_REQUIRED 全拒。
+    confirm=True（嚴格布林）放行 gate——後續錯誤來自 plan 驗證而非 confirm。"""
+    client = agent_env["client"]
+    proj_id = agent_env["proj_id"]
+
+    r = await _call(client, _WRITE_TOKEN, "preprod_commit",
+                    {"project_id": proj_id, "plan": {"episode": {}}})
+    assert r.json()["error"]["code"] == -32602
+    assert "MISSING_REQUIRED_ARGUMENT" in r.text and "confirm" in r.text
+
+    # None：平台通用 required 驗證器（call_tool）對所有 required 欄位「None≡缺失」→
+    # MISSING_REQUIRED_ARGUMENT（早於本 gate；DEFERRED §2.2 預期的 CONFIRM_REQUIRED
+    # 代碼因平台行為不适用——两码同为 -32602 fail-closed 拒绝，None 绝不放行这一
+    # 安全性质成立；gate 内仍保留 None→CONFIRM_REQUIRED 分支作纵深防御）。
+    rn = await _call(client, _WRITE_TOKEN, "preprod_commit",
+                     {"project_id": proj_id, "plan": {"episode": {}}, "confirm": None})
+    assert rn.json()["error"]["code"] == -32602
+    assert "MISSING_REQUIRED_ARGUMENT" in rn.text or "CONFIRM_REQUIRED" in rn.text, rn.text
+
+    for bad in (False, "true", 1, "yes", 0, "", "True", 2):
+        rr = await _call(client, _WRITE_TOKEN, "preprod_commit",
+                         {"project_id": proj_id, "plan": {"episode": {}}, "confirm": bad})
+        assert rr.json()["error"]["code"] == -32602, bad
+        assert "CONFIRM_REQUIRED" in rr.text, (bad, rr.text)
+
+    # 嚴格 True 通過 gate：{"episode": {}} 非合法 plan → service 驗證錯誤（非 confirm 碼）
+    gate_pass = await _call(client, _WRITE_TOKEN, "preprod_commit",
+                            {"project_id": proj_id, "plan": {"episode": {}}, "confirm": True})
+    assert "CONFIRM_REQUIRED" not in gate_pass.text
+    assert "MISSING_REQUIRED_ARGUMENT: confirm" not in gate_pass.text
+
+
+async def test_s2_preprod_plan_no_db_write_and_rate_limit(agent_env, monkeypatch):
+    """plan 階段一（§2.1）：不寫庫（write 服務spy——被呼叫即測試紅，钉死 MU4）；
+    ok/gap 穿透（gap_sec 不靜默截斷）；同源參數轉派；per-project 限流（§4.1，
+    capacity 3）：窗口內第 4 次呼叫拒 PREPROD_PLAN_RATE_LIMITED。"""
+    from app.api.agent import mcp as agent_route
+    from app.models_drama import DramaScript
+    from sqlalchemy import func, select as sa_select
+
+    calls = []
+
+    async def fake_plan(idea, fmt, target):
+        calls.append((idea, fmt, target))
+        if len(calls) == 1:
+            return {"status": "ok", "plan": {"title": "t"}}
+        return {"status": "gap", "gap_sec": 42}
+
+    async def forbidden_write(*a, **kw):
+        raise AssertionError("preprod_plan must NOT write to DB")
+
+    monkeypatch.setattr("app.printfilm_studio.production_routes._plan_with_default_llm", fake_plan)
+    monkeypatch.setattr("app.services.idea_to_preprod.write_plan_to_project_async", forbidden_write)
+    agent_route.reset_preprod_plan_rate_limiter()
+    try:
+        client = agent_env["client"]
+        proj_id = agent_env["proj_id"]
+        args = {"project_id": proj_id, "idea": "一個一句構想", "format": "short_drama",
+                "target_total_sec": 181}
+        r1 = await _call(client, _READ_TOKEN, "preprod_plan", args)
+        assert r1.json()["result"]["isError"] is False, r1.text
+        assert r1.json()["result"]["structuredContent"]["status"] == "ok"
+        r2 = await _call(client, _READ_TOKEN, "preprod_plan", args)
+        sc2 = r2.json()["result"]["structuredContent"]
+        assert sc2["status"] == "gap" and sc2["gap_sec"] == 42  # gap 穿透
+        assert calls[0] == ("一個一句構想", "short_drama", 181)  # 同源參數轉派
+        # 不寫庫实证：該專案 DramaScript 為零
+        async with agent_env["SessionLocal"]() as db:
+            n = await db.scalar(
+                sa_select(func.count()).select_from(DramaScript)
+                .where(DramaScript.project_id == proj_id))
+        assert n == 0
+        # 限流：capacity 3 → 第 3 次仍准（耗盡桶）、第 4 次拒绝
+        r3 = await _call(client, _READ_TOKEN, "preprod_plan", args)
+        assert r3.json()["result"]["isError"] is False, r3.text
+        r4 = await _call(client, _READ_TOKEN, "preprod_plan", args)
+        assert r4.json()["error"]["code"] == -32602
+        assert "PREPROD_PLAN_RATE_LIMITED" in r4.text
+    finally:
+        agent_route.reset_preprod_plan_rate_limiter()
+
+
+async def test_s2_preprod_commit_maps_service_errors(agent_env, monkeypatch):
+    """commit 階段二分支映射：IdeaToPreprodError(PREPROD_PLAN_ALREADY_EXISTS) → 同名
+    穩定 CODE（冪等語意穿透，MCP 信封 -32602）；IntegrityError → PREPROD_CONFLICT＋
+    rollback（REST 409 同語意，§4.2）。service 真實寫入語意由 A5 test_idea_to_preprod
+    涵蓋（分層：本測試钉 MCP 分支的映射/gate/回滾，不重複 service e2e）。"""
+    from app.services import idea_to_preprod as i2p
+    from app.services.idea_to_preprod import IdeaToPreprodError
+    from sqlalchemy.exc import IntegrityError
+
+    calls = []
+
+    async def fake_write(project, plan, *, session, episode_name="", source=""):
+        calls.append({"episode_name": episode_name, "source": source})
+        if len(calls) == 1:
+            raise IdeaToPreprodError("PREPROD_PLAN_ALREADY_EXISTS", "already committed")
+        raise IntegrityError("INSERT INTO drama_scripts ...", {}, Exception("UNIQUE constraint"))
+
+    monkeypatch.setattr(i2p, "write_plan_to_project_async", fake_write)
+    client = agent_env["client"]
+    proj_id = agent_env["proj_id"]
+    base = {"project_id": proj_id, "plan": {"episode": {}}, "confirm": True}
+
+    r1 = await _call(client, _WRITE_TOKEN, "preprod_commit", base)
+    assert r1.json()["error"]["code"] == -32602
+    assert "PREPROD_PLAN_ALREADY_EXISTS" in r1.text  # 冪等：二次 commit 語意穿透
+    r2 = await _call(client, _WRITE_TOKEN, "preprod_commit", base)
+    assert r2.json()["error"]["code"] == -32602
+    assert "PREPROD_CONFLICT" in r2.text  # 並發衝突 → REST 409 同語意
+    assert calls[0]["source"] == "mcp:preprod_commit"
+    # rollback 实证：衝突後 DB 仍可用（專案列完好，無殘留壞交易）
+    from app.models_drama import DramaProject
+    async with agent_env["SessionLocal"]() as db:
+        assert await db.get(DramaProject, proj_id) is not None

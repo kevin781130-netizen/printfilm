@@ -27,6 +27,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -72,6 +73,26 @@ def _limiter_for_token(token_id: int) -> TokenBucketRateLimiter:
 def reset_dedicated_rate_limiters() -> None:
     """Clear dedicated per-token buckets (tests/maintenance)."""
     _dedicated_rate_limiters.clear()
+
+
+# FP180-S2（MCP_DEFERRED §4.1，Chief 核准 2026-12-23）：preprod plan 每次都是真 LLM
+# 呼叫（timeout 120s）——宿主側 per-project 限流，沿用既有 TokenBucketRateLimiter
+# （per-key 桶、不加依賴）。容量 3 burst／每分鐘回補 1：保守防 MCP 高頻觸發計費暴衝。
+_PREPROD_PLAN_LIMITER_CAPACITY = 3.0
+_PREPROD_PLAN_LIMITER_REFILL = 1.0 / 60.0
+_preprod_plan_rate_limiter = TokenBucketRateLimiter(
+    capacity=_PREPROD_PLAN_LIMITER_CAPACITY,
+    refill_rate_per_second=_PREPROD_PLAN_LIMITER_REFILL,
+)
+
+
+def reset_preprod_plan_rate_limiter() -> None:
+    """測試鉤子：重建 per-project 限流器（與 reset_dedicated_rate_limiters 同模式）。"""
+    global _preprod_plan_rate_limiter
+    _preprod_plan_rate_limiter = TokenBucketRateLimiter(
+        capacity=_PREPROD_PLAN_LIMITER_CAPACITY,
+        refill_rate_per_second=_PREPROD_PLAN_LIMITER_REFILL,
+    )
 
 _RECOGNIZED_SCOPES = frozenset({"read", "write", "generate"})
 
@@ -539,6 +560,43 @@ def _build_agent_mcp_server(
                 return render_assembly_plan_with_ffmpeg(
                     args["plan"], args["output_path"], **args.get("kwargs", {})
                 )
+            # ---- FP180-S2（MCP_DEFERRED §2.1/§2.2）：A7 preprod 重進兩分支 ----
+            if action == "preprod_plan":
+                # 階段一：只生成計畫（**不寫庫**）；與 REST 同源（复用 production_routes.
+                # _plan_with_default_llm：injectable LLM 路由＋穩定錯誤碼＋asyncio.to_thread）。
+                # 宿主側 per-project 限流（§4.1）：plan 每次真 LLM 呼叫，防計費暴衝。
+                if not _preprod_plan_rate_limiter.allow(pid):
+                    raise ValueError(
+                        "PREPROD_PLAN_RATE_LIMITED: per-project rate limit exceeded for "
+                        f"preprod plan (project {pid}); retry later")
+                from app.printfilm_studio.production_routes import _plan_with_default_llm
+                idea = str(args.get("idea") or "")
+                fmt = str(args.get("format") or "")
+                target = (int(args["target_total_sec"])
+                          if args.get("target_total_sec") is not None else 181)
+                return await _plan_with_default_llm(idea, fmt, target)
+            if action == "preprod_commit":
+                # 階段二：以 plan 寫入專案（前製規劃＋分鏡＋角色，走既有
+                # write_plan_to_project_async，同一專案不建重複模型）。冪等：第二次
+                # commit → PREPROD_PLAN_ALREADY_EXISTS（service 語意，本層不吞不改形）。
+                # confirm 嚴格 True 已由 mcp_server dispatch gate 攔下（本函式不再驗）。
+                from app.models_drama import DramaProject
+                from app.services.idea_to_preprod import write_plan_to_project_async
+                project = await db.get(DramaProject, pid, populate_existing=True)
+                if project is None:
+                    raise LookupError(f"PROJECT_NOT_FOUND: project {pid} does not exist")
+                if "plan" not in args or not isinstance(args["plan"], dict) or not args["plan"]:
+                    raise ValueError("MISSING_REQUIRED_ARGUMENT: plan is required for preprod_commit")
+                episode_name = str(args.get("episode_name") or "第 1 集")
+                result = await write_plan_to_project_async(
+                    project, args["plan"], session=db, episode_name=episode_name,
+                    source="mcp:preprod_commit",
+                )
+                return {
+                    "status": "committed",
+                    "script_id": result["script"].id,
+                    "total_sec": result["total_sec"],
+                }
             raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
         except McpPermissionError:
             await db.rollback()
@@ -552,6 +610,11 @@ def _build_agent_mcp_server(
                 sa.AssemblyIntegrityError) as exc:
             await db.rollback()
             raise ValueError(f"{exc.code}: {exc}") from None
+        except IntegrityError:  # FP180-S2（DEFERRED §4.2）：並發寫入衝突→REST 409 同語意
+            await db.rollback()  # （穩定 CODE＋rollback；MCP 信封以 -32602 承載）
+            raise ValueError(
+                "PREPROD_CONFLICT: concurrent write conflict; retry after re-fetching the plan"
+            ) from None
         except ValueError as exc:  # domain validation errors (pm/tl/sa are ValueError subclasses)
             await db.rollback()
             raise ValueError(f"{getattr(exc, 'code', 'VALIDATION_ERROR')}: {exc}") from None
