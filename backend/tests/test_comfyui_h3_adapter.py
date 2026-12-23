@@ -864,14 +864,18 @@ from app.schemas_media_references import MediaReferenceRole as _A10Role
 from app.services.engines.adapters import (
     FL2VA_FRAME_EXTENSIONS,
     FL2VA_GRAPH_BASE_LIMITATION,
-    FL2VA_LENGTH_ASSUMPTION,
     FL2VA_MODES,
-    FL2VA_REFERENCE_NOT_WIRED,
     build_h3_fl2va_workflow,
 )
+# A10-FIX1（D6）移除 FL2VA_LENGTH_ASSUMPTION／FL2VA_REFERENCE_NOT_WIRED：
+# length 改 fl2va_length_frames（24fps＋17k+5，D1）；參考媒體改明確拒絕
+# FL2VA_REFERENCE_MEDIA_REJECTED（D2）——limitations 僅含 GRAPH_BASE。
 
 
-def _a10_img(tmp_path, name="frame.png", data=b"img-bytes"):
+def _a10_img(tmp_path, name="frame.png",
+             data=b"\x89PNG\r\n\x1a\n" + b"\x00" * 16):
+    # A10-FIX1（D6）：幀驗證新增魔術位元組檢查——helper 預設寫入真 PNG 魔數，
+    # 使成功路徑測試通過魔數驗證（非弱化：驗證本體在 adapters 且另有 BAD_MAGIC 測試）。
     p = tmp_path / name
     p.write_bytes(data)
     return str(p)
@@ -913,7 +917,9 @@ def test_a10_first_last_mode_two_loaders(tmp_path):
 
 
 def test_a10_provider_input_construction_contract(tmp_path):
-    # provider 输入构造（不启动 ComfyUI）：节点 133 仅实测槽位，length=秒×25fps
+    # provider 输入构造（不启动 ComfyUI）：节点 133 仅实测槽位。
+    # A10-FIX1（D1）：length 改 24fps＋ceil 17k+5 對齊（基礎圖節點 134 運算式）——
+    # 6s：raw=max(5,round(6*24))=144；144%17=8；(5-8)%17=14；144+14=**158**（非旧 25fps 假设的 150）。
     first = _a10_img(tmp_path, "first.png")
     g = build_h3_fl2va_workflow(prompt="hello", first_frame=first,
                                 width=864, height=480, length_sec=6)
@@ -922,8 +928,9 @@ def test_a10_provider_input_construction_contract(tmp_path):
     assert node["inputs"]["prompt"] == "hello"
     assert node["inputs"]["width"] == 864
     assert node["inputs"]["height"] == 480
-    assert node["inputs"]["length"] == 150  # 6s × 25fps（FL2VA_LENGTH_ASSUMPTION）
-    assert FL2VA_LENGTH_ASSUMPTION in g["limitations"]
+    assert node["inputs"]["length"] == 158  # D1：24fps＋17k+5（fl2va_length_frames）
+    # D1 移除 FL2VA_LENGTH_ASSUMPTION 宣告式限制（換算改由 fl2va_length_frames 函式锁定，
+    # 邊界測試見 test_fp180_a10_fl2va.py）；GRAPH_BASE 限制保留。
     assert FL2VA_GRAPH_BASE_LIMITATION in g["limitations"]
 
 
@@ -991,52 +998,61 @@ def test_a10_length_bounds():
 
 # ---------- 上限边界（12 通过／13 拒绝；含 9 图加首尾帧组合） ----------
 
-def test_a10_cap_12_ok(tmp_path):
-    g = build_h3_fl2va_workflow(
-        prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
-        reference_images=[f"img_{i}.png" for i in range(6)],
-        reference_audios=["a1.wav", "a2.wav", "a3.wav"],
-        reference_videos=["v1.mp4", "v2.mp4"])
-    assert g["media_semantics"]["total_media"] == 12  # 6+3+2+1帧
+# A10-FIX1（D2）重寫說明：旧 cap_12_ok／cap_13_rejected／cap_9img_plus_first_last／
+# total_equals_actual_submitted 四支假設「FL2VA 可收參考媒體並計數 ≤12」。
+# D2 实证 MiniMaxH3ImageToVideo 節點**本無參考槽位**（inputs=clip/vae/prompt/
+# width/height/length/first_frame/last_frame）→ 新契約**明確拒絕**一切參考媒體
+# （FL2VA_REFERENCE_MEDIA_REJECTED，絕不靜默丟棄）。这是规格变更（拒绝强於计数
+# 放行），非弱化：12 上限語意仍由 Ref2VA 路徑的 test_fp180_caps／ten_images／
+# audio caps 測試完整涵蓋（build_h3_ref2va_workflow 未變）。
 
 
-def test_a10_cap_13_rejected(tmp_path):
+def test_a10_d2_reference_media_rejected(tmp_path):
+    # 取代旧 cap_12_ok（6图+3音+2视=11 曾放行）与 cap_13_rejected（12 曾拒於上限）：
+    # 任何參考媒體（圖／音／視／驅動音訊）一律 FL2VA_REFERENCE_MEDIA_REJECTED。
+    f = _a10_img(tmp_path, "f.png")
+    for kw in ({"reference_images": [f"img_{i}.png" for i in range(6)]},
+               {"reference_audios": ["a1.wav", "a2.wav", "a3.wav"]},
+               {"reference_videos": ["v1.mp4", "v2.mp4", "v3.mp4"]},
+               {"audio": "drive.wav"},
+               # 旧 cap_13 组合（12 参考媒体）同样拒绝——拒绝先於計數
+               {"reference_images": [f"img_{i}.png" for i in range(6)],
+                "reference_audios": ["a1.wav", "a2.wav", "a3.wav"],
+                "reference_videos": ["v1.mp4", "v2.mp4", "v3.mp4"]}):
+        with pytest.raises(ValueError) as ctx:
+            build_h3_fl2va_workflow(prompt="p", first_frame=f, **kw)
+        assert "FL2VA_REFERENCE_MEDIA_REJECTED" in str(ctx.value)
+
+
+def test_a10_d2_frames_only_two_max(tmp_path):
+    # 取代旧 cap_9img_plus_first_last：9 图参考 → 拒绝（D2）；
+    # 仅 first+last（無任何參考媒體）→ 通過且 total_media=2（結構性上限）。
     with pytest.raises(ValueError) as ctx:
         build_h3_fl2va_workflow(
-            prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
-            reference_images=[f"img_{i}.png" for i in range(6)],
-            reference_audios=["a1.wav", "a2.wav", "a3.wav"],
-            reference_videos=["v1.mp4", "v2.mp4", "v3.mp4"])
-    assert "混合媒體總數超過上限 12" in str(ctx.value)
-
-
-def test_a10_cap_9img_plus_first_last(tmp_path):
-    # 9 图 + first + last = 11 ≤ 12 → 通过
+            prompt="p",
+            first_frame=_a10_img(tmp_path, "f.png"),
+            last_frame=_a10_img(tmp_path, "l.png"),
+            reference_images=[f"img_{i}.png" for i in range(9)])
+    assert "FL2VA_REFERENCE_MEDIA_REJECTED" in str(ctx.value)
     g = build_h3_fl2va_workflow(
         prompt="p",
         first_frame=_a10_img(tmp_path, "f.png"),
-        last_frame=_a10_img(tmp_path, "l.png"),
-        reference_images=[f"img_{i}.png" for i in range(9)])
-    assert g["media_semantics"]["total_media"] == 11
-    # 9 图 + 3 音 + first = 13 → 拒绝（帧不得绕过上限）
-    with pytest.raises(ValueError):
-        build_h3_fl2va_workflow(
-            prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
-            reference_images=[f"img_{i}.png" for i in range(9)],
-            reference_audios=["a1.wav", "a2.wav", "a3.wav"])
+        last_frame=_a10_img(tmp_path, "l.png"))
+    assert g["media_semantics"]["total_media"] == 2
+    assert g["media_semantics"]["caps"]["max_frames"] == 2
 
 
-def test_a10_total_equals_actual_submitted(tmp_path):
+def test_a10_d2_total_media_frames_only(tmp_path):
+    # 取代旧 total_equals_actual_submitted（total_media=4 含参考媒体计数）：
+    # 新語意 total_media＝幀數（僅first/last，≤2）；wired_graph_slots＝LoadImage 數；
+    # 图内无参考音讯节点（不假造）；limitations 仅 GRAPH_BASE（REFERENCE_NOT_WIRED
+    # 已由「明確拒絕」取代会話——不再需要「未接線」警告，因為根本收不進來）。
     g = build_h3_fl2va_workflow(
-        prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
-        reference_images=["i1.png", "i2.png"],
-        reference_audios=["a1.wav"])
+        prompt="p", first_frame=_a10_img(tmp_path, "f.png"))
     sem = g["media_semantics"]
-    assert sem["total_media"] == 4  # 2 图 + 1 音 + 1 帧
-    # 图内实际接线槽仅帧（节点无参考槽）
+    assert sem["total_media"] == 1  # 仅 1 帧（参考媒体已被 D2 拒绝，无从计入）
     assert sem["wired_graph_slots"] == 1
-    assert FL2VA_REFERENCE_NOT_WIRED in g["limitations"]
-    # 图内无参考音讯节点（不假造）
+    assert g["limitations"] == [FL2VA_GRAPH_BASE_LIMITATION]
     audio_nodes = [n for n in g["nodes"].values()
                    if "Audio" in str(n.get("class_type", ""))]
     assert audio_nodes == []
@@ -1070,10 +1086,12 @@ def test_a10_roles_use_media_reference_role_vocabulary(tmp_path):
 
 
 def test_a10_reference_audio_duration_still_validated(tmp_path, monkeypatch):
+    # A10-FIX1（D2）改道：FL2VA 已明確拒絕參考音訊（見 test_a10_d2_*），
+    # 「音訊時長仍被驗證」的語意改由 Ref2VA 路徑承接（_check_audio_durations 未變）。
+    # 斷言加嚴：除 raises 外钉住時長錯誤訊息（旧版仅 raises(ValueError)）。
     monkeypatch.setattr(
         "app.services.engines.adapters._probe_media_seconds",
         lambda p, **kw: 1.0)
-    with pytest.raises(ValueError):
-        build_h3_fl2va_workflow(
-            prompt="p", first_frame=_a10_img(tmp_path, "f.png"),
-            reference_audios=["short.wav"])
+    with pytest.raises(ValueError) as ctx:
+        build_h3_ref2va_workflow(prompt="p", reference_audios=["short.wav"])
+    assert "音訊段時長" in str(ctx.value)
