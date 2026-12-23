@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Download, Play, Monitor } from 'lucide-react'
 import { formatDuration, totalDuration, type DirectorShot } from '../../lib/directorConsole'
@@ -38,19 +38,17 @@ export function asrCueAt(cues: readonly AsrCue[], seconds: number): number {
 export const BACKEND_VOICES = ['narrator_calm', 'warm_storyteller', 'teacher_clear'] as const
 
 /**
- * 音色正規化（FP180-FE4-FIX1 缺口1）：
+ * 音色正規化（FP180-FE4-FIX1 缺口1；FIX2 修訂）：
  * - 後端三值 → 原样通過；
- * - 前端旧值（preset-female/preset-male/custom-emotion；DirectorConsolePage 預設
- *   preset-female 且該檔屬 FE-1 不可改）→ 回退後端自身預設 narrator_calm
- *   （studio_generation.py:90 的 default）；custom-emotion 绝不再原样送出、
- *   绝不得拼進 prompt（TTS 會把它唸出來）；
- * - 其他未知值 → null（呼叫端拒绝、不送出——fail-closed）。
+ * - 其餘一切值（旧前端 preset-female/preset-male/custom-emotion、未知值）→ null：
+ *   **明示不支援、需選有效音色**——FIX1 曾把旧值静默映射 narrator_calm，但
+ *   REQA_B 实证：narrator_calm 对应女声（ark.py:3351），「男声」选择得女声属误导；
+ *   故不再静默映射，呼叫端拒绝并显示「请选取有效音色」（custom-emotion 也绝不
+ *   拼进 prompt——TTS 会把它唸出来）。父层 DirectorConsolePage 预设 preset-female
+ *   属 FE-1 档（本单不可改）：面板对其明示不支援并引导重选，不再假装有声音。
  */
 export function normalizeVoice(voice: string): string | null {
   if ((BACKEND_VOICES as readonly string[]).includes(voice)) return voice
-  if (voice === 'preset-female' || voice === 'preset-male' || voice === 'custom-emotion') {
-    return 'narrator_calm'
-  }
   return null
 }
 
@@ -106,6 +104,12 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
     hasProject: Boolean(projectId),
   })
   const exportEnabled = blockers.length === 0 && exportState !== 'busy'
+
+  // FIX2（P3）：預覽過期 → 音訊控制隱藏（below）＋playing 狀態重設，
+  // 避免「已過期但按鈕仍顯示暫停中」的不一致。
+  useEffect(() => {
+    if (previewStale) setPlaying(false)
+  }, [previewStale])
 
   const playPreview = async () => {
     // 缺口3：已有「fresh」預覽才走播放/暫停；無預覽或已過期→重新產生
@@ -189,7 +193,9 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
           </button>
           <span className="dc-stage-time">{formatDuration(duration)}</span>
         </div>
-        {previewUrl && (
+        {/* FIX2（P3/REQA_A）：過期時隱藏音訊控制並重設 playing——旧音訊不得再用
+            原生 controls 播放（匯出已鎖，播放也必須鎖，語意一致）。 */}
+        {previewUrl && !previewStale && (
           <audio ref={audioRef} className="dc-audio-preview" src={previewUrl} controls aria-label="配音預覽音訊"
             onEnded={() => setPlaying(false)} />
         )}
@@ -221,15 +227,21 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
         <label className="dc-label" htmlFor="dc-voice">
           音色
         </label>
-        {/* 缺口1：选项＝後端三值；父層旧值（如 preset-female）經 normalizeVoice
-            显示实际送出值（narrator_calm），onChange 只回後端口徑。 */}
+        {/* FIX1 缺口1＋FIX2 修訂：选项＝後端三值；父層旧值/未知值 → normalizeVoice
+            null → **明示不支援**（空白选项＋警示），不再静默映射任何後端音色。 */}
         <select id="dc-voice" className="dc-select"
-          value={normalizeVoice(voice) ?? 'narrator_calm'}
+          value={normalizeVoice(voice) ?? ''}
           onChange={(event) => onVoiceChange(event.target.value)}>
+          <option value="" disabled>— 請選取有效音色 —</option>
           <option value="narrator_calm">冷靜旁白（後端預設）</option>
           <option value="warm_storyteller">溫暖說書</option>
           <option value="teacher_clear">清晰教師</option>
         </select>
+        {normalizeVoice(voice) === null && (
+          <p className="dc-hint" role="alert">
+            目前音色（{voice || '空'}）不受支援，請從下拉選取有效音色後再產生預覽。
+          </p>
+        )}
         <div className="dc-actions">
           <button type="button" className="pf-btn" disabled={!exportEnabled} onClick={() => void handleExport()}>
             <Download size={16} aria-hidden /> 匯出成片
