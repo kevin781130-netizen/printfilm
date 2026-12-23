@@ -570,6 +570,9 @@ def _build_agent_mcp_server(
                 idea = args.get("idea")
                 if not isinstance(idea, str) or not 1 <= len(idea) <= 4000:
                     raise ValueError("INVALID_IDEA: idea must be a string of 1-4000 characters")
+                if not idea.strip():
+                    raise ValueError("INVALID_IDEA: idea must not be blank")
+                idea = idea.strip()
                 fmt = args.get("format")
                 if not isinstance(fmt, str) or fmt not in FORMATS:
                     raise ValueError(f"FORMAT_UNSUPPORTED: format {fmt!r} must be one of {FORMATS}")

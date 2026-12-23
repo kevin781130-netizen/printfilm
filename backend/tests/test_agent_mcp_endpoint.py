@@ -517,6 +517,7 @@ async def test_s2_preprod_plan_validation_before_rate_limit_and_default_target(a
         bad_cases = [
             ({"idea": "x" * 4001}, "INVALID_IDEA"),
             ({"idea": ""}, "INVALID_IDEA"),
+            ({"idea": "   "}, "INVALID_IDEA"),
             ({"format": "not_a_format"}, "FORMAT_UNSUPPORTED"),
             ({"target_total_sec": 180}, "TARGET_OUT_OF_RANGE"),
             ({"target_total_sec": 86401}, "TARGET_OUT_OF_RANGE"),
@@ -534,6 +535,31 @@ async def test_s2_preprod_plan_validation_before_rate_limit_and_default_target(a
             r = await _call(client, _READ_TOKEN, "preprod_plan", base)
             assert r.json()["result"]["isError"] is False, r.text
         assert calls == [("構想", "short_drama", 181)] * 3
+    finally:
+        agent_route.reset_preprod_plan_rate_limiter()
+
+
+async def test_s2_preprod_plan_null_target_treated_as_omitted(agent_env, monkeypatch):
+    """Explicit target_total_sec=null (None) is treated as omitted: default 181."""
+    from app.api.agent import mcp as agent_route
+
+    calls = []
+
+    async def fake_plan(idea, fmt, target):
+        calls.append((idea, fmt, target))
+        return {"status": "ok", "plan": {"title": "t"}}
+
+    monkeypatch.setattr("app.printfilm_studio.production_routes._plan_with_default_llm", fake_plan)
+    agent_route.reset_preprod_plan_rate_limiter()
+    try:
+        client = agent_env["client"]
+        proj_id = agent_env["proj_id"]
+        args = {"project_id": proj_id, "idea": "構想", "format": "short_drama",
+                "target_total_sec": None}
+        r = await _call(client, _READ_TOKEN, "preprod_plan", args)
+        assert "result" in r.json(), r.text
+        assert r.json()["result"]["isError"] is False, r.text
+        assert calls == [("構想", "short_drama", 181)], calls
     finally:
         agent_route.reset_preprod_plan_rate_limiter()
 
