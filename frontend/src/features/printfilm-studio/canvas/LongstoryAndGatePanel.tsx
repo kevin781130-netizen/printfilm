@@ -2,18 +2,19 @@
  * LongstoryAndGatePanel — 導演台進化整合面板（W401）：
  * 1) 長篇接力（4–15s Motion-Context Latent Relay）控制列：接力連拍開關、段長設定、尾幀銜接（tail_first）、上下文槽位狀態
  * 2) 角色 9 圖參考鎖定（MAX_REF_IMAGES=9；槽位 0–2 主圖、3–8 輔助圖；N/9 計數與上傳／移除互動）
- * 3) IndexTTS 配音 + ASR 逐字／MV 歌詞時間軸預覽（音色下拉，支援自訂情感）
+ * 3) IndexTTS 配音（後端 VOICES 三值）+ 估算時間軸／MV 歌詞預覽
+ *    （FP180-FE4-FIX1：自訂情感無後端參數已移除——拼進 prompt 會被 TTS 唸出來；
+ *    時間軸總長以試聽音訊實際長度為準，未載入時不顯示秒數，移除 lines.length*4 憑空總時長）
  * 4) 5090 video_gate 單卡排隊狀態燈：輪詢 + 手動刷新 GET /api/printfilm-studio/gpu-gate/status（失敗安全降級為「待機」，不報紅錯）
  *
- * 範圍說明（FP180-A3 接線更新）：GPU 閘門唯讀查詢＋音色試聽（api.previewVoice →
- * POST /api/voices/preview，非計費）已接真實後端；接力設定／9 圖參考槽位／配音逐字稿
- * 仍暫存本機元件狀態，待後端契約就緒後於此接線。
+ * 範圍說明：接力／參考槽位暫存於本機元件狀態；GPU 閘門唯讀查詢；
+ * TTS 試聽經 toolsApi audio 真生成預覽音訊（計費行為由後端處理）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { CharacterLockAndQcPanel } from '../production/CharacterLockAndQcPanel'
 import { MvBeatAndRelayPanel } from '../production/MvBeatAndRelayPanel'
-import { api } from '../../../api'
+import { resolveToolMediaUrl, runStudioTool, type ToolRunPayload } from '../../../api/tools.ts'
 
 export type RelayContextSlotState = 'filled' | 'empty' | 'reserved'
 
@@ -33,7 +34,6 @@ export interface ReferenceSlot {
 export interface TtsVoiceOption {
   id: string
   label: string
-  customEmotion?: boolean
 }
 
 export interface AsrPreviewLine {
@@ -55,10 +55,15 @@ const RELAY_CONTEXT_SLOT_LABELS: readonly string[] = [
   '場景錨定',
 ]
 
-const TTS_VOICES: readonly TtsVoiceOption[] = [
-  { id: 'preset-female', label: '預設女聲' },
-  { id: 'preset-male', label: '預設男聲' },
-  { id: 'custom-emotion', label: '自訂情感…', customEmotion: true },
+/**
+ * 後端音色清單（镜像 backend/app/services/studio_generation.py:23 的 VOICES——
+ * 唯讀對照，後端檔不改）。FP180-FE4-FIX1 缺口1：旧前端值 preset-female/
+ * preset-male/custom-emotion 不在後端清單，送出去必被拒「不支持的音色」。
+ */
+export const BACKEND_TTS_VOICES: readonly TtsVoiceOption[] = [
+  { id: 'narrator_calm', label: '冷靜旁白（後端預設）' },
+  { id: 'warm_storyteller', label: '溫暖說書' },
+  { id: 'teacher_clear', label: '清晰教師' },
 ]
 
 const GPU_GATE_ENDPOINT = '/api/printfilm-studio/gpu-gate/status'
@@ -213,11 +218,53 @@ function ReferencesPanel() {
   )
 }
 
-/** 3) IndexTTS 配音 + ASR 歌詞／字幕時間軸預覽 */
+/**
+ * 估算時間軸：依每行字元數比例分配**已知**總時長，連續不重疊。
+ * FP180-FE4-FIX1 缺口2：總時長只来自試聽音訊實際長度（onLoadedMetadata duration）；
+ * 未知時 UI 不顯示秒數——旧版 lines.length*4 憑空總時長已移除。
+ */
+export interface AsrTimelineCue extends AsrPreviewLine {
+  start: number
+  end: number
+}
+
+export function buildAsrTimeline(lines: readonly AsrPreviewLine[], totalSec: number): AsrTimelineCue[] {
+  if (!lines.length || !(totalSec > 0)) return []
+  const weights = lines.map((line) => Math.max(1, line.text.trim().length))
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0)
+  let cursor = 0
+  return lines.map((line, position) => {
+    const end = position === lines.length - 1 ? totalSec : cursor + (totalSec * weights[position]) / totalWeight
+    const cue = { ...line, start: cursor, end }
+    cursor = end
+    return cue
+  })
+}
+
+/**
+ * TTS 試聽 payload（FP180-FE4-FIX1 缺口1/3）：
+ * - voiceId 必須在後端 VOICES 清單，否则 throw（fail-closed；旧前端值绝不再送出）；
+ * - custom-emotion 不再拼進 prompt（後端無情感參數；拼進去的字 TTS 會直接唸出來）
+ *   ——旧签名第三參數 customEmotion 已移除。
+ */
+export function previewAudioPayload(voiceId: string, text: string): ToolRunPayload {
+  const backendIds = BACKEND_TTS_VOICES.map((option) => option.id)
+  if (!backendIds.includes(voiceId)) {
+    throw new Error(`不支持的音色：${voiceId}（後端 VOICES：${backendIds.join('、')}）`)
+  }
+  return { toolId: 'audio', prompt: text.trim(), voice: voiceId }
+}
+
+/** 3) IndexTTS 配音（後端 VOICES）+ 估算時間軸／MV 歌詞預覽（試聽走 toolsApi audio 真生成） */
 function TtsAsrPanel() {
-  const [voiceId, setVoiceId] = useState('preset-female')
-  const [customEmotion, setCustomEmotion] = useState('')
+  const [voiceId, setVoiceId] = useState('narrator_calm')
   const [lyrics, setLyrics] = useState('')
+  const [previewUrl, setPreviewUrl] = useState('')
+  const [previewFor, setPreviewFor] = useState('')
+  const [audioDuration, setAudioDuration] = useState<number | null>(null)
+  const [previewBusy, setPreviewBusy] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const seqRef = useRef(0)
   const lines = useMemo<AsrPreviewLine[]>(
     () => lyrics
       .split('\n')
@@ -225,63 +272,107 @@ function TtsAsrPanel() {
       .filter((line) => line.text.trim().length > 0),
     [lyrics],
   )
-  const voice = TTS_VOICES.find((option) => option.id === voiceId)
-  // 聲音預覽（FP180-A3）：連既有後端試聽端點（api.previewVoice → POST /api/voices/preview，非計費）；
-  // 自訂情感音色尚無 voice_id 契約，不送出，僅預設音色可試聽。
-  const [previewUrl, setPreviewUrl] = useState('')
-  const [previewing, setPreviewing] = useState(false)
-  const [previewError, setPreviewError] = useState('')
-  const previewVoiceSample = useCallback(async () => {
-    if (!voice || voice.customEmotion) return
-    setPreviewing(true); setPreviewError('')
-    try {
-      const out = await api.previewVoice(voiceId)
-      setPreviewUrl(out.url || '')
-    } catch (cause) {
-      setPreviewError('試聽失敗：' + (cause as Error).message)
-    } finally {
-      setPreviewing(false)
+  // FIX2（P2/Q8）：預覽音訊與時長綁定（歌詞,音色）指紋——內容或聲線變動即過期：
+  // 秒數隱藏、音訊控制停用、需重新預覽。總時長只来自試聽音訊實際長度
+  // （onLoadedMetadata）；未載入/過期時 UI 不顯示秒數（不憑空造假總時長）。
+  const currentKey = useMemo(
+    () => JSON.stringify({ lyrics, voice: voiceId }),
+    [lyrics, voiceId],
+  )
+  const previewStale = Boolean(previewUrl) && previewFor !== currentKey
+  const effectiveDuration =
+    !previewStale && audioDuration !== null ? audioDuration : null
+  const timeline = useMemo(
+    () => (effectiveDuration === null ? [] : buildAsrTimeline(lines, effectiveDuration)),
+    [lines, effectiveDuration],
+  )
+  const displayCues: AsrTimelineCue[] = effectiveDuration !== null
+    ? timeline
+    : lines.map((line) => ({ ...line, start: 0, end: 0 }))
+
+  const playPreview = async () => {
+    if (!lyrics.trim()) {
+      setPreviewError('請先輸入歌詞／逐字稿')
+      return
     }
-  }, [voiceId, voice])
+    // FIX2（P2 飛行中守衛）：序號＋指紋——過期請求的結果丟棄，不得以旧文字/
+    // 旧音色的音訊或其時長覆蓋目前狀態。
+    seqRef.current += 1
+    const mySeq = seqRef.current
+    const keyAtStart = currentKey
+    setPreviewBusy(true)
+    setPreviewError('')
+    try {
+      const result = await runStudioTool(previewAudioPayload(voiceId, lyrics))
+      if (mySeq !== seqRef.current) return // 已被更新的請求取代：丟棄
+      const url = resolveToolMediaUrl(result.preview_url || result.urls?.[0] || '')
+      if (!url) throw new Error('未回傳音訊位址')
+      setPreviewUrl(url)
+      setPreviewFor(keyAtStart)
+      setAudioDuration(null) // 新音訊：等實際時長載入後才顯示秒數
+    } catch {
+      if (mySeq === seqRef.current) setPreviewError('配音試聽產生失敗，請稍後重試')
+    } finally {
+      if (mySeq === seqRef.current) setPreviewBusy(false)
+    }
+  }
+
+
   return (
     <>
-      <div style={styles.row}>
-        <button
-          type="button"
-          onClick={() => { void previewVoiceSample() }}
-          disabled={previewing || !voice || Boolean(voice.customEmotion)}
-          title={voice?.customEmotion ? '自訂情感音色暫無後端試聽契約' : '向後端索取試聽音訊（非計費）'}
-        >
-          {previewing ? '試聽產生中…' : '▶ 試聽音色'}
-        </button>
-        {previewError && <span role="alert" style={{ color: '#c62828', fontSize: 12 }}>{previewError}</span>}
-      </div>
-      {previewUrl && <audio controls preload="none" src={previewUrl} aria-label="音色試聽" style={{ width: '100%' }} />}
       <label style={styles.row}>
-        IndexTTS 音色
+        IndexTTS 音色（後端 VOICES）
         <select value={voiceId} onChange={(e) => setVoiceId(e.target.value)}>
-          {TTS_VOICES.map((option) => (
+          {BACKEND_TTS_VOICES.map((option) => (
             <option key={option.id} value={option.id}>{option.label}</option>
           ))}
         </select>
-        {voice?.customEmotion && (
-          <input
-            value={customEmotion}
-            onChange={(e) => setCustomEmotion(e.target.value)}
-            placeholder="自訂情感描述（例如：溫柔、低語）"
-          />
-        )}
       </label>
       <label style={styles.row}>
-        歌詞／逐字稿（每行一句，供 ASR 時間軸與 MV 字幕預覽）
+        歌詞／逐字稿（每行一句，供估算時間軸與 MV 字幕預覽）
         <textarea rows={4} value={lyrics} onChange={(e) => setLyrics(e.target.value)} />
       </label>
+      <div style={styles.row}>
+        <button type="button" onClick={() => void playPreview()} disabled={previewBusy}>
+          {previewBusy ? '產生中…' : '試聽配音'}
+        </button>
+        {previewError && <span role="alert">{previewError}</span>}
+        {/* FIX2（P3 同向）：過期時停用音訊控制（隱藏元素）——旧音訊不得原生播放；
+            重新「試聽配音」後恢復。Q9：只接受有限正數時長（NaN/Infinity 不生效）。 */}
+        {previewUrl && !previewStale && (
+          <audio
+            src={previewUrl}
+            controls
+            aria-label="配音試聽音訊"
+            onLoadedMetadata={(event) => {
+              const seconds = event.currentTarget.duration
+              setAudioDuration(Number.isFinite(seconds) && seconds > 0 ? seconds : null)
+            }}
+          />
+        )}
+        {previewStale && (
+          <span role="status">預覽已過期（歌詞或音色變動），請重新「試聽配音」。</span>
+        )}
+      </div>
       {lines.length > 0 ? (
-        <ol style={{ margin: 0, paddingLeft: 20 }}>
-          {lines.map((line) => (
-            <li key={line.index}><b>#{line.index}</b> · {line.text}</li>
-          ))}
-        </ol>
+        <>
+          <p style={{ margin: 0 }}>
+            估算時間軸（依字數比例{effectiveDuration !== null
+              ? `；總長 ${effectiveDuration.toFixed(1)}s＝試聽音訊實際長度`
+              : previewStale
+                ? '；預覽已過期——重新預覽並載入後才顯示秒數'
+                : '；秒數待試聽音訊載入後顯示'}）
+          </p>
+          <ol style={{ margin: 0, paddingLeft: 20 }}>
+            {displayCues.map((cue) => (
+              <li key={cue.index}>
+                <b>#{cue.index}</b>
+                {effectiveDuration !== null ? ` · ${cue.start.toFixed(1)}s–${cue.end.toFixed(1)}s` : ''}
+                {' · '}{cue.text}
+              </li>
+            ))}
+          </ol>
+        </>
       ) : (
         <p style={{ margin: 0 }}>尚無逐字／歌詞內容可預覽。</p>
       )}
