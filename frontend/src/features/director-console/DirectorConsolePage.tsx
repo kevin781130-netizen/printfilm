@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import AppShell from '../../components/layout/AppShell'
@@ -37,13 +37,25 @@ export default function DirectorConsolePage() {
   const [backendLoaded, setBackendLoaded] = useState(false)
   const [backendError, setBackendError] = useState(false)
   const [dirty, setDirty] = useState(false)
+  // dirtyRef：fetch 回填時的同步守衛，避免 closure 讀到舊 dirty 而覆蓋使用者編輯。
+  const dirtyRef = useRef(false)
+
+  // 切換專案（同路由換參數、元件不重掛）時重置全部狀態，新專案不得殘留舊專案鏡頭／標記。
+  useEffect(() => {
+    dirtyRef.current = false
+    setBackendLoaded(false)
+    setBackendError(false)
+    setDirty(false)
+    setScript(SAMPLE_SCRIPT)
+    setShots(parseDirectorScript(SAMPLE_SCRIPT))
+  }, [projectId])
 
   useEffect(() => {
     if (!projectId) return
     const controller = new AbortController()
     void fetchDirectorShots(projectId, (pid, signal) => productionApi.view(pid, signal), controller.signal)
       .then((backendShots) => {
-        if (controller.signal.aborted || !backendShots.length) return
+        if (controller.signal.aborted || !backendShots.length || dirtyRef.current) return
         setShots(backendShots)
         setScript(shotsToScriptText(backendShots))
         setBackendLoaded(true)
@@ -55,10 +67,12 @@ export default function DirectorConsolePage() {
   }, [projectId])
 
   const editScript = (raw: string) => {
+    dirtyRef.current = true
     setDirty(true)
     setScript(raw)
   }
   const editShots = (next: DirectorShot[]) => {
+    dirtyRef.current = true
     setDirty(true)
     setShots(next)
   }
