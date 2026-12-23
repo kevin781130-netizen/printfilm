@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import AppShell from '../../components/layout/AppShell'
@@ -9,10 +9,13 @@ import {
   canProceed,
   parseDirectorScript,
   selectedShots,
+  shotsToScriptText,
   stepIndex,
   type DirectorShot,
   type DirectorStepKey,
 } from '../../lib/directorConsole'
+import { fetchDirectorShots } from './directorConsoleApi'
+import { productionApi } from '../printfilm-studio/production/productionClient'
 import ScriptStagePanel from './ScriptStagePanel'
 import StoryboardStagePanel from './StoryboardStagePanel'
 import TurnaroundPreviewPanel from './TurnaroundPreviewPanel'
@@ -23,13 +26,42 @@ const SAMPLE_SCRIPT = '# 開場：台北夜空\n賽車駛過舊街,霓虹燈反�
 
 /** 導演台：腳本 → 分鏡 → 三視圖 → 鎖臉對嘴成片預覽。 */
 export default function DirectorConsolePage() {
-  const { id } = useParams()
-  const projectId = Number(id) || null
+  const { id, projectId: projectIdParam } = useParams()
+  const projectId = Number(id ?? projectIdParam) || null
   const [step, setStep] = useState<DirectorStepKey>('script')
   const [script, setScript] = useState(SAMPLE_SCRIPT)
   const [shots, setShots] = useState<DirectorShot[]>(() => parseDirectorScript(SAMPLE_SCRIPT))
   const [locked, setLocked] = useState(false)
   const [voice, setVoice] = useState('preset-female')
+  // FE-1：後端鏡頭載入狀態；本機編輯後 dirty=true 標「未存檔」（本版不新增存檔 API）。
+  const [backendLoaded, setBackendLoaded] = useState(false)
+  const [backendError, setBackendError] = useState(false)
+  const [dirty, setDirty] = useState(false)
+
+  useEffect(() => {
+    if (!projectId) return
+    const controller = new AbortController()
+    void fetchDirectorShots(projectId, (pid, signal) => productionApi.view(pid, signal), controller.signal)
+      .then((backendShots) => {
+        if (controller.signal.aborted || !backendShots.length) return
+        setShots(backendShots)
+        setScript(shotsToScriptText(backendShots))
+        setBackendLoaded(true)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setBackendError(true)
+      })
+    return () => controller.abort()
+  }, [projectId])
+
+  const editScript = (raw: string) => {
+    setDirty(true)
+    setScript(raw)
+  }
+  const editShots = (next: DirectorShot[]) => {
+    setDirty(true)
+    setShots(next)
+  }
   const active = selectedShots(shots)
   const currentIndex = stepIndex(step)
   const blocked = useMemo(() => !canProceed(step, shots), [step, shots])
@@ -55,13 +87,22 @@ export default function DirectorConsolePage() {
 
         <main className="dc-body">
           {step === 'script' && (
-            <ScriptStagePanel value={script} shots={shots} onChangeScript={setScript} onChangeShots={setShots} />
+            <ScriptStagePanel
+              value={script}
+              shots={shots}
+              dirty={dirty}
+              backendLoaded={backendLoaded}
+              backendError={backendError}
+              onChangeScript={editScript}
+              onChangeShots={editShots}
+            />
           )}
           {step === 'storyboard' && (
             <StoryboardStagePanel
               shots={shots}
-              onToggle={(id) => setShots((rows) => rows.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
-              onDuration={(id, durationSec) => setShots((rows) => rows.map((row) => (row.id === id ? { ...row, durationSec } : row)))}
+              dirty={dirty}
+              onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
+              onDuration={(id, durationSec) => editShots(shots.map((row) => (row.id === id ? { ...row, durationSec } : row)))}
             />
           )}
           {step === 'turnaround' && <TurnaroundPreviewPanel locked={locked} onToggleLock={() => setLocked((value) => !value)} />}
@@ -77,6 +118,8 @@ export default function DirectorConsolePage() {
           <span className="dc-foot-note">
             已選 {active.length} 鏡
             {locked ? ' · 外觀已鎖定' : ''}
+            {backendLoaded ? ' · 後端鏡頭' : ''}
+            {dirty ? ' · 未存檔' : ''}
           </span>
           <button
             type="button"

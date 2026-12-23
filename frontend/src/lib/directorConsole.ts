@@ -1,5 +1,5 @@
 /** 導演台工作流的本地型別與純函式（不依賴網路，先求可離線預覽）。 */
-import { cn } from './cn'
+import { cn } from './cn.ts'
 
 /** 四步導演流程：腳本 → 分鏡 → 三視圖 → 鎖臉對嘴成片。 */
 export const DIRECTOR_STEPS = [
@@ -71,6 +71,11 @@ export function canProceed(step: DirectorStepKey, shots: DirectorShot[]): boolea
   if (step === 'script') return shots.length > 0
   if (step === 'storyboard') return selectedShots(shots).length > 0
   return true
+}
+
+/** 把鏡頭陣列序列化回腳本文字（每行一鏡，與 parseDirectorScript 對稱，供後端鏡頭回填編輯器）。 */
+export function shotsToScriptText(shots: DirectorShot[]): string {
+  return shots.map((shot) => shot.narration).join('\n')
 }
 
 export const directorConsoleCardClass = cn('pf-card')

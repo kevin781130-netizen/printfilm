@@ -7,12 +7,13 @@ import {
 
 type Props = {
   shots: DirectorShot[]
+  dirty?: boolean
   onToggle: (id: string) => void
   onDuration: (id: string, durationSec: number) => void
 }
 
-/** 第二步：分鏡選擇。沿用既有分鏡卡的視覺語言（縮圖佔位＋時長＋勾選）。 */
-export default function StoryboardStagePanel({ shots, onToggle, onDuration }: Props) {
+/** 第二步：分鏡選擇。沿用既有分鏡卡的視覺語言（縮圖佔位＋時長＋勾選）。FE-1：本機編輯標「未存檔」。 */
+export default function StoryboardStagePanel({ shots, dirty, onToggle, onDuration }: Props) {
   return (
     <section className="dc-grid" aria-label="分鏡選擇">
       <div className="pf-card dc-storyboard">
@@ -72,6 +73,7 @@ export default function StoryboardStagePanel({ shots, onToggle, onDuration }: Pr
         </dl>
         <p className="dc-hint">
           <RefreshCw size={14} aria-hidden /> 角色一致性請在右側「三視圖」步驟鎖定；9 張參考圖上限沿用既有媒體規則。
+          {dirty ? ' 未存檔：勾選與時長調整尚未寫回後端。' : ''}
         </p>
       </div>
     </section>
