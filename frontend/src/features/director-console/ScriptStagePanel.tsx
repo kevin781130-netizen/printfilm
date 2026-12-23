@@ -1,17 +1,23 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Clapperboard, Sparkles } from 'lucide-react'
 import { parseDirectorScript, type DirectorShot } from '../../lib/directorConsole'
 
 type Props = {
   value: string
   shots: DirectorShot[]
+  dirty?: boolean
+  backendLoaded?: boolean
+  backendError?: boolean
   onChangeScript: (raw: string) => void
   onChangeShots: (shots: DirectorShot[]) => void
 }
 
-/** 第一步：腳本輸入。每行一鏡，即時解析為分鏡草稿。 */
-export default function ScriptStagePanel({ value, shots, onChangeScript, onChangeShots }: Props) {
+/** 第一步：腳本輸入。每行一鏡，即時解析為分鏡草稿。FE-1：後端鏡頭載入時回填編輯器，本機編輯標「未存檔」。 */
+export default function ScriptStagePanel({ value, shots, dirty, backendLoaded, backendError, onChangeScript, onChangeShots }: Props) {
   const [draft, setDraft] = useState(value)
+
+  // 後端鏡頭載入後 value 會被回填，同步草稿以免顯示舊範例。
+  useEffect(() => { setDraft(value) }, [value])
 
   const apply = (raw: string) => {
     setDraft(raw)
@@ -38,7 +44,11 @@ export default function ScriptStagePanel({ value, shots, onChangeScript, onChang
           onChange={(event) => apply(event.target.value)}
         />
         <p className="dc-hint">
-          <Sparkles size={14} aria-hidden /> 目前 {shots.length} 個鏡頭草稿。此階段只佔用本機狀態，不會自動送出生成。
+          <Sparkles size={14} aria-hidden /> 目前 {shots.length} 個鏡頭草稿。
+          {backendLoaded ? ' 已載入後端 production 鏡頭。' : ''}
+          {backendError ? ' 後端鏡頭載入失敗，顯示本機範例。' : ''}
+          {dirty ? ' 未存檔：本機編輯尚未寫回後端。' : ''}
+          {' '}此階段只佔用本機狀態，不會自動送出生成。
         </p>
       </div>
       <div className="pf-card dc-outline-card">

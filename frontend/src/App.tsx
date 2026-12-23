@@ -31,6 +31,7 @@ import ProjectWorkspacePage from './pages/drama/ProjectWorkspacePage'
 import EpisodeEditPage from './pages/drama/EpisodeEditPage'
 import EpisodesPage from './pages/drama/EpisodesPage'
 import PrintfilmStudioPage from './features/printfilm-studio/PrintfilmStudioPage'
+import DirectorConsolePage from './features/director-console/DirectorConsolePage'
 import EpisodeStoryboardPage from './pages/drama/episodeCanvas/EpisodeStoryboardPage'
 import ProjectInvitationPage from './features/printfilm-studio/ProjectInvitationPage'
 import RequireAuth from './pages/drama/RequireAuth'
@@ -105,6 +106,7 @@ export default function App() {
         {/* Legacy URL remains routable for bookmarks but opens the new workspace. */}
         <Route path="/drama/projects/:projectId/canvas" element={<RequireAuth><PrintfilmStudioPage /></RequireAuth>} />
         <Route path="/drama/projects/:projectId/printfilm-studio" element={<RequireAuth><PrintfilmStudioPage /></RequireAuth>} />
+        <Route path="/drama/projects/:projectId/director-console" element={<RequireAuth><DirectorConsolePage /></RequireAuth>} />
         <Route path="/payments/return" element={<PaymentReturnPage />} />
         <Route path="/login" element={<Navigate to="/drama/projects/1" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
