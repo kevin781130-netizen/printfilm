@@ -383,6 +383,139 @@ H3_DRIVE_AUDIO_DEDUPED = (
     "依去重語意（首次出現優先）僅保留一個參考音訊槽——不加Duplicate槽、"
     "時長加總不重複計入")
 
+# ==================== FP180-A10：FL2VA（首/尾幀→影片）契約層 ====================
+# 節點事實（實核，不假造）：SZD comfy.py:611-644 MiniMaxH3ImageToVideo 支援
+# first_frame／last_frame／first_last 三模式（last_frame 模式以 LoadImage 900 接
+# inputs["last_frame"]，:636-637；first_last 另建節點 901，:639-643）。本機基礎圖
+# h3_basic_i2v.json 節點 133 inputs=clip/vae/prompt/width/height/length/first_frame/
+# last_frame（**無參考媒體槽位**；ReferenceToVideo schema 實證亦無 first/last）。
+# D3 更正：comfy.py:371-373 屬 **AudioConditioningT8 帶貨路徑**（VHS_LoadVideo/
+# LoadAudio「带货参考配音」上下文）之 first/last pop 語意；上游
+# MiniMaxH3ReferenceToVideo 節點 schema 本無 first/last 槽——Ref2VA 拒止保留
+# （defensive；节点 schema 实证）。E:\MinimaxH3-v260808\nodes.py 無 FL2VA 定義
+# （實核 0 匹配）；FL2VA 節點以 SZD comfy_extras/nodes_minimax_h3.py 為準。
+FL2VA_MODES: tuple[str, ...] = ("first_frame", "last_frame", "first_last")
+FL2VA_FRAME_EXTENSIONS: frozenset = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+# FP180-A10-FIX1 D1：length 換算與真節點一致（實證，不假設）：
+# - 節點 length：min=5、step=17、24fps（nodes_minimax_h3.py MiniMaxH3ImageToVideo）
+# - 基礎圖節點 134 運算式：max(5, round(a*24)) + (5 - max(5, round(a*24)) % 17) % 17
+#   （24fps ＋ ceil 對齊 17k+5；h3_basic_i2v.json node 134 實證）
+# - 362 幀訓練範圍（17*21+5=362；15s×24=360 → ceil 對齊 362，恰達上限）
+FL2VA_FPS = 24
+FL2VA_FRAME_MODULUS = 17
+FL2VA_FRAME_OFFSET = 5
+FL2VA_MAX_TRAIN_FRAMES = 362
+# 節點 width/height：min=32、step=32（nodes_minimax_h3.py 實證）；max 由伺服器
+# nodes.MAX_RESOLUTION 權威執行，合約層以 16384 對齊（comfy core 常量值）。
+FL2VA_MIN_DIMENSION = 32
+FL2VA_DIMENSION_STEP = 32
+FL2VA_MAX_RESOLUTION = 16384
+# 幀檔案大小上限（合約層防護；伺服器端權威）。
+FL2VA_FRAME_MAX_BYTES = 50 * 1024 * 1024
+# 圖像魔數（偽裝副檔名檢測）。既有 _validate_header（scene3d_exchange）僅覆蓋
+# 3D 格式（glb/gltf），無圖像魔數工具——此處為圖像特定最小檢查（不重複造輪）。
+_FL2VA_IMAGE_MAGICS: tuple[tuple[bytes, int], ...] = (
+    (b"\x89PNG\r\n\x1a\n", 8),   # PNG
+    (b"\xff\xd8\xff", 3),        # JPEG
+)
+_FL2VA_WEBP_RIFF = b"RIFF"
+_FL2VA_WEBP_TAG = b"WEBP"
+FL2VA_GRAPH_BASE_LIMITATION = (
+    "FL2VA_GRAPH_BASE_REQUIRED: 輸出為**合約層**，不可直接提交 ComfyUI——完整圖需 "
+    "SZD 基礎工作流 h3_basic_i2v.json（節點 133/134/135、clip 130、vae 121、"
+    "CreateVideo 132 fps=24）＋adapt_h3_graph（comfy.py 同源）補丁式覆寫；"
+    "LoadImage 需**絕對路徑**（伺服器 input/ 相對名由上傳層解析）；"
+    "_upload_media 不處理 first/last（上傳層負責）；L5 真 GPU GATED NOT RUN")
+FL2VA_REFERENCE_MEDIA_REJECTED = (
+    "FL2VA_REFERENCE_MEDIA_REJECTED: MiniMaxH3ImageToVideo 節點無參考媒體槽位"
+    "（實證 inputs=clip/vae/prompt/width/height/length/first_frame/last_frame）；"
+    "FL2VA 拒絕參考圖像/音訊/視頻/驅動音訊（明確拒絕並回報，絕不靜默丟棄——D2）；"
+    "參考媒體走 Ref2VA 路徑")
+# FIX1(c)：D4 未接的未決風險——明列於回傳 unresolved_risks，誠實標缺。
+FL2VA_UNRESOLVED_RISKS: tuple[str, ...] = (
+    "D4 未接：build_h3_fl2va_workflow 尚無呼叫者、上傳層未處理 first/last；"
+    "輸出為契約層，不可直接提交 ComfyUI（需 SZD 基礎圖＋adapt_h3_graph 補丁）",
+    "L5 真 GPU／真 ComfyUI 驗證 GATED NOT RUN",
+)
+
+# FP180-A10（Chief 決策 b，2026-12-23）：prompt 驗證收緊——拒 NUL、零寬字元
+# （U+200B/200C/200D/2060/FEFF）與超過 4000 字元；FL2VA 與 Ref2VA 共用。
+# FP180-A10-FIX1（b）：與 A11 口徑對齊，另拒 bidi 控制字元（U+202A–202E、
+# U+2066–2069、U+200E/200F）、C0 控制字元（tab／換行／回車除外）、DEL、
+# C1 控制字元（含 U+0085）與軟連字號 U+00AD。
+FL2VA_PROMPT_MAX_CHARS = 4000
+_PROMPT_ALLOWED_CONTROLS = frozenset("\t\n\r")
+
+
+def _is_forbidden_prompt_char(ch: str) -> bool:
+    """FIX1(b)：單字元拒絕判定（逐碼位，測試逐字元鎖定）。"""
+    code = ord(ch)
+    if code < 0x20:  # C0（tab／換行／回車除外）
+        return ch not in _PROMPT_ALLOWED_CONTROLS
+    if code in (0x7F, 0x00AD):  # DEL、軟連字號
+        return True
+    if 0x80 <= code <= 0x9F:  # C1（含 U+0085）
+        return True
+    if 0x200B <= code <= 0x200F:  # 零寬（含 LRM/RLM）＋BOM 區段
+        return True
+    if 0x202A <= code <= 0x202E:  # bidi 嵌入/覆寫（LRE/RLE/PDF/LRO/RLO）
+        return True
+    if code == 0x2060:  # 零寬相連符
+        return True
+    if 0x2066 <= code <= 0x2069:  # bidi 隔離符（LRI/RLI/FSI/PDI）
+        return True
+    return code == 0xFEFF  # BOM
+
+
+def _validate_prompt(prompt: Any, *, where: str) -> str:
+    """prompt fail-closed 驗證（FL2VA／Ref2VA 共用；Chief 決策 b）。
+
+    拒絕：非 str／空／純空白（既有行為保留）；NUL；零寬字元
+    U+200B/200C/200D/2060/FEFF（含 BOM）；bidi 控制字元 U+202A–202E、
+    U+2066–2069、U+200E/200F；C0 控制字元（tab／換行／回車除外）；DEL；
+    C1 控制字元（含 U+0085）；軟連字號 U+00AD；長度 > FL2VA_PROMPT_MAX_CHARS。
+    """
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("prompt 不可為空")
+    if any(_is_forbidden_prompt_char(ch) for ch in prompt):
+        raise ValueError(
+            "PROMPT_FORBIDDEN_CHAR_REJECTED: prompt 含禁止控制/零寬/bidi 字元"
+            "（NUL、U+200B–200F、U+202A–202E、U+2060、U+2066–2069、FEFF、C0/C1、"
+            f"DEL、U+00AD）：{where}")
+    if len(prompt) > FL2VA_PROMPT_MAX_CHARS:
+        raise ValueError(
+            f"PROMPT_TOO_LONG: prompt 長度 {len(prompt)} > 上限 "
+            f"{FL2VA_PROMPT_MAX_CHARS}：{where}")
+    return prompt
+
+
+def _fl2va_role_names() -> tuple[str, ...]:
+    """MediaReferenceRole 既有詞彙（schemas_media_references，不自創）。"""
+    from typing import get_args
+    from app.schemas_media_references import MediaReferenceRole
+    return tuple(get_args(MediaReferenceRole))
+
+
+def fl2va_length_frames(length_sec: int) -> int:
+    """D1：length 換算——與基礎圖節點 134 運算式一致（24fps＋ceil 17k+5 對齊）。
+
+    ``max(5, round(sec*24)) + (5 - raw % 17) % 17``；超過 362 幀訓練範圍
+    fail-closed（ValueError）。薄函式（可單獨測試/突變驗證）。
+    """
+    if isinstance(length_sec, bool) or not isinstance(length_sec, int):
+        raise ValueError("FL2VA_LENGTH_INVALID: length_sec 必為嚴格 int（拒 bool）")
+    if not 1 <= length_sec <= 15:
+        raise ValueError(
+            f"FL2VA_LENGTH_RANGE: length_sec 必在 1–15（實得 {length_sec}）")
+    raw = max(FL2VA_FRAME_OFFSET, round(length_sec * FL2VA_FPS))
+    aligned = raw + (FL2VA_FRAME_OFFSET - raw % FL2VA_FRAME_MODULUS) \
+        % FL2VA_FRAME_MODULUS
+    if aligned > FL2VA_MAX_TRAIN_FRAMES:
+        raise ValueError(
+            f"FL2VA_LENGTH_BEYOND_TRAIN_RANGE: 對齊幀數 {aligned} > "
+            f"訓練範圍 {FL2VA_MAX_TRAIN_FRAMES}")
+    return aligned
+
 # 真實本機節點／權重（來源：E:\ShuZhidaoyan\app\comfyui\ComfyUI\custom_nodes\
 # ComfyUI-FeiHou-Easy-H3\nodes.py 的 NODE_CLASS_MAPPINGS 與 INPUT_TYPES，
 # 以及 app\backend\h3_pipeline.py 的權重檔名）。不得編造。
@@ -589,6 +722,197 @@ def normalize_h3_ref2va_media(
     }
 
 
+def _validate_fl2va_frame(raw: Any, name: str, *,
+                          allowed_root: Any,
+                          max_bytes: int = FL2VA_FRAME_MAX_BYTES) -> str:
+    """FP180-A10（FIX1 D6）：FL2VA 幀檔案 fail-closed 驗證。
+
+    缺檔／目錄／0 位元組／_bad 副檔名／**偽裝副檔名（魔術位元組）**／
+    **過大檔**／**allowed_root 外路徑**。allowed_root 路徑安全复用既有
+    ``scene3d_exchange._validate_safe_path``（A8 工具，不另造輪）；图像魔数为
+    最小新增（既有 _validate_header 仅 3D 格式）。
+
+    FIX1(a) 順序鐵律：**根檢查第一**——相對路徑一律以 allowed_root 解析
+    （``_validate_safe_path`` 語意），之後存在/目錄/副檔名/大小/魔數一律用
+    「驗證後解析路徑」，回傳亦為解析路徑（不得用 CWD、不得回傳原字串）；
+    根外錯誤訊息不洩漏存在性/大小/完整路徑。allowed_root 必填（FIX1(c)）。
+    """
+    value = _extract_media_value(raw, "image")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} 缺少有效路徑或型別非法")
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) \
+            or max_bytes <= 0:
+        raise ValueError(f"{name} max_bytes 必為正整數")
+    # 根檢查第一：相對路徑以 root 解析；拒絕訊息不含路徑/存在性/大小。
+    try:
+        from app.services.scene3d_exchange import _validate_safe_path
+        path = _validate_safe_path(value.strip(), allowed_root)
+    except Exception as exc:  # Scene3DExchangeError 等 → 统一 ValueError
+        raise ValueError(
+            f"FL2VA_UNSAFE_PATH: {name} 路徑不安全或不在 allowed_root 內") from exc
+    if not path.exists():
+        raise ValueError(f"FL2VA_FRAME_MISSING: {name} 檔案不存在：{path}")
+    if path.is_dir():
+        raise ValueError(f"FL2VA_FRAME_NOT_FILE: {name} 為目錄非檔案：{path}")
+    if path.suffix.lower() not in FL2VA_FRAME_EXTENSIONS:
+        raise ValueError(
+            f"FL2VA_FRAME_BAD_EXT: {name} 副檔名不支持（允许 "
+            f"{sorted(FL2VA_FRAME_EXTENSIONS)}）：{path.suffix!r}")
+    size = path.stat().st_size
+    if size <= 0:
+        raise ValueError(f"FL2VA_FRAME_EMPTY: {name} 為 0 位元組：{path}")
+    if size > max_bytes:
+        raise ValueError(
+            f"FL2VA_FRAME_TOO_LARGE: {name} {size} > {max_bytes} 位元組：{path}")
+    # 魔術位元組（偽裝 .png 的文字檔等）
+    with path.open("rb") as fh:
+        head = fh.read(12)
+    ext = path.suffix.lower()
+    if ext in (".png",):
+        magic_ok = head.startswith(_FL2VA_IMAGE_MAGICS[0][0])
+    elif ext in (".jpg", ".jpeg"):
+        magic_ok = head.startswith(_FL2VA_IMAGE_MAGICS[1][0])
+    elif ext == ".webp":
+        magic_ok = (head.startswith(_FL2VA_WEBP_RIFF)
+                    and head[8:12] == _FL2VA_WEBP_TAG)
+    else:  # pragma: no cover - ext 已白名單
+        magic_ok = False
+    if not magic_ok:
+        raise ValueError(
+            f"FL2VA_FRAME_BAD_MAGIC: {name} 魔術位元組與副檔名不符"
+            f"（偽裝檔案）：{path}")
+    return str(path)
+
+
+def build_h3_fl2va_workflow(
+    *,
+    prompt: str,
+    first_frame: Any = None,
+    last_frame: Any = None,
+    reference_images: Any = (),
+    reference_audios: Any = (),
+    reference_videos: Any = (),
+    audio: Any = None,
+    tail_frame: Any = None,
+    allowed_root: Any,
+    width: int = 864,
+    height: int = 480,
+    length_sec: int = 6,
+) -> Dict[str, Any]:
+    """FP180-A10（FIX1）：FL2VA 首/尾幀→影片**契約層**构建（不啟動 ComfyUI、不碰 GPU）。
+
+    D4 誠實聲明：**輸出為合約層，不可直接提交 ComfyUI**——完整圖需 SZD 基礎工作流
+    h3_basic_i2v.json（節點 133/134/135、clip 130、vae 121、CreateVideo 132 fps=24）
+    ＋adapt_h3_graph 補丁式覆寫；**LoadImage 為絕對路徑**（伺服器 input/ 相對名由
+    上傳層解析）；**_upload_media 不處理 first/last**（上傳層負責）。
+
+    模式（comfy.py:611-644 語意）：first_frame／last_frame／first_last；
+    與 tail_frame **互斥**。D1：length 以 24fps＋ceil 17k+5 對齊（與基礎圖節點 134
+    運算式一致；>362 幀訓練範圍 fail-closed）。D2：參考媒體**明確拒絕**（節點無
+    參考槽位——絕不靜默丟棄）。D6：幀檔案 fail-closed（缺檔/0 位元組/目錄/副檔名/
+    魔術位元組/過大/allowed_root）；width/height 必為 32 倍數（節點 step=32）。
+
+    allowed_root（FIX1(c)，必填無預設）：呼叫端必須固定傳入幀根；未傳
+    ``TypeError``、傳 None/空值 → ``FL2VA_UNSAFE_PATH``。根檢查排在存在/目錄/
+    副檔名/大小/魔數之前，相對路徑以 root 解析、回傳驗證後解析路徑
+    （复用 scene3d_exchange._validate_safe_path，A8 工具）；測試見
+    backend/tests/test_fp180_a10_fl2va.py。
+    """
+    if tail_frame is not None:
+        raise ValueError(
+            "FL2VA_TAIL_FRAME_EXCLUSIVE: FL2VA 與 tail_frame 互斥"
+            "（tail_frame 為 Ref2VA 語意；FL2VA 用 first/last frame）")
+    _validate_prompt(prompt, where="build_h3_fl2va_workflow")
+    if first_frame is None and last_frame is None:
+        raise ValueError("FL2VA_FRAME_REQUIRED: first_frame／last_frame 至少其一")
+    # D2：參考媒體明確拒絕（節點無參考槽位；絕不靜默丟棄）。
+    if (bool(reference_images) or bool(reference_audios)
+            or bool(reference_videos) or audio is not None):
+        raise ValueError(FL2VA_REFERENCE_MEDIA_REJECTED)
+    # D6：width/height 節點約束（min=32、step=32；max 伺服器權威）。
+    for dim_name, dim in (("width", width), ("height", height)):
+        if isinstance(dim, bool) or not isinstance(dim, int):
+            raise ValueError(
+                f"FL2VA_DIMENSION_INVALID: {dim_name} 必為嚴格 int（拒 bool）")
+        if (dim < FL2VA_MIN_DIMENSION
+                or dim % FL2VA_DIMENSION_STEP != 0
+                or dim > FL2VA_MAX_RESOLUTION):
+            raise ValueError(
+                f"FL2VA_DIMENSION_INVALID: {dim_name} {dim} 必 ≥"
+                f"{FL2VA_MIN_DIMENSION} 且為 {FL2VA_DIMENSION_STEP} 倍數且 ≤"
+                f"{FL2VA_MAX_RESOLUTION}")
+    # D1：length 24fps＋ceil 17k+5（節點 134 運算式；>362 幀 fail-closed）。
+    length_frames = fl2va_length_frames(length_sec)
+    first = _validate_fl2va_frame(first_frame, "first_frame",
+                                  allowed_root=allowed_root) \
+        if first_frame is not None else None
+    last = _validate_fl2va_frame(last_frame, "last_frame",
+                                 allowed_root=allowed_root) \
+        if last_frame is not None else None
+    if first is not None and last is not None:
+        mode = "first_last"
+    elif first is not None:
+        mode = "first_frame"
+    else:
+        mode = "last_frame"
+
+    limitations: list[str] = [FL2VA_GRAPH_BASE_LIMITATION]
+
+    # 節點接線契約（镜像 comfy.py:611-644；不假造——僅 first_frame/last_frame 槽）。
+    nodes: dict[str, dict[str, Any]] = {
+        "133": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {
+            "prompt": prompt.strip(),
+            "width": width,
+            "height": height,
+            "length": length_frames,  # D1：24fps＋17k+5（節點 134 運算式）
+        }},
+    }
+    if mode in ("first_frame", "first_last"):
+        nodes["900"] = {"class_type": "LoadImage",
+                        "inputs": {"image": first}}
+        nodes["133"]["inputs"]["first_frame"] = ["900", 0]
+    if mode == "last_frame":
+        # comfy.py:636-637：last_frame 模式以 first_loader（900）接 last_frame。
+        nodes["900"] = {"class_type": "LoadImage", "inputs": {"image": last}}
+        nodes["133"]["inputs"]["last_frame"] = ["900", 0]
+    elif mode == "first_last":
+        # comfy.py:639-643：first_last 另建節點 901 接 last_frame。
+        nodes["901"] = {"class_type": "LoadImage", "inputs": {"image": last}}
+        nodes["133"]["inputs"]["last_frame"] = ["901", 0]
+
+    roles = _fl2va_role_names()
+    if "first_frame" not in roles or "last_frame" not in roles:
+        raise ValueError("FL2VA_ROLE_VOCAB: MediaReferenceRole 詞彙缺 first/last（上游变更）")
+    wired_slots = sum(1 for n in nodes.values() if n["class_type"] == "LoadImage")
+    frame_count = (1 if first else 0) + (1 if last else 0)
+    return {
+        "prompt": prompt.strip(),
+        "task_type": "FL2VA",
+        "mode": mode,
+        "nodes": nodes,
+        "limitations": limitations,
+        "unresolved_risks": list(FL2VA_UNRESOLVED_RISKS),
+        "media_semantics": {
+            "first_frame": {"role": "first_frame", "path": first},
+            "last_frame": {"role": "last_frame", "path": last},
+            # D2：僅幀（參考媒體明確拒絕）；幀 ≤2 ≤12 結構性保證。
+            "total_media": frame_count,
+            "wired_graph_slots": wired_slots,
+            "caps": {
+                "fl2va_modes": FL2VA_MODES,
+                "max_frames": 2,
+                "total_cap": H3_REF2VA_MAX_TOTAL_MEDIA,
+                "fps": FL2VA_FPS,
+                "frame_alignment": "17k+5",
+                "max_train_frames": FL2VA_MAX_TRAIN_FRAMES,
+                "length_range_sec": [1, 15],
+                "dimension_step": FL2VA_DIMENSION_STEP,
+                "frame_max_bytes": FL2VA_FRAME_MAX_BYTES,
+            },
+        },
+    }
+
+
 def _check_audio_durations(
     audios: list[str],
     *,
@@ -631,6 +955,8 @@ def build_h3_ref2va_workflow(
     audio: Any = None,
     tail_first: bool = False,
     tail_frame: Any = None,
+    first_frame: Any = None,
+    last_frame: Any = None,
     previous_latent: Any = None,
     width: int | None = None,
     height: int | None = None,
@@ -658,8 +984,17 @@ def build_h3_ref2va_workflow(
         raise ValueError(
             "PREVIOUS_LATENT_UNSUPPORTED: 單段 Ref2VA 圖不含 Motion-Context 銜接節點，"
             "拒絕拼出半套鏈段圖；請改由鏈段流程另外提供") from None
-    if not isinstance(prompt, str) or not prompt.strip():
-        raise ValueError("prompt 不可為空")
+    _validate_prompt(prompt, where="build_h3_ref2va_workflow")
+    # FP180-A10（FIX1 D3 更正）：Ref2VA 不得接 first/last 固定關鍵幀。依據＝上游
+    # MiniMaxH3ReferenceToVideo 節點 schema **本無 first/last 槽**（實證：inputs=
+    # clip/vae/audio_vae/prompt/width/height/length/ref_image_size/ref_images/ref_
+    # videos/...）；comfy.py:371-373 之 pop 屬 **AudioConditioningT8 帶貨路徑**
+    # （VHS_LoadVideo/LoadAudio「带货参考配音」上下文），非上游節點語意——拒止
+    # 保留（defensive）。first/last 屬 FL2VA——走 build_h3_fl2va_workflow。
+    if first_frame is not None or last_frame is not None:
+        raise ValueError(
+            "FL2VA_NOT_ALLOWED_IN_REF2VA: Ref2VA 不得接 first_frame／last_frame"
+            "（comfy.py:371-373 pop 語意）；first/last 屬 FL2VA 路徑")
     # FP180-A1：嚴格 9 圖／3 參考音訊／3 參考視頻＋混合 ≤12（fail-closed）。
     # B1：尾幀（tail_first 時）計入混合上限；B2：驅動音訊與參考音訊去重。
     media_spec = normalize_h3_ref2va_media(
