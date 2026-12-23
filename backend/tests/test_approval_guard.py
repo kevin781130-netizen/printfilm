@@ -1,0 +1,249 @@
+"""FP180-S1 核准往返守衛：撤回／改稿／異專案／舊版／非擁有者一律拒絕，
+同版重送只建一次，核准結果重啟可回讀，派單只認已核准版本。
+"""
+from __future__ import annotations
+
+import httpx
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from app.api.drama.approval_routes import router as approval_router
+from app.database import Base, get_db
+import app.models_approval  # noqa: F401
+import app.models_drama  # noqa: F401
+from app.deps import get_current_user
+from app.models import User
+from app.models_drama import DramaProject
+from app.services.drama import approval_service as svc
+
+_HASH = "bcrypt$$dummy-not-verified"
+
+
+async def _setup(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 's1.db').as_posix()}", future=True)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    async with SessionLocal() as db:
+        owner = User(email="s1-owner@example.com", hashed_password=_HASH, role="user")
+        other = User(email="s1-other@example.com", hashed_password=_HASH, role="user")
+        db.add_all([owner, other])
+        await db.flush()
+        proj_a = DramaProject(user_id=owner.id, title="S1 Project A")
+        proj_b = DramaProject(user_id=other.id, title="S1 Project B")
+        db.add_all([proj_a, proj_b])
+        await db.commit()
+        ids = (owner.id, other.id, proj_a.id, proj_b.id)
+    state = {"user_id": ids[0]}
+    users = {ids[0]: owner, ids[1]: other}
+
+    app = FastAPI()
+    app.include_router(approval_router, prefix="/api/drama")
+
+    async def _override_get_db():
+        async with SessionLocal() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_current_user] = lambda: users[state["user_id"]]
+    return engine, app, state, ids
+
+
+def _client(app):
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+async def _request(client, proj_id, kind="shot", artifact="shot-01", version=1):
+    resp = await client.post(
+        f"/api/drama/projects/{proj_id}/approvals",
+        json={"artifact_kind": kind, "artifact_id": artifact, "version": version},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+async def test_approval_guard_withdrawn_cannot_approve(tmp_path):
+    engine, app, _state, (owner_id, _other, proj_a, _proj_b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a)
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{record['id']}/withdraw")
+            assert resp.status_code == 200 and resp.json()["status"] == "withdrawn"
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{record['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 409
+            assert resp.json()["detail"]["code"] == "APPROVAL_NOT_PENDING"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_same_version_idempotent(tmp_path):
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            first = await _request(client, proj_a, version=3)
+            second = await _request(client, proj_a, version=3)
+            assert first["id"] == second["id"]
+            resp = await client.get(f"/api/drama/projects/{proj_a}/approvals")
+            assert resp.status_code == 200
+            assert len(resp.json()["items"]) == 1
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_cross_project_rejected(tmp_path):
+    engine, app, state, (_o, other_id, proj_a, proj_b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a)
+            state["user_id"] = other_id  # B 的擁有者拿 A 的紀錄 id 去 B 的 URL
+            resp = await client.post(
+                f"/api/drama/projects/{proj_b}/approvals/{record['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 404
+            resp = await client.get(f"/api/drama/projects/{proj_b}/approvals/{record['id']}")
+            assert resp.status_code == 404
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_changed_artifact_cannot_approve(tmp_path):
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a, version=1)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{record['id']}/approve",
+                json={"current_version": 2},  # 已改稿：送審版本 1，現行版本 2
+            )
+            assert resp.status_code == 409
+            assert resp.json()["detail"]["code"] == "ARTIFACT_CHANGED"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_old_version_cannot_approve_after_newer_approved(tmp_path):
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            old = await _request(client, proj_a, version=1)
+            new = await _request(client, proj_a, version=2)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{new['id']}/approve",
+                json={"current_version": 2},
+            )
+            assert resp.status_code == 200
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{old['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 409
+            assert resp.json()["detail"]["code"] == "STALE_VERSION"
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_non_owner_forbidden(tmp_path):
+    engine, app, state, (_o, other_id, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a)
+            state["user_id"] = other_id
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{record['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 403
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals",
+                json={"artifact_kind": "shot", "artifact_id": "shot-02", "version": 1},
+            )
+            assert resp.status_code == 403
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_reject_then_approve_fails(tmp_path):
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a)
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{record['id']}/reject")
+            assert resp.status_code == 200 and resp.json()["status"] == "rejected"
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{record['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 409
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_dispatch_only_approved_version(tmp_path):
+    engine, app, _state, (owner_id, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a, version=1)
+            async with async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)() as db:
+                assert await svc.is_dispatchable(db, project_id=proj_a, artifact_kind="shot",
+                                                artifact_id="shot-01", version=1) is False
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{record['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 200
+            async with async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)() as db:
+                assert await svc.is_dispatchable(db, project_id=proj_a, artifact_kind="shot",
+                                                artifact_id="shot-01", version=1) is True
+                assert await svc.is_dispatchable(db, project_id=proj_a, artifact_kind="shot",
+                                                artifact_id="shot-01", version=2) is False
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_withdraw_after_approve_blocks_dispatch(tmp_path):
+    engine, app, _state, (_o, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a, version=1)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{record['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 200
+            resp = await client.post(f"/api/drama/projects/{proj_a}/approvals/{record['id']}/withdraw")
+            assert resp.status_code == 200 and resp.json()["status"] == "withdrawn"
+            async with async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)() as db:
+                assert await svc.is_dispatchable(db, project_id=proj_a, artifact_kind="shot",
+                                                artifact_id="shot-01", version=1) is False
+    finally:
+        await engine.dispose()
+
+
+async def test_approval_guard_survives_restart(tmp_path):
+    engine, app, _state, (owner_id, _t, proj_a, _b) = await _setup(tmp_path)
+    try:
+        async with _client(app) as client:
+            record = await _request(client, proj_a, version=1)
+            resp = await client.post(
+                f"/api/drama/projects/{proj_a}/approvals/{record['id']}/approve",
+                json={"current_version": 1},
+            )
+            assert resp.status_code == 200
+        await engine.dispose()  # 模擬重啟：捨棄 engine，同一檔案重新連線
+        engine2 = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 's1.db').as_posix()}", future=True)
+        SessionLocal2 = async_sessionmaker(engine2, expire_on_commit=False, class_=AsyncSession)
+        async with SessionLocal2() as db:
+            owner = await db.get(User, owner_id)
+            got = await svc.get_approval(db, project_id=proj_a, record_id=record["id"], user=owner)
+            assert got.status == "approved"
+            assert got.decided_by == owner_id
+            assert got.decided_at is not None
+            assert await svc.is_dispatchable(db, project_id=proj_a, artifact_kind="shot",
+                                            artifact_id="shot-01", version=1) is True
+        await engine2.dispose()
+    finally:
+        await engine.dispose()
