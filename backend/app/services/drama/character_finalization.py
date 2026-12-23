@@ -182,7 +182,17 @@ def _set_approved(shot: Mapping[str, Any], *, version: int) -> dict[str, Any]:
 
 
 def approve_shot(shot: Mapping[str, Any], *, version: int) -> dict[str, Any]:
-    """核准鏡頭（初始核准）；清 needs_recheck／reapproval_required。"""
+    """核准鏡頭（僅初始核准）。
+
+    有重生旗標（``needs_recheck``／``reapproval_required`` 任一為真）時拒絕：
+    初次核准路徑不驗證新版角色引用，清旗標會繞過重生綁定——此類鏡頭必須走
+    ``reapprove_shot``（綁定新角色版本後才可清旗標）。
+    """
+    if shot.get("needs_recheck") or shot.get("reapproval_required"):
+        raise CharacterFinalizationError(
+            "REAPPROVAL_REQUIRED",
+            f"shot {_shot_id(shot)!r} 有重生旗標，approve_shot 不得清旗標；"
+            "須更新 character_refs 到新角色版本後走 reapprove_shot")
     return _set_approved(shot, version=version)
 
 

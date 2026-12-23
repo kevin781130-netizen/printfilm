@@ -189,3 +189,35 @@ def test_character_regen_impact_initial_approve_clears_flags():
     assert approved["approval"] == {"status": "approved", "version": 1}
     assert approved["needs_recheck"] is False
     assert is_shot_dispatchable(approved) is True
+
+
+def test_character_regen_impact_approve_shot_rejected_when_flagged():
+    # 重生旗標下 approve_shot 必須拒（不得清旗標繞過新版綁定），改走 reapprove_shot
+    flagged = _regen([_shot("s1", [_ref()])])["shots"][0]
+    assert flagged["needs_recheck"] is True and flagged["reapproval_required"] is True
+    with pytest.raises(CharacterFinalizationError) as exc:
+        approve_shot(flagged, version=2)
+    assert exc.value.code == "REAPPROVAL_REQUIRED"
+    updated = dict(flagged)
+    updated["character_refs"] = [_ref(version="v2")]
+    fixed = reapprove_shot(updated, version=2, expected_ref_versions={("char-A", "front"): "v2"})
+    assert is_shot_dispatchable(fixed) is True
+
+
+def test_character_regen_impact_approve_shot_rejected_on_single_flag():
+    # 只設其一旗標亦拒：任一旗標為真即不可走初次核准路徑
+    for flag in ("needs_recheck", "reapproval_required"):
+        shot = _shot("s1", [_ref()])
+        shot[flag] = True
+        with pytest.raises(CharacterFinalizationError) as exc:
+            approve_shot(shot, version=2)
+        assert exc.value.code == "REAPPROVAL_REQUIRED"
+
+
+def test_character_regen_impact_approve_shot_ok_when_flags_clear():
+    # 旗標皆未設時初次核准不受影響
+    shot = _shot("s1", [_ref()], approval={"status": "pending", "version": 0})
+    approved = approve_shot(shot, version=1)
+    assert approved["approval"] == {"status": "approved", "version": 1}
+    assert approved["needs_recheck"] is False
+    assert approved["reapproval_required"] is False
