@@ -33,10 +33,14 @@ test('純函式：video 節點 id、會話狀態字、報價總額', () => {
   assert.equal(quoteTotalLabel({ total: Number.NaN }), '')
 })
 
-function fakeBackend({ canvasNodes = [], sessions = [], quoteResult = null } = {}) {
+function fakeBackend({ canvasNodes = [], sessions = [], quoteResult = null, extraShot = false } = {}) {
   const calls = []
   const s = { version: 10, sessions: clone(sessions), failSessions: false, created: 0 }
-  const view = () => { const v = clone(fx.view_ready); v.document_version = s.version; return v }
+  const view = () => {
+    const v = clone(fx.view_ready); v.document_version = s.version
+    if (extraShot) { const s2 = clone(v.shots[SHOT]); s2.shot_id = 'shot-02'; s2.order = 2; v.shots['shot-02'] = s2 }
+    return v
+  }
   const status = () => ({ project_id: 1, shot_id: SHOT, document_version: s.version, shot_task: null, task: null, failure: null, upstream: null, retry: { eligible: false, code: 'NO_PREVIOUS_TASK', mode: null, message: 'x' } })
   const api = {
     view: async (pid) => { calls.push(['view', pid]); return view() },
@@ -85,6 +89,8 @@ test('quote：以 video:{shot} 節點報價，帶 expected_version 與 videoMode
   assert.equal(quote.total, 3.5)
   assert.equal(c.state.quote.total, 3.5)
   assert.equal(c.state.quoteError, '')
+  assert.equal(c.state.quoteShotId, 'shot-01')
+  assert.equal(c.state.quoteModelId, 'm1')
   const call = b.calls.find((x) => x[0] === 'quoteWorkflow')
   assert.deepEqual(call[2], { target_ids: ['video:shot-01'], settings: { videoModel: 'm1' }, expected_version: 10 })
 })
@@ -96,8 +102,46 @@ test('quote：畫布無對應影片節點時不呼叫報價端點，明示錯誤
   const quote = await c.quoteCurrentShot('m1')
   assert.equal(quote, null)
   assert.equal(c.state.quote, null)
-  assert.match(c.state.quoteError, /畫布影片節點/)
+  assert.match(c.state.quoteError, /尚未生成，無法預估/)
   assert.equal(b.calls.some((x) => x[0] === 'quoteWorkflow'), false)
+})
+
+test('P2-1：切鏡作廢舊報價；invalidateQuote（換模型）作廢且清綁定', async () => {
+  const b = fakeBackend({ canvasNodes: [{ id: 'video:shot-01', type: 'video', data: {} }], quoteResult: QUOTE, extraShot: true })
+  const c = mk(b)
+  await c.open(1)
+  await c.quoteCurrentShot('m1')
+  assert.equal(c.state.quote.total, 3.5)
+  await c.selectShot('shot-02')
+  assert.equal(c.state.quote, null)
+  assert.equal(c.state.quoteError, '')
+  assert.equal(c.state.quoteShotId, null)
+  assert.equal(c.state.quoteModelId, null)
+  await c.selectShot('shot-01')
+  await c.quoteCurrentShot('m1')
+  c.invalidateQuote()
+  assert.equal(c.state.quote, null)
+  assert.equal(c.state.quoteShotId, null)
+  assert.equal(c.state.quoteModelId, null)
+})
+
+test('P2-2：節點已有成片媒體時本地攔截、不呼叫報價端點', async () => {
+  const b = fakeBackend({ canvasNodes: [{ id: 'video:shot-01', type: 'video', data: { mediaUrl: '/static/out.mp4' } }], quoteResult: QUOTE })
+  const c = mk(b)
+  await c.open(1)
+  assert.equal(await c.quoteCurrentShot('m1'), null)
+  assert.equal(c.state.quote, null)
+  assert.match(c.state.quoteError, /已有成片，無需報價/)
+  assert.equal(b.calls.some((x) => x[0] === 'quoteWorkflow'), false)
+})
+
+test('面板源碼契約：quoteError／sessionsError 皆渲染為 alert；報價顯示綁 shot+model；換模型作廢', () => {
+  const src = readFileSync(new URL('../src/features/printfilm-studio/production/ProductionPanel.tsx', import.meta.url), 'utf8')
+  assert.ok(src.includes('{state.quoteError && <p role="alert" className="pf-production-error">報價失敗：'))
+  assert.ok(src.includes('{state.sessionsError && <p role="alert" className="pf-production-error">會話讀取失敗：'))
+  assert.match(src, /state\.quoteShotId === shot\.shot_id && state\.quoteModelId === modelId/)
+  assert.match(src, /useEffect\(\(\) => \{ controller\.invalidateQuote\(\) \}, \[controller, modelId\]\)/)
+  assert.match(src, /isVideoWrittenBack\(shot\) \? .*已有成片，無需報價/)
 })
 
 test('quote：未選模型不呼叫後端；報價失敗記 quoteError 且 quote 清空', async () => {

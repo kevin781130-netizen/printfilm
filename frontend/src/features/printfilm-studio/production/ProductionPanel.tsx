@@ -33,6 +33,8 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     const next = resolveProductionModelId(modelId, models)
     if (next !== modelId) setModelId(next)
   }, [models, modelId])
+  // 換模型一律作廢舊報價（報價綁定所選模型；初次掛載無報價時無副作用）
+  useEffect(() => { controller.invalidateQuote() }, [controller, modelId])
 
   const { view, shotId, status } = state
   const shots = view ? Object.values(view.shots).sort((a, b) => a.order - b.order) : []
@@ -142,14 +144,14 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
             <div className="pf-production-controls">
               <label>视频模型<select value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={state.busy}>{models.map((m) => <option key={m.id} value={m.id} disabled={m.disabled} title={m.hint}>{m.label}{m.disabled ? `（${m.hint}）` : ''}</option>)}</select>{libraryError && <small role="alert"> {libraryError}</small>}</label>
               <div className="pf-production-buttons">
-                <button type="button" disabled={!canEdit || state.busy || state.quoting || !modelId} title={!modelId ? '請先選擇視頻模型' : ''} onClick={() => void controller.quoteCurrentShot(modelId)}>{state.quoting ? '報價中…' : '報價預估'}</button>
+                {isVideoWrittenBack(shot) ? <span className="pf-muted" role="status">已有成片，無需報價</span> : <button type="button" disabled={!canEdit || state.busy || state.quoting || !modelId} title={!modelId ? '請先選擇視頻模型' : ''} onClick={() => void controller.quoteCurrentShot(modelId)}>{state.quoting ? '報價中…' : '報價預估'}</button>}
                 <button type="button" className="pf-primary" disabled={!actions.generate.enabled} title={actions.generate.reason} onClick={() => void controller.generate(options)}>生成视频</button>
                 <button type="button" className="pf-primary" disabled={!canEdit || state.busy || !shots.some(s => shotIsDispatchable(s) && s.previs)} onClick={() => void dispatchAllApproved()}>只派發已核准鏡頭</button>
                 <button type="button" className="pf-primary" disabled={!canEdit || state.busy || assembling} onClick={() => void assembleEpisode()}>🎬 一鍵合成成片 MP4</button>
                 <button type="button" disabled={!actions.cancel.enabled} title={actions.cancel.reason} onClick={() => { if (window.confirm('取消该镜头进行中的视频任务？')) void controller.cancel() }}>取消</button>
                 <button type="button" disabled={!actions.retry.enabled} title={actions.retry.reason} onClick={() => void controller.retry(options)}>{actions.retry.mode === 'recover_giveup' ? '恢复' : '重试'}</button>
               </div>
-              {state.quote && <div className="pf-production-quote">
+              {state.quote && state.quoteShotId === shot.shot_id && state.quoteModelId === modelId && <div className="pf-production-quote">
                 <b>報價預估（{shot.shot_id}）</b><span>{quoteTotalLabel(state.quote)}</span>
                 <ul>{state.quote.items.map((item) => <li key={item.input.id}>{item.input.label || item.input.id}{item.input.model ? ` · ${item.input.model}` : ''} · ¥{item.yuan.toFixed(2)}</li>)}</ul>
                 <small>僅供生成前參考，實際計費以派發後端回應為準</small>
