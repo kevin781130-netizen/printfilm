@@ -121,6 +121,7 @@ async function mountGate(fetchImpl) {
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   })
   const { default: GatePanel } = await server.ssrLoadModule('/src/features/printfilm-studio/canvas/LongstoryAndGatePanel.tsx')
+  const tts = await server.ssrLoadModule('/src/features/printfilm-studio/canvas/ttsVoices.ts')
   const doc = dom.window.document
   const root = createRoot(doc.querySelector('#root'))
   await act(async () => root.render(createElement(GatePanel, { projectId: 42 })))
@@ -159,7 +160,7 @@ async function mountGate(fetchImpl) {
     await server.close()
     dom.window.close()
   }
-  return { dom, doc, act, setLyrics, setVoice, clickPreview, fireMetadata, cleanup }
+  return { dom, doc, act, setLyrics, setVoice, clickPreview, fireMetadata, cleanup, root, GatePanel, tts, createElement }
 }
 
 const AUDIO_JSON = { kind: 'audio', urls: ['/static/mock/a.mp3'], status: 'completed', preview_url: null }
@@ -227,6 +228,24 @@ test('FIX2 gate: in-flight result for old lyrics cannot become the fresh preview
       'stale in-flight result must not become the fresh preview (P2)')
     assert.match(h.doc.body.textContent, /預覽已過期|秒數待試聽音訊載入後顯示/)
   } finally {
+    await h.cleanup()
+  }
+})
+
+test('FU2 G2: rendered gate options follow ttsVoices content (kills hardcoded three-value list)', async () => {
+  const h = await mountGate(async () => Response.json(AUDIO_JSON))
+  try {
+    const renderedIds = () => [...h.doc.querySelectorAll('select option')].map((o) => o.value)
+    assert.deepEqual(renderedIds(), [...h.tts.TTS_VOICES.map((o) => o.id)],
+      'rendered options must equal the ttsVoices single source')
+    // 動態改 ttsVoices 內容：面板選項必須跟著變（硬編碼三值清單會釘死）
+    h.tts.TTS_VOICES.push({ id: 'qa_extra_voice', label: 'QA 額外音色' })
+    await h.act(async () => h.root.render(h.createElement(h.GatePanel, { projectId: 42 })))
+    assert.deepEqual(renderedIds(), [...h.tts.TTS_VOICES.map((o) => o.id)],
+      'rendered options must track ttsVoices content (kills hardcoded three-value list)')
+    assert.ok(renderedIds().includes('qa_extra_voice'))
+  } finally {
+    h.tts.TTS_VOICES.pop()
     await h.cleanup()
   }
 })

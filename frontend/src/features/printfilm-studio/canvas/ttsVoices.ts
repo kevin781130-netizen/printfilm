@@ -25,10 +25,7 @@ export function normalizeTtsVoice(voice: string): string | null {
   return TTS_VOICE_IDS.includes(voice) ? voice : null
 }
 
-/** 試圖從後端載入音色清單；失敗時回退到本常數（僅供開發/構建階段使用，
- * 實際請求由後端代理在運行時處理）。 */
-export function getVoicesFromBackend(): readonly TtsVoiceOption[] {
-  // TODO: 實際プロダクション環境中此處應呼叫 GET /voices 或 getGenerationConfig()
-  // 失敗時回退到 TTS_VOICES 常數
-  return TTS_VOICES
-}
+/**
+ * 單一來源清單：此檔為唯一音色定義，面板一律匯入此處（不得另立清單）。
+ * TODO（後端優先，尚未接線）：完成後可移除此常數並改為 GET /voices 載入。
+ */
