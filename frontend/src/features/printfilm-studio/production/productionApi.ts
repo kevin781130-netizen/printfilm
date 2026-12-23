@@ -3,7 +3,7 @@
  * 以注入的 request 函式發送請求（正式環境為帶登入 token 的 JSON requester），方便測試。
  * 注意：請求 body 絕不包含 billing_owner_id／operator_user_id——計費歸屬由後端依專案所有權與登入身分推導。
  */
-import type { ProductionView, ProductionShot, TaskStatusView, RetryVerdict } from './productionModel.ts'
+import type { ProductionView, ProductionShot, TaskStatusView, RetryVerdict, ShotAssetsResponse } from './productionModel.ts'
 
 export type Request = <T>(path: string, init?: RequestInit) => Promise<T>
 
@@ -78,6 +78,8 @@ export function createProductionApi(request: Request) {
     view: (projectId: number, signal?: AbortSignal) => get<ProductionView>(`${base(projectId)}/status`, signal),
     /** 單鏡任務狀態、失敗原因、上游終止狀態與重試資格。 */
     task: (projectId: number, shotId: string, signal?: AbortSignal) => get<TaskStatusView>(`${shot(projectId, shotId)}/task`, signal),
+    /** 單鏡引用的資產（後端依 shot.asset_ids 解析；遺失者 present=false）。 */
+    shotAssets: (projectId: number, shotId: string, signal?: AbortSignal) => get<ShotAssetsResponse>(`${shot(projectId, shotId)}/assets`, signal),
     eligibility: (projectId: number, shotId: string, signal?: AbortSignal) => get<EligibilityResult>(`${shot(projectId, shotId)}/retry-eligibility`, signal),
     /** 派發影片（Previs 作為首幀）；同一 client_request_id 重送只會回放，不重複建立／計費。 */
     dispatch: (projectId: number, shotId: string, params: DispatchParams) => post<DispatchResult>(`${shot(projectId, shotId)}/video`, params),

@@ -268,6 +268,43 @@ async def production_status(
     return production_view(dict(row.document or {}), int(row.document_version))
 
 
+@router.get("/projects/{project_id}/production/shots/{shot_id}/assets")
+async def production_shot_assets(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: Annotated[str, Path(min_length=1, max_length=128)],
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """單鏡引用的資產（唯讀）：依 shot.asset_ids 順序解析成畫布資產；找不到的 id 以 present=false 列出，
+    不被靜默略過（前端據此顯示「缺少」）。需專案存取權；shot 不存在 → 404 SHOT_NOT_FOUND。"""
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    view = production_view(dict(row.document or {}), int(row.document_version))
+    shot = view["shots"].get(shot_id)
+    if shot is None:
+        raise HTTPException(404, {"code": "SHOT_NOT_FOUND", "message": "shot not found"})
+    ids = [i for i in (shot.get("asset_ids") or []) if isinstance(i, str)]
+    assets = [
+        {**view["assets"][aid], "present": True} if aid in view["assets"] else {"asset_id": aid, "present": False}
+        for aid in ids
+    ]
+    return {
+        "project_id": project.id,
+        "shot_id": shot_id,
+        "document_version": view["document_version"],
+        "asset_ids": ids,
+        "asset_revisions": shot.get("asset_revisions") or {},
+        "assets": assets,
+    }
+
+
 def _gpu_gate_payload() -> dict:
     """統一 GPU gate 狀態 payload。
 

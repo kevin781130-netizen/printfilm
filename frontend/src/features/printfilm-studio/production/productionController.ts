@@ -6,13 +6,15 @@
  *  - 冪等：同一使用者意圖重送沿用同一個 client_request_id，直到後端明確回應
  */
 import { actionState, intentKey, isGiveup, isNewerOrSame, newClientRequestId, reconcileShotTask, TERMINAL_SHOT_TASK, ACTIVE_SHOT_TASK } from './productionModel.ts'
-import type { ProductionView, TaskStatusView } from './productionModel.ts'
+import type { ProductionView, TaskStatusView, ShotAssetsResponse } from './productionModel.ts'
 import type { ProductionApi, DispatchResult, CancelResult } from './productionApi.ts'
 import { ProductionApiError } from './productionApi.ts'
 
 export type ControllerState = {
   projectId: number | null; loading: boolean; error: string; view: ProductionView | null
   shotId: string | null; status: TaskStatusView | null; busy: boolean; notice: string
+  /** 後端單鏡資產（GET …/shots/{id}/assets）；assetsError 非空代表讀取失敗（不回退到本地組合）。 */
+  shotAssets: ShotAssetsResponse | null; assetsError: string
 }
 export type ControllerDeps = {
   api: ProductionApi
@@ -23,7 +25,7 @@ export type ControllerDeps = {
 }
 export type GenerateOptions = { model_id: string; resolution?: string; aspect_ratio?: string; generate_audio?: boolean }
 
-const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '' })
+const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '', shotAssets: null, assetsError: '' })
 
 export class ProductionController {
   state: ControllerState = initial()
@@ -71,7 +73,7 @@ export class ProductionController {
       this.acceptView(view)
       this.set({ loading: false, error: '' })
       const sid = this.pickShot()
-      if (sid) await this.refreshTask(sid)
+      if (sid) await Promise.all([this.refreshTask(sid), this.refreshShotAssets(sid)])
       this.schedulePolling()
     } catch (cause) {
       if (epoch !== this.epoch) return
@@ -104,9 +106,26 @@ export class ProductionController {
   /** 選擇 Shot 並載入其任務狀態。 */
   async selectShot(shotId: string): Promise<void> {
     if (!this.state.view?.shots[shotId]) return
-    this.set({ shotId, status: null, notice: '' })
-    await this.refreshTask(shotId)
+    this.set({ shotId, status: null, notice: '', shotAssets: null, assetsError: '' })
+    await Promise.all([this.refreshTask(shotId), this.refreshShotAssets(shotId)])
     this.schedulePolling()
+  }
+
+  /** 讀取單鏡資產；只有仍是同一專案、同一鏡頭、且版本不退時才採用。失敗只記錯誤，不以 view.assets 代替。 */
+  async refreshShotAssets(shotId: string): Promise<void> {
+    const { projectId } = this.state
+    if (projectId === null) return
+    const epoch = this.epoch
+    try {
+      const resp = await this.api.shotAssets(projectId, shotId)
+      if (epoch !== this.epoch || this.state.shotId !== shotId) return
+      const cur = this.state.shotAssets
+      if (cur && cur.shot_id === shotId && !isNewerOrSame(cur.document_version, resp.document_version)) return
+      this.set({ shotAssets: resp, assetsError: '' })
+    } catch (cause) {
+      if (epoch !== this.epoch || this.state.shotId !== shotId) return
+      this.set({ assetsError: message(cause) })
+    }
   }
 
   /** 讀取單鏡任務狀態；回應只有在「仍是同一專案與同一鏡頭、且版本不退」時才採用。 */
