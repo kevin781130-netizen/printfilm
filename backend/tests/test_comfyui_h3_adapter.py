@@ -690,6 +690,27 @@ def test_fp180_mixed_12_ok_13_rejected():
                      reference_videos=["v1.mp4", "v2.mp4", "v3.mp4", "v4.mp4"])
 
 
+def test_fix1_ref2va_mixed_total_13_within_kind_caps_rejected():
+    # FIX1(e)：專項斷言——各類皆未超 per-kind 上限（9 圖≤9、3 音≤3、1 影≤3），
+    # 僅混合總數 13>12 觸發（舊 test_fp180_mixed_12_ok_13_rejected 的 13 案例
+    # 用 4 支視頻被 per-kind 上限先遮蔽，非總數斷言）。
+    sem = normalize_h3_ref2va_media(
+        reference_images=_fp180_imgs(9),
+        reference_audios=["a1.wav", "a2.wav", "a3.wav"])
+    assert sem["total"] == 12  # 邊界 12 通過
+    with pytest.raises(ValueError) as ctx:
+        normalize_h3_ref2va_media(
+            reference_images=_fp180_imgs(9),
+            reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+            reference_videos=["v1.mp4"])
+    assert "混合媒體總數超過上限 12" in str(ctx.value)
+    with pytest.raises(ValueError) as ctx:
+        _fp180_build(reference_images=_fp180_imgs(9),
+                     reference_audios=["a1.wav", "a2.wav", "a3.wav"],
+                     reference_videos=["v1.mp4"])
+    assert "混合媒體總數超過上限 12" in str(ctx.value)
+
+
 def test_fp180_no_silent_truncation():
     # 10 圖必拋錯而非默默截斷成 9（不支援默默丟資料）
     with pytest.raises(ValueError):
@@ -885,7 +906,7 @@ def _a10_img(tmp_path, name="frame.png",
 
 def test_a10_last_frame_alone_mode_and_wiring(tmp_path):
     last = _a10_img(tmp_path, "last.png")
-    g = build_h3_fl2va_workflow(prompt="p", last_frame=last)
+    g = build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p", last_frame=last)
     assert g["mode"] == "last_frame"
     assert g["task_type"] == "FL2VA"
     # comfy.py:636-637：last_frame 模式以 LoadImage 900 接 last_frame
@@ -898,7 +919,7 @@ def test_a10_last_frame_alone_mode_and_wiring(tmp_path):
 
 def test_a10_first_frame_only_wiring(tmp_path):
     first = _a10_img(tmp_path, "first.png")
-    g = build_h3_fl2va_workflow(prompt="p", first_frame=first)
+    g = build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p", first_frame=first)
     assert g["mode"] == "first_frame"
     assert g["nodes"]["133"]["inputs"]["first_frame"] == ["900", 0]
     assert "last_frame" not in g["nodes"]["133"]["inputs"]
@@ -907,7 +928,7 @@ def test_a10_first_frame_only_wiring(tmp_path):
 def test_a10_first_last_mode_two_loaders(tmp_path):
     first = _a10_img(tmp_path, "first.png")
     last = _a10_img(tmp_path, "last.png")
-    g = build_h3_fl2va_workflow(prompt="p", first_frame=first, last_frame=last)
+    g = build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p", first_frame=first, last_frame=last)
     assert g["mode"] == "first_last"
     # comfy.py:639-643：first_last 另建节点 901 接 last_frame
     assert g["nodes"]["900"]["inputs"]["image"] == first
@@ -921,7 +942,7 @@ def test_a10_provider_input_construction_contract(tmp_path):
     # A10-FIX1（D1）：length 改 24fps＋ceil 17k+5 對齊（基礎圖節點 134 運算式）——
     # 6s：raw=max(5,round(6*24))=144；144%17=8；(5-8)%17=14；144+14=**158**（非旧 25fps 假设的 150）。
     first = _a10_img(tmp_path, "first.png")
-    g = build_h3_fl2va_workflow(prompt="hello", first_frame=first,
+    g = build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="hello", first_frame=first,
                                 width=864, height=480, length_sec=6)
     node = g["nodes"]["133"]
     assert node["class_type"] == "MiniMaxH3ImageToVideo"
@@ -937,14 +958,14 @@ def test_a10_provider_input_construction_contract(tmp_path):
 def test_a10_tail_frame_exclusive(tmp_path):
     first = _a10_img(tmp_path, "first.png")
     with pytest.raises(ValueError) as ctx:
-        build_h3_fl2va_workflow(prompt="p", first_frame=first,
+        build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p", first_frame=first,
                                 tail_frame="tail.png")
     assert "FL2VA_TAIL_FRAME_EXCLUSIVE" in str(ctx.value)
 
 
-def test_a10_no_frames_rejected():
+def test_a10_no_frames_rejected(tmp_path):
     with pytest.raises(ValueError) as ctx:
-        build_h3_fl2va_workflow(prompt="p")
+        build_h3_fl2va_workflow(prompt="p", allowed_root=str(tmp_path))
     assert "FL2VA_FRAME_REQUIRED" in str(ctx.value)
 
 
@@ -952,7 +973,7 @@ def test_a10_no_frames_rejected():
 
 def test_a10_missing_frame_file(tmp_path):
     with pytest.raises(ValueError) as ctx:
-        build_h3_fl2va_workflow(prompt="p",
+        build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p",
                                 first_frame=str(tmp_path / "nope.png"))
     assert "FL2VA_FRAME_MISSING" in str(ctx.value)
 
@@ -961,7 +982,7 @@ def test_a10_frame_zero_bytes(tmp_path):
     p = tmp_path / "empty.png"
     p.write_bytes(b"")
     with pytest.raises(ValueError) as ctx:
-        build_h3_fl2va_workflow(prompt="p", first_frame=str(p))
+        build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p", first_frame=str(p))
     assert "FL2VA_FRAME_EMPTY" in str(ctx.value)
 
 
@@ -969,30 +990,33 @@ def test_a10_frame_bad_extension(tmp_path):
     bmp = tmp_path / "frame.bmp"
     bmp.write_bytes(b"xx")
     with pytest.raises(ValueError) as ctx:
-        build_h3_fl2va_workflow(prompt="p", first_frame=str(bmp))
+        build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p", first_frame=str(bmp))
     assert "FL2VA_FRAME_BAD_EXT" in str(ctx.value)
     # 合法副档名通过
     png = _a10_img(tmp_path, "ok.png")
-    assert build_h3_fl2va_workflow(prompt="p", first_frame=png)["mode"] == "first_frame"
+    assert build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p", first_frame=png)["mode"] == "first_frame"
 
 
 def test_a10_frame_directory(tmp_path):
     d = tmp_path / "adir"
     d.mkdir()
     with pytest.raises(ValueError) as ctx:
-        build_h3_fl2va_workflow(prompt="p", first_frame=str(d))
+        build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p", first_frame=str(d))
     assert "FL2VA_FRAME_NOT_FILE" in str(ctx.value)
 
 
-def test_a10_length_bounds():
+def test_a10_length_bounds(tmp_path):
     # length 检查先于帧档案验证：非法 length 即拒（0/16/-1/bool）
     for bad in (0, 16, -1, True):
         with pytest.raises(ValueError):
             build_h3_fl2va_workflow(prompt="p", first_frame="x.png",
+                                    allowed_root=str(tmp_path),
                                     length_sec=bad)
-    # 合法 length 通过型别检查（帧档案不存在 → 缺档拒，证 length 检查先行）
+    # 合法 length 通过型别检查（帧档案不存在 → 缺档拒，证 length 检查先行；
+    # FIX1(a)：根检查先行，相對路徑以 root 解析 → root/x.png 缺檔）
     with pytest.raises(ValueError) as ctx:
-        build_h3_fl2va_workflow(prompt="p", first_frame="x.png", length_sec=6)
+        build_h3_fl2va_workflow(prompt="p", first_frame="x.png",
+                                allowed_root=str(tmp_path), length_sec=6)
     assert "FL2VA_FRAME_MISSING" in str(ctx.value)
 
 
@@ -1020,7 +1044,7 @@ def test_a10_d2_reference_media_rejected(tmp_path):
                 "reference_audios": ["a1.wav", "a2.wav", "a3.wav"],
                 "reference_videos": ["v1.mp4", "v2.mp4", "v3.mp4"]}):
         with pytest.raises(ValueError) as ctx:
-            build_h3_fl2va_workflow(prompt="p", first_frame=f, **kw)
+            build_h3_fl2va_workflow(allowed_root=str(tmp_path), prompt="p", first_frame=f, **kw)
         assert "FL2VA_REFERENCE_MEDIA_REJECTED" in str(ctx.value)
 
 
@@ -1028,13 +1052,13 @@ def test_a10_d2_frames_only_two_max(tmp_path):
     # 取代旧 cap_9img_plus_first_last：9 图参考 → 拒绝（D2）；
     # 仅 first+last（無任何參考媒體）→ 通過且 total_media=2（結構性上限）。
     with pytest.raises(ValueError) as ctx:
-        build_h3_fl2va_workflow(
+        build_h3_fl2va_workflow(allowed_root=str(tmp_path), 
             prompt="p",
             first_frame=_a10_img(tmp_path, "f.png"),
             last_frame=_a10_img(tmp_path, "l.png"),
             reference_images=[f"img_{i}.png" for i in range(9)])
     assert "FL2VA_REFERENCE_MEDIA_REJECTED" in str(ctx.value)
-    g = build_h3_fl2va_workflow(
+    g = build_h3_fl2va_workflow(allowed_root=str(tmp_path), 
         prompt="p",
         first_frame=_a10_img(tmp_path, "f.png"),
         last_frame=_a10_img(tmp_path, "l.png"))
@@ -1047,7 +1071,7 @@ def test_a10_d2_total_media_frames_only(tmp_path):
     # 新語意 total_media＝幀數（僅first/last，≤2）；wired_graph_slots＝LoadImage 數；
     # 图内无参考音讯节点（不假造）；limitations 仅 GRAPH_BASE（REFERENCE_NOT_WIRED
     # 已由「明確拒絕」取代会話——不再需要「未接線」警告，因為根本收不進來）。
-    g = build_h3_fl2va_workflow(
+    g = build_h3_fl2va_workflow(allowed_root=str(tmp_path), 
         prompt="p", first_frame=_a10_img(tmp_path, "f.png"))
     sem = g["media_semantics"]
     assert sem["total_media"] == 1  # 仅 1 帧（参考媒体已被 D2 拒绝，无从计入）
@@ -1076,7 +1100,7 @@ def test_a10_roles_use_media_reference_role_vocabulary(tmp_path):
     # first/last 沿用 schemas_media_references.MediaReferenceRole 既有词彙（不自创）
     roles = set(_a10_get_args(_A10Role))
     assert "first_frame" in roles and "last_frame" in roles
-    g = build_h3_fl2va_workflow(
+    g = build_h3_fl2va_workflow(allowed_root=str(tmp_path), 
         prompt="p",
         first_frame=_a10_img(tmp_path, "f.png"),
         last_frame=_a10_img(tmp_path, "l.png"))

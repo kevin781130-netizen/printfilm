@@ -431,25 +431,57 @@ FL2VA_REFERENCE_MEDIA_REJECTED = (
     "（實證 inputs=clip/vae/prompt/width/height/length/first_frame/last_frame）；"
     "FL2VA 拒絕參考圖像/音訊/視頻/驅動音訊（明確拒絕並回報，絕不靜默丟棄——D2）；"
     "參考媒體走 Ref2VA 路徑")
+# FIX1(c)：D4 未接的未決風險——明列於回傳 unresolved_risks，誠實標缺。
+FL2VA_UNRESOLVED_RISKS: tuple[str, ...] = (
+    "D4 未接：build_h3_fl2va_workflow 尚無呼叫者、上傳層未處理 first/last；"
+    "輸出為契約層，不可直接提交 ComfyUI（需 SZD 基礎圖＋adapt_h3_graph 補丁）",
+    "L5 真 GPU／真 ComfyUI 驗證 GATED NOT RUN",
+)
 
 # FP180-A10（Chief 決策 b，2026-12-23）：prompt 驗證收緊——拒 NUL、零寬字元
 # （U+200B/200C/200D/2060/FEFF）與超過 4000 字元；FL2VA 與 Ref2VA 共用。
+# FP180-A10-FIX1（b）：與 A11 口徑對齊，另拒 bidi 控制字元（U+202A–202E、
+# U+2066–2069、U+200E/200F）、C0 控制字元（tab／換行／回車除外）、DEL、
+# C1 控制字元（含 U+0085）與軟連字號 U+00AD。
 FL2VA_PROMPT_MAX_CHARS = 4000
-_PROMPT_FORBIDDEN_CHARS = frozenset("\x00\u200b\u200c\u200d\u2060\ufeff")
+_PROMPT_ALLOWED_CONTROLS = frozenset("\t\n\r")
+
+
+def _is_forbidden_prompt_char(ch: str) -> bool:
+    """FIX1(b)：單字元拒絕判定（逐碼位，測試逐字元鎖定）。"""
+    code = ord(ch)
+    if code < 0x20:  # C0（tab／換行／回車除外）
+        return ch not in _PROMPT_ALLOWED_CONTROLS
+    if code in (0x7F, 0x00AD):  # DEL、軟連字號
+        return True
+    if 0x80 <= code <= 0x9F:  # C1（含 U+0085）
+        return True
+    if 0x200B <= code <= 0x200F:  # 零寬（含 LRM/RLM）＋BOM 區段
+        return True
+    if 0x202A <= code <= 0x202E:  # bidi 嵌入/覆寫（LRE/RLE/PDF/LRO/RLO）
+        return True
+    if code == 0x2060:  # 零寬相連符
+        return True
+    if 0x2066 <= code <= 0x2069:  # bidi 隔離符（LRI/RLI/FSI/PDI）
+        return True
+    return code == 0xFEFF  # BOM
 
 
 def _validate_prompt(prompt: Any, *, where: str) -> str:
     """prompt fail-closed 驗證（FL2VA／Ref2VA 共用；Chief 決策 b）。
 
     拒絕：非 str／空／純空白（既有行為保留）；NUL；零寬字元
-    U+200B/200C/200D/2060/FEFF（含 BOM）；長度 > FL2VA_PROMPT_MAX_CHARS。
+    U+200B/200C/200D/2060/FEFF（含 BOM）；bidi 控制字元 U+202A–202E、
+    U+2066–2069、U+200E/200F；C0 控制字元（tab／換行／回車除外）；DEL；
+    C1 控制字元（含 U+0085）；軟連字號 U+00AD；長度 > FL2VA_PROMPT_MAX_CHARS。
     """
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("prompt 不可為空")
-    if any(ch in _PROMPT_FORBIDDEN_CHARS for ch in prompt):
+    if any(_is_forbidden_prompt_char(ch) for ch in prompt):
         raise ValueError(
-            "PROMPT_FORBIDDEN_CHAR_REJECTED: prompt 含 NUL 或零寬字元"
-            f"（U+200B/200C/200D/2060/FEFF）：{where}")
+            "PROMPT_FORBIDDEN_CHAR_REJECTED: prompt 含禁止控制/零寬/bidi 字元"
+            "（NUL、U+200B–200F、U+202A–202E、U+2060、U+2066–2069、FEFF、C0/C1、"
+            f"DEL、U+00AD）：{where}")
     if len(prompt) > FL2VA_PROMPT_MAX_CHARS:
         raise ValueError(
             f"PROMPT_TOO_LONG: prompt 長度 {len(prompt)} > 上限 "
@@ -690,8 +722,8 @@ def normalize_h3_ref2va_media(
     }
 
 
-def _validate_fl2va_frame(raw: Any, name: str,
-                          allowed_root: Any = None,
+def _validate_fl2va_frame(raw: Any, name: str, *,
+                          allowed_root: Any,
                           max_bytes: int = FL2VA_FRAME_MAX_BYTES) -> str:
     """FP180-A10（FIX1 D6）：FL2VA 幀檔案 fail-closed 驗證。
 
@@ -699,6 +731,11 @@ def _validate_fl2va_frame(raw: Any, name: str,
     **過大檔**／**allowed_root 外路徑**。allowed_root 路徑安全复用既有
     ``scene3d_exchange._validate_safe_path``（A8 工具，不另造輪）；图像魔数为
     最小新增（既有 _validate_header 仅 3D 格式）。
+
+    FIX1(a) 順序鐵律：**根檢查第一**——相對路徑一律以 allowed_root 解析
+    （``_validate_safe_path`` 語意），之後存在/目錄/副檔名/大小/魔數一律用
+    「驗證後解析路徑」，回傳亦為解析路徑（不得用 CWD、不得回傳原字串）；
+    根外錯誤訊息不洩漏存在性/大小/完整路徑。allowed_root 必填（FIX1(c)）。
     """
     value = _extract_media_value(raw, "image")
     if not isinstance(value, str) or not value.strip():
@@ -706,7 +743,13 @@ def _validate_fl2va_frame(raw: Any, name: str,
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) \
             or max_bytes <= 0:
         raise ValueError(f"{name} max_bytes 必為正整數")
-    path = Path(value.strip())
+    # 根檢查第一：相對路徑以 root 解析；拒絕訊息不含路徑/存在性/大小。
+    try:
+        from app.services.scene3d_exchange import _validate_safe_path
+        path = _validate_safe_path(value.strip(), allowed_root)
+    except Exception as exc:  # Scene3DExchangeError 等 → 统一 ValueError
+        raise ValueError(
+            f"FL2VA_UNSAFE_PATH: {name} 路徑不安全或不在 allowed_root 內") from exc
     if not path.exists():
         raise ValueError(f"FL2VA_FRAME_MISSING: {name} 檔案不存在：{path}")
     if path.is_dir():
@@ -721,15 +764,6 @@ def _validate_fl2va_frame(raw: Any, name: str,
     if size > max_bytes:
         raise ValueError(
             f"FL2VA_FRAME_TOO_LARGE: {name} {size} > {max_bytes} 位元組：{path}")
-    # allowed_root（复用 A8 既有路径安全工具）
-    if allowed_root is not None:
-        try:
-            from app.services.scene3d_exchange import _validate_safe_path
-            _validate_safe_path(path, allowed_root)
-        except Exception as exc:  # Scene3DExchangeError 等 → 统一 ValueError
-            raise ValueError(
-                f"FL2VA_UNSAFE_PATH: {name} 不在 allowed_root 內或路徑不安全："
-                f"{path}（{exc}）") from exc
     # 魔術位元組（偽裝 .png 的文字檔等）
     with path.open("rb") as fh:
         head = fh.read(12)
@@ -760,7 +794,7 @@ def build_h3_fl2va_workflow(
     reference_videos: Any = (),
     audio: Any = None,
     tail_frame: Any = None,
-    allowed_root: Any = None,
+    allowed_root: Any,
     width: int = 864,
     height: int = 480,
     length_sec: int = 6,
@@ -778,10 +812,11 @@ def build_h3_fl2va_workflow(
     參考槽位——絕不靜默丟棄）。D6：幀檔案 fail-closed（缺檔/0 位元組/目錄/副檔名/
     魔術位元組/過大/allowed_root）；width/height 必為 32 倍數（節點 step=32）。
 
-    allowed_root（Chief 決策 c，2026-12-23）：**預設 None＝不設根、行為不變**
-    （幀路徑僅經 D6 既有驗證）；**有設定時**，根外／不安全路徑一律拒
-    ``FL2VA_UNSAFE_PATH``（复用 scene3d_exchange._validate_safe_path，A8 工具）；
-    測試見 backend/tests/test_fp180_a10_fl2va.py。
+    allowed_root（FIX1(c)，必填無預設）：呼叫端必須固定傳入幀根；未傳
+    ``TypeError``、傳 None/空值 → ``FL2VA_UNSAFE_PATH``。根檢查排在存在/目錄/
+    副檔名/大小/魔數之前，相對路徑以 root 解析、回傳驗證後解析路徑
+    （复用 scene3d_exchange._validate_safe_path，A8 工具）；測試見
+    backend/tests/test_fp180_a10_fl2va.py。
     """
     if tail_frame is not None:
         raise ValueError(
@@ -856,6 +891,7 @@ def build_h3_fl2va_workflow(
         "mode": mode,
         "nodes": nodes,
         "limitations": limitations,
+        "unresolved_risks": list(FL2VA_UNRESOLVED_RISKS),
         "media_semantics": {
             "first_frame": {"role": "first_frame", "path": first},
             "last_frame": {"role": "last_frame", "path": last},
