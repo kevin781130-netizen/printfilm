@@ -1,8 +1,8 @@
 """FP-G2：三視圖 REST + MCP 接通 CharacterTurnaroundService（ComfyUI 一律 mock）。
 
 真實產圖 GATED NOT RUN：``_comfy_post_prompt`` 以假函式取代，絕不連 127.0.0.1:8188。
-MCP：generate 閘門 + 委 service 回 task_id；REST 請求需人類 owner + 確認卡 token
-consume；approve-and-lock 僅人類 session。
+MCP（方案 B）：generate 閘門後只回 approval_required＋建卡指引，絕不呼 service；
+REST 請求需人類 owner + 確認卡 token consume；approve-and-lock 僅人類 session。
 """
 from __future__ import annotations
 
@@ -276,7 +276,7 @@ async def _mcp_rpc(Session, name, args, *, allow_write=True, allow_generate=None
         await db.close()
 
 
-async def test_mcp_request_returns_task_id_with_generate(env, comfy):
+async def test_mcp_request_returns_approval_required_with_generate(env, comfy):
     ids, Session = env
     resp = await _mcp_rpc(Session, "drama_request_character_turnaround",
                           {"project_id": ids["proj"], "asset_id": ids["asset"],
@@ -284,11 +284,13 @@ async def test_mcp_request_returns_task_id_with_generate(env, comfy):
                           allow_generate=True, projects=frozenset({ids["proj"]}))
     assert "error" not in resp, resp
     data = resp["result"]["structuredContent"]
-    assert data["status"] == "queued" and data["task_id"] == "turnaround-p1"
-    assert data["turnaround_spec"]["task_id"] == "turnaround-p1"
-    assert len(comfy) == 3
-    written = cts._read_spec(ids["proj"], ids["asset"])
-    assert written is not None and written.task_id == "turnaround-p1"
+    assert data["status"] == "approval_required"
+    assert data["turnaround_spec"]["status"] == "approval_required"
+    assert data["turnaround_spec"]["task_id"] is None
+    assert data["confirmation_card_request"]["operation"] == "generation_schedule"
+    assert data["confirmation_card_request"]["payload"]["character_id"] == ids["asset"]
+    assert comfy == []  # MCP 不觸發 ComfyUI
+    assert cts._read_spec(ids["proj"], ids["asset"]) is None  # 未寫 spec、未入列
 
 
 async def test_mcp_request_requires_explicit_generate_scope(env, comfy):
@@ -313,19 +315,17 @@ async def test_mcp_request_asset_cross_project_and_name_only(env, comfy):
                           {"project_id": ids["proj"], "character_name": "Lin",
                            "style_prompt": "3D"},
                           allow_generate=True, projects=frozenset({ids["proj"]}))
-    assert resp["result"]["structuredContent"]["task_id"] == "turnaround-p1"
+    assert resp["result"]["structuredContent"]["status"] == "approval_required"
+    assert comfy == []
 
 
-async def test_mcp_request_comfy_failure_does_not_fake_task_id(env, monkeypatch):
+async def test_mcp_request_never_calls_comfy_even_with_token_arg(env, comfy):
+    # MCP 不消費 token、不呼叫 service：夾帶 approval_token 亦然，仍只回需核准。
     ids, Session = env
-
-    def _boom(prompt_body, client_tag):
-        raise RuntimeError("comfy down")
-
-    monkeypatch.setattr(cts, "_comfy_post_prompt", _boom)
     resp = await _mcp_rpc(Session, "drama_request_character_turnaround",
-                          {"project_id": ids["proj"], "asset_id": ids["asset"]},
+                          {"project_id": ids["proj"], "asset_id": ids["asset"],
+                           "approval_token": "bogus-token", "confirm": True},
                           allow_generate=True, projects=frozenset({ids["proj"]}))
     data = resp["result"]["structuredContent"]
-    assert data["status"] == "queued" and data["turnaround_spec"]["task_id"] is None
-    assert "task_id" not in data
+    assert data["status"] == "approval_required"
+    assert comfy == []
