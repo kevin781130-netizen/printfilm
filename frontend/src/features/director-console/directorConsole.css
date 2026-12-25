@@ -36,9 +36,33 @@
 
 .dc-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(260px, .9fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+  gap: 20px;
   align-items: start;
+}
+
+/* 兩欄卡片不被壓縮成直排：子欄允許收縮但維持最小寬度，標題區改直排給 h2 完整寬度。 */
+.dc-grid > * {
+  min-width: 0;
+}
+
+.dc-grid > .pf-card > .pf-section-head {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.dc-grid .pf-section-head h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dc-grid .pf-section-head p {
+  max-width: 60ch;
+}
+
+/* 導演台不顯示右下角浮動鈕：非 Solo 模式亦不得遮擋底部「下一步」等主按鈕。 */
+body:has(.dc-page) .pf-wx-fab-root {
+  display: none;
 }
 
 @media (max-width: 900px) {
@@ -76,6 +100,11 @@
   font-size: 12px;
   color: #8fa6b8;
   margin-top: 10px;
+  line-height: 1.5;
+}
+
+.dc-hint > svg {
+  flex: none;
 }
 
 .dc-outline {
@@ -286,13 +315,19 @@
   color: #fff;
 }
 
+.dc-lock {
+  min-width: 0;
+}
+
 .dc-lock-state {
   font-size: 13px;
+  line-height: 1.6;
   padding: 10px 12px;
   border-radius: 8px;
   background: rgba(10, 24, 38, .6);
   color: #b9d2e3;
   margin: 0 0 12px;
+  overflow-wrap: anywhere;
 }
 
 .dc-lock-state.is-locked {
@@ -359,10 +394,10 @@
   gap: 2px;
   padding: 6px;
   border-radius: 6px;
-  background: rgba(74, 108, 247, .22);
-  border-top: 3px solid #4a6cf7;
+  background: rgba(74, 108, 247, .42);
+  border-top: 3px solid #8fb0ff;
   font-size: 11px;
-  color: #dbe8f1;
+  color: #ffffff;
 }
 
 .dc-timeline-label {
@@ -370,7 +405,7 @@
 }
 
 .dc-timeline-range {
-  color: #a9c0d0;
+  color: #e3ecf4;
 }
 
 .dc-select {
@@ -482,14 +517,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .dc-view-card h3 {
   margin: 0;
   font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .dc-view-badge {
+  flex: none;
   font: 800 11px/1 ui-monospace, monospace;
   padding: 4px 8px;
   border-radius: 999px;
