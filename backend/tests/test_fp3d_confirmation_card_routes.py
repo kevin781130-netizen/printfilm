@@ -291,6 +291,124 @@ async def test_agent_service_token_can_never_approve(tmp_path, monkeypatch, solo
         await env.engine.dispose()
 
 
+# FP3-D R2：Neon P2-1——Authorization 以空白／Tab／全角空白等變形夾帶 Agent token 不得放行。
+_RAW = "agent-secret-token-1"
+_BYPASS_AUTH = [
+    f" Bearer {_RAW}",             # 前導空白（Neon 重現）
+    f"Bearer\t{_RAW}",            # Tab 分隔（Neon 重現）
+    f"Bearer   {_RAW}",           # 多空白
+    f"Bearer {_RAW} ",            # 尾端空白
+    f"\tBearer\t \t{_RAW}\t",   # 混合
+    f"Bearer\u3000{_RAW}",        # 全角空白
+    f"\u3000Bearer {_RAW}",
+    f"BeArEr {_RAW}",             # scheme 大小寫
+    f"Bearer\u00a0{_RAW}",        # NBSP
+    _RAW,                         # 無 scheme 純 token
+    f"Basic {_RAW}",              # 錯 scheme 仍夾帶 token
+    f"Token {_RAW} extra",
+]
+
+
+def _wire(value: str, enc: str = "utf-8") -> bytes:
+    """以原始位元組送出（httpx 不接受非 ASCII str 標頭）；Unicode 空白以 utf-8 上線。"""
+    return value.encode(enc)
+
+
+@pytest.mark.parametrize("auth", _BYPASS_AUTH)
+@pytest.mark.parametrize("solo,extra", [(True, ORIGIN), (False, {})])
+async def test_r2_agent_token_whitespace_variants_never_approve(tmp_path, monkeypatch, auth, solo, extra):
+    env = await _setup(tmp_path, monkeypatch, solo=solo)
+    try:
+        await _register_agent_token(env, _RAW)
+        card = await _card(env, env.p_owner)
+        async with _client(env.app) as client:
+            resp = await client.post(_url(env.p_owner, card["card_id"]),
+                                     headers={"Authorization": _wire(auth), **extra})
+            assert resp.status_code == 403, (auth, resp.text)
+            assert resp.json()["detail"]["code"] == "AGENT_TOKEN_NOT_ALLOWED"
+            assert "approval_token" not in resp.text
+        row = await _row(env, card["card_id"])
+        assert row.status == "pending" and row.approval_token_hash is None
+    finally:
+        await env.engine.dispose()
+
+
+@pytest.mark.parametrize("hdr", ["X-API-Key", "X-Agent-Token", "Proxy-Authorization", "Api-Key"])
+async def test_r2_agent_token_in_other_credential_headers_rejected(tmp_path, monkeypatch, hdr):
+    env = await _setup(tmp_path, monkeypatch, solo=True)
+    try:
+        await _register_agent_token(env, _RAW)
+        card = await _card(env, env.p_owner)
+        async with _client(env.app) as client:
+            resp = await client.post(_url(env.p_owner, card["card_id"]), headers={hdr: _RAW, **ORIGIN})
+            assert resp.status_code == 403 and resp.json()["detail"]["code"] == "AGENT_TOKEN_NOT_ALLOWED"
+            # 雙標頭：Authorization 放無害值、token 藏在 X-API-Key
+            resp = await client.post(_url(env.p_owner, card["card_id"]),
+                                     headers={"Authorization": "Bearer not-a-real-token", hdr: f" {_RAW}", **ORIGIN})
+            assert resp.status_code == 403
+        assert (await _row(env, card["card_id"])).status == "pending"
+    finally:
+        await env.engine.dispose()
+
+
+async def test_r2_agent_token_in_second_authorization_header_and_revoked(tmp_path, monkeypatch):
+    env = await _setup(tmp_path, monkeypatch, solo=True)
+    try:
+        await _register_agent_token(env, _RAW, revoked=True)
+        card = await _card(env, env.p_owner)
+        async with _client(env.app) as client:
+            resp = await client.post(
+                _url(env.p_owner, card["card_id"]),
+                headers=[("Authorization", "Bearer decoy"), ("Authorization", f"\tBearer {_RAW}"),
+                         ("Origin", "http://localhost:5173")])
+        assert resp.status_code == 403 and resp.json()["detail"]["code"] == "AGENT_TOKEN_NOT_ALLOWED"
+        assert (await _row(env, card["card_id"])).status == "pending"
+    finally:
+        await env.engine.dispose()
+
+
+async def test_r2_unregistered_or_garbage_credentials_do_not_trip_gate(tmp_path, monkeypatch):
+    """閘門只攔已登記 token：人類在 solo 下帶無害標頭仍可核准（無誤殺）。"""
+    env = await _setup(tmp_path, monkeypatch, solo=True)
+    try:
+        await _register_agent_token(env, _RAW)
+        card = await _card(env, env.p_owner)
+        async with _client(env.app) as client:
+            resp = await client.post(_url(env.p_owner, card["card_id"]),
+                                     headers={"Authorization": "Bearer something-else x", "X-API-Key": "nope", **ORIGIN})
+        assert resp.status_code == 200 and resp.json().get("approval_token")
+    finally:
+        await env.engine.dispose()
+
+
+@pytest.mark.parametrize("solo,extra", [(True, ORIGIN), (True, {}), (False, {})])
+@pytest.mark.parametrize("auth", [f"Bearer {_RAW}", f" Bearer {_RAW}", f"Bearer\t{_RAW}", _RAW])
+async def test_r2_get_endpoint_also_rejects_agent_token(tmp_path, monkeypatch, solo, extra, auth):
+    env = await _setup(tmp_path, monkeypatch, solo=solo)
+    try:
+        await _register_agent_token(env, _RAW)
+        card = await _card(env, env.p_owner)
+        async with _client(env.app) as client:
+            resp = await client.get(_url(env.p_owner, card["card_id"], ""), headers={"Authorization": auth, **extra})
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"]["code"] == "AGENT_TOKEN_NOT_ALLOWED"
+        assert "payload" not in resp.text
+    finally:
+        await env.engine.dispose()
+
+
+async def test_r2_get_sets_no_store_for_owner(tmp_path, monkeypatch):
+    env = await _setup(tmp_path, monkeypatch, solo=True)
+    try:
+        card = await _card(env, env.p_owner)
+        async with _client(env.app) as client:
+            resp = await client.get(_url(env.p_owner, card["card_id"], ""))
+        assert resp.status_code == 200
+        assert resp.headers.get("cache-control") == "no-store"
+    finally:
+        await env.engine.dispose()
+
+
 # ============================ solo 模式（沿用 approval_routes 閘門） ============================
 
 async def test_solo_requires_browser_origin_for_approve(tmp_path, monkeypatch):
@@ -375,5 +493,35 @@ async def test_approve_through_real_drama_router_dependencies(tmp_path, monkeypa
             resp = await client.post(_url(env.p_owner, card["card_id"]))
         assert resp.status_code == 200, resp.text
         assert "approval_token" in resp.json()
+    finally:
+        await env.engine.dispose()
+
+
+async def test_r2_latin1_wire_unicode_whitespace_rejected(tmp_path, monkeypatch):
+    env = await _setup(tmp_path, monkeypatch, solo=True)
+    try:
+        await _register_agent_token(env, _RAW)
+        card = await _card(env, env.p_owner)
+        async with _client(env.app) as client:
+            resp = await client.post(_url(env.p_owner, card["card_id"]),
+                                     headers={"Authorization": f"Bearer\u00a0{_RAW}".encode("latin-1"), **ORIGIN})
+        assert resp.status_code == 403
+        assert (await _row(env, card["card_id"])).status == "pending"
+    finally:
+        await env.engine.dispose()
+
+
+async def test_r2_agent_token_hidden_among_many_fragments_still_rejected(tmp_path, monkeypatch):
+    """片段數超過單批查詢上限（100）時，命中不論落在哪一批都必須被拒。"""
+    env = await _setup(tmp_path, monkeypatch, solo=True)
+    try:
+        await _register_agent_token(env, _RAW)
+        card = await _card(env, env.p_owner)
+        decoys = " ".join(f"decoy{i:04d}" for i in range(350))
+        async with _client(env.app) as client:
+            resp = await client.post(_url(env.p_owner, card["card_id"]),
+                                     headers={"Authorization": f"{decoys} {_RAW}", **ORIGIN})
+        assert resp.status_code == 403
+        assert (await _row(env, card["card_id"])).status == "pending"
     finally:
         await env.engine.dispose()

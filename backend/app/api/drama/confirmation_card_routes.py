@@ -6,7 +6,7 @@
   （核准端點不宣告任何 body 模型，夾帶欄位一律被忽略）。
 - Agent 服務 token（MCP 用的 Bearer）一律不得呼叫：持有已登記 Agent token 即 403
   ``AGENT_TOKEN_NOT_ALLOWED``（不論模式、不論 Origin；撤銷／過期 token 亦拒）。
-- solo mode 沿用 approval_routes 的瀏覽器來源閘門（Origin／Referer 須為本機前端）；GET 只做擁有者檢查。
+- solo mode 沿用 approval_routes 的瀏覽器來源閘門（Origin／Referer 須為本機前端）；GET 只做擁有者檢查（同樣掛 Agent 閘門與 no-store）。
   誠實聲明：同機同帳號程式仍可偽造 Origin，閘門不是密碼學保證——與既有核准端點相同，不放寬。
 - 跨專案／非擁有者／未知卡一律回同形 404（``CONFIRMATION_CARD_NOT_FOUND``），不洩露專案或卡存在與否。
 - approval_token 只在核准成功的回應回傳一次（``Cache-Control: no-store``）；GET 與 MCP status 皆不回。
@@ -51,22 +51,47 @@ def _not_found() -> HTTPException:
     return HTTPException(404, dict(_NOT_FOUND))
 
 
+# 可能承載 Agent 服務 token 的標頭（deps／agent_mcp_auth 目前只認 Authorization；其餘為縱深防禦）。
+_AGENT_CREDENTIAL_HEADERS = (
+    "authorization", "proxy-authorization", "x-api-key", "x-agent-token", "x-agent-api-key",
+    "x-auth-token", "api-key",
+)
+_DIGEST_CHUNK = 100
+
+
+def _candidate_token_digests(request: Request) -> set[str]:
+    """從所有憑證標頭的原始位元組抽出每個以任意空白分隔的片段並雜湊。
+
+    刻意不依賴 scheme 解析：前導空白、Tab、多空白、無 scheme、重複標頭都以「任何片段命中即拒」處理。
+    原始值同時以 latin-1（Starlette 預設）與 utf-8 兩種解碼各拆一次，Unicode 空白（全角／NBSP）
+    不論以哪種編碼上線都會切開。
+    """
+    digests: set[str] = set()
+    for raw_name, raw_value in request.headers.raw:
+        if raw_name.decode("latin-1").lower() not in _AGENT_CREDENTIAL_HEADERS:
+            continue
+        for text in (raw_value.decode("latin-1"), raw_value.decode("utf-8", errors="replace")):
+            for fragment in text.split():  # str.split()：任意 Unicode 空白
+                try:
+                    digests.add(hash_agent_token(fragment))
+                except ValueError:
+                    continue
+    return digests
+
+
 async def _reject_agent_service_token(request: Request, db: AsyncSession = Depends(get_db)) -> None:
-    """MCP／Agent 服務 token 不得通過人類核准依賴（硬拒絕，與 Origin 閘門無關）。"""
-    scheme, _, raw = (request.headers.get("authorization") or "").partition(" ")
-    raw = raw.strip()
-    if scheme.lower() != "bearer" or not raw:
-        return
-    try:
-        digest = hash_agent_token(raw)
-    except ValueError:
-        return  # 含空白等畸形字串不可能是已登記 token
-    found = await db.scalar(select(AgentServiceToken.id).where(AgentServiceToken.token_hash == digest))
-    if found is not None:
-        raise HTTPException(
-            403,
-            {"code": "AGENT_TOKEN_NOT_ALLOWED", "message": "agent service tokens cannot act as a human approver"},
+    """MCP／Agent 服務 token 不得通過人類依賴（硬拒絕，與 Origin 閘門無關；含已撤銷 token）。"""
+    digests = sorted(_candidate_token_digests(request))
+    for i in range(0, len(digests), _DIGEST_CHUNK):
+        chunk = digests[i : i + _DIGEST_CHUNK]
+        found = await db.scalar(
+            select(AgentServiceToken.id).where(AgentServiceToken.token_hash.in_(chunk)).limit(1)
         )
+        if found is not None:
+            raise HTTPException(
+                403,
+                {"code": "AGENT_TOKEN_NOT_ALLOWED", "message": "agent service tokens cannot act as a human approver"},
+            )
 
 
 async def _require_owner_or_404(db: AsyncSession, project_id: int, user: User) -> None:
@@ -113,13 +138,16 @@ async def approve_confirmation_card(
 
 @router.get("/projects/{project_id}/confirmation-cards/{card_id}")
 async def get_confirmation_card(
+    response: Response,
     project_id: Annotated[int, Path(gt=0)],
     card_id: Annotated[str, Path(min_length=1, max_length=64)],
+    _agent_gate: None = Depends(_reject_agent_service_token),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """人類查看卡內容（operation／payload／狀態／過期）；不含 approval_token。"""
     await _require_owner_or_404(db, project_id, user)
+    response.headers["Cache-Control"] = "no-store"
     row = (
         await db.execute(
             select(ConfirmationCard).where(
