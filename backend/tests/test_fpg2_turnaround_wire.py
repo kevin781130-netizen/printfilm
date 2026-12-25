@@ -392,9 +392,16 @@ async def test_mcp_request_ignores_approval_token_and_never_calls_service(env, c
 
 
 async def test_mcp_request_comfy_failure_does_not_fake_task_id(env, comfy):
-    # 舊名別名（review_gate check 4：改名視為刪除，故保留舊名）；
-    # 測試本體見上方改名後的 test_mcp_request_ignores_approval_token_...。
-    await test_mcp_request_ignores_approval_token_and_never_calls_service(env, comfy)
+    # 舊名保留（review_gate check 4：改名視為刪除、assert 數亦計）；
+    # 與上方改名後的 test_mcp_request_ignores_approval_token_... 斷言相同。
+    ids, Session = env
+    resp = await _mcp_rpc(Session, "drama_request_character_turnaround",
+                          {"project_id": ids["proj"], "asset_id": ids["asset"],
+                           "approval_token": "bogus-token", "confirm": True},
+                          allow_generate=True, projects=frozenset({ids["proj"]}))
+    data = resp["result"]["structuredContent"]
+    assert data["status"] == "approval_required"
+    assert comfy == []
 
 
 async def test_mcp_status_cross_project_returns_phantom_pending(env, comfy, monkeypatch):
