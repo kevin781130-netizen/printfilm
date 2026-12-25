@@ -350,3 +350,82 @@ def test_require_generate_scope_explicit_true_only():
         with pytest.raises(cc.ConfirmationCardError) as exc:
             cc.require_generate_scope(bad)
         assert exc.value.code == "GENERATE_SCOPE_REQUIRED"
+
+
+# ============================ R3：非 UTC aware now / 過期邊界 ============================
+
+async def test_r3_aware_plus08_expiry_not_extended(db_factory):
+    """Neon 探針：+08:00 建 60 秒卡，存 UTC 08:01；1 小時後以真實 UTC 核准必拒。"""
+    t0_taipei = datetime(2026, 12, 25, 16, 0, tzinfo=timezone(timedelta(hours=8)))
+    async with db_factory() as db:
+        card = await cc.request_card(db, project_id=101, operation="generation_schedule",
+                                     payload=dict(PAYLOAD), expires_in_sec=60, now=t0_taipei)
+    assert card["expires_at"] == "2026-12-25T08:01:00+00:00"
+    async with db_factory() as db:  # 30 秒內（UTC）仍可核准
+        ok = await cc.approve_card(db, project_id=101, card_id=card["card_id"],
+                                   approver_id="h", approver_role="human",
+                                   now=datetime(2026, 12, 25, 8, 0, 30, tzinfo=timezone.utc))
+    assert ok["approval_token"]
+    async with db_factory() as db:  # 1 小時後必過期（舊 bug 會核准成功）
+        card2 = await cc.request_card(db, project_id=101, operation="generation_schedule",
+                                      payload=dict(PAYLOAD), expires_in_sec=60, now=t0_taipei)
+    async with db_factory() as db:
+        with pytest.raises(cc.ConfirmationCardError) as exc:
+            await cc.approve_card(db, project_id=101, card_id=card2["card_id"],
+                                  approver_id="h", approver_role="human",
+                                  now=datetime(2026, 12, 25, 9, 0, tzinfo=timezone.utc))
+        assert exc.value.code == "CARD_EXPIRED"
+
+
+async def test_r3_aware_minus12_and_expiry_point_is_expired(db_factory):
+    """-12:00 正規化為 UTC；到期時間點即過期（>= 邊界）。"""
+    t0_minus12 = datetime(2026, 12, 24, 20, 0, tzinfo=timezone(timedelta(hours=-12)))
+    async with db_factory() as db:
+        card = await cc.request_card(db, project_id=101, operation="generation_schedule",
+                                     payload=dict(PAYLOAD), expires_in_sec=60, now=t0_minus12)
+    assert card["expires_at"] == "2026-12-25T08:01:00+00:00"
+    async with db_factory() as db:
+        with pytest.raises(cc.ConfirmationCardError) as exc:
+            await cc.approve_card(db, project_id=101, card_id=card["card_id"],
+                                  approver_id="h", approver_role="human",
+                                  now=datetime(2026, 12, 25, 8, 1, 0, tzinfo=timezone.utc))
+        assert exc.value.code == "CARD_EXPIRED"
+    async with db_factory() as db:
+        st = await cc.get_card_status(db, project_id=101, card_id=card["card_id"],
+                                      now=datetime(2026, 12, 25, 8, 1, 0, tzinfo=timezone.utc))
+    assert st["status"] == "expired"
+
+
+async def test_r3_token_expiry_boundary_independent(db_factory):
+    """token 到期點獨立於卡到期：token_expires_at 提前到 T0+30，T0+30 consume 必拒。"""
+    card = await _request(db_factory, expires_in_sec=900)
+    token = (await _approve(db_factory, card["card_id"]))["approval_token"]
+    async with db_factory() as db:
+        row = (await db.execute(select(ConfirmationCard).where(
+            ConfirmationCard.id == card["card_id"]))).scalar_one()
+        row.token_expires_at = T0 + timedelta(seconds=30)
+        await db.commit()
+    with pytest.raises(cc.ConfirmationCardError) as exc:
+        await _consume(db_factory, token, now=T0 + timedelta(seconds=30))
+    assert exc.value.code == "APPROVAL_TOKEN_EXPIRED"
+
+
+async def test_r3_consume_at_exact_expiry_rejected(db_factory):
+    card = await _request(db_factory, expires_in_sec=60)
+    token = (await _approve(db_factory, card["card_id"]))["approval_token"]
+    with pytest.raises(cc.ConfirmationCardError) as exc:
+        await _consume(db_factory, token, now=T0 + timedelta(seconds=60))
+    assert exc.value.code == "APPROVAL_TOKEN_EXPIRED"
+
+
+async def test_r3_naive_now_treated_as_utc(db_factory):
+    naive = datetime(2026, 12, 25, 12, 0)  # 無 tzinfo：語意定義為已是 UTC
+    async with db_factory() as db:
+        card = await cc.request_card(db, project_id=101, operation="generation_schedule",
+                                     payload=dict(PAYLOAD), expires_in_sec=60, now=naive)
+    assert card["expires_at"] == (T0 + timedelta(seconds=60)).isoformat()
+    async with db_factory() as db:
+        ok = await cc.approve_card(db, project_id=101, card_id=card["card_id"],
+                                   approver_id="h", approver_role="human",
+                                   now=datetime(2026, 12, 25, 12, 0, 30))
+    assert ok["approval_token"]
