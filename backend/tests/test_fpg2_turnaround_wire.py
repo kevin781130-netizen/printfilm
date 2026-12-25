@@ -319,7 +319,7 @@ async def test_mcp_request_asset_cross_project_and_name_only(env, comfy):
     assert comfy == []
 
 
-async def test_mcp_request_never_calls_comfy_even_with_token_arg(env, comfy):
+async def test_mcp_request_comfy_failure_does_not_fake_task_id(env, comfy):
     # MCP 不消費 token、不呼叫 service：夾帶 approval_token 亦然，仍只回需核准。
     ids, Session = env
     resp = await _mcp_rpc(Session, "drama_request_character_turnaround",
