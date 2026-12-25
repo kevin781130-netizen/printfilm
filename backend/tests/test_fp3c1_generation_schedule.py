@@ -303,3 +303,72 @@ async def test_list_schedules_bad_status_type_maps_to_error(db_factory, bad_stat
     with pytest.raises(gs.GenerationScheduleError) as exc:
         await _list(db_factory, status=bad_status)
     assert exc.value.code == "INVALID_STATUS"
+
+
+# ============================ R3：P2-2 雙鍵衝突 / budget_verified ============================
+
+async def test_r3_dual_key_conflict_rejected_before_consume(db_factory):
+    """Neon 探針：duration=181 vs duration_sec=1 衝突必拒，且 token 不燒（可重用）。"""
+    bad = {"shot_ids": [999999, 888888], "shots": [{"duration": 181, "duration_sec": 1}]}
+    token = await _issue_token(db_factory, schedule=bad)
+    with pytest.raises(gs.GenerationScheduleError) as exc:
+        await _create(db_factory, token, schedule=bad)
+    assert exc.value.code == "INVALID_PAYLOAD"
+    # 未 consume：卡仍 approved、token 雜湊未被銷毀（重試同 schedule 仍 INVALID_PAYLOAD）
+    import hashlib
+    from sqlalchemy import select
+    async with db_factory() as db:
+        row = (await db.execute(select(ConfirmationCard).where(
+            ConfirmationCard.approval_token_hash ==
+            hashlib.sha256(token.encode()).hexdigest()))).scalar_one()
+    assert row.status == "approved" and row.approval_token_hash is not None
+    with pytest.raises(gs.GenerationScheduleError) as exc2:
+        await _create(db_factory, token, schedule=bad)
+    assert exc2.value.code == "INVALID_PAYLOAD"
+
+
+@pytest.mark.parametrize("bad_shot", [
+    {"duration": 181, "duration_sec": "181"},   # 型別不合
+    {"duration": True, "duration_sec": 181},    # bool 非數字
+    {"duration": 181, "duration_sec": None},    # 型別不合
+])
+async def test_r3_dual_key_type_mismatch_rejected(db_factory, bad_shot):
+    bad = {"shot_ids": [1], "shots": [bad_shot]}
+    token = await _issue_token(db_factory, schedule=bad)
+    with pytest.raises(gs.GenerationScheduleError) as exc:
+        await _create(db_factory, token, schedule=bad)
+    assert exc.value.code == "INVALID_PAYLOAD"
+    assert (await _list(db_factory))["count"] == 0
+
+
+async def test_r3_dual_key_equal_values_allowed(db_factory):
+    sched = {"shot_ids": [1], "shots": [{"duration": 181, "duration_sec": 181}]}
+    token = await _issue_token(db_factory, schedule=sched)
+    result = await _create(db_factory, token, schedule=sched)
+    assert result["status"] == "pending" and result["budget_verified"] is False
+
+
+async def test_r3_decoupled_shot_ids_marked_unverified(db_factory):
+    """自報 shots 與 shot_ids 脫鉤（不存在的 shot_ids）仍入列，但必須標記未驗證。"""
+    sched = {"shot_ids": [999999, 888888], "shots": [{"duration": 181}]}
+    token = await _issue_token(db_factory, schedule=sched)
+    result = await _create(db_factory, token, schedule=sched)
+    assert result["status"] == "pending"
+    assert result["budget_verified"] is False
+    assert (await _list(db_factory))["schedules"][0]["budget_verified"] is False
+
+
+async def test_r3_create_now_aware_plus08_normalized(db_factory):
+    """段1 同步修：create_schedule 的 now 以 +08:00 注入，consume 不因偏移誤判過期。"""
+    token = await _issue_token(db_factory)
+    t_plus08 = datetime(2026, 12, 25, 20, 0, 2, tzinfo=timezone(timedelta(hours=8)))
+    result = await _create(db_factory, token, now=t_plus08)
+    assert result["status"] == "pending"
+
+
+def test_r3_resolve_now_converts_aware_to_utc():
+    plus8 = datetime(2026, 12, 25, 20, 0, tzinfo=timezone(timedelta(hours=8)))
+    assert gs._resolve_now(plus8) == datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    minus12 = datetime(2026, 12, 25, 0, 0, tzinfo=timezone(timedelta(hours=-12)))
+    assert gs._resolve_now(minus12) == datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    assert gs._resolve_now(datetime(2026, 12, 25, 12, 0)) == T0  # naive 視為 UTC

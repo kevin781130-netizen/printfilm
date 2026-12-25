@@ -12,6 +12,9 @@
   原排程 ``replayed=True``；同 token 異 payload 拒 ``IDEMPOTENCY_KEY_REUSED``。
 - ``list_schedules`` 只查本專案，跨專案/未知專案回空列表（同形）。
 - 本模組不 import dispatch/ComfyUI，入列後不派發生成。
+- 入列時 ``shots`` 為呼叫端自報值（未查 DB 核對 ``shot_ids`` 存在/歸屬/實長）：
+  列一律標記 ``budget_verified=False``；FP3-E 派發前必須重驗 shot_ids 歸屬
+  與真實鏡長 >=181s，未重驗通過不得派發。
 """
 from __future__ import annotations
 
@@ -54,11 +57,18 @@ def _validate_project_id(project_id: Any) -> int:
 
 
 def _resolve_now(now: datetime | None) -> datetime:
+    """正規化為 UTC aware datetime（同 confirmation_card._resolve_now，FP3 R3 P2-1）。
+
+    帶時區的 ``now`` 一律 ``.astimezone(timezone.utc)``；naive datetime 語意
+    明確定義為「已是 UTC」，直接補上 ``timezone.utc``。
+    """
     if now is None:
         return datetime.now(timezone.utc)
     if not isinstance(now, datetime):
         raise _fail("INVALID_NOW", "now must be a datetime")
-    return now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
 
 
 def _validate_schedule(schedule: Any) -> None:
@@ -74,6 +84,19 @@ def _validate_schedule(schedule: Any) -> None:
             raise _fail("INVALID_PAYLOAD", "each shot must be an object")
         if "duration" not in shot and "duration_sec" not in shot:
             raise _fail("INVALID_PAYLOAD", "each shot needs duration or duration_sec")
+        if "duration" in shot and "duration_sec" in shot:
+            # P2-2：雙欄位同時出現且值不同（或任一欄位型別不合）一律 fail-closed，
+            # 不得讓預算閘門靜默只讀 duration 而與自報 duration_sec 脫鉤。
+            # 兩值相等的重複宣告無歧義，允許通過。單欄位型別錯誤維持既有
+            # 預算閘門 PREPROD_TOTAL_LENGTH_INVALID 語意，不在此攔截。
+            for key in ("duration", "duration_sec"):
+                if isinstance(shot[key], bool) or not isinstance(shot[key], (int, float)):
+                    raise _fail("INVALID_PAYLOAD", f"each shot {key} must be a number")
+            if float(shot["duration"]) != float(shot["duration_sec"]):
+                raise _fail(
+                    "INVALID_PAYLOAD",
+                    "shot duration and duration_sec conflict; declare only one",
+                )
     if "shot_ids" in schedule:
         ids = schedule["shot_ids"]
         if not isinstance(ids, list) or not ids or any(not _is_int(i) or i <= 0 for i in ids):
@@ -91,6 +114,7 @@ def _serialize(row: GenerationSchedule) -> dict[str, Any]:
         "schedule": row.schedule,
         "payload_hash": row.payload_hash,
         "status": row.status,
+        "budget_verified": bool(getattr(row, "budget_verified", False)),
         "created_at": row.created_at.isoformat() if row.created_at is not None else None,
     }
 
@@ -167,6 +191,7 @@ async def create_schedule(
         payload_hash=digest,
         approval_token_hash=token_hash,
         status=STATUS_PENDING,
+        budget_verified=False,  # 入列自報 shots，未經 DB 重驗（FP3-E 派發前責任）
     )
     db.add(row)
     try:
