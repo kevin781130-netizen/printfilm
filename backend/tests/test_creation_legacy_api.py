@@ -45,6 +45,9 @@ async def test_retired_conversation_endpoints_return_not_found(legacy_api, metho
 
 
 def test_only_legacy_project_handoff_is_registered_and_documented():
+    # tags 經 app/openapi_zh_tw.to_traditional（OpenCC s2twp）轉繁體；無 opencc 時
+    # 保留簡體原文，故 requirements 已釘 opencc-python-reimplemented、本測試 importorskip。
+    pytest.importorskip("opencc")
     from app.main import app
 
     paths = app.openapi()["paths"]
@@ -52,7 +55,8 @@ def test_only_legacy_project_handoff_is_registered_and_documented():
     assert creation_paths == {"/api/creation-sessions/{session_id}/open-editor"}
     operation = paths["/api/creation-sessions/{session_id}/open-editor"]["post"]
     # 文件顯示為繁體中文（台灣用語），見 app/openapi_zh_tw.py
-    assert operation["tags"] == ["科普項目與作品"]
+    # 產品原文簡體「科普项目与作品」經 OpenCC s2twp 應為「科普專案與作品」（專案，非項目）。
+    assert operation["tags"] == ["科普專案與作品"]
     assert "歷史" in operation["description"]
     assert operation["security"]
 
