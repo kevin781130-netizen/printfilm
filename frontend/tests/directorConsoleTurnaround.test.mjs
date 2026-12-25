@@ -226,6 +226,69 @@ test('approvalReducer rotate requires an image and preserves approval phase', ()
   assert.equal(rotatedApproved.beforeRotate, 'approved')
 })
 
+test('approvalReducer CONFIRM_APPROVE only takes effect from approving', () => {
+  // 核准卡不變量：idle／approved／estimate_gap 直接確認一律不變（M9 必紅）。
+  assert.equal(approvalReducer(idleApproval(), { type: 'CONFIRM_APPROVE', at: 1 }).phase, 'idle')
+  const approved = approvalReducer(
+    approvalReducer(idleApproval(), { type: 'APPROVE' }),
+    { type: 'CONFIRM_APPROVE', at: 1 },
+  )
+  assert.equal(approvalReducer(approved, { type: 'CONFIRM_APPROVE', at: 2 }).phase, 'approved')
+  const gap = approvalReducer(idleApproval(), {
+    type: 'START_REGENERATE', kind: 'image', modelId: 'm', durationSec: 5,
+  })
+  assert.equal(gap.phase, 'estimate_gap')
+  assert.equal(approvalReducer(gap, { type: 'CONFIRM_APPROVE', at: 3 }).phase, 'estimate_gap')
+})
+
+test('sanitizeMediaUrl rejects traversal even under a valid prefix and encoded variants', () => {
+  for (const bad of [
+    '/static/../x.png',
+    '/api/a/../../x',
+    '/static/..%2fx.png',
+    '/static/..%2Fx.png',
+    '/static/%2e%2e/x.png',
+    '/api/..%5cx.png',
+    '/static/..\\x.png',
+  ]) {
+    assert.equal(sanitizeMediaUrl(bad), null, bad)
+  }
+  // 正規站內路徑仍接受。
+  assert.equal(sanitizeMediaUrl('/static/generated/p1/a.png'), '/static/generated/p1/a.png')
+})
+
+test('sanitizeMediaUrl rejects javascript: and Windows drive paths', () => {
+  for (const bad of [
+    'javascript:alert(1)',
+    'JaVaScRiPt:alert(1)',
+    'C:\\temp\\secret.png',
+    'C:/temp/secret.png',
+    'D:/static/x.png',
+  ]) {
+    assert.equal(sanitizeMediaUrl(bad), null, bad)
+  }
+})
+
+test('buildTurnaroundFromAssets drops zero-width characters from names', () => {
+  const result = buildTurnaroundFromAssets([
+    characterAsset({ name: '主角\u200b' }),
+    characterAsset({ id: 8, name: '主\u200b角' }),
+    characterAsset({ id: 9, name: '主\ufeff角' }),
+  ])
+  assert.equal(result.characters[0].name, '角色 #7')
+  assert.equal(result.characters[1].name, '角色 #8')
+  assert.equal(result.characters[2].name, '角色 #9')
+})
+
+test('TurnaroundPreviewPanel wires estimateRegeneration, sequence guard and preview-rotate label', () => {
+  const panel = readFileSync(new URL('../src/features/director-console/TurnaroundPreviewPanel.tsx', import.meta.url), 'utf8')
+  assert.ok(panel.includes('estimateRegeneration'))
+  assert.ok(panel.includes('預覽旋轉'))
+  assert.ok(!panel.includes('轉動畫'))
+  assert.ok(panel.includes('loadSeq'))
+  assert.ok(panel.includes('seq !== loadSeq.current'))
+})
+
 test('describeEstimateGap returns actionable text for every reason', () => {
   assert.match(describeEstimateGap('ESTIMATE_IMAGE_UNSUPPORTED'), /t2v/)
   assert.match(describeEstimateGap(MODEL_ID_REQUIRED), /模型 ID/)
