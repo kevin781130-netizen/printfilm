@@ -316,10 +316,13 @@ async def test_provider_exception_and_non_mapping_fail_closed(db_factory):
         raise RuntimeError("db down")
 
     async with db_factory() as db:
-        d1 = await evaluate_dispatch(db, 101, sid, allow_generate=True, shot_lengths_provider=boom)
+        d1 = await evaluate_dispatch(db, 101, sid, allow_generate=True,
+                                     now=T0 + timedelta(seconds=3),
+                                     shot_lengths_provider=boom)
     assert d1.reason == "SHOT_LOOKUP_FAILED"
     async with db_factory() as db:
         d2 = await evaluate_dispatch(db, 101, sid, allow_generate=True,
+                                     now=T0 + timedelta(seconds=3),
                                      shot_lengths_provider=lambda *a: [1, 2, 3])
     assert d2.reason == "SHOT_LOOKUP_FAILED"
 

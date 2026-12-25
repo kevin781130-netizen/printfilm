@@ -39,6 +39,26 @@ SCHEDULE = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _inject_fixed_now(monkeypatch):
+    """整合修正：handler 路徑的預設 now 注入固定 T0。
+
+    FP3-C2 測試以寫死 T0=2026-12-25 12:00 UTC 建立卡/token，token 過期後
+    （實際 now > T0+有效期）handler 路徑的 consume 會誤判過期；注入固定 now
+    使測試與 T0 一致。僅測試檔，最小 diff。
+    """
+    import app.services.confirmation_card as _cc
+    import app.services.generation_schedule as _gs
+
+    for _mod in (_cc, _gs):
+        _orig = _mod._resolve_now
+
+        def _resolve(now=None, _orig=_orig):
+            return T0 if now is None else _orig(now)
+
+        monkeypatch.setattr(_mod, "_resolve_now", _resolve)
+
+
 @pytest.fixture()
 async def session_factory(tmp_path):
     engine = create_async_engine(
