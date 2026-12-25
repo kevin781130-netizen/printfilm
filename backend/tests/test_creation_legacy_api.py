@@ -52,7 +52,7 @@ def test_only_legacy_project_handoff_is_registered_and_documented():
     assert creation_paths == {"/api/creation-sessions/{session_id}/open-editor"}
     operation = paths["/api/creation-sessions/{session_id}/open-editor"]["post"]
     # 文件顯示為繁體中文（台灣用語），見 app/openapi_zh_tw.py
-    assert operation["tags"] == ["科普專案與作品"]
+    assert operation["tags"] == ["科普項目與作品"]
     assert "歷史" in operation["description"]
     assert operation["security"]
 

@@ -34,7 +34,7 @@ async def test_retired_key_is_not_accepted_as_application_bearer():
     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="pf_live_retired_test_key")
     assert await _user_from_bearer(db, creds.credentials) is None
     with pytest.raises(HTTPException) as error:
-        await get_current_user(creds=creds, db=db)
+        await get_current_user(request=SimpleNamespace(), creds=creds, db=db)
     assert error.value.status_code == 401
     db.execute.assert_not_awaited()
 
