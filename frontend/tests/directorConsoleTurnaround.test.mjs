@@ -10,6 +10,7 @@ import {
   buildRegenerationEstimate,
   buildTurnaroundFromAssets,
   canEstimateTool,
+  createLoadGuard,
   describeEstimateGap,
   idleApproval,
   parseEstimateResponse,
@@ -280,13 +281,70 @@ test('buildTurnaroundFromAssets drops zero-width characters from names', () => {
   assert.equal(result.characters[2].name, '角色 #9')
 })
 
-test('TurnaroundPreviewPanel wires estimateRegeneration, sequence guard and preview-rotate label', () => {
+test('createLoadGuard only accepts the latest token and invalidates on cleanup', () => {
+  const guard = createLoadGuard()
+  const first = guard.next()
+  assert.equal(first, 1)
+  assert.equal(guard.isCurrent(first), true)
+  const second = guard.next()
+  assert.equal(second, 2)
+  assert.equal(guard.isCurrent(first), false) // 舊 token 在新 load 後失效
+  assert.equal(guard.isCurrent(second), true)
+  guard.invalidate() // cleanup：卸載/切換時失效在途請求
+  assert.equal(guard.isCurrent(second), false)
+  const third = guard.next()
+  assert.equal(guard.isCurrent(third), true)
+  assert.equal(guard.isCurrent(second), false)
+})
+
+test('createLoadGuard gates stale success and stale error the same way', async () => {
+  // 模擬面板 load 的守衛用法：成功與 catch 路徑都以 isCurrent 決定是否寫入。
+  const guard = createLoadGuard()
+  const writes = []
+  const load = async (id, reject = false) => {
+    const token = guard.next()
+    try {
+      if (reject) throw new Error(`load ${id} failed`)
+      writes.push(['ok', id])
+    } catch {
+      if (!guard.isCurrent(token)) return // catch 路徑同樣守衛：舊錯誤不寫入
+      writes.push(['error', id])
+    }
+  }
+  const stale = guard.next()
+  await load(1) // 新 load 遞增序號，舊 token 失效
+  assert.equal(guard.isCurrent(stale), false)
+  await load(2, true) // 最新請求失敗才寫錯誤
+  assert.deepEqual(writes, [['ok', 1], ['error', 2]])
+  const staleError = guard.next()
+  await load(3)
+  assert.equal(guard.isCurrent(staleError), false) // 舊 catch 不得寫入
+  assert.deepEqual(writes, [['ok', 1], ['error', 2], ['ok', 3]])
+})
+
+test('sanitizeMediaUrl rejects double-encoded traversal and malformed percent (fail-closed)', () => {
+  for (const bad of [
+    '/static/%252e%252e/x.png',
+    '/static/%252e%252e%252fx.png',
+    '/static/%252e%252e%255cx.png',
+    '/static/%2525252e%2525252e/x.png', // 三重編碼：超過 3 次解碼上限，靠 %25 拒止
+    '/static/100%.png', // 畸形 %：解碼拋例外，必須拒絕而非放行
+    '/static/%zz.png',
+  ]) {
+    assert.equal(sanitizeMediaUrl(bad), null, bad)
+  }
+  // 單層編碼的合法名稱仍接受。
+  assert.equal(sanitizeMediaUrl('/static/a%20b.png'), '/static/a%20b.png')
+})
+
+test('TurnaroundPreviewPanel wires estimateRegeneration, load guard and preview-rotate label', () => {
   const panel = readFileSync(new URL('../src/features/director-console/TurnaroundPreviewPanel.tsx', import.meta.url), 'utf8')
   assert.ok(panel.includes('estimateRegeneration'))
   assert.ok(panel.includes('預覽旋轉'))
   assert.ok(!panel.includes('轉動畫'))
-  assert.ok(panel.includes('loadSeq'))
-  assert.ok(panel.includes('seq !== loadSeq.current'))
+  assert.ok(panel.includes('createLoadGuard'))
+  assert.ok(panel.includes('isCurrent'))
+  assert.ok(panel.includes('invalidate()'))
 })
 
 test('describeEstimateGap returns actionable text for every reason', () => {
