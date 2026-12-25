@@ -789,8 +789,6 @@ def _build_agent_mcp_server(
             raise ValueError(f"{exc.code}: {exc}") from None
         except ValueError as exc:  # domain validation errors (pm/tl/sa are ValueError subclasses)
             await db.rollback()
-            if getattr(exc, "code", None):  # 已帶穩定 CODE：保留「CODE: message」前綴
-                raise ValueError(f"{exc.code}: {exc}") from None
             raise ValueError(f"{getattr(exc, 'code', 'VALIDATION_ERROR')}: {exc}") from None
         except Exception:
             await db.rollback()
