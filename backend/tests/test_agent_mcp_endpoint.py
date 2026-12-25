@@ -151,7 +151,7 @@ async def test_agent_endpoint_read_scope_and_query_allow_write_is_ignored(agent_
     # FP-INT-01 export_preview_board +1（整併基準）= 40。
     # FP180-S2 計數同步（MCP_DEFERRED §3）：42 基線（1631d2d 實測綠）＋ preprod_plan/
     # preprod_commit +2（A7 重進；宿主 _project_data 已實作＋confirm gate）= 44。
-    assert len(tool_rows) == 44  # 42 (G2+G3) + FP180-S2 preprod_plan/preprod_commit +2
+    assert len(tool_rows) == 49  # 44 + FP-2 (W2473/S2) read-only +5（計數同步，非弱化）
     for row in tool_rows:
         assert row["outputSchema"]["type"] == "object"
         for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
@@ -367,7 +367,7 @@ async def test_s2_preprod_tools_registered_and_no_approve_entry(agent_env):
     client = agent_env["client"]
     tools = await _rpc(client, _READ_TOKEN, "tools/list")
     rows = tools.json()["result"]["tools"]
-    assert len(rows) == 44  # 42 基線 + FP180-S2 preprod_plan/preprod_commit +2
+    assert len(rows) == 49  # 44 + FP-2 (W2473/S2) read-only +5（計數同步，非弱化）
     by_name = {r["name"]: r for r in rows}
     assert by_name["preprod_plan"]["risk_level"] == "READ_ONLY"
     assert by_name["preprod_plan"]["annotations"]["readOnlyHint"] is True

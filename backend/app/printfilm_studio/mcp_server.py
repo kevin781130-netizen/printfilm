@@ -1019,6 +1019,94 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             },
         },
     ),
+    # ---- FP-2（W2473／S2）：唯讀 MCP 工具（三視圖／時間軸／預算／MV 音訊節拍）----
+    McpToolSpec(
+        name="drama_get_turnaround_status",
+        description=(
+            "Read-only: character turnaround (front/side/back) status for a generation task — "
+            "reports generation status and per-view image references. Never claims completion "
+            "without images; an unknown task id stays pending. FP-2 S2 category 1."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "task_id"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "task_id": {"type": "string", "maxLength": 128},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="timeline_get_cut",
+        description=(
+            "Read-only: one named timeline cut with its clips — per-clip durations, transitions, "
+            "track positions and source ranges (A6 timeline contract). FP-2 S2 category 2."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "cut_name"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "cut_name": {"type": "string", "maxLength": 128},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="timeline_list_cuts",
+        description=(
+            "Read-only: list all named timeline cuts (id/name/version) for a project. "
+            "An empty cut list is a valid result. FP-2 S2 category 2."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {"project_id": {"type": "integer"}},
+        },
+    ),
+    McpToolSpec(
+        name="get_phase_estimate",
+        description=(
+            "Read-only: estimated budget for a production phase (script/assets/videos/compose) "
+            "in fen and yuan, per the current billing configuration. Never submits a task. "
+            "FP-2 S2 category 3."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "phase"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "phase": {"type": "string", "maxLength": 32},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="mv_audio_timeline_plan",
+        description=(
+            "Read-only: plan a DB-free audio-driven MV timeline layout from a structured script — "
+            "per-scene narration durations, beats and transitions in milliseconds. "
+            "FP-2 S2 category 4 (A11 contract surface)."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "scenes"],
+            "properties": {
+                "project_id": {"type": "integer"},
+                "scenes": {"type": "array", "items": {"type": "object"}},
+                "wpm_fallback": {"type": "number"},
+                "scene_gap_ms": {"type": "integer", "minimum": 0},
+            },
+        },
+    ),
 )
 
 _TOOL_RISK_LEVELS = {
@@ -1072,6 +1160,12 @@ _TOOL_RISK_LEVELS = {
     # FP180-S2：preprod 重進（DEFERRED §2.1 read-only／§2.2 RISK_EDIT）。
     "preprod_plan": RISK_READ_ONLY,
     "preprod_commit": RISK_EDIT,
+    # FP-2（W2473／S2）：唯讀工具（三視圖狀態／時間軸讀取／階段預算／MV 音訊節拍規劃）。
+    "drama_get_turnaround_status": RISK_READ_ONLY,
+    "timeline_get_cut": RISK_READ_ONLY,
+    "timeline_list_cuts": RISK_READ_ONLY,
+    "get_phase_estimate": RISK_READ_ONLY,
+    "mv_audio_timeline_plan": RISK_READ_ONLY,
 }
 if set(_TOOL_RISK_LEVELS) != {spec.name for spec in MCP_TOOLS}:
     raise RuntimeError("Every MCP tool must have exactly one risk classification")
@@ -1118,6 +1212,12 @@ _IDEMPOTENT_TOOLS = frozenset(
         "assembly_build_plan",
         # FP-INT-01：看板固定檔名覆寫，輸出確定 → 冪等。
         "export_preview_board",
+        # FP-2（W2473／S2）：唯讀工具冪等。
+        "drama_get_turnaround_status",
+        "timeline_get_cut",
+        "timeline_list_cuts",
+        "get_phase_estimate",
+        "mv_audio_timeline_plan",
     }
 )
 
@@ -1303,6 +1403,50 @@ _TOOL_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "counts": {"type": "object"},
         },
     },
+    # FP-2（W2473／S2）唯讀工具輸出契約。
+    "drama_get_turnaround_status": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "task_id": {"type": "string"},
+            "status": {"type": "string"},
+            "image_paths": {"type": "array", "items": {"type": "string"}},
+            "error": {"type": "string"},
+        },
+    },
+    "timeline_get_cut": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "cut": {"type": "object"},
+            "clips": {"type": "array", "items": {"type": "object"}},
+        },
+    },
+    "timeline_list_cuts": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "cuts": {"type": "array", "items": {"type": "object"}},
+        },
+    },
+    "get_phase_estimate": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "phase": {"type": "string"},
+            "estimate_fen": {"type": "integer"},
+            "estimate_yuan": {"type": "number"},
+        },
+    },
+    "mv_audio_timeline_plan": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "scene_count": {"type": "integer"},
+            "total_duration_ms": {"type": "integer"},
+            "scene_layouts": {"type": "array", "items": {"type": "object"}},
+        },
+    },
 }
 
 # 由宿主注入的正式服務處理的工具（工具名 → 服務動作）。
@@ -1338,6 +1482,12 @@ _PROJECT_DATA_ACTIONS = {
     # FP180-S2：A7 preprod 重進（DEFERRED §2.3；宿主實作＝app/api/agent/mcp.py _project_data）。
     "preprod_plan": "preprod_plan",
     "preprod_commit": "preprod_commit",
+    # FP-2（W2473／S2）：唯讀工具委派宿主 _project_data（薄包裝後端既有 service）。
+    "drama_get_turnaround_status": "drama_get_turnaround_status",
+    "timeline_get_cut": "timeline_get_cut",
+    "timeline_list_cuts": "timeline_list_cuts",
+    "get_phase_estimate": "get_phase_estimate",
+    "mv_audio_timeline_plan": "mv_audio_timeline_plan",
 }
 
 CanvasResolver = Callable[[int], Awaitable[CanvasPort]]

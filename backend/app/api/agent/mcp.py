@@ -623,6 +623,79 @@ def _build_agent_mcp_server(
                     "script_id": result["script"].id,
                     "total_sec": result["total_sec"],
                 }
+
+            # ---- FP-2（W2473／S2）：唯讀工具薄包裝（後端既有 service，不重複業務邏輯）----
+            if action == "drama_get_turnaround_status":
+                # 三視圖狀態：委 CharacterTurnaroundService.get_turnaround_status（ComfyUI
+                # history＋spec）；無圖絕不宣稱 completed；未知 task 維持 pending。
+                # 輸出過濾：image_paths 僅保留檔名（ComfyUI 端若回全路徑，不外洩本機目錄
+                # 結構）；error 字串（可能含內部 URL）不通過 MCP 輸出。
+                from pathlib import PurePosixPath
+
+                from app.services.character_turnaround_service import CharacterTurnaroundService
+                task_id = str(args["task_id"])
+                status = CharacterTurnaroundService().get_turnaround_status(task_id)
+                image_paths: list[str] = []
+                for raw in status.get("image_paths") or []:
+                    name = PurePosixPath(str(raw).replace("\\", "/").rstrip("/")).name
+                    if name and name not in (".", ".."):
+                        image_paths.append(name)
+                return {"project_id": pid,
+                        "task_id": str(status.get("task_id", task_id)),
+                        "status": str(status.get("status", "pending")),
+                        "image_paths": image_paths}
+
+            if action == "timeline_get_cut":
+                # A6 timeline 契約讀取：cut＋clips（時長／轉場／軌道位置）。
+                cut_name = str(args["cut_name"])
+                cut = await tl.get_timeline_cut(db, pid, cut_name)
+                if cut is None:
+                    raise LookupError(
+                        f"TIMELINE_CUT_NOT_FOUND: cut {cut_name!r} not found in project {pid}")
+                clips = await tl.list_timeline_clips(db, pid, cut_name)
+                return {"project_id": pid, "cut": _cut_out(cut),
+                        "clips": [_clip_out(c) for c in clips]}
+
+            if action == "timeline_list_cuts":
+                cuts = await tl.list_timeline_cuts(db, pid)
+                return {"project_id": pid, "cuts": [_cut_out(c) for c in cuts]}
+
+            if action == "get_phase_estimate":
+                # 預算／預估引用：委 billing estimate_phase_fen（與 REST /api/tools/estimate
+                # 同源計費）；只估算、絕不提交任務。
+                from app.models import Project
+                from app.services.billing.estimates import estimate_phase_fen
+                phase = str(args["phase"])
+                project = await db.get(Project, pid, populate_existing=True)
+                if project is None:
+                    raise LookupError(f"PROJECT_NOT_FOUND: project {pid} does not exist")
+                fen = estimate_phase_fen(project, phase)
+                return {"project_id": pid, "phase": phase, "estimate_fen": int(fen),
+                        "estimate_yuan": round(int(fen) / 100, 2)}
+
+            if action == "mv_audio_timeline_plan":
+                # MV 音訊／節拍：純計算 plan_audio_driven_layout（DB-free）；
+                # scenes 為 dict 清單（未知欄位由 service 拒止）。
+                from dataclasses import asdict
+
+                from app.services.audio_driven_timeline import (
+                    AudioDrivenBuildOptions,
+                    plan_audio_driven_layout,
+                )
+                scenes = args["scenes"]
+                if not isinstance(scenes, list):
+                    raise ValueError("INVALID_SCENES: scenes must be a list of scene objects")
+                opts_kwargs: dict[str, Any] = {}
+                if args.get("wpm_fallback") is not None:
+                    opts_kwargs["wpm_fallback"] = float(args["wpm_fallback"])
+                if args.get("scene_gap_ms") is not None:
+                    opts_kwargs["scene_gap_ms"] = int(args["scene_gap_ms"])
+                options = AudioDrivenBuildOptions(**opts_kwargs) if opts_kwargs else None
+                plan = plan_audio_driven_layout(scenes, options)
+                return {"project_id": pid, "scene_count": plan.scene_count,
+                        "total_duration_ms": int(plan.total_duration_ms),
+                        "scene_layouts": [asdict(lay) for lay in plan.scene_layouts]}
+
             raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
         except McpPermissionError:
             await db.rollback()
