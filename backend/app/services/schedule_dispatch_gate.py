@@ -7,13 +7,23 @@
 1. ``allow_generate`` 必須嚴格 ``True``（``require_generate_scope`` 語意）。
 2. 排程列必須屬於本次 ``project_id``；跨專案/未知一律同形 ``SCHEDULE_NOT_FOUND``。
 3. 排程 ``status`` 必須為 ``pending``。
-4. 必須查得到與排程 ``payload_hash``+``project_id`` 綁定的確認卡，且卡狀態為
-   ``consumed``（token 已一次性消費）並未過期（到期點即過期，``>=``）。
-5. 預算重驗（DB 為準）：``shot_ids`` 必須全部查得到且屬於該專案；實際鏡長
-   總和以 ``preprod_budget`` 邏輯（fsum、NaN/inf/<=0 fail-closed）重算，
-   須 >= 181 秒；與入列時自報 ``shots`` 不一致時以 DB 為準並拒
+4. 必須查得到與排程 ``card_id`` 綁定的確認卡（精確查 ``ConfirmationCard.id ==
+   row.card_id`` 且同專案），且卡狀態為 ``consumed``（token 已一次性消費）
+   並未過期（到期點即過期，``>=``）。不以 ``(project_id, payload_hash)``
+   撈卡：過期舊排程借用同 payload 新卡不得復活。
+5. 預算重驗（DB 為準）：``shot_ids`` 不得重複（``len(set(shot_ids)) != len(shot_ids)``
+   → ``SCHEDULE_INVALID``，且在計算鏡長之前）；``shot_ids`` 必須全部查得到且
+   屬於該專案；實際鏡長總和以 ``preprod_budget`` 邏輯（fsum、NaN/inf/<=0 fail-closed）
+   重算，須 >= 181 秒；與入列時自報 ``shots`` 不一致時以 DB 為準並拒
    ``SCHEDULE_BUDGET_MISMATCH``。入列時 ``shots`` 為自報值（列標記
    ``budget_verified=False``），派發前必須重驗。
+
+P3：``now`` 非 datetime 一律拒 ``INVALID_NOW``（不退回牆鐘）；
+``Shot.duration`` 為 None 時回明確 ``SHOT_DURATION_MISSING``。
+TOCTOU：本閘門純 SELECT 不持鎖；呼叫端須在同一 DB 交易內先以條件
+``UPDATE generation_schedules SET status='dispatched', budget_verified=True
+WHERE id=:sid AND project_id=:pid AND status='pending'`` 原子搶占並重跑
+閘門，避免雙派發或過期/改鏡長競態。
 
 鏡頭長度來源：預設 provider 查 ``app.models.Shot``（``shots.duration``，
 秒；``project_id`` 為外鍵，僅回屬於該專案的列）。呼叫端可注入
@@ -48,6 +58,10 @@ from app.services.preprod_budget import (
 
 #: shot_lengths_provider 契約：(db, project_id, shot_ids) -> {shot_id: duration_sec}
 ShotLengthsProvider = Any
+
+
+class ShotDurationMissingError(Exception):
+    """預設 provider 查到的某張屬本專案的 Shot 其 duration 為 None（P3）。"""
 
 
 @dataclass(frozen=True)
@@ -98,11 +112,15 @@ async def _default_shot_lengths(
     rows = (
         await db.execute(select(Shot).where(Shot.id.in_(shot_ids)))
     ).scalars().all()
-    return {
-        int(row.id): float(row.duration)
-        for row in rows
-        if int(row.project_id) == project_id
-    }
+    result: dict[int, float] = {}
+    for row in rows:
+        if int(row.project_id) != project_id:
+            continue
+        if row.duration is None:
+            # P3：Shot.duration None 一律明確 SHOT_DURATION_MISSING，不得被吞成 None。
+            raise ShotDurationMissingError(f"shot {row.id} has duration None")
+        result[int(row.id)] = float(row.duration)
+    return result
 
 
 async def _resolve_shot_lengths(
@@ -118,6 +136,8 @@ async def _resolve_shot_lengths(
         result = provider(db, project_id, shot_ids)
         if inspect.isawaitable(result):
             result = await result
+    except ShotDurationMissingError:
+        raise
     except Exception:
         return None
     if not isinstance(result, Mapping):
@@ -135,6 +155,13 @@ async def evaluate_dispatch(
     shot_lengths_provider: ShotLengthsProvider | None = None,
 ) -> DispatchDecision:
     """判斷一筆 pending 排程能否派發（只讀；不寫庫、不改 status）。"""
+    # P3：now 非 datetime 一律拒 INVALID_NOW（不退回牆鐘）
+    if now is not None and not isinstance(now, datetime):
+        return _deny(
+            "INVALID_NOW",
+            "now must be a datetime",
+            "pass a datetime instance",
+        )
     # 1. generate scope 嚴格 True
     if allow_generate is not True:
         return _deny(
@@ -162,31 +189,34 @@ async def evaluate_dispatch(
             f"schedule status is {row.status!r}, not pending",
             "re-issue a new schedule",
         )
-    # 4. 確認卡綁定：同專案＋同 payload_hash 的卡必須仍為 consumed 且未過期
+    # 4. 確認卡綁定：精確查 ConfirmationCard.id == row.card_id（P2-2：
+    # 不再以 (project_id, payload_hash) 撈卡；一卡一排程）
     now = _resolve_now(now)
-    cards = (
+    card_id = getattr(row, "card_id", None)
+    if not isinstance(card_id, str) or not card_id:
+        return _deny(
+            "CONFIRMATION_CARD_NOT_CONSUMED",
+            "schedule has no bound confirmation card id",
+            "re-issue a schedule after consume_approval bound the card",
+        )
+    card = (
         await db.execute(
             select(ConfirmationCard).where(
+                ConfirmationCard.id == card_id,
                 ConfirmationCard.project_id == project_id,
-                ConfirmationCard.payload_hash == row.payload_hash,
                 ConfirmationCard.operation == OPERATION_GENERATION_SCHEDULE,
             )
         )
-    ).scalars().all()
-    consumed = [c for c in cards if c.status == STATUS_CONSUMED]
-    if not consumed:
+    ).scalar_one_or_none()
+    if card is None or card.status != STATUS_CONSUMED:
         return _deny(
             "CONFIRMATION_CARD_NOT_CONSUMED",
             "no consumed confirmation card bound to this schedule",
             "obtain human approval and consume the approval token",
         )
-    live = [
-        c for c in consumed
-        if not (now >= _as_utc(c.card_expires_at) or (
-            c.token_expires_at is not None and now >= _as_utc(c.token_expires_at)
-        ))
-    ]
-    if not live:
+    if now >= _as_utc(card.card_expires_at) or (
+        card.token_expires_at is not None and now >= _as_utc(card.token_expires_at)
+    ):
         return _deny(
             "CONFIRMATION_CARD_EXPIRED",
             "bound confirmation card has expired",
@@ -204,7 +234,20 @@ async def evaluate_dispatch(
             "schedule.shot_ids must be a non-empty list of positive ints",
             "re-issue the schedule",
         )
-    lengths = await _resolve_shot_lengths(db, project_id, shot_ids, shot_lengths_provider)
+    if len(set(shot_ids)) != len(shot_ids):
+        return _deny(
+            "SCHEDULE_INVALID",
+            "schedule.shot_ids must be unique (duplicates inflate the budget)",
+            "re-issue the schedule with unique shot_ids",
+        )
+    try:
+        lengths = await _resolve_shot_lengths(db, project_id, shot_ids, shot_lengths_provider)
+    except ShotDurationMissingError:
+        return _deny(
+            "SHOT_DURATION_MISSING",
+            "a shot in this project has no duration",
+            "fix shot duration data",
+        )
     if lengths is None:
         return _deny(
             "SHOT_LOOKUP_FAILED",
