@@ -136,6 +136,31 @@ async def test_cross_project_token_rejected(db_factory):
     await _expect_error(db_factory, token, "APPROVAL_TOKEN_INVALID", project_id=202)
 
 
+async def test_cross_project_replay_after_create_rejected_no_leak(db_factory):
+    # P2-1：A（專案 101）建好排程後，B（專案 202）以同 token＋同 schedule（同 payload
+    # → 同 digest）呼叫 create。現碼 replay 查詢帶 project_id 過濾 → B 查不到 A 的列 →
+    # 轉入 consume 被拒（project 不符）；必回 APPROVAL_TOKEN_INVALID（與未知 token 同碼
+    # 同訊息），且不含 A 的 schedule_id／內容。突變 D7（replay 查詢拿掉 project_id）會使
+    # B 直接命中 A 的列回 replayed=True（洩漏 A 的排程）→ 本測試轉紅。
+    token = await _issue_token(db_factory, project_id=101)
+    first = await _create(db_factory, token)          # A 建排程（專案 101）
+    a_schedule_id = first["schedule_id"]
+    with pytest.raises((gs.GenerationScheduleError, cc.ConfirmationCardError)) as exc:
+        await _create(db_factory, token, project_id=202, schedule=dict(SCHEDULE))
+    assert exc.value.code == "APPROVAL_TOKEN_INVALID"
+    # 未知 token（專案 202）同碼同訊息。
+    with pytest.raises((gs.GenerationScheduleError, cc.ConfirmationCardError)) as exc2:
+        await _create(db_factory, "no-such-token", project_id=202, schedule=dict(SCHEDULE))
+    assert exc2.value.code == "APPROVAL_TOKEN_INVALID"
+    assert str(exc.value) == str(exc2.value)          # 同訊息
+    # 不含 A 的 schedule_id 或schedule 內容（plan_ref）。
+    err_text = str(exc.value)
+    assert str(a_schedule_id) not in err_text
+    assert "plan-9" not in err_text
+    # B 專案無排程列（未誤寫 A 的資料）。
+    assert (await _list(db_factory, project_id=202))["count"] == 0
+
+
 async def test_unknown_token_rejected(db_factory):
     await _expect_error(db_factory, "no-such-token", "APPROVAL_TOKEN_INVALID")
 
@@ -210,8 +235,10 @@ async def test_concurrent_create_same_key_only_one_success(db_factory):
     await asyncio.gather(attempt(), attempt())
     oks = [r for kind, r in results if kind == "ok"]
     errs = [r for kind, r in results if kind == "err"]
+    # P3-3：只成功 1 個（replayed=False）；另一個以 token 錯誤被拒（非 replayed、非崩潰）。
     assert len(oks) == 1 and oks[0]["replayed"] is False
     assert len(errs) == 1
+    assert errs[0] in ("APPROVAL_TOKEN_ALREADY_CONSUMED", "APPROVAL_TOKEN_INVALID")
     assert (await _list(db_factory))["count"] == 1
 
 
@@ -240,3 +267,39 @@ async def test_invalid_project_and_token_types(db_factory):
     await _expect_error(db_factory, token, "INVALID_PROJECT_ID", project_id=True)
     await _expect_error(db_factory, "", "INVALID_APPROVAL_TOKEN")
     await _expect_error(db_factory, None, "INVALID_APPROVAL_TOKEN")
+
+
+async def test_bool_project_id_rejected_by_schedule_validation(db_factory):
+    # P3-4b/D13：bool project_id 必須由 generation_schedule 自己的驗證層拒绝
+    # （GenerationScheduleError，發生在 consume 前）——不可依賴 confirmation_card consume
+    # 的獨立拒绝（同碼 INVALID_PROJECT_ID 但例外型別不同，會掩盖 D13：integration 層
+    # 兩者同碼同訊息不可區分）。突變 D13（_is_int 收 bool）→ 本測試收到的是
+    # ConfirmationCardError（consume 端）而非 GenerationScheduleError → pytest.raises
+    # 不捕获 → 轉紅。
+    token = await _issue_token(db_factory)
+    with pytest.raises(gs.GenerationScheduleError) as exc:
+        await _create(db_factory, token, project_id=True)
+    assert exc.value.code == "INVALID_PROJECT_ID"
+
+
+@pytest.mark.parametrize("overflow_shots", [
+    [{"duration": 10 ** 400}, {"duration": 90}, {"duration": 1}],   # float() 溢位
+    [{"duration": 1e308}, {"duration": 1e308}],                      # fsum 中間溢位
+])
+async def test_duration_overflow_maps_to_generation_schedule_error(db_factory, overflow_shots):
+    # P3-2：duration 溢位原生 OverflowError 必轉 GenerationScheduleError（fail-closed、
+    # 發生在 consume 前、不燒 token）。
+    bad = dict(SCHEDULE, shots=overflow_shots)
+    token = await _issue_token(db_factory)
+    with pytest.raises(gs.GenerationScheduleError) as exc:
+        await _create(db_factory, token, schedule=bad)
+    assert exc.value.code == "PREPROD_TOTAL_LENGTH_INVALID"
+    assert (await _list(db_factory))["count"] == 0   # 不燒 token／未寫列
+
+
+@pytest.mark.parametrize("bad_status", [[], {}])
+async def test_list_schedules_bad_status_type_maps_to_error(db_factory, bad_status):
+    # P3-2：status=[]/{} → 原生 TypeError（unhashable）必轉 GenerationScheduleError。
+    with pytest.raises(gs.GenerationScheduleError) as exc:
+        await _list(db_factory, status=bad_status)
+    assert exc.value.code == "INVALID_STATUS"

@@ -141,7 +141,10 @@ async def create_schedule(
     # 預算閘門在 consume 之前：缺口/非法一律 fail-closed 且不燒 token。
     try:
         sufficient = check_preprod_total_length(schedule["shots"])
-    except PreprodBudgetError:
+    except (PreprodBudgetError, OverflowError):
+        # P3-2：duration 溢位（10**400 → float() OverflowError；1e308+1e308 →
+        # math.fsum OverflowError）原生例外會變宿主 500；轉成穩定
+        # GenerationScheduleError（仍發生在 consume 前，不燒 token）。
         raise _fail(
             "PREPROD_TOTAL_LENGTH_INVALID", "total shot length cannot be computed"
         ) from None
@@ -197,7 +200,12 @@ async def list_schedules(
 ) -> dict[str, Any]:
     """只查本專案排程；跨專案/未知專案回空列表。"""
     project_id = _validate_project_id(project_id)
-    if status is not None and status not in _ALLOWED_STATUSES:
+    # P3-2：status=[]/{} 會在 `not in frozenset` 觸發原生 TypeError（unhashable）
+    # → 宿主 500；先驗型別（fail-closed → GenerationScheduleError），僅 str 才做
+    # 集合Membership 檢查。
+    if status is not None and (
+        not isinstance(status, str) or status not in _ALLOWED_STATUSES
+    ):
         raise _fail("INVALID_STATUS", f"status must be one of {sorted(_ALLOWED_STATUSES)}")
     query = select(GenerationSchedule).where(GenerationSchedule.project_id == project_id)
     if status is not None:
