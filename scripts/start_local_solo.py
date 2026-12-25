@@ -26,6 +26,10 @@ Usage:
     python scripts/start_local_solo.py --check          # validate only
     python scripts/start_local_solo.py                  # start backend
     python scripts/start_local_solo.py --host ::1 --port 8001
+
+Note: ``localhost`` is accepted by name only; if the machine's hosts file
+maps it to a non-loopback address, the server would bind there despite
+this launcher. Prefer an explicit ``127.0.0.1`` (the default) or ``::1``.
 """
 import argparse
 import ipaddress
@@ -47,6 +51,7 @@ _PROXY_ENV_KEYS = (
     "FORWARDED_HOST",
     "USE_X_FORWARDED_HOST",
     "PROXY_HEADERS",
+    "FORWARDED_ALLOW_IPS",
 )
 
 
@@ -54,8 +59,20 @@ class LauncherError(ValueError):
     """Fail-closed validation error; main() reports it and exits 2."""
 
 
+def _normalize_hostname(hostname):
+    """Canonical form handed to uvicorn: stripped, brackets removed, names
+    lower-cased, IP literals rendered canonically (``::1``, ``127.0.0.1``)."""
+    name = (hostname or "").strip()
+    if name.lower() == "localhost":
+        return "localhost"
+    try:
+        return str(ipaddress.ip_address(name))
+    except ValueError:
+        return name
+
+
 def parse_host_arg(raw):
-    """Split ``host[:port]`` / ``[ipv6][:port]``; return (hostname, port|None)."""
+    """Split ``host[:port]`` / ``[ipv6][:port]``; return (normalized hostname, port|None)."""
     text = (raw or "").strip()
     if not text:
         raise LauncherError("host must not be empty")
@@ -68,17 +85,17 @@ def parse_host_arg(raw):
         if rest:
             if not rest.startswith(":") or not rest[1:].isdigit():
                 raise LauncherError(f"invalid host/port: {raw!r}")
-            return hostname, int(rest[1:])
-        return hostname, None
+            return _normalize_hostname(hostname), int(rest[1:])
+        return _normalize_hostname(hostname), None
     if text.count(":") > 1:
         # Bare IPv6 literal, e.g. ::1 or fe80::1.
-        return text, None
+        return _normalize_hostname(text), None
     if ":" in text:
         hostname, _, port_text = text.rpartition(":")
         if not hostname or not port_text.isdigit():
             raise LauncherError(f"invalid host/port: {raw!r}")
-        return hostname, int(port_text)
-    return text, None
+        return _normalize_hostname(hostname), int(port_text)
+    return _normalize_hostname(text), None
 
 
 def is_loopback_host(hostname):
@@ -150,7 +167,8 @@ def main(argv=None):
     parser.add_argument("--host", default="127.0.0.1",
                         help="Bind host; must be loopback (default: 127.0.0.1). "
                              "0.0.0.0 and other addresses are refused.")
-    parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000).")
+    parser.add_argument("--port", type=int, default=None,
+                        help="Bind port (default: 8000, or the port embedded in --host).")
     parser.add_argument("--db", default=None,
                         help="Optional isolated SQLite database path "
                              "(sets DATABASE_URL for this process only).")

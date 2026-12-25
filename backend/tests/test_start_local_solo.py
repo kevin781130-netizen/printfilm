@@ -62,7 +62,14 @@ def test_production_environment_rejected(key, value):
         launcher.validate("127.0.0.1", _free_port(), _clean_env(**{key: value}))
 
 
-@pytest.mark.parametrize("key", list(launcher._PROXY_ENV_KEYS))
+# Hardcoded (not launcher._PROXY_ENV_KEYS) so dropping a key from the
+# launcher list cannot silently remove its test case.
+_PROXY_KEYS = ["TRUSTED_PROXY", "TRUSTED_PROXIES", "FILMPRINT_TRUSTED_PROXY",
+               "FORWARDED_HOST", "USE_X_FORWARDED_HOST", "PROXY_HEADERS",
+               "FORWARDED_ALLOW_IPS"]
+
+
+@pytest.mark.parametrize("key", _PROXY_KEYS)
 def test_proxy_configuration_rejected(key):
     with pytest.raises(launcher.LauncherError):
         launcher.validate("127.0.0.1", _free_port(), _clean_env(**{key: "127.0.0.1"}))
@@ -116,6 +123,86 @@ def test_check_rejects_production():
     result = _run_check(["--host", "127.0.0.1", "--port", str(_free_port())],
                         _clean_env(ENV="production"))
     assert result.returncode != 0
+
+
+@pytest.mark.parametrize("name", ["LOCALHOST", "LoCaLhOsT", " localhost ", "127.0.0.1", "::1"])
+def test_is_loopback_host_case_insensitive(name):
+    assert launcher.is_loopback_host(name) is True
+
+
+@pytest.mark.parametrize("port", [0, -1, 65536, 99999])
+def test_port_zero_and_out_of_range_rejected(port):
+    with pytest.raises(launcher.LauncherError):
+        launcher.validate("127.0.0.1", port, _clean_env())
+
+
+def test_embedded_port_conflict_rejected():
+    with pytest.raises(launcher.LauncherError):
+        launcher.validate("127.0.0.1:8001", 8000, _clean_env())
+
+
+def test_embedded_port_used_when_no_port_given():
+    port = _free_port()
+    hostname, resolved = launcher.validate(f"127.0.0.1:{port}", None, _clean_env())
+    assert hostname == "127.0.0.1" and resolved == port
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("  LOCALHOST  ", "localhost"), ("LocalHost", "localhost"),
+    ("[ ::1 ]", "::1"), ("[::1]", "::1"), (" ::1 ", "::1"),
+    ("127.0.0.1", "127.0.0.1"), (" 127.0.0.1 ", "127.0.0.1"),
+])
+def test_validate_returns_normalized_hostname(raw, expected):
+    hostname, _ = launcher.validate(raw, _free_port(), _clean_env())
+    assert hostname == expected
+
+
+def _fake_start(monkeypatch):
+    """Patch subprocess.call; return list capturing (argv, env, cwd)."""
+    calls = []
+
+    def fake_call(argv, cwd=None, env=None, **_kw):
+        calls.append({"argv": list(argv), "cwd": cwd, "env": dict(env or {})})
+        return 0
+
+    monkeypatch.setattr(launcher.subprocess, "call", fake_call)
+    return calls
+
+
+def test_main_start_argv_and_env(monkeypatch):
+    calls = _fake_start(monkeypatch)
+    monkeypatch.setenv("TASK_RUNTIME_ENABLED", "true")
+    port = _free_port()
+    assert launcher.main(["--host", "127.0.0.1", "--port", str(port)]) == 0
+    assert len(calls) == 1
+    argv = calls[0]["argv"]
+    assert argv[argv.index("--host") + 1] == "127.0.0.1"
+    assert argv[argv.index("--port") + 1] == str(port)
+    assert calls[0]["env"]["FILMPRINT_LOCAL_SOLO_MODE"] == "1"
+    assert calls[0]["env"]["TASK_RUNTIME_ENABLED"] == "false"
+
+
+def test_main_start_normalizes_host(monkeypatch):
+    calls = _fake_start(monkeypatch)
+    assert launcher.main(["--host", "  [::1] ", "--port", str(_free_port())]) == 0
+    argv = calls[0]["argv"]
+    assert argv[argv.index("--host") + 1] == "::1"
+
+
+def test_main_start_db_becomes_database_url(monkeypatch, tmp_path):
+    calls = _fake_start(monkeypatch)
+    db = tmp_path / "solo.db"
+    assert launcher.main(["--host", "127.0.0.1", "--port", str(_free_port()),
+                          "--db", str(db)]) == 0
+    url = calls[0]["env"]["DATABASE_URL"]
+    assert url.startswith("sqlite+aiosqlite:///")
+    assert url.endswith("solo.db")
+
+
+def test_main_rejects_bad_host_without_starting(monkeypatch):
+    calls = _fake_start(monkeypatch)
+    assert launcher.main(["--host", "0.0.0.0"]) != 0
+    assert calls == []
 
 
 def test_check_output_has_no_machine_paths_or_username():
