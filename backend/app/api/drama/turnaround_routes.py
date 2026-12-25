@@ -49,11 +49,16 @@ class ApproveLockIn(BaseModel):
 
 
 def _turnaround_payload(body: TurnaroundRequestIn) -> dict[str, Any]:
+    # seed 影響生成結果，必須納入 consume 雜湊：核准 A 的 seed 不得執行 B（P2）。
+    # service.request_turnaround 全部生成欄位（character_id/prompt/
+    # costume_version/seed）皆在此綁定；views 雖傳入但 service 固定三視圖，
+    # 仍納入以維持卡與請求一致。
     return {
         "character_id": body.character_id,
         "prompt": body.prompt,
         "costume_version": body.costume_version,
         "views": list(body.views),
+        "seed": body.seed,
     }
 
 
