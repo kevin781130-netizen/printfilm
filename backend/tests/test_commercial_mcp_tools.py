@@ -262,7 +262,7 @@ async def test_tools_list_includes_new_tools_with_annotations(env):
     # longstory +4、turnaround/identity +6、FP-INT-01 export_preview_board 已使基線達 42；
     # FP180-S2 preprod_plan/preprod_commit +2 → 44。此為計數/預期同步（非弱化：
     # 其餘斷言全數保留且更嚴——另見 test_agent_mcp_endpoint 之 S2 工具清單審計測試）。
-    assert len(rows) == 44  # 42 baseline (1631d2d measured) + FP180-S2 preprod +2
+    assert len(rows) == 53  # 44 + FP-2 read-only +5 + FP3-B +4（計數/預期同步，非弱化）
     by_name = {r["name"]: r for r in rows}
     assert NEW_TOOLS <= set(by_name)
     assert by_name["memory_get_context"]["risk_level"] == "READ_ONLY"

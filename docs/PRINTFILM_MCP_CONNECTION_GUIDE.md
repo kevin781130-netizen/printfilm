@@ -23,9 +23,9 @@
 
 範例（只讀、限定專案）：`http://127.0.0.1:8000/api/admin/mcp?project_id=123`；允許寫入：`…?project_id=123&allow_write=true`。
 
-## 3. 工具清單（18）
+## 3. 工具清單（53 支註冊；下列為唯讀與核心寫入條目，完整清單以 `tools/list` 為準）
 
-唯讀：`discover_models`、`check_model_adapter`、`get_provider_capabilities`、`get_gpu_lease_status`、`get_production_status`、`audit_continuity`、`evaluate_shot_qc`、`production_prepare_video`、`production_get_task_status`。
+唯讀：`discover_models`、`check_model_adapter`、`get_provider_capabilities`、`get_gpu_lease_status`、`get_production_status`、`audit_continuity`、`evaluate_shot_qc`、`production_prepare_video`、`production_get_task_status`、`drama_get_turnaround_status`、`timeline_get_cut`、`timeline_list_cuts`、`get_phase_estimate`、`mv_audio_timeline_plan`（FP-2／W2473 S2 唯讀新增：三視圖狀態／時間軸 cut 讀取／時間軸列表／階段預算估算／MV 音訊節拍規劃）。
 寫入（需 `allow_write=true` 與專案範圍）：`production_upsert_asset`、`production_confirm_asset`、`production_create_shot`、`production_render_previs_3d`、`production_dispatch_video`、`production_cancel_video`、`production_retry_video`、`production_record_video`、`production_targeted_retake`。
 
 注意：`production_prepare_video` 的 `model_id` 使用 `discover_models` 回傳的 **`strategy_id`**（例如 `sd-cpp-local`），不是邏輯模型 ID（`local-video:sd-cpp-local`）。影片派發／取消／重試／狀態走與 REST 相同的 `production_lifecycle` / `dispatch_production_video`（共用 TaskRun、Canvas、GPU Lease、計費）。
