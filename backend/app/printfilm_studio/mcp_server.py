@@ -1190,6 +1190,84 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             },
         },
     ),
+    # ---- G6（FP）：MV／對嘴唯讀工具（純 CPU 契約；歌聲對嘴／VACE GATED NOT RUN）----
+    McpToolSpec(
+        name="mv_plan_shots",
+        description=(
+            "Read-only: plan MV shots from BPM beats and vocal/lyric segmentation "
+            "(pure CPU: detect vocal segments, align lyrics, cut shots on the beat). "
+            "Never generates audio/video, never touches GPU/ComfyUI; singing-lipsync "
+            "and VACE remain GATED NOT RUN. FP G6."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "duration_sec", "bpm"],
+            "additionalProperties": False,
+            "properties": {
+                "project_id": {"type": "integer"},
+                "duration_sec": {"type": "number", "exclusiveMinimum": 0},
+                "bpm": {"type": "number", "exclusiveMinimum": 0},
+                "lyrics": {"type": "array", "items": {"type": "string"}, "maxItems": 512},
+                "character_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 512},
+                "rms_curve": {"type": "array", "items": {"type": "number"}, "maxItems": 200000},
+                "frame_ms": {"type": "integer", "minimum": 1, "maximum": 10000},
+                "threshold": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="lipsync_build_schedule",
+        description=(
+            "Read-only: build an A11 lipsync schedule (per-speaker entries + shot "
+            "restrictions) from one shot's audio/dialogue plan (pure CPU contract). "
+            "Never generates audio/video, never touches GPU/ComfyUI; singing-lipsync "
+            "generation remains GATED NOT RUN. FP G6."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "scene"],
+            "additionalProperties": False,
+            "properties": {
+                "project_id": {"type": "integer"},
+                "tolerance_ms": {"type": "number", "minimum": 0, "maximum": 60000},
+                "scene": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["shot_id", "duration_ms"],
+                    "properties": {
+                        "shot_id": {},
+                        "duration_ms": {"type": "number", "exclusiveMinimum": 0},
+                        "audio_start_ms": {"type": "number", "minimum": 0},
+                        "audio_end_ms": {"type": "number", "minimum": 0},
+                        "audio_track_id": {"type": "string"},
+                        "offset_ms": {"type": "number", "minimum": 0},
+                        "dialogues": {
+                            "type": "array", "maxItems": 512,
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": False,
+                                "required": ["speaker_id", "text", "start_ms", "end_ms"],
+                                "properties": {
+                                    "shot_id": {},
+                                    "speaker_id": {"type": "string"},
+                                    "text": {"type": "string"},
+                                    "start_ms": {"type": "number", "minimum": 0},
+                                    "end_ms": {"type": "number", "minimum": 0},
+                                    "subtitle_text": {"type": "string"},
+                                    "subtitle_start_ms": {"type": "number", "minimum": 0},
+                                    "subtitle_end_ms": {"type": "number", "minimum": 0},
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    ),
 )
 
 _TOOL_RISK_LEVELS = {
@@ -1254,6 +1332,9 @@ _TOOL_RISK_LEVELS = {
     "confirm_card_status": RISK_READ_ONLY,
     "generation_schedule_create": RISK_EDIT,
     "generation_schedule_list": RISK_READ_ONLY,
+    # G6（FP）：MV／對嘴唯讀工具（純 CPU；不生成）。
+    "mv_plan_shots": RISK_READ_ONLY,
+    "lipsync_build_schedule": RISK_READ_ONLY,
 }
 if set(_TOOL_RISK_LEVELS) != {spec.name for spec in MCP_TOOLS}:
     raise RuntimeError("Every MCP tool must have exactly one risk classification")
@@ -1311,6 +1392,9 @@ _IDEMPOTENT_TOOLS = frozenset(
         # FP3-B：唯讀工具冪等（寫入類不標冪等）。
         "confirm_card_status",
         "generation_schedule_list",
+        # G6（FP）：唯讀工具冪等。
+        "mv_plan_shots",
+        "lipsync_build_schedule",
     }
 )
 
@@ -1576,6 +1660,27 @@ _TOOL_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "schedules": {"type": "array", "items": {"type": "object"}},
         },
     },
+    # G6（FP）：MV／對嘴唯讀工具輸出契約。
+    "mv_plan_shots": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "audio_track_mode": {"type": "string"},
+            "shots": {"type": "array", "items": {"type": "object"}},
+            "bpm": {"type": "number"},
+            "vocal_segments": {"type": "array", "items": {"type": "object"}},
+            "lyric_cues": {"type": "array", "items": {"type": "object"}},
+        },
+    },
+    "lipsync_build_schedule": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "entries": {"type": "array", "items": {"type": "object"}},
+            "restrictions": {"type": "array", "items": {"type": "object"}},
+            "tolerance_ms": {"type": "number"},
+        },
+    },
 }
 
 # 由宿主注入的正式服務處理的工具（工具名 → 服務動作）。
@@ -1622,6 +1727,9 @@ _PROJECT_DATA_ACTIONS = {
     "confirm_card_status": "confirm_card_status",
     "generation_schedule_create": "generation_schedule_create",
     "generation_schedule_list": "generation_schedule_list",
+    # G6（FP）：MV／對嘴唯讀工具（宿主實作＝api/agent/mcp.py 純 CPU action）。
+    "mv_plan_shots": "mv_plan_shots",
+    "lipsync_build_schedule": "lipsync_build_schedule",
 }
 
 CanvasResolver = Callable[[int], Awaitable[CanvasPort]]

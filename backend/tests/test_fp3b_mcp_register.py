@@ -32,6 +32,9 @@ NEW_TOOLS = ["confirm_card_request", "confirm_card_status",
              "generation_schedule_create", "generation_schedule_list"]
 NEW_WRITE = ["confirm_card_request", "generation_schedule_create"]
 NEW_READ = ["confirm_card_status", "generation_schedule_list"]
+# G6（FP）：MV／對嘴唯讀工具（疊於基底之上；凍結雜湊排除這些「基底以外」的新工具，
+# 使 old 仍為基底 49 支、BASE_*_SHA 不變——非弱化：基底 49 支零變動断言完整保留）。
+G6_TOOLS = ["mv_plan_shots", "lipsync_build_schedule"]
 
 # 基底（fp3a @324727a）49 工具的凍結雜湊：由基底程式實算，非本片產物自證。
 BASE_TOOLS_SHA = "2e0a215a6225cee8a92ea200236ae41cb66d6788d9f7026f387553134dd654fa"
@@ -88,8 +91,8 @@ def _ok_args(name: str) -> dict[str, Any]:
 # ============================ A. 註冊一致 ============================
 
 def test_count_and_three_registrations_agree():
-    assert len(MCP_TOOLS) == 53
-    assert len({s.name for s in MCP_TOOLS}) == 53
+    assert len(MCP_TOOLS) == 55  # 53 + G6 +2（計數同步，非弱化）
+    assert len({s.name for s in MCP_TOOLS}) == 55
     for name in NEW_TOOLS:
         assert name in _TOOLS_BY_NAME
         assert name in _TOOL_RISK_LEVELS
@@ -113,15 +116,17 @@ def test_mutating_risk_idempotent_generate_classification():
 
 
 def test_existing_49_tools_unchanged_by_frozen_hash():
+    # 排除 FP3-B 與 G6 各自新增的工具；old 仍為基底（fp3a @324727a）49 支。
+    later = set(NEW_TOOLS) | set(G6_TOOLS)
     old = sorted(([s.name, s.mutating, s.project_scoped, s.risk_level, s.input_schema, s.description]
-                  for s in MCP_TOOLS if s.name not in NEW_TOOLS), key=lambda r: r[0])
+                  for s in MCP_TOOLS if s.name not in later), key=lambda r: r[0])
     assert len(old) == 49
     assert _sha(old) == BASE_TOOLS_SHA
     assert _sha(sorted(GENERATE_TOOLS - {"generation_schedule_create"})) == BASE_GENERATE_SHA
-    assert _sha(sorted(_IDEMPOTENT_TOOLS - set(NEW_READ))) == BASE_IDEMPOTENT_SHA
-    assert _sha(sorted((k, v) for k, v in _PROJECT_DATA_ACTIONS.items() if k not in NEW_TOOLS)) \
+    assert _sha(sorted(_IDEMPOTENT_TOOLS - set(NEW_READ) - set(G6_TOOLS))) == BASE_IDEMPOTENT_SHA
+    assert _sha(sorted((k, v) for k, v in _PROJECT_DATA_ACTIONS.items() if k not in later)) \
         == BASE_ACTIONS_SHA
-    assert _sha(sorted((k, v) for k, v in _TOOL_OUTPUT_SCHEMAS.items() if k not in NEW_TOOLS)) \
+    assert _sha(sorted((k, v) for k, v in _TOOL_OUTPUT_SCHEMAS.items() if k not in later)) \
         == BASE_OUTPUT_SHA
 
 
