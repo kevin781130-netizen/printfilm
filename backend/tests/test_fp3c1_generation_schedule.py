@@ -5,13 +5,15 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import app.models_confirmation_card  # noqa: F401
 import app.models_generation_schedule  # noqa: F401
 from app.database import Base
 from app.models_confirmation_card import ConfirmationCard
-from app.models_generation_schedule import GenerationSchedule
+from app.models_generation_schedule import STATUS_PENDING, GenerationSchedule
 from app.services import confirmation_card as cc
 from app.services import generation_schedule as gs
 
@@ -375,3 +377,57 @@ def test_r3_resolve_now_converts_aware_to_utc():
     r2 = gs._resolve_now(minus12)
     assert r2.tzinfo is timezone.utc and (r2.hour, r2.minute) == (12, 0)
     assert gs._resolve_now(datetime(2026, 12, 25, 12, 0)) == T0  # naive 視為 UTC
+
+
+# ============================ FP3-E P2-2：card_id 一卡一排程 ============================
+
+async def test_create_writes_consumed_card_id(db_factory):
+    """create_schedule 須把被消費確認卡的 id 寫入排程（card_id 正確寫入）。"""
+    async with db_factory() as db:
+        card = await cc.request_card(
+            db, project_id=101, operation="generation_schedule",
+            payload=dict(SCHEDULE), now=T0,
+        )
+    async with db_factory() as db:
+        approved = await cc.approve_card(
+            db, project_id=101, card_id=card["card_id"], approver_id="human-1",
+            approver_role="human", now=T0 + timedelta(seconds=1),
+        )
+    token = approved["approval_token"]
+    result = await _create(db_factory, token)
+    assert result["card_id"] == card["card_id"]
+    listing = await _list(db_factory, project_id=101)
+    assert listing["schedules"][0]["card_id"] == card["card_id"]
+
+
+async def test_replay_returns_original_card_id(db_factory):
+    """重放路徑不變：replayed 回原列（含 card_id）。"""
+    token = await _issue_token(db_factory)
+    first = await _create(db_factory, token)
+    second = await _create(db_factory, token)
+    assert second["replayed"] is True
+    assert second["schedule_id"] == first["schedule_id"]
+    assert second["card_id"] == first["card_id"]
+
+
+async def test_same_card_cannot_map_to_two_schedules(db_factory):
+    """同一卡不能對應兩筆排程：以同一 card_id 插入第二列 → IntegrityError（unique）。"""
+    token = await _issue_token(db_factory)
+    first = await _create(db_factory, token)
+    card_id = first["card_id"]
+    async with db_factory() as db:
+        row = (await db.execute(select(GenerationSchedule).where(
+            GenerationSchedule.id == first["schedule_id"]))).scalar_one()
+        dup = GenerationSchedule(
+            project_id=101,
+            schedule=dict(SCHEDULE, plan_ref="plan-dup"),
+            payload_hash="a" * 64,
+            approval_token_hash="b" * 64,
+            status=STATUS_PENDING,
+            card_id=card_id,
+            budget_verified=False,
+        )
+        db.add(dup)
+        with pytest.raises(IntegrityError):
+            await db.commit()
+        await db.rollback()

@@ -10,6 +10,8 @@
   ``consume_approval`` 內部 commit），本切片以事前全驗證降低發生率。
 - 冪等鍵 ``(project_id, approval_token 雜湊, payload_hash)``：同鍵重送回
   原排程 ``replayed=True``；同 token 異 payload 拒 ``IDEMPOTENCY_KEY_REUSED``。
+- 排程列帶 ``card_id``（consume 後的被消費確認卡 id）；一卡一排程
+  （model ``card_id`` unique），replayed 路徑回傳原列含 ``card_id``。
 - ``list_schedules`` 只查本專案，跨專案/未知專案回空列表（同形）。
 - 本模組不 import dispatch/ComfyUI，入列後不派發生成。
 - 入列時 ``shots`` 為呼叫端自報值（未查 DB 核對 ``shot_ids`` 存在/歸屬/實長）：
@@ -114,6 +116,8 @@ def _serialize(row: GenerationSchedule) -> dict[str, Any]:
         "schedule": row.schedule,
         "payload_hash": row.payload_hash,
         "status": row.status,
+        # FP3-E P2-2：排程與消費的確認卡 1-to-1 綁定。
+        "card_id": row.card_id,
         "budget_verified": bool(getattr(row, "budget_verified", False)),
         "created_at": row.created_at.isoformat() if row.created_at is not None else None,
     }
@@ -185,12 +189,18 @@ async def create_schedule(
     if consumed.get("operation") != _OPERATION:
         raise _fail("INVALID_OPERATION", "approval was not issued for generation_schedule")
 
+    # FP3-E P2-2：consume 成功回傳被消費卡 id；排程與卡 1-to-1（model 唯一約束）。
+    card_id = consumed.get("card_id")
+    if not isinstance(card_id, str) or not card_id:
+        raise _fail("CARD_ID_MISSING", "consumed approval did not return card_id")
+
     row = GenerationSchedule(
         project_id=project_id,
         schedule=schedule,
         payload_hash=digest,
         approval_token_hash=token_hash,
         status=STATUS_PENDING,
+        card_id=card_id,
         budget_verified=False,  # 入列自報 shots，未經 DB 重驗（FP3-E 派發前責任）
     )
     db.add(row)
