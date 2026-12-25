@@ -7,8 +7,6 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from unittest.mock import MagicMock
-
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -142,10 +140,11 @@ def test_fill_gaps_leading_hole(tmp_path):
 
 
 def test_fill_gaps_at_cap_accepted_over_cap_rejected(tmp_path):
-    plan = _plan(_gap_videos(MAX_GAP_FILL_MS), total_ms=1000 + MAX_GAP_FILL_MS + 1000)
+    assert MAX_GAP_FILL_MS == 30_000  # 固定上限常數，不用相對值（突變 M1）
+    plan = _plan(_gap_videos(30_000), total_ms=1000 + 30_000 + 1000)
     compile_assembly_plan_to_ffmpeg(
         plan, _media_map(tmp_path, plan), tmp_path / "o.mp4", fill_gaps=True)
-    plan2 = _plan(_gap_videos(MAX_GAP_FILL_MS + 1), total_ms=1000 + MAX_GAP_FILL_MS + 1001)
+    plan2 = _plan(_gap_videos(30_001), total_ms=1000 + 30_001 + 1000)
     with pytest.raises(FFmpegPlanInvalidError) as caught:
         compile_assembly_plan_to_ffmpeg(
             plan2, _media_map(tmp_path, plan2), tmp_path / "o.mp4", fill_gaps=True)
@@ -158,6 +157,18 @@ def test_fill_gaps_overlap_still_rejected(tmp_path):
         _seg(2, "video", 1, "media://b.mp4", 0, 1000, 900),  # overlaps 100ms
     ]
     plan = _plan(videos, total_ms=1900)
+    with pytest.raises(FFmpegPlanInvalidError) as caught:
+        compile_assembly_plan_to_ffmpeg(
+            plan, _media_map(tmp_path, plan), tmp_path / "o.mp4", fill_gaps=True)
+    assert "overlap" in str(caught.value)
+
+
+def test_fill_gaps_one_ms_overlap_still_rejected(tmp_path):
+    videos = [
+        _seg(1, "video", 1, "media://a.mp4", 0, 1000, 0),
+        _seg(2, "video", 1, "media://b.mp4", 0, 1000, 999),  # overlaps 1ms
+    ]
+    plan = _plan(videos, total_ms=1999)
     with pytest.raises(FFmpegPlanInvalidError) as caught:
         compile_assembly_plan_to_ffmpeg(
             plan, _media_map(tmp_path, plan), tmp_path / "o.mp4", fill_gaps=True)
@@ -267,26 +278,45 @@ def _args(**over):
     return base
 
 
+# 真簽名 mock：keyword-only 白名單即 render_assembly_plan_with_ffmpeg 的真實參數，
+# 未知 kwargs（如 render_mp4）一律 TypeError——不讓 MagicMock 隱藏 kwargs 語意。
+_RENDER_KWARGS = frozenset({
+    "ffmpeg_binary", "timeout_sec", "target_width", "target_height",
+    "target_fps", "burn_subtitles", "subtitle_path", "fill_gaps",
+})
+
+
 @pytest.fixture()
 def render_mock(monkeypatch):
-    mock = MagicMock(return_value={"status": "rendered"})
+    calls: list[tuple] = []
+
+    def _fake(plan, output_path, **kwargs):
+        unknown = set(kwargs) - _RENDER_KWARGS
+        if unknown:
+            raise TypeError(
+                f"render_assembly_plan_with_ffmpeg() got unexpected keyword "
+                f"arguments {sorted(unknown)}")
+        calls.append((plan, output_path, kwargs))
+        return {"status": "rendered"}
+
     monkeypatch.setattr(
-        "app.services.ffmpeg_plan_compiler.render_assembly_plan_with_ffmpeg", mock)
-    return mock
+        "app.services.ffmpeg_plan_compiler.render_assembly_plan_with_ffmpeg", _fake)
+    _fake.calls = calls  # type: ignore[attr-defined]
+    return _fake
 
 
 async def test_mcp_gate_below_181_rejected_render_not_called(session_factory, render_mock):
     resp = await _rpc(session_factory,
                       _args(shots=[{"duration": 100}, {"duration": 80}]), render_mock)
     assert "error" in resp and "PREPROD_TOTAL_LENGTH_INSUFFICIENT" in resp["error"]["message"]
-    render_mock.assert_not_called()
+    assert render_mock.calls == []
 
 
 async def test_mcp_gate_exactly_181_passes(session_factory, render_mock):
     resp = await _rpc(session_factory,
                       _args(shots=[{"duration": 100}, {"duration": 81}]), render_mock)
     assert "error" not in resp, resp
-    assert render_mock.call_count == 1
+    assert len(render_mock.calls) == 1
 
 
 async def test_mcp_gate_derives_from_plan_video_segments(session_factory, render_mock):
@@ -300,23 +330,41 @@ async def test_mcp_gate_derives_from_plan_video_segments(session_factory, render
 async def test_mcp_gate_missing_shots_fail_closed(session_factory, render_mock):
     resp = await _rpc(session_factory, _args(plan={}, shots=None), render_mock)
     assert "PREPROD_TOTAL_LENGTH_INVALID" in resp["error"]["message"]
-    render_mock.assert_not_called()
+    assert render_mock.calls == []
 
 
 async def test_mcp_gate_nan_and_zero_duration_fail_closed(session_factory, render_mock):
     for bad in ([{"duration": float("nan")}], [{"duration": 0}], [{"duration": -5}]):
         resp = await _rpc(session_factory, _args(shots=bad), render_mock)
         assert "PREPROD_TOTAL_LENGTH_INVALID" in resp["error"]["message"], resp
-    render_mock.assert_not_called()
+    assert render_mock.calls == []
 
 
 async def test_mcp_gate_kwargs_shots_and_render_mp4_false_bypass(session_factory, render_mock):
+    # kwargs 內的 shots 仍可用來推導時長（10s < 181 拒），但 kwargs.render_mp4
+    # 不得繞過閘門（P1：此前寫成 bypass 預期行為，現改斷言拒絕）。
     resp = await _rpc(session_factory, _args(shots=None, kwargs={"shots": [{"duration": 10}]}), render_mock)
     assert "PREPROD_TOTAL_LENGTH_INSUFFICIENT" in resp["error"]["message"]
     resp2 = await _rpc(session_factory,
                        _args(shots=[{"duration": 10}], kwargs={"render_mp4": False}), render_mock)
-    assert "error" not in resp2, resp2
-    assert render_mock.call_count == 1
+    assert "PREPROD_TOTAL_LENGTH_INSUFFICIENT" in resp2["error"]["message"], resp2
+    assert render_mock.calls == []
+
+
+@pytest.mark.parametrize("flag", [0, None, "false", False, 1, "true"])
+async def test_mcp_gate_render_mp4_never_bypasses(session_factory, render_mock, flag):
+    # 頂層與 kwargs 的 render_mp4 一律不影響閘門：10s 必拒，且 render 不被呼叫。
+    for kwargs in (None, {"render_mp4": flag}):
+        args = _args(shots=[{"duration": 10}], render_mp4=flag)
+        if kwargs is not None:
+            args["kwargs"] = kwargs
+        resp = await _rpc(session_factory, args, render_mock)
+        assert "PREPROD_TOTAL_LENGTH_INSUFFICIENT" in resp["error"]["message"], (flag, resp)
+    assert render_mock.calls == []
+    # ≥181 秒時旗標亦不干擾：正常通過。
+    resp = await _rpc(session_factory, _args(shots=[{"duration": 181}], render_mp4=False), render_mock)
+    assert "error" not in resp, resp
+    assert len(render_mock.calls) == 1
 
 
 def test_gate_helper_direct_codes():
@@ -327,4 +375,10 @@ def test_gate_helper_direct_codes():
     with pytest.raises(ValueError, match="PREPROD_TOTAL_LENGTH_INVALID"):
         _assembly_render_preprod_gate({})
     _assembly_render_preprod_gate({"shots": [{"duration": 181}]})  # no raise
-    _assembly_render_preprod_gate({"shots": [{"duration": 1}], "render_mp4": False})
+    # render_mp4（頂層/kwargs，任意型別）不得繞過閘門。
+    for flag in (0, None, "false", False, 1):
+        with pytest.raises(ValueError, match="PREPROD_TOTAL_LENGTH_INSUFFICIENT"):
+            _assembly_render_preprod_gate({"shots": [{"duration": 1}], "render_mp4": flag})
+        with pytest.raises(ValueError, match="PREPROD_TOTAL_LENGTH_INSUFFICIENT"):
+            _assembly_render_preprod_gate(
+                {"shots": [{"duration": 1}], "kwargs": {"render_mp4": flag}})
