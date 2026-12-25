@@ -276,7 +276,7 @@ async def _mcp_rpc(Session, name, args, *, allow_write=True, allow_generate=None
         await db.close()
 
 
-async def test_mcp_request_returns_approval_required_with_generate(env, comfy):
+async def test_mcp_request_returns_task_id_with_generate(env, comfy):
     ids, Session = env
     resp = await _mcp_rpc(Session, "drama_request_character_turnaround",
                           {"project_id": ids["proj"], "asset_id": ids["asset"],
