@@ -5,8 +5,8 @@
  *  - 專案切換隔離：切換後舊專案的在途回應一律丟棄
  *  - 冪等：同一使用者意圖重送沿用同一個 client_request_id，直到後端明確回應
  */
-import { actionState, intentKey, isGiveup, isNewerOrSame, newClientRequestId, reconcileShotTask, TERMINAL_SHOT_TASK, ACTIVE_SHOT_TASK, videoNodeIdForShot } from './productionModel.ts'
-import type { ProductionView, TaskStatusView, ShotAssetsResponse, AgentSessionSummary, WorkflowQuote } from './productionModel.ts'
+import { actionState, intentKey, isGiveup, isNewerOrSame, newClientRequestId, reconcileShotTask, TERMINAL_SHOT_TASK, ACTIVE_SHOT_TASK, buildEstimateRequest, parseToolEstimate, shotTargetDurationSec } from './productionModel.ts'
+import type { ProductionView, TaskStatusView, ShotAssetsResponse, AgentSessionSummary, ToolEstimate } from './productionModel.ts'
 import type { ProductionApi, DispatchResult, CancelResult } from './productionApi.ts'
 import { ProductionApiError } from './productionApi.ts'
 
@@ -17,12 +17,10 @@ export type ControllerState = {
   shotAssets: ShotAssetsResponse | null; assetsError: string
   /** Agent 會話（GET …/agent/sessions）；sessionsError 非空代表讀取失敗（保留既有列表）。 */
   sessions: AgentSessionSummary[]; sessionsError: string; activeSessionId: string | null
-  /** 生成前報價預估（POST …/workflow/quote）；quoteError 非空代表報價失敗或無對應畫布節點。 */
-  quote: WorkflowQuote | null; quoteError: string; quoting: boolean
+  /** 生成前估價（POST /api/tools/estimate，僅供參考）；quoteError 非空代表估價失敗／逾時／回應缺欄位，不阻擋派發。 */
+  quote: ToolEstimate | null; quoteError: string; quoting: boolean
   /** 報價所屬鏡頭與模型：僅當與目前選定鏡頭／模型一致時才可顯示（切鏡／換模型／換專案一律作廢）。 */
-  quoteShotId: string | null; quoteModelId: string | null
-  /** 報價可用性探查（畫布 video 節點）：no-node=未生成、quotable=有節點無媒體、written-back=已有成片。 */
-  quoteAvailability: 'unknown' | 'no-node' | 'quotable' | 'written-back'; quoteAvailabilityShotId: string | null
+  quoteShotId: string | null; quoteModelId: string | null; quoteDurationSec: number | null
 }
 export type ControllerDeps = {
   api: ProductionApi
@@ -30,17 +28,12 @@ export type ControllerDeps = {
   clearTimer?: (handle: unknown) => void
   pollMs?: number
   newRequestId?: () => string
+  /** 估價逾時毫秒（預設 15000）；逾時以明確錯誤結束，不阻擋流程。 */
+  estimateTimeoutMs?: number
 }
 export type GenerateOptions = { model_id: string; resolution?: string; aspect_ratio?: string; generate_audio?: boolean }
 
-const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '', shotAssets: null, assetsError: '', sessions: [], sessionsError: '', activeSessionId: null, quote: null, quoteError: '', quoting: false, quoteShotId: null, quoteModelId: null, quoteAvailability: 'unknown', quoteAvailabilityShotId: null })
-
-/** 畫布影片節點是否已有成片媒體（與後端 plan_nodes ready() 的 mediaUrl/url/mediaUrls 三欄位一致）。 */
-function canvasNodeHasMedia(node: { data?: Record<string, unknown> } | undefined): boolean {
-  if (!node) return false
-  const data = node.data ?? {}
-  return Boolean(data.mediaUrl || data.url || data.mediaUrls)
-}
+const initial = (): ControllerState => ({ projectId: null, loading: false, error: '', view: null, shotId: null, status: null, busy: false, notice: '', shotAssets: null, assetsError: '', sessions: [], sessionsError: '', activeSessionId: null, quote: null, quoteError: '', quoting: false, quoteShotId: null, quoteModelId: null, quoteDurationSec: null })
 
 export class ProductionController {
   state: ControllerState = initial()
@@ -54,6 +47,7 @@ export class ProductionController {
   private readonly clearTimer: (handle: unknown) => void
   private readonly pollMs: number
   private readonly newId: () => string
+  private readonly estimateTimeoutMs: number
 
   constructor(deps: ControllerDeps) {
     this.api = deps.api
@@ -61,6 +55,7 @@ export class ProductionController {
     this.clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>))
     this.pollMs = deps.pollMs ?? 3000
     this.newId = deps.newRequestId ?? (() => newClientRequestId('pf'))
+    this.estimateTimeoutMs = deps.estimateTimeoutMs ?? 15000
   }
 
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
@@ -120,17 +115,17 @@ export class ProductionController {
     this.set({ view, shotId })
   }
 
-  /** 作廢既有報價（切鏡／換模型／換專案共用）：在途報價回來時以 quoteSeq 丟棄；作廢即重置 quoting，避免在途回應被 finally 條件擋住而卡死。 */
+  /** 作廢既有報價（切鏡／換模型／換專案共用）：在途估價回來時以 quoteSeq 丟棄；作廢即重置 quoting，避免在途回應被 finally 條件擋住而卡死。 */
   invalidateQuote(): void {
     this.quoteSeq += 1
-    this.set({ quote: null, quoteError: '', quoteShotId: null, quoteModelId: null, quoting: false })
+    this.set({ quote: null, quoteError: '', quoteShotId: null, quoteModelId: null, quoteDurationSec: null, quoting: false })
   }
 
-  /** 選擇 Shot 並載入其任務狀態；切鏡一律作廢舊報價並重置報價可用性探查。 */
+  /** 選擇 Shot 並載入其任務狀態；切鏡一律作廢舊估價。 */
   async selectShot(shotId: string): Promise<void> {
     if (!this.state.view?.shots[shotId]) return
     this.quoteSeq += 1
-    this.set({ shotId, status: null, notice: '', shotAssets: null, assetsError: '', quote: null, quoteError: '', quoteShotId: null, quoteModelId: null, quoting: false, quoteAvailability: 'unknown', quoteAvailabilityShotId: null })
+    this.set({ shotId, status: null, notice: '', shotAssets: null, assetsError: '', quote: null, quoteError: '', quoteShotId: null, quoteModelId: null, quoteDurationSec: null, quoting: false })
     await Promise.all([this.refreshTask(shotId), this.refreshShotAssets(shotId)])
     this.schedulePolling()
   }
@@ -191,62 +186,38 @@ export class ProductionController {
     }
   }
 
-  /** 探查目前鏡頭的報價可用性（供面板決定是否顯示報價按鈕）；只認目前專案／目前鏡頭的回應。 */
-  async refreshQuoteAvailability(shotId: string): Promise<void> {
-    const { projectId } = this.state
-    if (projectId === null) return
-    const epoch = this.epoch
-    try {
-      const canvas = await this.api.canvas(projectId)
-      if (epoch !== this.epoch || this.state.shotId !== shotId) return
-      const node = (canvas.document?.nodes ?? []).find((n) => n.id === videoNodeIdForShot(shotId))
-      const availability = !node ? 'no-node' : canvasNodeHasMedia(node) ? 'written-back' : 'quotable'
-      this.set({ quoteAvailability: availability, quoteAvailabilityShotId: shotId })
-    } catch {
-      if (epoch !== this.epoch) return
-      this.set({ quoteAvailability: 'unknown', quoteAvailabilityShotId: null })
-    }
-  }
-
   /**
-   * 生成前報價預估：報價端點吃畫布 node id，先取畫布定位 `video:{shot_id}`；
-   * 找不到節點時明示錯誤且不呼叫報價（不以 shot_id 冒充 node id）；節點已有成片媒體時
-   * 後端 plan_nodes 會回空並 422，前端比照 ready() 以媒體欄位本地攔截、不呼叫端點。
-   * 報價僅供參考，不阻塞派發；切鏡／換模型／換專案時在途結果一律丟棄。
+   * 生成前估價（POST /api/tools/estimate）：以鏡頭目標秒數與所選模型估價，僅供參考，不建立任務、不計費、不阻塞派發。
+   * 失敗／逾時／回應缺欄位一律只記 quoteError（quote 清空，絕不顯示假數字）；
+   * 切鏡／換模型／換專案時在途結果一律丟棄（epoch／quoteSeq 守衛）。
    */
-  async quoteCurrentShot(modelId: string): Promise<WorkflowQuote | null> {
+  async quoteCurrentShot(modelId: string): Promise<ToolEstimate | null> {
     const { projectId, shotId, view } = this.state
     if (projectId === null || !shotId || !view) return null
     if (!modelId) { this.set({ quote: null, quoteError: '請先選擇視頻模型' }); return null }
     if (this.state.quoting) return null
     const epoch = this.epoch
     const seq = this.quoteSeq
+    const request = buildEstimateRequest(view.shots[shotId], modelId)
+    const abort = new AbortController()
+    let timedOut = false
+    let handle: unknown = null
     this.set({ quoting: true, quoteError: '' })
     try {
-      const canvas = await this.api.canvas(projectId)
-      if (epoch !== this.epoch || seq !== this.quoteSeq) return null
-      const nodeId = videoNodeIdForShot(shotId)
-      const node = (canvas.document?.nodes ?? []).find((n) => n.id === nodeId)
-      if (!node) {
-        this.set({ quote: null, quoteError: '此鏡頭尚未生成，無法預估', quoteShotId: null, quoteModelId: null, quoteAvailability: 'no-node', quoteAvailabilityShotId: shotId })
-        return null
-      }
-      if (canvasNodeHasMedia(node)) {
-        this.set({ quote: null, quoteError: '已有成片，無需報價', quoteShotId: null, quoteModelId: null, quoteAvailability: 'written-back', quoteAvailabilityShotId: shotId })
-        return null
-      }
-      this.set({ quoteAvailability: 'quotable', quoteAvailabilityShotId: shotId })
-      const quote = await this.api.quoteWorkflow(projectId, {
-        target_ids: [nodeId], settings: { videoModel: modelId }, expected_version: view.document_version,
+      const timeout = new Promise<never>((_, reject) => {
+        handle = this.setTimer(() => { timedOut = true; abort.abort(); reject(new Error(`估價逾時（${Math.round(this.estimateTimeoutMs / 1000)} 秒），請稍後再試`)) }, this.estimateTimeoutMs)
       })
+      const raw = await Promise.race([this.api.estimateTool(request, abort.signal), timeout])
       if (epoch !== this.epoch || seq !== this.quoteSeq || this.state.shotId !== shotId) return null
-      this.set({ quote, quoteError: '', quoteShotId: shotId, quoteModelId: modelId })
+      const quote = parseToolEstimate(raw)
+      this.set({ quote, quoteError: '', quoteShotId: shotId, quoteModelId: modelId, quoteDurationSec: shotTargetDurationSec(view.shots[shotId]) })
       return quote
     } catch (cause) {
       if (epoch !== this.epoch || seq !== this.quoteSeq) return null
-      this.set({ quote: null, quoteError: message(cause), quoteShotId: null, quoteModelId: null })
+      this.set({ quote: null, quoteError: timedOut ? message(cause) : `估價暫不可用：${message(cause)}`, quoteShotId: null, quoteModelId: null, quoteDurationSec: null })
       return null
     } finally {
+      if (handle !== null) this.clearTimer(handle)
       if (epoch === this.epoch && seq === this.quoteSeq) this.set({ quoting: false })
     }
   }
