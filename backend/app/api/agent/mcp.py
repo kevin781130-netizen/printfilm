@@ -770,6 +770,162 @@ def _build_agent_mcp_server(
                         "total_duration_ms": int(plan.total_duration_ms),
                         "scene_layouts": [asdict(lay) for lay in plan.scene_layouts]}
 
+            # ---- G6（FP）：MV／對嘴唯讀工具（純 CPU；不寫庫、不生成、不碰 GPU/ComfyUI。
+            # 歌聲對嘴與 VACE GATED NOT RUN）。錯誤映射仿 FP3-C2：ValueError 帶 .code，
+            # 外層 _project_data 以「CODE: message」單次前綴轉出；LipsyncError(ValueError,
+            # .code) 直接 propagates 由外層映射。----
+            def _g6_bad(code: str, msg: str) -> ValueError:
+                err = ValueError(msg)
+                err.code = code  # type: ignore[attr-defined]
+                return err
+
+            if action == "mv_plan_shots":
+                import math
+
+                from app.services import mv_preproduction_service as _mvp
+
+                def _g6_num(name: Any, default: Any = None, *, gt: float | None = None,
+                            le: float | None = None) -> Any:
+                    v = args.get(name, default) if isinstance(args, dict) else default
+                    if v is None:
+                        return None
+                    if isinstance(v, bool) or not isinstance(v, (int, float)):
+                        raise _g6_bad(f"INVALID_{str(name).upper()}",
+                                      f"{name} must be a number")
+                    fv = float(v)
+                    if not math.isfinite(fv):
+                        raise _g6_bad(f"INVALID_{str(name).upper()}", f"{name} must be finite")
+                    if (gt is not None and fv <= gt) or (le is not None and fv > le):
+                        raise _g6_bad(f"INVALID_{str(name).upper()}", f"{name} out of range")
+                    return fv
+
+                duration_sec = _g6_num("duration_sec", gt=0, le=24 * 3600)
+                bpm = _g6_num("bpm", gt=0, le=1000)
+                if duration_sec is None:
+                    raise _g6_bad("MISSING_REQUIRED_ARGUMENT", "duration_sec is required")
+                if bpm is None:
+                    raise _g6_bad("MISSING_REQUIRED_ARGUMENT", "bpm is required")
+                lyrics = args.get("lyrics") or []
+                character_ids = args.get("character_ids") or []
+                if not isinstance(lyrics, list) or not isinstance(character_ids, list):
+                    raise _g6_bad("INVALID_ARGUMENT", "lyrics/character_ids must be lists")
+                if len(lyrics) > 512 or len(character_ids) > 512:
+                    raise _g6_bad("INVALID_ARGUMENT", "lyrics/character_ids too many")
+                if any(not isinstance(s, str) or len(s) > 4096 for s in lyrics) or \
+                        any(not isinstance(s, str) or len(s) > 4096 for s in character_ids):
+                    raise _g6_bad("INVALID_ARGUMENT", "string item invalid or too long")
+                rms_curve = args.get("rms_curve")
+                if rms_curve is not None:
+                    if not isinstance(rms_curve, list) or len(rms_curve) > 200000 or \
+                            any(isinstance(x, bool) or not isinstance(x, (int, float))
+                                or not math.isfinite(float(x)) for x in rms_curve):
+                        raise _g6_bad("INVALID_RMS_CURVE",
+                                      "rms_curve must be a list of finite numbers (<=200000)")
+                frame_ms = args.get("frame_ms", 100)
+                threshold = args.get("threshold", 0.05)
+                if isinstance(frame_ms, bool) or not isinstance(frame_ms, int) \
+                        or not (1 <= frame_ms <= 10000):
+                    raise _g6_bad("INVALID_ARGUMENT", "frame_ms must be int in [1,10000]")
+                threshold = _g6_num("threshold", 0.05, gt=None, le=1)
+                if threshold is None or threshold < 0:
+                    raise _g6_bad("INVALID_ARGUMENT", "threshold must be in [0,1]")
+                vocal = _mvp.detect_vocal_segments(rms_curve or [], frame_ms, threshold)
+                cues = _mvp.align_lyrics_no_overlap(lyrics, vocal["vocal"], duration_sec)
+                if _mvp.estimated_shot_count(duration_sec, bpm) > _mvp.MAX_ESTIMATED_SHOTS:
+                    # R2 (P2-1)：產出前即拒（MCP INVALID_ARGUMENT）。
+                    raise _g6_bad(
+                        "INVALID_ARGUMENT",
+                        f"TOO_MANY_SHOTS: estimated shots exceed cap "
+                        f"{_mvp.MAX_ESTIMATED_SHOTS}")
+                plan = _mvp.plan_mv_shots(duration_sec, bpm, cues,
+                                          vocal["vocal"], character_ids)
+                return {"project_id": pid, **plan,
+                        "vocal_segments": vocal["vocal"], "lyric_cues": cues}
+
+            if action == "lipsync_build_schedule":
+                import math
+                from dataclasses import asdict
+
+                from app.services import lipsync_schedule as _lsp
+
+                scene = args.get("scene")
+                if not isinstance(scene, dict):
+                    raise _g6_bad("INVALID_SCENE", "scene must be an object")
+                shot_id = scene.get("shot_id")
+                if shot_id is None or isinstance(shot_id, bool) \
+                        or not isinstance(shot_id, (str, int)):
+                    raise _g6_bad("INVALID_SCENE", "shot_id must be str or int")
+                duration_ms = scene.get("duration_ms")
+                if isinstance(duration_ms, bool) or not isinstance(duration_ms, (int, float)) \
+                        or not math.isfinite(float(duration_ms)) or float(duration_ms) <= 0:
+                    raise _g6_bad("INVALID_SCENE",
+                                  "duration_ms must be a finite number > 0")
+                dialogues_raw = scene.get("dialogues") or []
+                if not isinstance(dialogues_raw, list) or len(dialogues_raw) > 512:
+                    raise _g6_bad("INVALID_SCENE", "dialogues must be a list (<=512)")
+
+                def _g6_opt_num(d: dict, name: str, *, default: Any = None,
+                                minimum: float | None = None) -> Any:
+                    v = d.get(name, default)
+                    if v is None:
+                        return None
+                    if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                            or not math.isfinite(float(v)):
+                        raise _g6_bad("INVALID_SCENE", f"{name} must be a finite number")
+                    fv = float(v)
+                    if minimum is not None and fv < minimum:
+                        raise _g6_bad("INVALID_SCENE", f"{name} must be >= {minimum}")
+                    return fv
+
+                dialogues = []
+                for d in dialogues_raw:
+                    if not isinstance(d, dict):
+                        raise _g6_bad("INVALID_SCENE", "each dialogue must be an object")
+                    speaker = d.get("speaker_id")
+                    text = d.get("text")
+                    if not isinstance(speaker, str) or not speaker or len(speaker) > 4096 \
+                            or not isinstance(text, str) or not text or len(text) > 4096:
+                        raise _g6_bad("INVALID_SCENE",
+                                      "dialogue speaker_id/text required (<=4096 chars)")
+                    s_ms = _g6_opt_num(d, "start_ms", minimum=0)
+                    e_ms = _g6_opt_num(d, "end_ms", minimum=0)
+                    if s_ms is None or e_ms is None:
+                        raise _g6_bad("INVALID_SCENE", "dialogue start_ms/end_ms required")
+                    d_shot = d.get("shot_id", shot_id)
+                    if isinstance(d_shot, bool) or not isinstance(d_shot, (str, int)):
+                        raise _g6_bad("INVALID_SCENE", "dialogue shot_id must be str or int")
+                    sub_text = d.get("subtitle_text")
+                    if sub_text is not None and (not isinstance(sub_text, str)
+                                                 or len(sub_text) > 4096):
+                        raise _g6_bad("INVALID_SCENE", "subtitle_text invalid or too long")
+                    dialogues.append(_lsp.DialogueLine(
+                        shot_id=d_shot, speaker_id=speaker, text=text,
+                        start_ms=s_ms, end_ms=e_ms, subtitle_text=sub_text,
+                        subtitle_start_ms=_g6_opt_num(d, "subtitle_start_ms", minimum=0),
+                        subtitle_end_ms=_g6_opt_num(d, "subtitle_end_ms", minimum=0)))
+                track = scene.get("audio_track_id")
+                if track is not None and (not isinstance(track, str) or len(track) > 4096):
+                    raise _g6_bad("INVALID_SCENE", "audio_track_id must be a string (<=4096)")
+                plan_scene = _lsp.ScenePlan(
+                    shot_id=shot_id, duration_ms=float(duration_ms),
+                    audio_start_ms=_g6_opt_num(scene, "audio_start_ms", default=0.0, minimum=0),
+                    audio_end_ms=_g6_opt_num(scene, "audio_end_ms", minimum=0),
+                    audio_track_id=track, dialogues=tuple(dialogues),
+                    offset_ms=_g6_opt_num(scene, "offset_ms", default=0.0, minimum=0))
+                kw: dict[str, Any] = {}
+                tol = args.get("tolerance_ms")
+                if tol is not None:
+                    if isinstance(tol, bool) or not isinstance(tol, (int, float)) \
+                            or not math.isfinite(float(tol)) or not (0 <= float(tol) <= 60000):
+                        raise _g6_bad("INVALID_ARGUMENT", "tolerance_ms must be in [0,60000]")
+                    kw["tolerance_ms"] = float(tol)
+                # LipsyncError(ValueError, .code) propagates → outer maps "CODE: message".
+                schedule = _lsp.build_schedule(plan_scene, **kw)
+                return {"project_id": pid,
+                        "entries": [asdict(e) for e in schedule.entries],
+                        "restrictions": [asdict(r) for r in schedule.restrictions],
+                        "tolerance_ms": schedule.tolerance_ms}
+
             # ---- FP3-C2：確認卡＋生成排程（MCP 路徑永遠不能核准：只 request/status/
             # 入列 pending；approve/簽發 token 只能由人類走 REST。核准後的一次性 token
             # 由 service 驗證；本處絕不呼叫 approve_card、不讀 args 內的 approver/now。----

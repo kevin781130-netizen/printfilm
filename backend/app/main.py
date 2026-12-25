@@ -194,6 +194,9 @@ app.include_router(projects.router, prefix="/api")
 app.include_router(creation.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(longstory_studio.router, prefix="/api")
+# G6（FP）：MV／對嘴唯讀規劃 REST（純 CPU 契約；歌聲對嘴／VACE GATED）。
+from app.api import mv_routes as _mv_routes
+app.include_router(_mv_routes.router, prefix="/api")
 app.include_router(billing.router, prefix="/api")
 from app.api.android_epay import router as android_epay_router
 app.include_router(android_epay_router)

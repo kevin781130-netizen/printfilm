@@ -112,7 +112,7 @@ async def test_all_tools_have_standard_annotations_and_output_schema(tmp_path):
     # PORT-S3：+ 4 支 longstory 工具（plan/upload_ref/generate/read_context）= 33；
     # SHUZHIDAOYAN-PORT-20261217（FP-INT-01 整併基準）：+ 6 支 turnaround/identity = 39；
     # FP-INT-01：+ 1 支 export_preview_board（圖片預覽看板匯出）= 40。
-    assert len(tools) == 53 == len(MCP_TOOLS)  # 44 + FP-2 read-only +5 + FP3-B +4（turnaround status/timeline_get_cut/timeline_list_cuts/get_phase_estimate/mv_audio_timeline_plan）
+    assert len(tools) == 55 == len(MCP_TOOLS)  # 44 + FP-2 +5 + FP3-B +4 + G6 +2（mv_plan_shots/lipsync_build_schedule）
     assert {t["name"] for t in tools} == {spec.name for spec in MCP_TOOLS}
 
     for tool in tools:
