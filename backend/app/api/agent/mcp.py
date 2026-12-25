@@ -19,6 +19,7 @@ Security invariants:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import UTC, datetime
@@ -632,9 +633,21 @@ def _build_agent_mcp_server(
                 # 結構）；error 字串（可能含內部 URL）不通過 MCP 輸出。
                 from pathlib import PurePosixPath
 
-                from app.services.character_turnaround_service import CharacterTurnaroundService
+                from app.services.character_turnaround_service import (
+                    CharacterTurnaroundService,
+                    _find_spec_by_task_id,
+                )
                 task_id = str(args["task_id"])
-                status = CharacterTurnaroundService().get_turnaround_status(task_id)
+                # P2-1（IDOR）：task_id 必須綁定 project_id。spec 屬於他專案時，
+                # 回與「未知 task」完全相同的 pending／空列表，不呼叫 service、
+                # 不回顯他專案資訊（service 會逐 prompt_id 查 ComfyUI 並洩檔名）。
+                # 磁碟查 spec 與 service 內同步 httpx.get 皆移出 event loop。
+                spec = await asyncio.to_thread(_find_spec_by_task_id, task_id)
+                if spec is not None and spec.project_id != pid:
+                    return {"project_id": pid, "task_id": task_id,
+                            "status": "pending", "image_paths": []}
+                status = await asyncio.to_thread(
+                    CharacterTurnaroundService().get_turnaround_status, task_id)
                 image_paths: list[str] = []
                 for raw in status.get("image_paths") or []:
                     name = PurePosixPath(str(raw).replace("\\", "/").rstrip("/")).name
