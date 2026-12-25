@@ -43,6 +43,10 @@ export type CharacterTurnaround = {
   imageUrl: string | null
   imageVersionCount: number
   gap: string | null
+  /** 重生請求 prompt 來源（FP-G3）：params.visualPrompt／params.prompt，無則角色名；無可為 null（不虛構）。 */
+  promptSource: string | null
+  /** 造型版本（FP-G3）：params.costume_version；無則 null（請求端用後端慣用預設 v1）。 */
+  costumeVersion: string | null
 }
 
 export type TurnaroundLoadResult = {
@@ -104,6 +108,24 @@ function readImageVersionCount(asset: DramaAsset): number {
   return raw.length
 }
 
+function readParams(asset: DramaAsset): Record<string, unknown> {
+  return (asset.params && typeof asset.params === 'object' ? asset.params : {}) as Record<string, unknown>
+}
+
+/** prompt 來源链與後端 MCP 契約一致（style_prompt 缺則角色名）；清洗零寬／控制字元，上限 4000（REST 上限）。 */
+function readPromptSource(asset: DramaAsset): string | null {
+  const params = readParams(asset)
+  for (const key of ['visualPrompt', 'prompt']) {
+    const value = cleanText(params[key], 4000)
+    if (value) return value
+  }
+  return cleanText(asset.name, 4000)
+}
+
+function readCostumeVersion(asset: DramaAsset): string | null {
+  return cleanText(readParams(asset).costume_version, 128)
+}
+
 function missingSlot(view: TurnaroundViewKey): TurnaroundSlot {
   const meta = VIEW_META[view]
   return {
@@ -136,6 +158,8 @@ export function describeCharacterAsset(asset: DramaAsset | null | undefined): Ch
     imageUrl: sanitizeMediaUrl(asset.cover ?? asset.url ?? null),
     imageVersionCount: readImageVersionCount(asset),
     gap: BACKEND_NO_TURNAROUND_API,
+    promptSource: readPromptSource(asset),
+    costumeVersion: readCostumeVersion(asset),
   }
 }
 
@@ -358,5 +382,186 @@ export function approvalReducer(state: ApprovalState, action: ApprovalAction): A
       return { ...state, rotating: true, beforeRotate: state.phase === 'approved' ? 'approved' : 'idle' }
     case 'RESET':
       return idleApproval()
+  }
+}
+
+/* ── FP-G3：三視圖重生接線（純契約：建卡 payload／鎖定圖entry／sha256／狀態機） ── */
+
+/**
+ * 三視圖重生請求輸入——與後端 consume 雜湊鍵完全一致的欄位集合
+ *（backend/app/api/drama/turnaround_routes.py `_turnaround_payload`：
+ * character_id／prompt／costume_version／views／seed）。建卡 payload 與
+ * request 請求必須用同一個此物件，否則 payload 雜湊不符必拒（fail-closed）。
+ */
+export type TurnaroundRequestInput = {
+  character_id: number
+  prompt: string
+  costume_version: string
+  views: string[]
+  seed: null
+}
+
+export type TurnaroundInputGapReason = 'CHARACTER_ID_INVALID' | 'PROMPT_MISSING'
+
+/** 由角色三視圖構造請求輸入；id 非正整數或無 prompt 來源一律缺口，不虛構。 */
+export function buildTurnaroundRequestInput(
+  character: CharacterTurnaround | null | undefined,
+): { ok: true; input: TurnaroundRequestInput } | { ok: false; reason: TurnaroundInputGapReason } {
+  if (!character) return { ok: false, reason: 'CHARACTER_ID_INVALID' }
+  const id = Number(character.assetId)
+  if (!Number.isInteger(id) || id <= 0) return { ok: false, reason: 'CHARACTER_ID_INVALID' }
+  const prompt = character.promptSource
+  if (!prompt) return { ok: false, reason: 'PROMPT_MISSING' }
+  return {
+    ok: true,
+    input: {
+      character_id: id,
+      prompt,
+      // costume_version 預設 'v1' 與後端 MCP 契約一致（mcp.py：args 缺值即 "v1"）。
+      costume_version: character.costumeVersion ?? 'v1',
+      views: ['front', 'side', 'back'],
+      seed: null,
+    },
+  }
+}
+
+export type ApprovedImageEntry = { filename: string; sha256: string }
+export type ApprovedImageGapReason = 'SHA256_INVALID' | 'FILENAME_INVALID'
+
+/**
+ * 鎖定用批准圖 entry：sha256 必須是 64 位十六邊（後端 validate 同規則）；
+ * filename 只取 URL 路徑basename（去 query/hash），反斜線／穿越／空名一律拒——
+ * 不把本機路徑寫進鎖記錄。
+ */
+export function buildApprovedImageEntry(
+  imageUrl: string,
+  sha256Hex: string,
+): { ok: true; entry: ApprovedImageEntry } | { ok: false; reason: ApprovedImageGapReason } {
+  if (typeof sha256Hex !== 'string' || !/^[0-9a-fA-F]{64}$/.test(sha256Hex)) {
+    return { ok: false, reason: 'SHA256_INVALID' }
+  }
+  const value = typeof imageUrl === 'string' ? imageUrl.trim() : ''
+  if (!value || value.includes('\\')) return { ok: false, reason: 'FILENAME_INVALID' }
+  const withoutQuery = value.split(/[?#]/, 1)[0]
+  // 穿越路徑（含 `..` 區段）與 sanitizeMediaUrl 同規則拒絕——即使 basename 結果看似安全。
+  if (/(^|\/)\.\.(\/|$)/.test(withoutQuery)) return { ok: false, reason: 'FILENAME_INVALID' }
+  const filename = withoutQuery.split('/').pop() ?? ''
+  if (!filename || filename === '.' || filename === '..' || filename.length > 255) {
+    return { ok: false, reason: 'FILENAME_INVALID' }
+  }
+  return { ok: true, entry: { filename, sha256: sha256Hex.toLowerCase() } }
+}
+
+/** 實際圖片位元組的 SHA-256（鎖定綁定位元組，而非路徑字串）；crypto.subtle 不存在即拋錯。 */
+export async function sha256HexOfBytes(bytes: Uint8Array): Promise<string> {
+  const subtle = typeof crypto !== 'undefined' ? crypto.subtle : undefined
+  if (!subtle) throw new Error('SHA-256 unavailable')
+  // 取視圖背後的精確位元組範圍（含 offset 視圖），避免把多餘的 buffer 段雜湊進去。
+  const buffer = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer
+  const digest = await subtle.digest('SHA-256', buffer)
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/* ── 重生接線狀態機（建卡→確認→核准→提交→輪詢） ─────────────────────────── */
+
+export type WirePhase = 'idle' | 'creating_card' | 'card_ready' | 'submitting' | 'queued' | 'error'
+
+export type TurnaroundWireState = {
+  phase: WirePhase
+  cardId: string | null
+  taskId: string | null
+  taskStatus: 'pending' | 'completed' | null
+  imageCount: number
+  errorCode: string | null
+  errorMessage: string | null
+}
+
+export type WireAction =
+  | { type: 'WIRE_START' }
+  | { type: 'CARD_READY'; cardId: string }
+  | { type: 'SUBMIT_START' }
+  | { type: 'SUBMITTED'; taskId: string }
+  | { type: 'STATUS'; status: 'pending' | 'completed'; imageCount: number }
+  | { type: 'WIRE_ERROR'; code: string; message: string }
+  | { type: 'WIRE_RESET' }
+
+export function idleWire(): TurnaroundWireState {
+  return { phase: 'idle', cardId: null, taskId: null, taskStatus: null, imageCount: 0, errorCode: null, errorMessage: null }
+}
+
+/** 線性狀態機：違法轉換一律不變（重複點擊／亂序回呼不得寫入）。 */
+export function wireReducer(state: TurnaroundWireState, action: WireAction): TurnaroundWireState {
+  switch (action.type) {
+    case 'WIRE_START':
+      // 已入列（queued）後不得重啟同一流程；error 可重來。
+      if (state.phase === 'queued' || state.phase === 'creating_card' || state.phase === 'submitting') return state
+      return { ...idleWire(), phase: 'creating_card' }
+    case 'CARD_READY':
+      if (state.phase !== 'creating_card') return state
+      return { ...state, phase: 'card_ready', cardId: action.cardId }
+    case 'SUBMIT_START':
+      if (state.phase !== 'card_ready') return state
+      return { ...state, phase: 'submitting' }
+    case 'SUBMITTED':
+      if (state.phase !== 'submitting') return state
+      return { ...state, phase: 'queued', taskId: action.taskId, taskStatus: 'pending', imageCount: 0 }
+    case 'STATUS':
+      if (state.phase !== 'queued') return state
+      return { ...state, taskStatus: action.status, imageCount: action.imageCount }
+    case 'WIRE_ERROR':
+      if (state.phase === 'idle') return state
+      return { ...state, phase: 'error', errorCode: action.code, errorMessage: action.message }
+    case 'WIRE_RESET':
+      return idleWire()
+  }
+}
+
+/* ── 鎖定狀態機（approve-and-lock：確認→讀圖雜湊→寫鎖） ──────────────────── */
+
+export type LockPhase = 'idle' | 'confirming' | 'locking' | 'locked' | 'error'
+
+export type TurnaroundLockState = {
+  phase: LockPhase
+  lockHash: string | null
+  errorCode: string | null
+  errorMessage: string | null
+}
+
+export type LockAction =
+  | { type: 'LOCK_START' }
+  | { type: 'LOCK_CANCEL' }
+  | { type: 'LOCKING' }
+  | { type: 'LOCKED'; lockHash: string }
+  | { type: 'LOCK_ERROR'; code: string; message: string }
+  | { type: 'LOCK_RESET' }
+
+export function idleLock(): TurnaroundLockState {
+  return { phase: 'idle', lockHash: null, errorCode: null, errorMessage: null }
+}
+
+export function lockReducer(state: TurnaroundLockState, action: LockAction): TurnaroundLockState {
+  switch (action.type) {
+    case 'LOCK_START':
+      if (state.phase !== 'idle' && state.phase !== 'error') return state
+      return { ...idleLock(), phase: 'confirming' }
+    case 'LOCK_CANCEL':
+      if (state.phase !== 'confirming') return state
+      return idleLock()
+    case 'LOCKING':
+      if (state.phase !== 'confirming') return state
+      return { ...state, phase: 'locking' }
+    case 'LOCKED':
+      if (state.phase !== 'locking') return state
+      return { ...state, phase: 'locked', lockHash: action.lockHash }
+    case 'LOCK_ERROR':
+      if (state.phase !== 'locking') return state
+      return { ...state, phase: 'error', errorCode: action.code, errorMessage: action.message }
+    case 'LOCK_RESET':
+      return idleLock()
   }
 }

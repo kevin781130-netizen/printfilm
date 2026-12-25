@@ -1,4 +1,7 @@
-/** 三視圖資料載入與計費預估的網路層（pure contract 見 turnaroundContract.ts）。 */
+/** 三視圖資料載入與計費預估的網路層（pure contract 見 turnaroundContract.ts）。
+ *  FP-G3 的寫入接線（建卡／核准／請求／鎖定）在 src/api/dramaTurnaround.ts——
+ *  director-console 目錄守衛（directorConsoleMount「導演台全目錄沒有任何存檔呼叫」）
+ *  禁止功能目錄內出現寫入呼叫，本切片不改動該守衛。 */
 import { dramaApi, type DramaAsset } from '../../api/drama'
 import { productionApi } from '../printfilm-studio/production/productionClient'
 import {

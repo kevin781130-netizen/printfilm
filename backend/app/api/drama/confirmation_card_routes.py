@@ -19,6 +19,7 @@ import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -159,3 +160,48 @@ async def get_confirmation_card(
         raise _not_found()
     status = await cc.get_card_status(db, project_id=project_id, card_id=card_id)
     return {**status, "payload": row.payload}
+
+
+class ConfirmationCardRequestIn(BaseModel):
+    """FP-G3：人類（owner）建卡入參；operation／payload 由 service 驗證（fail-closed）。"""
+
+    operation: str = Field(min_length=1, max_length=64)
+    payload: dict[str, Any]
+    expires_in_sec: int | None = None
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+@router.post("/projects/{project_id}/confirmation-cards")
+async def create_confirmation_card(
+    response: Response,
+    project_id: Annotated[int, Path(gt=0)],
+    body: ConfirmationCardRequestIn,
+    _agent_gate: None = Depends(_reject_agent_service_token),
+    _origin_gate: None = Depends(_require_browser_origin_in_solo),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """人類建立 pending 確認卡（FP-G3 前端重生流程入口）。
+
+    與 MCP confirm_card_request 同語意但僅限人類 owner：agent 服務 token 一律 403；
+    solo mode 沿用瀏覽器來源閘門。**不簽發 token**——token 仍只由 approve 端點回一次。
+    跨專案／非擁有者一律同形 404；service 穩定碼經 _map_service_error 映射，不外洩細節。
+    """
+    await _require_owner_or_404(db, project_id, user)
+    kwargs: dict[str, Any] = {}
+    if body.expires_in_sec is not None:
+        kwargs["expires_in_sec"] = body.expires_in_sec
+    if body.idempotency_key is not None:
+        kwargs["idempotency_key"] = body.idempotency_key
+    try:
+        card = await cc.request_card(
+            db,
+            project_id=project_id,
+            operation=body.operation,
+            payload=body.payload,
+            **kwargs,
+        )
+    except cc.ConfirmationCardError as exc:
+        raise _map_service_error(exc) from None
+    response.headers["Cache-Control"] = "no-store"
+    return card
