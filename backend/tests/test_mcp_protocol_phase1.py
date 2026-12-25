@@ -112,7 +112,7 @@ async def test_all_tools_have_standard_annotations_and_output_schema(tmp_path):
     # PORT-S3：+ 4 支 longstory 工具（plan/upload_ref/generate/read_context）= 33；
     # SHUZHIDAOYAN-PORT-20261217（FP-INT-01 整併基準）：+ 6 支 turnaround/identity = 39；
     # FP-INT-01：+ 1 支 export_preview_board（圖片預覽看板匯出）= 40。
-    assert len(tools) == 49 == len(MCP_TOOLS)  # 44 + FP-2 (W2473/S2) read-only +5（turnaround status/timeline_get_cut/timeline_list_cuts/get_phase_estimate/mv_audio_timeline_plan）
+    assert len(tools) == 53 == len(MCP_TOOLS)  # 44 + FP-2 read-only +5 + FP3-B +4（turnaround status/timeline_get_cut/timeline_list_cuts/get_phase_estimate/mv_audio_timeline_plan）
     assert {t["name"] for t in tools} == {spec.name for spec in MCP_TOOLS}
 
     for tool in tools:
@@ -186,6 +186,8 @@ async def test_allow_generate_false_blocks_generation_tools_but_allows_writes(tm
         ("production_cancel_video", {"project_id": 101, "shot_id": "shot-1"}),
         ("drama_request_character_turnaround", {"project_id": 101, "character_name": "Phase1 Hero", "style_prompt": "3D render"}),
         ("longstory_generate", {"project_id": 101, "content_type": "scene"}),
+        # FP3-B：排程入列同屬 generate 閘門（參數齊全仍 -32003）。
+        ("generation_schedule_create", {"project_id": 101, "schedule": {"shot_ids": [1]}, "approval_token": "t", "confirm": True}),
     ]
     assert {name for name, _ in generate_calls} == set(GENERATE_TOOLS)
     for req_id, (tool_name, arguments) in enumerate(generate_calls, start=20):

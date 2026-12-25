@@ -1107,6 +1107,89 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
             },
         },
     ),
+    # ---- FP3-B：確認卡＋生成排程工具（註冊；handler 由 FP3-C 實作，未實作 action 回
+    # UNKNOWN_PROJECT_DATA_ACTION，fail-closed）。MCP 端不可簽發／自我核准確認卡；核准只由人類完成。----
+    McpToolSpec(
+        name="confirm_card_request",
+        description=(
+            "Write: create a PENDING confirmation card bound to the project, the operation and the "
+            "SHA-256 of the canonical payload. It never approves anything and never enqueues or "
+            "generates; only a human can approve a card. Optional idempotency_key de-duplicates "
+            "re-sends (a different payload under the same key is rejected). FP-3 slice B."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "operation", "payload"],
+            "additionalProperties": False,
+            "properties": {
+                "project_id": {"type": "integer"},
+                "operation": {"type": "string", "enum": ["generation_schedule"]},
+                "payload": {"type": "object"},
+                "expires_in_sec": {"type": "integer", "minimum": 1, "maximum": 3600},
+                "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 128},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="confirm_card_status",
+        description=(
+            "Read-only: status of a confirmation card in this project (pending/approved/consumed/"
+            "expired). A card of another project or an unknown id returns the same shape. FP-3 slice B."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "card_id"],
+            "additionalProperties": False,
+            "properties": {
+                "project_id": {"type": "integer"},
+                "card_id": {"type": "string", "minLength": 1, "maxLength": 64},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="generation_schedule_create",
+        description=(
+            "Write (generate scope required): enqueue a PENDING generation schedule after verifying a "
+            "human-issued, one-time approval_token bound to the project and the schedule parameters. "
+            "It only enqueues; it never dispatches generation, never calls a render backend and "
+            "exposes no render option. Requires confirm=True (strict boolean True). FP-3 slice B."
+        ),
+        mutating=True,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id", "schedule", "approval_token", "confirm"],
+            "additionalProperties": False,
+            "properties": {
+                "project_id": {"type": "integer"},
+                "schedule": {"type": "object"},
+                "approval_token": {"type": "string", "minLength": 1, "maxLength": 256},
+                "confirm": {"type": "boolean", "const": True},
+            },
+        },
+    ),
+    McpToolSpec(
+        name="generation_schedule_list",
+        description=(
+            "Read-only: list the generation schedules of a project, optionally filtered by status. "
+            "FP-3 slice B."
+        ),
+        mutating=False,
+        project_scoped=True,
+        input_schema={
+            "type": "object",
+            "required": ["project_id"],
+            "additionalProperties": False,
+            "properties": {
+                "project_id": {"type": "integer"},
+                "status": {"type": "string", "minLength": 1, "maxLength": 32},
+            },
+        },
+    ),
 )
 
 _TOOL_RISK_LEVELS = {
@@ -1166,6 +1249,11 @@ _TOOL_RISK_LEVELS = {
     "timeline_list_cuts": RISK_READ_ONLY,
     "get_phase_estimate": RISK_READ_ONLY,
     "mv_audio_timeline_plan": RISK_READ_ONLY,
+    # FP3-B：確認卡／生成排程。排程入列為 RISK_EDIT（只寫 pending，不生成），另受 generate 閘門。
+    "confirm_card_request": RISK_EDIT,
+    "confirm_card_status": RISK_READ_ONLY,
+    "generation_schedule_create": RISK_EDIT,
+    "generation_schedule_list": RISK_READ_ONLY,
 }
 if set(_TOOL_RISK_LEVELS) != {spec.name for spec in MCP_TOOLS}:
     raise RuntimeError("Every MCP tool must have exactly one risk classification")
@@ -1188,6 +1276,8 @@ GENERATE_TOOLS = frozenset(
         # PORT-S3：longstory_generate 只產生接力／參考接線圖（真實派發走 production_dispatch_video），
         # 但同屬生成生命週期操作，必須要求 generate scope，與 risk_level=GENERATE 一致。
         "longstory_generate",
+        # FP3-B：排程入列需 generate scope（僅 write 不足）；核准 token 另由 service 驗證。
+        "generation_schedule_create",
     }
 )
 
@@ -1218,6 +1308,9 @@ _IDEMPOTENT_TOOLS = frozenset(
         "timeline_list_cuts",
         "get_phase_estimate",
         "mv_audio_timeline_plan",
+        # FP3-B：唯讀工具冪等（寫入類不標冪等）。
+        "confirm_card_status",
+        "generation_schedule_list",
     }
 )
 
@@ -1447,6 +1540,42 @@ _TOOL_OUTPUT_SCHEMAS: dict[str, dict[str, Any]] = {
             "scene_layouts": {"type": "array", "items": {"type": "object"}},
         },
     },
+    "confirm_card_request": {
+        "type": "object",
+        "properties": {
+            "card_id": {"type": "string"},
+            "project_id": {"type": "integer"},
+            "status": {"type": "string"},
+            "payload_hash": {"type": "string"},
+            "expires_at": {"type": "string"},
+            "replayed": {"type": "boolean"},
+        },
+    },
+    "confirm_card_status": {
+        "type": "object",
+        "properties": {
+            "card_id": {"type": ["string", "null"]},
+            "project_id": {"type": "integer"},
+            "status": {"type": "string"},
+            "expires_at": {"type": ["string", "null"]},
+        },
+    },
+    "generation_schedule_create": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "schedule_id": {"type": "string"},
+            "status": {"type": "string"},
+            "replayed": {"type": "boolean"},
+        },
+    },
+    "generation_schedule_list": {
+        "type": "object",
+        "properties": {
+            "project_id": {"type": "integer"},
+            "schedules": {"type": "array", "items": {"type": "object"}},
+        },
+    },
 }
 
 # 由宿主注入的正式服務處理的工具（工具名 → 服務動作）。
@@ -1488,6 +1617,11 @@ _PROJECT_DATA_ACTIONS = {
     "timeline_list_cuts": "timeline_list_cuts",
     "get_phase_estimate": "get_phase_estimate",
     "mv_audio_timeline_plan": "mv_audio_timeline_plan",
+    # FP3-B：確認卡／生成排程（宿主實作由 FP3-C 提供；未實作時 fail-closed）。
+    "confirm_card_request": "confirm_card_request",
+    "confirm_card_status": "confirm_card_status",
+    "generation_schedule_create": "generation_schedule_create",
+    "generation_schedule_list": "generation_schedule_list",
 }
 
 CanvasResolver = Callable[[int], Awaitable[CanvasPort]]
@@ -1662,6 +1796,11 @@ class UniversalDirectorMcpServer:
         for req_key in required_fields:
             if req_key not in args or args[req_key] is None:
                 raise ValueError(f"MISSING_REQUIRED_ARGUMENT: {req_key} is required for tool {name!r}")
+        # FP3-B：宣告 additionalProperties=false 的工具嚴格拒收未知參數（例如 render_mp4）。
+        if spec.input_schema.get("additionalProperties") is False:
+            unknown = sorted(set(args) - set(spec.input_schema.get("properties") or {}))
+            if unknown:
+                raise ValueError(f"UNKNOWN_ARGUMENT: tool {name!r} does not accept {unknown}")
 
         if name == "discover_models":
             snapshot = get_routing_snapshot()
@@ -1736,12 +1875,12 @@ class UniversalDirectorMcpServer:
         # FP180-S2（MCP_DEFERRED §2.2）：preprod_commit 的 confirm 嚴格 True gate——
         # 缺 confirm → MISSING_REQUIRED_ARGUMENT；False/"true"/1/"yes"/None 與任何
         # 非 Python 嚴格 True 一律拒（CONFIRM_REQUIRED）。不得放寬；核准只由人類 UI 完成。
-        if name == "preprod_commit":
+        if name in ("preprod_commit", "generation_schedule_create"):
             # 「confirm 缺失」已由上方 required_fields 通用驗證攔下（None 亦視為缺失），
             # 此處僅保留嚴格 True 檢查。
             if args["confirm"] is not True:
                 raise ValueError(
-                    "CONFIRM_REQUIRED: preprod_commit requires confirm=True "
+                    f"CONFIRM_REQUIRED: {name} requires confirm=True "
                     "(strict boolean True; False/'true'/1/None are all rejected)")
         if name in _PRODUCTION_SERVICE_ACTIONS:
             return await self._production_call(_PRODUCTION_SERVICE_ACTIONS[name], project_id, args)

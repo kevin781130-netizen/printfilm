@@ -91,7 +91,7 @@ async def _call(server, auth, name, arguments, req_id=1):
 # ============================ A. 註冊／協議 ============================
 
 def test_new_read_tools_registered():
-    assert len(MCP_TOOLS) == 49
+    assert len(MCP_TOOLS) == 53
     for name in NEW_READ_TOOLS:
         spec = _TOOLS_BY_NAME[name]
         assert spec.mutating is False, name
@@ -106,7 +106,7 @@ async def test_tools_list_annotations_for_new_read_tools():
     listed = await server.handle_jsonrpc(
         _auth(), {"jsonrpc": "2.0", "id": 5, "method": "tools/list"})
     tools = {t["name"]: t for t in listed["result"]["tools"]}
-    assert len(tools) == 49
+    assert len(tools) == 53
     for name in NEW_READ_TOOLS:
         tool = tools[name]
         assert tool["risk_level"] == "READ_ONLY", name
