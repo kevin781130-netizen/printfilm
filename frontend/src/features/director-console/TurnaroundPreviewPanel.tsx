@@ -5,6 +5,7 @@ import {
   NO_CHARACTER_ASSET,
   TURNAROUND_VIEW_KEYS,
   approvalReducer,
+  createLoadGuard,
   describeEstimateGap,
   idleApproval,
   type ApprovalAction,
@@ -42,25 +43,25 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
   const [approvals, setApprovals] = useState<Record<string, ApprovalState>>({})
   const [confirmed, setConfirmed] = useState(false)
   const [broken, setBroken] = useState<Record<string, boolean>>({})
-  // 請求序號：只接受最新一次 load 的結果，舊請求晚到不得覆蓋新專案。
-  const loadSeq = useRef(0)
+  // 最新請求守衛：只接受最新一次 load 的結果，舊請求晚到不得覆蓋新專案。
+  const loadGuard = useRef(createLoadGuard())
 
   const load = async (id: number) => {
-    const seq = ++loadSeq.current
+    const token = loadGuard.current.next()
     setLoading(true)
     setError(null)
     try {
       const next = await loadTurnaround(id)
-      if (seq !== loadSeq.current) return
+      if (!loadGuard.current.isCurrent(token)) return
       if (!next.characters.some((character) => character.assetId === selectedAssetId)) {
         setSelectedAssetId(next.characters[0]?.assetId ?? null)
       }
       setResult(next)
     } catch (cause) {
-      if (seq !== loadSeq.current) return
+      if (!loadGuard.current.isCurrent(token)) return
       setError(cause instanceof Error ? cause.message : '三視圖讀取失敗')
     } finally {
-      if (seq === loadSeq.current) setLoading(false)
+      if (loadGuard.current.isCurrent(token)) setLoading(false)
     }
   }
 
@@ -81,7 +82,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
     }, LOAD_TIMEOUT_MS)
     void load(projectId).finally(() => clearTimeout(timer))
     return () => {
-      loadSeq.current += 1 // 失效在途請求，舊結果不得寫入
+      loadGuard.current.invalidate() // 失效在途請求，舊結果不得寫入
       clearTimeout(timer)
     }
     // selectedAssetId 只在首次載入時用於保留選取；切換專案會重置，故不列入依賴。

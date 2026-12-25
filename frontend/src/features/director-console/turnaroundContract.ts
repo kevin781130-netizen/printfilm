@@ -73,9 +73,17 @@ export function sanitizeMediaUrl(raw: unknown): string | null {
   if (/^[A-Za-z]:/.test(value)) return null // Windows 磁碟本機路徑
   if (value.startsWith('//')) return null // UNC／protocol-relative
   if (/(^|\/)\.\.(\/|$)/.test(value)) return null // 路徑穿越
-  // 編碼變體（%2e/%2f/%5c）：僅當解碼值與原文不同時再查，平面 `..` 仍由上方規則負責。
+  // 雙重編碼（%252e…）一律拒：含 %25 即代表還有未解的一層編碼，不接受猜測。
+  if (/%25/i.test(value)) return null
+  // 編碼變體（%2e/%2f/%5c）：解碼至不動點（上限 3 次）再查；平面 `..` 仍由上方規則負責。
+  // 解碼拋例外（畸形 %）時 fail-closed。
   try {
-    const decoded = decodeURIComponent(value)
+    let decoded = value
+    for (let i = 0; i < 3; i++) {
+      const next = decodeURIComponent(decoded)
+      if (next === decoded) break
+      decoded = next
+    }
     if (decoded !== value && (decoded.includes('\\') || /(^|\/)\.\.(\/|$)/.test(decoded))) return null
   } catch {
     return null
@@ -148,6 +156,34 @@ export function buildTurnaroundFromAssets(
     status: ready ? 'ready' : 'partial',
     characters,
     gap: ready ? null : BACKEND_NO_TURNAROUND_API,
+  }
+}
+
+/** 最新請求守衛：只接受最新一次 load 的結果，舊請求（成功或失敗）不得寫入。 */
+export type LoadGuard = {
+  /** 開始一次載入，遞增並回傳本次 token。 */
+  next(): number
+  /** token 是否仍為最新且未被失效。 */
+  isCurrent(token: number): boolean
+  /** 失效全部在途請求（元件卸載／切換時呼叫）。 */
+  invalidate(): void
+}
+
+export function createLoadGuard(): LoadGuard {
+  let latest = 0
+  let invalidated = false
+  return {
+    next() {
+      invalidated = false
+      return ++latest
+    },
+    isCurrent(token) {
+      return !invalidated && token === latest
+    },
+    invalidate() {
+      invalidated = true
+      latest += 1
+    },
   }
 }
 
