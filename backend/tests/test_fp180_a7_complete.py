@@ -9,7 +9,7 @@ dependency_overrides），不以假物件代替 DB。涵蓋：
 5) LLM 失敗 → 422 LLM_CALL_FAILED 且不洩漏內部訊息
 6) 非 owner／非 team member → 403 且不得進入 plan／commit 邏輯
 （FP180-A7-FIX1：原 7) MCP confirm 測試已隨 MCP 註冊撤回移除——宿主
- _project_data 未實作；deferred 設計見 D:/AI/tmp/FP180_A7_MCP_DEFERRED.md）
+ _project_data 未實作；deferred 設計見 FP180 A7 deferred-design note）
 """
 from __future__ import annotations
 
@@ -256,4 +256,4 @@ async def test_unauthorized_cannot_preview_or_commit(tmp_path, monkeypatch):
 
 # FP180-A7-FIX1：MCP preprod_commit confirm 測試已隨 MCP 註冊撤回一併移除
 # （宿主 _project_data 未實作；deferred 設計含 confirm 嚴格 True 規格見
-#  D:\AI\tmp\FP180_A7_MCP_DEFERRED.md）。REST 兩階段端點測試保留。
+#  FP180 A7 deferred-design note）。REST 兩階段端點測試保留。

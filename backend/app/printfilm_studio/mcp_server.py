@@ -952,7 +952,7 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
     # 宿主 _project_data 未實作該兩動作，對外可見卻永遠 UNKNOWN_PROJECT_DATA_ACTION，
     # 且註冊使 MCP_TOOLS 42→44 打壞两支既有計數測試。REST 兩階段端點保留。
     #  deferred MCP 設計（含 confirm 嚴格 True 規格）見
-    #  D:\AI\tmp\FP180_A7_MCP_DEFERRED.md；宿主補實作＋三支計數測試同步後一併重進。
+    #  FP180 A7 deferred-design note；宿主補實作＋三支計數測試同步後一併重進。
     McpToolSpec(
         name="export_preview_board",
         description=(
