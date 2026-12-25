@@ -367,8 +367,11 @@ async def test_r3_create_now_aware_plus08_normalized(db_factory):
 
 
 def test_r3_resolve_now_converts_aware_to_utc():
+    # aware datetime 相等按瞬間比，故須斷言 tzinfo 與牆鐘小時（否則不轉 UTC 也會相等）。
     plus8 = datetime(2026, 12, 25, 20, 0, tzinfo=timezone(timedelta(hours=8)))
-    assert gs._resolve_now(plus8) == datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    r1 = gs._resolve_now(plus8)
+    assert r1.tzinfo is timezone.utc and (r1.hour, r1.minute) == (12, 0)
     minus12 = datetime(2026, 12, 25, 0, 0, tzinfo=timezone(timedelta(hours=-12)))
-    assert gs._resolve_now(minus12) == datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    r2 = gs._resolve_now(minus12)
+    assert r2.tzinfo is timezone.utc and (r2.hour, r2.minute) == (12, 0)
     assert gs._resolve_now(datetime(2026, 12, 25, 12, 0)) == T0  # naive 視為 UTC
