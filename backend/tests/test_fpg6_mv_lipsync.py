@@ -518,6 +518,23 @@ async def test_r2_rest_owner_db_error_generic_500(rest_env, monkeypatch):
     await engine.dispose()
 
 
+async def test_r2_rest_lipsync_owner_db_error_generic_500(rest_env, monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+    app, Session, engine = rest_env
+    await _mk_project(Session, 1, owner=1)
+
+    async def boom(*a, **k):
+        raise SQLAlchemyError("secret: D:\\db\\leak")
+
+    monkeypatch.setattr(mv_routes, "_get_owned_project", boom)
+    async with await _client(app, user=1) as client:
+        r = await client.post("/api/mv/lipsync-schedule", json=LIPSYNC_BODY)
+    assert r.status_code == 500
+    assert r.json()["detail"] == "INTERNAL_ERROR"
+    assert "secret" not in r.text
+    await engine.dispose()
+
+
 async def test_r2_rest_raw_nan_bpm_rejected(rest_env):
     # allow_inf_nan=False 讓 pydantic 以 finite_number 拒 NaN；驗證錯誤回應
     # 序列化 NaN 輸入會失敗 → 500（生產 uvicorn 同行為）。拒絕、絕不 200。
