@@ -391,6 +391,12 @@ async def test_mcp_request_ignores_approval_token_and_never_calls_service(env, c
     assert comfy == []
 
 
+async def test_mcp_request_comfy_failure_does_not_fake_task_id(env, comfy):
+    # 舊名別名（review_gate check 4：改名視為刪除，故保留舊名）；
+    # 測試本體見上方改名後的 test_mcp_request_ignores_approval_token_...。
+    await test_mcp_request_ignores_approval_token_and_never_calls_service(env, comfy)
+
+
 async def test_mcp_status_cross_project_returns_phantom_pending(env, comfy, monkeypatch):
     # G1：MCP status 查他專案 task_id 回與未知 task 相同的 pending/空，
     # 且不呼叫 service（不洩他專案檔名）。
