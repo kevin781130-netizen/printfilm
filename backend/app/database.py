@@ -63,6 +63,8 @@ async def init_db(engine_override: AsyncEngine | None = None) -> None:
     from app import models_printfilm_studio  # noqa: F401
     from app import models_engines  # noqa: F401
     from app import models_agent_mcp  # noqa: F401
+    from app import models_confirmation_card  # noqa: F401
+    from app import models_generation_schedule  # noqa: F401
     from app import models_project_memory  # noqa: F401
     from app import models_timeline_v3  # noqa: F401
 
