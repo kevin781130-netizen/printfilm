@@ -21,15 +21,16 @@ export interface DirectorShot {
 }
 
 export interface TurnaroundView {
-  key: 'front' | 'side' | 'threeQuarter'
+  key: 'front' | 'side' | 'back'
   label: string
   hint: string
 }
 
+/** 後端 A12 角色定稿契約 REQUIRED_VIEWS（character_contract.py:49）= front/side/back。 */
 export const TURNAROUND_VIEWS: readonly TurnaroundView[] = [
   { key: 'front', label: '正面', hint: '正面對稱構圖，用於五官錨點' },
   { key: 'side', label: '側面', hint: '側面輪廓，用於髮型與體型' },
-  { key: 'threeQuarter', label: '四分之三', hint: '四分之三視角，最接近正片鏡頭' },
+  { key: 'back', label: '背面', hint: '背面輪廓，用於髮頂與衣物後背' },
 ]
 
 /** 依行解析腳本：每行一鏡，「#」開頭為標題列，其餘視為旁白。 */

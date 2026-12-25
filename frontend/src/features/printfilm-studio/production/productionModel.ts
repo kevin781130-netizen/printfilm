@@ -88,21 +88,44 @@ export function shotAssetIssues(shot: Pick<ProductionShot, 'asset_ids' | 'asset_
 /** GET/POST …/agent/sessions 單一會話摘要（backend agent/routes.py `_session_out` 契約）。 */
 export type AgentSessionSummary = { id: string; project_id: number; title: string; model_id: string | null; status: string; created_at?: number; updated_at?: number }
 export type AgentSessionsResponse = { sessions: AgentSessionSummary[] }
-/** POST …/workflow/quote 回應（backend workflow.py 契約；items[].input 帶 id/label/kind/model）。 */
-export type QuoteItem = { input: { id: string; label?: string; kind?: string; model?: string | null }; yuan: number }
-export type WorkflowQuote = { runId: string; items: QuoteItem[]; total: number; settings: Record<string, unknown>; planIds: string[] }
-/** 後端回寫成片時建立的畫布影片節點 id（production_pipeline.py：`video:{shot_id}`）。 */
-export function videoNodeIdForShot(shotId: string) { return `video:${shotId}` }
+/** POST /api/tools/estimate 回應（backend api/tools.py）；僅取顯示所需欄位，缺欄位即視為無效。 */
+export type ToolEstimate = { estimate_fen: number; estimate_yuan: number; billing_enabled: boolean }
+/** 估價請求預設值：與派發層（production_dispatch.py）預設 480p／16:9 一致。 */
+export const ESTIMATE_DEFAULT_RESOLUTION = '480p'
+export const ESTIMATE_DEFAULT_RATIO = '16:9'
+export type ToolEstimateRequest = {
+  tool_id: 't2v'; model_id: string; resolution: string; ratio: string; duration: string
+  video_mode: 'text_to_video'; references: []
+}
+/** 由鏡頭目標秒數與所選模型組出估價請求；秒數取整且至少 1 秒。不含參考素材，故僅供參考。 */
+export function buildEstimateRequest(shot: ProductionShot | null | undefined, modelId: string): ToolEstimateRequest {
+  const sec = Math.max(1, Math.round(shotTargetDurationSec(shot)) || 1)
+  return { tool_id: 't2v', model_id: modelId, resolution: ESTIMATE_DEFAULT_RESOLUTION, ratio: ESTIMATE_DEFAULT_RATIO, duration: `${sec}s`, video_mode: 'text_to_video', references: [] }
+}
+/** 嚴格解析估價回應：缺欄位／型別錯誤／分與元不一致一律丟錯，絕不補假數字。 */
+export function parseToolEstimate(raw: unknown): ToolEstimate {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const fen = o.estimate_fen
+  if (typeof fen !== 'number' || !Number.isFinite(fen) || fen < 0) throw new Error('估價回應缺少有效的 estimate_fen')
+  const y = o.estimate_yuan
+  const yuan = typeof y === 'number' ? y : (typeof y === 'string' && y.trim() !== '' ? Number(y) : NaN)
+  if (!Number.isFinite(yuan) || yuan < 0) throw new Error('估價回應缺少有效的 estimate_yuan')
+  if (typeof o.billing_enabled !== 'boolean') throw new Error('估價回應缺少 billing_enabled')
+  if (Math.abs(yuan * 100 - fen) > 1) throw new Error('估價回應的分與元不一致')
+  return { estimate_fen: fen, estimate_yuan: yuan, billing_enabled: o.billing_enabled }
+}
 /** 會話狀態顯示字；未知狀態原樣顯示，不臆測語意。 */
 export function agentSessionStatusLabel(status: string): string {
   const m: Record<string, string> = { active: '連線中', idle: '閒置', archived: '已封存' }
   return m[status] ?? status
 }
-/** 報價總額顯示（yuan）；無報價或非有限數值時回空字串。 */
-export function quoteTotalLabel(quote: WorkflowQuote | null | undefined): string {
-  if (!quote || !Number.isFinite(quote.total)) return ''
-  return `預估 ¥${quote.total.toFixed(2)}`
+/** 估價顯示；無估價時回空字串，未啟用計費時明示而非顯示 ¥0。 */
+export function estimateLabel(est: ToolEstimate | null | undefined): string {
+  if (!est) return ''
+  return est.billing_enabled ? `預估 ¥${est.estimate_yuan.toFixed(2)}` : '目前未啟用計費（預估 ¥0.00）'
 }
+export const ESTIMATE_DISCLAIMER = '估價僅供參考，實際計費以生成結果為準'
+
 
 /** 後端判定「Shot 影片已就緒」：completed 任務、QC PASS，且成片屬於該任務（已回寫）。 */
 export function isVideoWrittenBack(shot: ProductionShot): boolean {
