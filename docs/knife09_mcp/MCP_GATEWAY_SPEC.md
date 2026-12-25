@@ -21,7 +21,7 @@
 
 ## 3. Operation Registry（設計切片子集；名称對齐既有 MCP 工具）
 
-READ：discover_models／get_production_status／production_get_task_status／audit_continuity／longstory_status；WRITE：production_upsert_asset／production_create_shot／timeline_add_clip／memory_upsert_character_bible／drama_update_script／longstory_upload_ref；GENERATE：production_render_previs_3d／production_dispatch_video／longstory_generate／drama_request_character_turnaround；RENDER：production_compose_video／assembly_render／export_preview_board；DELETE：production_cancel_video／delete_asset；ADMIN：admin_reset_project／admin_rotate_credentials。**未列冊→`UNKNOWN_OPERATION`（JSON-RPC -32602）**。完整矩陣見 PERMISSION_MODEL.md。
+READ：discover_models／get_production_status／production_get_task_status／audit_continuity／longstory_status／drama_get_turnaround_status／timeline_get_cut／timeline_list_cuts／get_phase_estimate／mv_audio_timeline_plan（FP-2／W2473 S2）；WRITE：production_upsert_asset／production_create_shot／timeline_add_clip／memory_upsert_character_bible／drama_update_script／longstory_upload_ref；GENERATE：production_render_previs_3d／production_dispatch_video／longstory_generate／drama_request_character_turnaround；RENDER：production_compose_video／assembly_render／export_preview_board；DELETE：production_cancel_video／delete_asset；ADMIN：admin_reset_project／admin_rotate_credentials。**未列冊→`UNKNOWN_OPERATION`（JSON-RPC -32602）**。完整矩陣見 PERMISSION_MODEL.md。
 
 ## 4. 安全閘門（fail-closed；實作於 `mcp_command/contract.py`）
 
