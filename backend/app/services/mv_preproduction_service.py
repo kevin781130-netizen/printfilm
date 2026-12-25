@@ -2,7 +2,24 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any
+
+
+class MvPreproductionError(ValueError):
+    """穩定錯誤碼（``CODE: message``）；REST/MCP 各自映射。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+MAX_ESTIMATED_SHOTS = 5000
+
+
+def estimated_shot_count(duration_sec: float, bpm: float) -> int:
+    """每拍一鏡的預估鏡數（duration_sec*bpm/60 向上取整）。"""
+    return math.ceil((duration_sec * bpm) / 60.0)
 
 
 def detect_vocal_segments(rms_curve: list[float], frame_ms: int = 100, threshold: float = 0.05) -> dict[str, Any]:
@@ -47,6 +64,12 @@ def plan_mv_shots(duration_sec: float, bpm: float, lyric_cues: list[dict[str, fl
     """依 BPM 拍點與主歌/間奏切鏡，強制 audio_track_mode='original_music_only' 與每鏡出場 character_ids。"""
     if duration_sec <= 0 or bpm <= 0:
         return {"audio_track_mode": "original_music_only", "shots": [], "bpm": bpm}
+    # R2 (P2-1)：產出前即拒——預估鏡數超過上限（資源耗盡防護）。
+    est = estimated_shot_count(duration_sec, bpm)
+    if est > MAX_ESTIMATED_SHOTS:
+        raise MvPreproductionError(
+            "TOO_MANY_SHOTS",
+            f"estimated shots {est} exceeds cap {MAX_ESTIMATED_SHOTS}")
     shots: list[dict[str, Any]] = []
     beat_sec = 60.0 / bpm
     t = 0.0

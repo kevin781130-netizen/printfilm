@@ -419,3 +419,151 @@ async def test_rest_fail_closed_inputs(rest_env):
     assert r_lyr.status_code == 422
     assert r_lip.status_code == 422
     await engine.dispose()
+
+# ============================ R2（P2-1 輸出上限／P2-2 釘住／P3）============================
+
+import json  # noqa: E402
+
+
+def test_r2_service_estimated_shot_count():
+    from app.services import mv_preproduction_service as mvp
+    assert mvp.estimated_shot_count(300.0, 1000.0) == 5000
+    assert mvp.estimated_shot_count(10.0, 120.0) == 20
+
+
+def test_r2_service_plan_rejects_over_cap():
+    from app.services import mv_preproduction_service as mvp
+    with pytest.raises(mvp.MvPreproductionError) as exc:
+        mvp.plan_mv_shots(86400.0, 1000.0, [], [], [])
+    assert exc.value.code == "TOO_MANY_SHOTS"
+
+
+async def test_r2_rest_plan_shots_rejects_output_over_cap(rest_env):
+    app, Session, engine = rest_env
+    await _mk_project(Session, 1, owner=1)
+    async with await _client(app, user=1) as client:
+        r = await client.post("/api/mv/plan-shots", json={
+            **MV_BODY, "duration_sec": 86400.0, "bpm": 1000.0})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "TOO_MANY_SHOTS"
+    await engine.dispose()
+
+
+async def test_r2_rest_plan_shots_cap_boundary_ok(rest_env):
+    app, Session, engine = rest_env
+    await _mk_project(Session, 1, owner=1)
+    async with await _client(app, user=1) as client:
+        r = await client.post("/api/mv/plan-shots", json={
+            **MV_BODY, "duration_sec": 300.0, "bpm": 1000.0})
+        r_above = await client.post("/api/mv/plan-shots", json={
+            **MV_BODY, "duration_sec": 301.0, "bpm": 1000.0})
+    assert r.status_code == 200, r.text           # 剛好 5000 拍：上限內
+    assert r_above.status_code == 422             # 5017 拍：拒
+    await engine.dispose()
+
+
+async def test_r2_mcp_plan_shots_rejects_output_over_cap():
+    server = _handler_server()
+    resp = await _call(server, _auth(), "mv_plan_shots",
+                       {"project_id": 101, "duration_sec": 86400, "bpm": 1000})
+    assert resp["error"]["code"] == -32602
+    assert "INVALID_ARGUMENT" in resp["error"]["message"]
+    assert "TOO_MANY_SHOTS" in resp["error"]["message"]
+
+
+async def test_r2_mcp_rejects_bpm_over_1000():
+    server = _handler_server()
+    resp = await _call(server, _auth(), "mv_plan_shots",
+                       {**_ok_args("mv_plan_shots"), "bpm": 1000.5})
+    assert resp["error"]["code"] == -32602
+    assert "INVALID_BPM" in resp["error"]["message"]
+
+
+async def test_r2_mcp_rejects_bool_bpm():
+    server = _handler_server()
+    resp = await _call(server, _auth(), "mv_plan_shots",
+                       {**_ok_args("mv_plan_shots"), "bpm": True})
+    assert resp["error"]["code"] == -32602
+    assert "INVALID_BPM" in resp["error"]["message"]
+
+
+async def test_r2_rest_lipsync_illegal_scene_400_with_code(rest_env):
+    app, Session, engine = rest_env
+    await _mk_project(Session, 1, owner=1)
+    bad = {"scene": {**LIPSYNC_BODY["scene"],
+                     "audio_start_ms": 5000.0, "audio_end_ms": 1000.0}}
+    async with await _client(app, user=1) as client:
+        r = await client.post("/api/mv/lipsync-schedule", json={
+            **LIPSYNC_BODY, **bad})
+    assert r.status_code == 400, r.text
+    detail = r.json()["detail"]
+    assert isinstance(detail, str) and detail.split(":")[0].startswith("LIPSYNC")
+    await engine.dispose()
+
+
+async def test_r2_rest_owner_db_error_generic_500(rest_env, monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+    app, Session, engine = rest_env
+    await _mk_project(Session, 1, owner=1)
+
+    async def boom(*a, **k):
+        raise SQLAlchemyError("secret: D:\\db\\leak")
+
+    monkeypatch.setattr(mv_routes, "_get_owned_project", boom)
+    async with await _client(app, user=1) as client:
+        r = await client.post("/api/mv/plan-shots", json=MV_BODY)
+    assert r.status_code == 500
+    assert r.json()["detail"] == "INTERNAL_ERROR"
+    assert "secret" not in r.text
+    await engine.dispose()
+
+
+async def test_r2_rest_raw_nan_bpm_rejected(rest_env):
+    # allow_inf_nan=False 讓 pydantic 以 finite_number 拒 NaN；驗證錯誤回應
+    # 序列化 NaN 輸入會失敗 → 500（生產 uvicorn 同行為）。拒絕、絕不 200。
+    app, Session, engine = rest_env
+    await _mk_project(Session, 1, owner=1)
+    app.dependency_overrides[get_current_user] = lambda: _user(1)
+    raw = json.dumps({**MV_BODY, "bpm": float("nan")})  # 含 NaN token 的非法 JSON
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test.local") as client:
+        r = await client.post("/api/mv/plan-shots", content=raw,
+                              headers={"Content-Type": "application/json"})
+    assert r.status_code == 500, r.status_code
+    await engine.dispose()
+
+
+async def test_r2_rest_raw_nan_rms_rejected(rest_env):
+    # R3 P2-2：rms_curve 內的 NaN——allow_inf_nan 移除時會被接受並產出
+    # 退化 plan（200），故此例是 allow_inf_nan 防線的專屬殺手。
+    app, Session, engine = rest_env
+    await _mk_project(Session, 1, owner=1)
+    app.dependency_overrides[get_current_user] = lambda: _user(1)
+    raw = json.dumps({**MV_BODY, "rms_curve": [0.1, float("nan"), 0.2]})
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test.local") as client:
+        r = await client.post("/api/mv/plan-shots", content=raw,
+                              headers={"Content-Type": "application/json"})
+    assert r.status_code in (400, 422, 500), (r.status_code, r.text)
+    assert r.status_code != 200
+    await engine.dispose()
+
+
+async def test_r2_rest_shot_id_bool_rejected(rest_env):
+    app, Session, engine = rest_env
+    await _mk_project(Session, 1, owner=1)
+    scene_bool = json.loads(json.dumps(LIPSYNC_BODY))
+    scene_bool["scene"]["shot_id"] = True
+    dlg_bool = json.loads(json.dumps(LIPSYNC_BODY))
+    dlg_bool["scene"]["dialogues"][0]["shot_id"] = True
+    async with await _client(app, user=1) as client:
+        r1 = await client.post("/api/mv/lipsync-schedule", json=scene_bool)
+        r2 = await client.post("/api/mv/lipsync-schedule", json=dlg_bool)
+    assert r1.status_code == 422 and r2.status_code == 422
+    await engine.dispose()
+
+
+def test_r2_mcp_schema_string_max_length():
+    props = _TOOLS_BY_NAME["mv_plan_shots"].input_schema["properties"]
+    assert props["lyrics"]["items"].get("maxLength") == 4096
+    assert props["character_ids"]["items"].get("maxLength") == 4096
