@@ -73,6 +73,13 @@ export function sanitizeMediaUrl(raw: unknown): string | null {
   if (/^[A-Za-z]:/.test(value)) return null // Windows 磁碟本機路徑
   if (value.startsWith('//')) return null // UNC／protocol-relative
   if (/(^|\/)\.\.(\/|$)/.test(value)) return null // 路徑穿越
+  // 編碼變體（%2e/%2f/%5c）：僅當解碼值與原文不同時再查，平面 `..` 仍由上方規則負責。
+  try {
+    const decoded = decodeURIComponent(value)
+    if (decoded !== value && (decoded.includes('\\') || /(^|\/)\.\.(\/|$)/.test(decoded))) return null
+  } catch {
+    return null
+  }
   if (/^(file|ftp|ftps|javascript|vbs|data:text)/i.test(value)) return null
   if (value.startsWith('data:image/')) {
     return /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : null

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, RefreshCw, RotateCw, Scan, ShieldCheck } from 'lucide-react'
 import {
   BACKEND_NO_TURNAROUND_API,
@@ -11,7 +11,7 @@ import {
   type ApprovalState,
   type TurnaroundLoadResult,
 } from './turnaroundContract'
-import { loadTurnaround } from './turnaroundApi'
+import { estimateRegeneration, loadTurnaround } from './turnaroundApi'
 
 type Props = {
   projectId: number | null
@@ -42,20 +42,25 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
   const [approvals, setApprovals] = useState<Record<string, ApprovalState>>({})
   const [confirmed, setConfirmed] = useState(false)
   const [broken, setBroken] = useState<Record<string, boolean>>({})
+  // 請求序號：只接受最新一次 load 的結果，舊請求晚到不得覆蓋新專案。
+  const loadSeq = useRef(0)
 
   const load = async (id: number) => {
+    const seq = ++loadSeq.current
     setLoading(true)
     setError(null)
     try {
       const next = await loadTurnaround(id)
+      if (seq !== loadSeq.current) return
       if (!next.characters.some((character) => character.assetId === selectedAssetId)) {
         setSelectedAssetId(next.characters[0]?.assetId ?? null)
       }
       setResult(next)
     } catch (cause) {
+      if (seq !== loadSeq.current) return
       setError(cause instanceof Error ? cause.message : '三視圖讀取失敗')
     } finally {
-      setLoading(false)
+      if (seq === loadSeq.current) setLoading(false)
     }
   }
 
@@ -75,7 +80,10 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
       setError('三視圖讀取逾時（15 秒）')
     }, LOAD_TIMEOUT_MS)
     void load(projectId).finally(() => clearTimeout(timer))
-    return () => clearTimeout(timer)
+    return () => {
+      loadSeq.current += 1 // 失效在途請求，舊結果不得寫入
+      clearTimeout(timer)
+    }
     // selectedAssetId 只在首次載入時用於保留選取；切換專案會重置，故不列入依賴。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId])
@@ -102,7 +110,11 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
     dispatch({ type: 'APPROVE' })
   }
 
-  const onRegenerate = () => {
+  const onRegenerate = async () => {
+    // 先經 estimateRegeneration 決策（唯一會打 /api/tools/estimate 的入口）；
+    // 本頁沒有可用的 modelId 來源，圖像重生後端亦不支援估價，因此一律
+    // 落入缺口文字（describeEstimateGap），不虛造模型、不送出生成請求。
+    await estimateRegeneration({ kind: 'image', modelId: REGEN_MODEL_ID, durationSec: REGEN_DURATION_SEC })
     dispatch({
       type: 'START_REGENERATE',
       kind: 'image',
@@ -298,12 +310,12 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
                       className="pf-btn pf-btn-ghost"
                       disabled={busy || !canRotate}
                       onClick={onRotate}
-                      title={canRotate ? '切換預覽轉動畫' : '需要可顯示的角色圖才能轉動畫'}
+                      title={canRotate ? '切換預覽旋轉' : '需要可顯示的角色圖才能預覽旋轉'}
                     >
-                      <RotateCw size={16} aria-hidden /> 轉動畫
+                      <RotateCw size={16} aria-hidden /> 預覽旋轉
                     </button>
                   </div>
-                  {approval.rotating && <p className="dc-hint">轉動畫模式（僅預覽動畫）。</p>}
+                  {approval.rotating && <p className="dc-hint">預覽旋轉模式（僅預覽動畫）。</p>}
                 </div>
               </>
             )}
