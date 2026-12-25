@@ -303,7 +303,7 @@ async def test_rest_status_unknown_and_cross_project_binding(env, comfy, monkeyp
     # G4：image_paths 只回檔名，絕不外洩本機目錄。
     def _paths(self, task_id):
         return {"status": "completed", "task_id": task_id,
-                "image_paths": ["/srv/secret/front.png", "C:\\Users\\user\\back.png",
+                "image_paths": ["/srv/secret/front.png", "C:\\Users\\someuser\\back.png",
                                 "plain.png"]}
     monkeypatch.setattr(CharacterTurnaroundService, "get_turnaround_status", _paths)
     async with await _client(Session) as client:
