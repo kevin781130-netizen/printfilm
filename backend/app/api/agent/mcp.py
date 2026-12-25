@@ -157,10 +157,12 @@ class _AgentCanvasPort:
 def _assembly_render_preprod_gate(args: dict[str, Any]) -> None:
     """G5：MCP assembly_render 送審成片閘門（與 REST assemble-episode 同源）。
 
-    除非明確 ``render_mp4=False``，總鏡長必須 >= 181 秒（``check_preprod_total_length``）；
-    時長來源優先 ``shots``（args 或 kwargs），否則由 ``plan.video_segments`` 的
+    總鏡長必須 >= 181 秒（``check_preprod_total_length``）；時長來源優先
+    ``shots``（args 或 kwargs），否則由 ``plan.video_segments`` 的
     ``duration_ms`` 導出。缺失／非法／NaN／inf／<=0 皆 fail-closed 拒止，
-    絕不呼叫 render。raise ValueError 帶穩定 CODE，由 _project_data 外層轉 -32602。
+    絕不呼叫 render。**無任何跳過旗標**：``render_mp4``（頂層或 kwargs）不屬於
+    renderer 簽名、也不代表「不產 MP4」，一律忽略、不影響閘門。
+    raise ValueError 帶穩定 CODE，由 _project_data 外層轉 -32602。
     """
     from app.services.preprod_budget import (
         MIN_TOTAL_SHOT_LENGTH_SEC,
@@ -170,8 +172,7 @@ def _assembly_render_preprod_gate(args: dict[str, Any]) -> None:
     )
 
     kwargs = args.get("kwargs") if isinstance(args.get("kwargs"), dict) else {}
-    if args.get("render_mp4") is False or kwargs.get("render_mp4") is False:
-        return
+    # render_mp4 不屬 renderer 簽名，絕不作跳過旗標（見 docstring）。
     shots = args.get("shots")
     if shots is None:
         shots = kwargs.get("shots")
