@@ -19,7 +19,7 @@
 
 | Operation | 最低權限 | 備註 |
 |---|---|---|
-| discover_models／get_production_status／production_get_task_status／audit_continuity／longstory_status | READ | |
+| discover_models／get_production_status／production_get_task_status／audit_continuity／longstory_status／drama_get_turnaround_status／timeline_get_cut／timeline_list_cuts／get_phase_estimate／mv_audio_timeline_plan | READ | FP-2／W2473 S2 唯讀新增；輸出過濾本機路徑（image_paths 僅檔名） |
 | production_upsert_asset／production_create_shot／timeline_add_clip／memory_upsert_character_bible／drama_update_script／longstory_upload_ref | WRITE | |
 | production_render_previs_3d／production_dispatch_video／longstory_generate／drama_request_character_turnaround | GENERATE | 實際 GPU 派發属 L5 GATED |
 | production_compose_video／assembly_render／export_preview_board | RENDER | |
