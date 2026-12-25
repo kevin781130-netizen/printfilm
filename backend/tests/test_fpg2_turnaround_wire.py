@@ -32,7 +32,7 @@ import app.services.character_turnaround_service as cts
 
 T0 = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 PAYLOAD = {"character_id": 7, "prompt": "heroine", "costume_version": "v1",
-           "views": ["front", "side", "back"]}
+           "views": ["front", "side", "back"], "seed": None}
 FAKE_SHA = "a" * 64
 
 
@@ -152,6 +152,55 @@ async def test_rest_request_bad_or_tampered_token_never_calls_comfy(env, comfy):
     assert comfy == []
 
 
+async def test_rest_request_seed_must_match_card(env, comfy):
+    # P2：seed 未納入雜湊時，核准 seed=42 的 token 可改用 seed=999 執行（200）。
+    ids, Session = env
+    _, token = await _issue_token(Session, ids["proj"],
+                                  payload={**PAYLOAD, "seed": 42})
+    async with await _client(Session) as client:
+        wrong = await client.post(
+            f"/api/drama/projects/{ids['proj']}/turnaround/request",
+            headers=_bearer(ids["owner"]),
+            json={**PAYLOAD, "seed": 999, "approval_token": token})
+        right = await client.post(
+            f"/api/drama/projects/{ids['proj']}/turnaround/request",
+            headers=_bearer(ids["owner"]),
+            json={**PAYLOAD, "seed": 42, "approval_token": token})
+    assert wrong.status_code == 422 and right.status_code == 200, (wrong.text, right.text)
+    assert len(comfy) == 3  # 只有正確 seed 的請求觸發 ComfyUI
+
+
+async def test_rest_request_token_cross_project_binding(env, comfy):
+    # G2：他專案 token 不得在本專案 consume 成功（owner 檢查通過後仍須 422）。
+    ids, Session = env
+    _, token = await _issue_token(Session, ids["proj"])
+    async with await _client(Session) as client:
+        resp = await client.post(
+            f"/api/drama/projects/{ids['proj2']}/turnaround/request",
+            headers=_bearer(ids["other"]),
+            json={**PAYLOAD, "approval_token": token})
+    assert resp.status_code == 422, resp.text
+    assert comfy == []
+
+
+async def test_rest_request_invalid_views_rejected(env, comfy):
+    # G3：views 含非法值或空清單一律 422，且不 consume、不觸發 ComfyUI。
+    ids, Session = env
+    _, token = await _issue_token(Session, ids["proj"])
+    async with await _client(Session) as client:
+        bad = await client.post(
+            f"/api/drama/projects/{ids['proj']}/turnaround/request",
+            headers=_bearer(ids["owner"]),
+            json={**PAYLOAD, "views": ["front", "weird"], "approval_token": token})
+        empty = await client.post(
+            f"/api/drama/projects/{ids['proj']}/turnaround/request",
+            headers=_bearer(ids["owner"]),
+            json={**PAYLOAD, "views": [], "approval_token": token})
+    assert bad.status_code == 422 and bad.json()["detail"]["code"] == "INVALID_VIEWS"
+    assert empty.status_code == 422
+    assert comfy == []
+
+
 async def test_rest_request_cross_project_404_and_unauthenticated(env, comfy):
     ids, Session = env
     _, token = await _issue_token(Session, ids["proj"])
@@ -251,6 +300,17 @@ async def test_rest_status_unknown_and_cross_project_binding(env, comfy, monkeyp
     assert unknown.json() == {"project_id": ids["proj"], "task_id": "no-such",
                               "status": "pending", "image_paths": []}
     assert seen == ["turnaround-p1", "no-such"]  # 跨專案不呼叫 service
+    # G4：image_paths 只回檔名，絕不外洩本機目錄。
+    def _paths(self, task_id):
+        return {"status": "completed", "task_id": task_id,
+                "image_paths": ["/srv/secret/front.png", "C:\\Users\\user\\back.png",
+                                "plain.png"]}
+    monkeypatch.setattr(CharacterTurnaroundService, "get_turnaround_status", _paths)
+    async with await _client(Session) as client:
+        resp = await client.get(
+            f"/api/drama/projects/{ids['proj']}/turnaround/status",
+            params={"task_id": "turnaround-p1"}, headers=_bearer(ids["owner"]))
+    assert resp.json()["image_paths"] == ["front.png", "back.png", "plain.png"]
     # 非 owner 查他專案 status：404（owner 檢查先於 task 查詢）。
     async with await _client(Session) as client:
         non_owner = await client.get(
@@ -319,7 +379,7 @@ async def test_mcp_request_asset_cross_project_and_name_only(env, comfy):
     assert comfy == []
 
 
-async def test_mcp_request_comfy_failure_does_not_fake_task_id(env, comfy):
+async def test_mcp_request_ignores_approval_token_and_never_calls_service(env, comfy):
     # MCP 不消費 token、不呼叫 service：夾帶 approval_token 亦然，仍只回需核准。
     ids, Session = env
     resp = await _mcp_rpc(Session, "drama_request_character_turnaround",
@@ -329,3 +389,30 @@ async def test_mcp_request_comfy_failure_does_not_fake_task_id(env, comfy):
     data = resp["result"]["structuredContent"]
     assert data["status"] == "approval_required"
     assert comfy == []
+
+
+async def test_mcp_status_cross_project_returns_phantom_pending(env, comfy, monkeypatch):
+    # G1：MCP status 查他專案 task_id 回與未知 task 相同的 pending/空，
+    # 且不呼叫 service（不洩他專案檔名）。
+    ids, Session = await _requested(env, comfy)
+    seen: list[str] = []
+
+    def _spy(self, task_id):
+        seen.append(task_id)
+        return {"status": "completed", "task_id": task_id,
+                "image_paths": ["/secret/front.png"]}
+
+    monkeypatch.setattr(CharacterTurnaroundService, "get_turnaround_status", _spy)
+    resp = await _mcp_rpc(Session, "drama_get_turnaround_status",
+                          {"project_id": ids["proj2"], "task_id": "turnaround-p1"},
+                          projects=frozenset({ids["proj2"]}))
+    data = resp["result"]["structuredContent"]
+    assert data == {"project_id": ids["proj2"], "task_id": "turnaround-p1",
+                    "status": "pending", "image_paths": []}
+    assert seen == []  # 跨專案不呼叫 service
+    # 本專案查詢仍正常委 service（對照組）。
+    resp2 = await _mcp_rpc(Session, "drama_get_turnaround_status",
+                           {"project_id": ids["proj"], "task_id": "turnaround-p1"},
+                           projects=frozenset({ids["proj"]}))
+    assert resp2["result"]["structuredContent"]["image_paths"] == ["front.png"]
+    assert seen == ["turnaround-p1"]

@@ -913,6 +913,8 @@ def _build_agent_mcp_server(
             "prompt": style_prompt or resolved_name,
             "costume_version": str(args.get("costume_version") or "v1"),
             "views": list(views),
+            # 與 REST consume 雜湊鍵一致：seed 影響生成結果，卡片須綁定。
+            "seed": args.get("seed"),
         }
         turnaround_spec: dict[str, Any] = {
             "project_id": project_id,
