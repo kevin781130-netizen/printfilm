@@ -4,15 +4,31 @@ import {
   BACKEND_NO_TURNAROUND_API,
   NO_CHARACTER_ASSET,
   TURNAROUND_VIEW_KEYS,
-  approvalReducer,
+  buildApprovedImageEntry,
+  buildTurnaroundRequestInput,
   createLoadGuard,
   describeEstimateGap,
-  idleApproval,
-  type ApprovalAction,
-  type ApprovalState,
+  idleLock,
+  idleWire,
+  lockReducer,
+  sha256HexOfBytes,
+  wireReducer,
+  type LockAction,
   type TurnaroundLoadResult,
+  type TurnaroundLockState,
+  type TurnaroundWireState,
+  type WireAction,
 } from './turnaroundContract'
 import { estimateRegeneration, loadTurnaround } from './turnaroundApi'
+import {
+  TurnaroundWireError,
+  approveAndLockTurnaround,
+  approveTurnaroundCard,
+  createTurnaroundCard,
+  fetchTurnaroundImageBytes,
+  fetchTurnaroundStatus,
+  requestTurnaroundGeneration,
+} from '../../api/dramaTurnaround'
 
 type Props = {
   projectId: number | null
@@ -24,6 +40,8 @@ const LOAD_TIMEOUT_MS = 15_000
 const REGEN_DURATION_SEC = 5
 /** 圖像重生目前沒有可用的模型 ID（後端估價亦不支援 t2i）；不得虛造模型。 */
 const REGEN_MODEL_ID = ''
+const STATUS_POLL_MS = 3_000
+const MAX_STATUS_POLLS = 40
 
 const GAP_TEXT: Record<string, string> = {
   [BACKEND_NO_TURNAROUND_API]:
@@ -40,9 +58,13 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null)
-  const [approvals, setApprovals] = useState<Record<string, ApprovalState>>({})
-  const [confirmed, setConfirmed] = useState(false)
   const [broken, setBroken] = useState<Record<string, boolean>>({})
+  // FP-G3 接線狀態：重生（建卡→確認→核准→提交→輪詢）與鎖定（approve-and-lock）。
+  const [wire, setWire] = useState<TurnaroundWireState>(idleWire)
+  const [lock, setLock] = useState<TurnaroundLockState>(idleLock)
+  const [wireConfirmed, setWireConfirmed] = useState(false)
+  const [lockConfirmed, setLockConfirmed] = useState(false)
+  const [regenEstimateGap, setRegenEstimateGap] = useState<string | null>(null)
   // 最新請求守衛：只接受最新一次 load 的結果，舊請求晚到不得覆蓋新專案。
   const loadGuard = useRef(createLoadGuard())
 
@@ -73,9 +95,12 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
       return
     }
     setSelectedAssetId(null)
-    setApprovals({})
     setBroken({})
-    setConfirmed(false)
+    setWire(idleWire())
+    setLock(idleLock())
+    setWireConfirmed(false)
+    setLockConfirmed(false)
+    setRegenEstimateGap(null)
     const timer = setTimeout(() => {
       setLoading(false)
       setError('三視圖讀取逾時（15 秒）')
@@ -94,37 +119,141 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
     () => characters.find((character) => character.assetId === selectedAssetId) ?? characters[0] ?? null,
     [characters, selectedAssetId],
   )
-  const approval: ApprovalState = active ? approvals[active.assetId] ?? idleApproval() : idleApproval()
   const canRotate = Boolean(active?.imageUrl) && !broken[`${active?.assetId ?? ''}:image`]
-  const busy = approval.phase === 'approving' || approval.phase === 'regenerating'
+  const [rotating, setRotating] = useState(false)
+  const busyWire = wire.phase === 'creating_card' || wire.phase === 'submitting'
+  const busyLock = lock.phase === 'locking'
+  const busy = busyWire || busyLock
 
-  const dispatch = (action: ApprovalAction) => {
-    if (!active) return
-    setApprovals((current) => ({
-      ...current,
-      [active.assetId]: approvalReducer(current[active.assetId] ?? idleApproval(), action),
-    }))
-  }
+  const dispatchWire = (action: WireAction) => setWire((current) => wireReducer(current, action))
+  const dispatchLock = (action: LockAction) => setLock((current) => lockReducer(current, action))
+
+  const wireErrorFrom = (cause: unknown): { code: string; message: string } =>
+    cause instanceof TurnaroundWireError
+      ? { code: cause.code, message: cause.message }
+      : { code: 'WIRE_FAILED', message: cause instanceof Error ? cause.message : '三視圖請求失敗' }
 
   const onApprove = () => {
-    setConfirmed(false)
-    dispatch({ type: 'APPROVE' })
+    setLockConfirmed(false)
+    dispatchLock({ type: 'LOCK_START' })
   }
 
   const onRegenerate = async () => {
-    // 先經 estimateRegeneration 決策（唯一會打 /api/tools/estimate 的入口）；
-    // 本頁沒有可用的 modelId 來源，圖像重生後端亦不支援估價，因此一律
-    // 落入缺口文字（describeEstimateGap），不虛造模型、不送出生成請求。
-    await estimateRegeneration({ kind: 'image', modelId: REGEN_MODEL_ID, durationSec: REGEN_DURATION_SEC })
-    dispatch({
-      type: 'START_REGENERATE',
-      kind: 'image',
-      modelId: REGEN_MODEL_ID,
-      durationSec: REGEN_DURATION_SEC,
-    })
+    if (!projectId || !active || busy) return
+    setWireConfirmed(false)
+    // FP-1 保留：圖像重生後端估價不支援（誠實缺口顯示）；確認卡流程照常進行。
+    const estimate = await estimateRegeneration({ kind: 'image', modelId: REGEN_MODEL_ID, durationSec: REGEN_DURATION_SEC })
+    setRegenEstimateGap(
+      estimate.ok
+        ? null
+        : estimate.reason === 'REQUEST_FAILED'
+          ? (estimate.message ?? '無法取得計費預估。')
+          : describeEstimateGap(estimate.reason),
+    )
+    const built = buildTurnaroundRequestInput(active)
+    if (!built.ok) {
+      dispatchWire({
+        type: 'WIRE_ERROR',
+        code: built.reason,
+        message: built.reason === 'PROMPT_MISSING'
+          ? '角色無可用 prompt 來源，無法送出重生請求'
+          : '角色資產 ID 無效，無法送出重生請求',
+      })
+      return
+    }
+    dispatchWire({ type: 'WIRE_START' })
+    try {
+      const card = await createTurnaroundCard(projectId, built.input)
+      dispatchWire({ type: 'CARD_READY', cardId: card.card_id })
+    } catch (cause) {
+      const err = wireErrorFrom(cause)
+      dispatchWire({ type: 'WIRE_ERROR', code: err.code, message: err.message })
+    }
   }
 
-  const onRotate = () => dispatch({ type: 'TOGGLE_ROTATE', allowed: canRotate })
+  const onConfirmRegenerate = async () => {
+    if (!projectId || !active || !wireConfirmed || !wire.cardId) return
+    const built = buildTurnaroundRequestInput(active)
+    if (!built.ok) return
+    dispatchWire({ type: 'SUBMIT_START' })
+    try {
+      const token = await approveTurnaroundCard(projectId, wire.cardId)
+      const result = await requestTurnaroundGeneration(projectId, built.input, token)
+      dispatchWire({ type: 'SUBMITTED', taskId: result.task_id })
+      setWireConfirmed(false)
+    } catch (cause) {
+      const err = wireErrorFrom(cause)
+      dispatchWire({ type: 'WIRE_ERROR', code: err.code, message: err.message })
+    }
+  }
+
+  const onCancelRegenerate = () => {
+    setWireConfirmed(false)
+    dispatchWire({ type: 'WIRE_RESET' })
+  }
+
+  const onConfirmLock = async () => {
+    if (!projectId || !active || !lockConfirmed) return
+    dispatchLock({ type: 'LOCKING' })
+    try {
+      if (!active.imageUrl) throw new TurnaroundWireError('沒有可用角色圖，無法鎖定', 'NO_IMAGE', 0)
+      // 鎖定綁定實際圖片位元組的 SHA-256（非路徑字串）；basename 由純契約過濾。
+      const bytes = await fetchTurnaroundImageBytes(active.imageUrl)
+      const sha = await sha256HexOfBytes(bytes)
+      const entry = buildApprovedImageEntry(active.imageUrl, sha)
+      if (!entry.ok) throw new TurnaroundWireError('批准圖記錄無效', entry.reason, 0)
+      const built = buildTurnaroundRequestInput(active)
+      if (!built.ok) throw new TurnaroundWireError('角色資產無效', built.reason, 0)
+      const result = await approveAndLockTurnaround(projectId, {
+        character_id: built.input.character_id,
+        costume_version: built.input.costume_version,
+        approved_images: [entry.entry],
+      })
+      dispatchLock({ type: 'LOCKED', lockHash: result.lock_hash })
+      setLockConfirmed(false)
+    } catch (cause) {
+      const err = wireErrorFrom(cause)
+      dispatchLock({ type: 'LOCK_ERROR', code: err.code, message: err.message })
+    }
+  }
+
+  const onRotate = () => {
+    if (canRotate) setRotating((value) => !value)
+  }
+
+  // 已入列後輪詢三視圖狀態（pending/completed）；達上限或失敗即停，誠實顯示。
+  useEffect(() => {
+    const taskId = wire.taskId
+    if (!projectId || wire.phase !== 'queued' || !taskId) return
+    let cancelled = false
+    let polls = 0
+    const timer = setInterval(() => {
+      polls += 1
+      if (polls > MAX_STATUS_POLLS) {
+        clearInterval(timer)
+        return
+      }
+      void (async () => {
+        try {
+          const status = await fetchTurnaroundStatus(projectId, taskId)
+          if (cancelled) return
+          dispatchWire({ type: 'STATUS', status: status.status, imageCount: status.image_paths.length })
+          if (status.status === 'completed') clearInterval(timer)
+        } catch {
+          if (!cancelled) {
+            dispatchWire({ type: 'WIRE_ERROR', code: 'STATUS_POLL_FAILED', message: '三視圖狀態輪詢失敗' })
+          }
+          clearInterval(timer)
+        }
+      })()
+    }, STATUS_POLL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+    // dispatchWire 為穩定 setter 包裝；依賴只取影響輪詢生命週期的值。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, wire.phase, wire.taskId])
 
   const markBroken = (assetId: string, view: string) => {
     setBroken((current) => ({ ...current, [`${assetId}:${view}`]: true }))
@@ -236,21 +365,78 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
                   </figure>
                 )}
 
-                <div className={`dc-approval${approval.rotating ? ' is-rotating' : ''}`} data-phase={approval.phase}>
+                <div className={`dc-approval${rotating ? ' is-rotating' : ''}`} data-phase={lock.phase}>
                   <h4>核准卡</h4>
                   <p>
-                    {active.name} · 版本 {active.slots.front.version ?? '—'}
-                    {approval.phase === 'approved' && <span className="dc-approved"> · 已通過（本頁預覽狀態）</span>}
+                    {active.name} · 版本 {active.costumeVersion ?? 'v1'}
+                    {lock.phase === 'locked' && <span className="dc-approved"> · 已通過並鎖定</span>}
                   </p>
 
-                  {approval.phase === 'approving' && (
-                    <div className="dc-confirm" role="group" aria-label="確認核准">
-                      <p>確認此角色圖為同一人物、同一造型？</p>
+                  {regenEstimateGap && (
+                    <p className="dc-gap" role="alert">
+                      <AlertTriangle size={16} aria-hidden />
+                      {regenEstimateGap}
+                    </p>
+                  )}
+
+                  {wire.phase === 'creating_card' && <p className="dc-hint" role="status">正在建立確認卡…</p>}
+
+                  {wire.phase === 'card_ready' && (
+                    <div className="dc-confirm" role="group" aria-label="確認重生請求">
+                      <p>確認後將提交三視圖重生請求；確認卡核准權杖一次性消費，實際生成依後端部署。</p>
                       <label>
                         <input
                           type="checkbox"
-                          checked={confirmed}
-                          onChange={(event) => setConfirmed(event.target.checked)}
+                          checked={wireConfirmed}
+                          onChange={(event) => setWireConfirmed(event.target.checked)}
+                        />
+                        我已確認角色與造型
+                      </label>
+                      <div className="dc-approval-actions">
+                        <button
+                          type="button"
+                          className="pf-btn pf-btn-lime"
+                          disabled={!wireConfirmed}
+                          onClick={() => void onConfirmRegenerate()}
+                        >
+                          <ShieldCheck size={16} aria-hidden /> 確認提交
+                        </button>
+                        <button type="button" className="pf-btn pf-btn-ghost" onClick={onCancelRegenerate}>
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {wire.phase === 'submitting' && <p className="dc-hint" role="status">正在核准確認卡並提交請求…</p>}
+
+                  {wire.phase === 'queued' && (
+                    <p className="dc-hint" role="status">
+                      已入列 · 任務 {wire.taskId}
+                      {wire.taskStatus === 'completed'
+                        ? ` · 完成（後端回傳 ${wire.imageCount} 張視圖）`
+                        : ' · 等待生成結果…'}
+                    </p>
+                  )}
+
+                  {wire.phase === 'error' && (
+                    <div className="dc-gap" role="alert">
+                      <AlertTriangle size={16} aria-hidden />
+                      <span>[{wire.errorCode}] {wire.errorMessage}</span>
+                      <button type="button" className="pf-btn pf-btn-sm" onClick={() => dispatchWire({ type: 'WIRE_RESET' })}>
+                        <RefreshCw size={14} aria-hidden /> 重試
+                      </button>
+                    </div>
+                  )}
+
+                  {lock.phase === 'confirming' && (
+                    <div className="dc-confirm" role="group" aria-label="確認通過並鎖定">
+                      <p>確認此角色圖為同一人物、同一造型？鎖定後外觀錨點不可變。</p>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={lockConfirmed}
+                          onChange={(event) => setLockConfirmed(event.target.checked)}
                         />
                         我已確認
                       </label>
@@ -258,52 +444,41 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
                         <button
                           type="button"
                           className="pf-btn pf-btn-lime"
-                          disabled={!confirmed}
-                          onClick={() => dispatch({ type: 'CONFIRM_APPROVE', at: Date.now() })}
+                          disabled={!lockConfirmed}
+                          onClick={() => void onConfirmLock()}
                         >
-                          <ShieldCheck size={16} aria-hidden /> 確認通過
+                          <ShieldCheck size={16} aria-hidden /> 確認通過並鎖定
                         </button>
-                        <button type="button" className="pf-btn pf-btn-ghost" onClick={() => dispatch({ type: 'CANCEL_APPROVE' })}>
+                        <button type="button" className="pf-btn pf-btn-ghost" onClick={() => dispatchLock({ type: 'LOCK_CANCEL' })}>
                           取消
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {approval.phase === 'approved' && (
+                  {lock.phase === 'locking' && <p className="dc-hint" role="status">正在計算圖片摘要並寫入鎖定…</p>}
+
+                  {lock.phase === 'locked' && lock.lockHash && (
                     <p className="dc-hint" role="status">
-                      已通過；鎖定只影響本頁預覽狀態，實際寫入由後端負責（本次未接線）。
+                      已通過並鎖定 · lock <code>{lock.lockHash.slice(0, 16)}…</code>
                     </p>
                   )}
 
-                  {approval.phase === 'regenerating' && <p className="dc-hint" role="status">正在取得計費預估…</p>}
-
-                  {approval.phase === 'estimate_ready' && approval.estimate && (
-                    <p className="dc-hint" role="status">
-                      預估 ¥{approval.estimate.estimate_yuan.toFixed(2)}
-                      {approval.estimate.billing_enabled ? '（計費啟用）' : '（未啟用計費）'}；僅供參考，實際計費以生成結果為準。
-                    </p>
-                  )}
-
-                  {approval.phase === 'estimate_gap' && (
-                    <p className="dc-gap" role="alert">
+                  {lock.phase === 'error' && (
+                    <div className="dc-gap" role="alert">
                       <AlertTriangle size={16} aria-hidden />
-                      {describeEstimateGap(approval.gapReason)}
-                    </p>
-                  )}
-
-                  {approval.phase === 'error' && (
-                    <p className="dc-gap" role="alert">
-                      <AlertTriangle size={16} aria-hidden />
-                      {approval.errorMessage ?? '估價請求失敗'}
-                    </p>
+                      <span>[{lock.errorCode}] {lock.errorMessage}</span>
+                      <button type="button" className="pf-btn pf-btn-sm" onClick={() => dispatchLock({ type: 'LOCK_RESET' })}>
+                        <RefreshCw size={14} aria-hidden /> 重試
+                      </button>
+                    </div>
                   )}
 
                   <div className="dc-approval-actions">
                     <button type="button" className="pf-btn pf-btn-lime" disabled={busy} onClick={onApprove}>
                       通過
                     </button>
-                    <button type="button" className="pf-btn pf-btn-outline" disabled={busy} onClick={onRegenerate}>
+                    <button type="button" className="pf-btn pf-btn-outline" disabled={busy} onClick={() => void onRegenerate()}>
                       重生
                     </button>
                     <button
@@ -316,7 +491,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
                       <RotateCw size={16} aria-hidden /> 預覽旋轉
                     </button>
                   </div>
-                  {approval.rotating && <p className="dc-hint">預覽旋轉模式（僅預覽動畫）。</p>}
+                  {rotating && <p className="dc-hint">預覽旋轉模式（僅預覽動畫）。</p>}
                 </div>
               </>
             )}
