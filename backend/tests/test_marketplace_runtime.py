@@ -177,10 +177,11 @@ async def test_app_media_runs_after_existing_jobs_under_same_market_lock(monkeyp
     monkeypatch.setattr(preview_worker, "release_finished_series_once", task("release"))
     monkeypatch.setattr(handoff, "run_handoff_once", task("handoff"))
     monkeypatch.setattr(worker, "run_once", task("asset"))
+    monkeypatch.setattr(worker, "backfill_display_size_once", task("backfill"))
     monkeypatch.setattr(worker, "package_publication_once", task("publication"))
     monkeypatch.setattr(worker, "run_app_media_if_ready", task("app_media"))
     monkeypatch.setattr(worker.asyncio, "sleep", finish)
     with pytest.raises(asyncio.CancelledError):
         await worker.run_loop()
     assert calls == ["lock", "bucket", "maintenance", "episode_preview", "preview", "release",
-                     "handoff", "asset", "publication", "app_media", "unlock"]
+                     "handoff", "asset", "backfill", "publication", "app_media", "unlock"]
