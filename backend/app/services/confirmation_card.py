@@ -57,11 +57,20 @@ def _is_int(value: Any) -> bool:
 
 
 def _resolve_now(now: datetime | None) -> datetime:
+    """正規化為 UTC aware datetime。
+
+    帶時區的 ``now`` 一律 ``.astimezone(timezone.utc)``——SQLite 寫入會丟棄
+    ``tzinfo``，若不轉換，+08:00 的呼叫端會把過期時間寫晚 8 小時（P2-1）。
+    naive datetime 的語意明確定義為「已是 UTC」：直接補上 ``timezone.utc``，
+    不拒絕（既有呼叫端依賴此語意，測試釘住）。
+    """
     if now is None:
         return datetime.now(timezone.utc)
     if not isinstance(now, datetime):
         raise _fail("INVALID_NOW", "now must be a datetime")
-    return now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
 
 
 def _validate_project_id(project_id: Any) -> int:
@@ -140,7 +149,7 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 
 def _effective_status(row: ConfirmationCard, now: datetime) -> str:
-    if row.status in (STATUS_PENDING, STATUS_APPROVED) and now > _as_utc(row.card_expires_at):
+    if row.status in (STATUS_PENDING, STATUS_APPROVED) and now >= _as_utc(row.card_expires_at):
         return "expired"
     return row.status
 
@@ -307,7 +316,7 @@ async def approve_card(
     ).scalar_one_or_none()
     if row is None:
         raise _fail("CARD_NOT_FOUND", "confirmation card not found")
-    if now > _as_utc(row.card_expires_at):
+    if now >= _as_utc(row.card_expires_at):
         raise _fail("CARD_EXPIRED", "confirmation card has expired")
     if row.status != STATUS_PENDING:
         raise _fail("CARD_NOT_PENDING", f"confirmation card is not pending (status={row.status})")
@@ -379,8 +388,8 @@ async def consume_approval(
         raise _fail("APPROVAL_TOKEN_INVALID", "approval token is invalid")
     if row.payload_hash != digest:
         raise _fail("APPROVAL_TOKEN_INVALID", "payload does not match the approved card")
-    if now > _as_utc(row.card_expires_at) or (
-        row.token_expires_at is not None and now > _as_utc(row.token_expires_at)
+    if now >= _as_utc(row.card_expires_at) or (
+        row.token_expires_at is not None and now >= _as_utc(row.token_expires_at)
     ):
         raise _fail("APPROVAL_TOKEN_EXPIRED", "approval token has expired")
 
