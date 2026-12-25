@@ -868,12 +868,12 @@ def _build_agent_mcp_server(
     async def _drama_request_character_turnaround(
         db: AsyncSession, project_id: int, args: dict[str, Any]
     ) -> dict[str, Any]:
-        """觸發角色三視圖身份生成請求（generate scope；委 CharacterTurnaroundService）。
+        """三視圖請求（FP-G2 R2，方案 B）：MCP 只回 ``approval_required``，不觸發生成。
 
-        FP-G2：不再只回靜態 dict——generate 閘門（``require_generate_scope``，僅顯式
-        True 放行）通過後，委 service ``request_turnaround``；其 ComfyUI
-        ``_comfy_post_prompt`` 為模組層函式（可 mock，測試一律 mock，真實產圖
-        GATED NOT RUN）。提交失敗時誠實回 task_id=None，絕不偽造 task_id。
+        generate 閘門（``require_generate_scope``，僅顯式 True 放行）通過後，只做
+        專案/資產解析與 IDOR 檢查，回傳需人類核准的指引（建立確認卡的參數）。
+        **絕不**呼叫 ``CharacterTurnaroundService``、不碰 ComfyUI/GPU：只有人類
+        在確認卡核准並經 REST（consume token）才可實際提交（FP_3_DESIGN §2）。
         """
         from app.services import confirmation_card as _cc
 
@@ -901,42 +901,42 @@ def _build_agent_mcp_server(
             character_id = int(asset_id)
         elif character_name:
             resolved_name = str(character_name)
-            # 無 asset 時以名稱穩定衍生 character_id（service 以 (project, char) 存 spec）。
+            # 無 asset 時以名稱穩定衍生 character_id（與 REST payload 綁定鍵一致）。
             import hashlib
 
             character_id = int(hashlib.sha256(resolved_name.encode()).hexdigest()[:8], 16)
         else:
             raise ValueError("MISSING_ARGUMENT: asset_id or character_name is required")
 
+        payload = {
+            "character_id": character_id,
+            "prompt": style_prompt or resolved_name,
+            "costume_version": str(args.get("costume_version") or "v1"),
+            "views": list(views),
+        }
         turnaround_spec: dict[str, Any] = {
             "project_id": project_id,
             "asset_id": int(asset_id) if asset_id is not None else None,
+            "character_id": character_id,
             "character_name": resolved_name,
             "style_prompt": style_prompt,
             "views": list(views),
-            "status": "queued",
+            "status": "approval_required",
             "task_id": None,
+            "note": "需人類在確認卡核准後才可生成；MCP 不直接觸發 ComfyUI/GPU。",
         }
-        from app.services.character_turnaround_service import CharacterTurnaroundService
-
-        try:
-            result = await asyncio.to_thread(
-                CharacterTurnaroundService().request_turnaround,
-                project_id, character_id,
-                style_prompt or resolved_name,
-                str(args.get("costume_version") or "v1"),
-            )
-        except RuntimeError:
-            turnaround_spec["note"] = (
-                "三視圖提交未完成（ComfyUI 未回應）；未偽造 task_id，"
-                "實際產圖由後續 GPU 管線處理（GATED NOT RUN）。"
-            )
-            return {"status": "queued", "turnaround_spec": turnaround_spec}
-        turnaround_spec["task_id"] = result["task_id"]
-        turnaround_spec["prompt_ids"] = result["prompt_ids"]
-        turnaround_spec["note"] = "三視圖生成請求已提交；實際產圖由後續 GPU 管線處理，此處不假裝已產出圖像。"
-        return {"status": "queued", "task_id": result["task_id"],
-                "prompt_ids": result["prompt_ids"], "turnaround_spec": turnaround_spec}
+        return {
+            "status": "approval_required",
+            "turnaround_spec": turnaround_spec,
+            "confirmation_card_request": {
+                "operation": "generation_schedule",
+                "payload": payload,
+                "next": (
+                    "人類核准確認卡取得 approval_token 後，以 REST "
+                    "POST /api/drama/projects/{project_id}/turnaround/request 提交"
+                ),
+            },
+        }
 
     return UniversalDirectorMcpServer(
         _canvas_resolver,
