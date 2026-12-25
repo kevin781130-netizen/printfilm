@@ -19,7 +19,7 @@ from dataclasses import asdict
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -64,7 +64,8 @@ class MvPlanShotsIn(_Strict):
 
 
 class DialogueIn(_Strict):
-    shot_id: str | int
+    # R2 (P3)：StrictStr|StrictInt 拒 bool（lax int 會把 True 變 1）。
+    shot_id: StrictStr | StrictInt
     speaker_id: str = Field(min_length=1, max_length=_MAX_TEXT)
     text: str = Field(min_length=1, max_length=_MAX_TEXT)
     start_ms: float = Field(ge=0)
@@ -75,7 +76,8 @@ class DialogueIn(_Strict):
 
 
 class LipsyncSceneIn(_Strict):
-    shot_id: str | int
+    # R2 (P3)：StrictStr|StrictInt 拒 bool（lax int 會把 True 變 1）。
+    shot_id: StrictStr | StrictInt
     duration_ms: float = Field(gt=0, le=24 * 3600 * 1000)
     audio_start_ms: Optional[float] = Field(default=0.0, ge=0)
     audio_end_ms: Optional[float] = Field(default=None, ge=0)
@@ -116,8 +118,14 @@ async def mv_plan_shots(
         body.rms_curve or [], body.frame_ms, body.threshold)
     cues = _mv.align_lyrics_no_overlap(
         body.lyrics, vocal["vocal"], body.duration_sec)
-    plan = _mv.plan_mv_shots(
-        body.duration_sec, body.bpm, cues, vocal["vocal"], body.character_ids)
+    try:
+        plan = _mv.plan_mv_shots(
+            body.duration_sec, body.bpm, cues, vocal["vocal"], body.character_ids)
+    except _mv.MvPreproductionError as exc:
+        # R2 (P2-1)：預估鏡數超上限 → 422（產出前即拒）。
+        raise HTTPException(
+            status_code=422,
+            detail={"code": exc.code, "message": str(exc).partition(": ")[2]}) from None
     return {"project_id": body.project_id, **plan,
             "vocal_segments": vocal["vocal"], "lyric_cues": cues}
 

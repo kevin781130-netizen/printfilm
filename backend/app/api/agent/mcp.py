@@ -776,6 +776,12 @@ def _build_agent_mcp_server(
                     raise _g6_bad("INVALID_ARGUMENT", "threshold must be in [0,1]")
                 vocal = _mvp.detect_vocal_segments(rms_curve or [], frame_ms, threshold)
                 cues = _mvp.align_lyrics_no_overlap(lyrics, vocal["vocal"], duration_sec)
+                if _mvp.estimated_shot_count(duration_sec, bpm) > _mvp.MAX_ESTIMATED_SHOTS:
+                    # R2 (P2-1)：產出前即拒（MCP INVALID_ARGUMENT）。
+                    raise _g6_bad(
+                        "INVALID_ARGUMENT",
+                        f"TOO_MANY_SHOTS: estimated shots exceed cap "
+                        f"{_mvp.MAX_ESTIMATED_SHOTS}")
                 plan = _mvp.plan_mv_shots(duration_sec, bpm, cues,
                                           vocal["vocal"], character_ids)
                 return {"project_id": pid, **plan,
