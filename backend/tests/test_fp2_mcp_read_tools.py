@@ -334,6 +334,57 @@ async def test_turnaround_unknown_task_pending(monkeypatch):
     assert data["image_paths"] == []
 
 
+async def test_turnaround_cross_project_task_returns_unknown_shape(monkeypatch):
+    # P2-1（IDOR）：授權專案 101 拿專案 202 的 task_id——必須與未知 task
+    # 完全相同（pending／空列表），且不呼叫 service（不洩 B 檔名）。
+    import app.services.character_turnaround_service as cts
+
+    called = []
+
+    def fake_status(self, task_id):
+        called.append(task_id)
+        return {"status": "completed", "task_id": task_id,
+                "image_paths": ["B_secret_front.png"]}
+
+    monkeypatch.setattr(cts, "_find_spec_by_task_id",
+                        lambda task_id: SimpleNamespace(project_id=202,
+                                                        task_id=task_id))
+    monkeypatch.setattr(cts.CharacterTurnaroundService,
+                        "get_turnaround_status", fake_status)
+    server, _ = _make_handler_server()
+    resp = await _call(server, _auth(), "drama_get_turnaround_status",
+                       {"project_id": 101, "task_id": "task-B"})
+    assert resp["result"]["isError"] is False
+    data = resp["result"]["structuredContent"]
+    assert data == {"project_id": 101, "task_id": "task-B",
+                    "status": "pending", "image_paths": []}
+    assert called == []  # 不得觸發 service（不查 ComfyUI、不洩檔名）
+    assert "B_secret_front" not in resp["result"]["content"][0]["text"]
+
+
+async def test_turnaround_status_runs_off_event_loop(monkeypatch):
+    # P2-2：service 內同步 httpx.get 不得在 event loop 內直接呼叫；
+    # fake 記錄執行執行緒，斷言與主執行緒不同（即走 asyncio.to_thread）。
+    import threading
+
+    import app.services.character_turnaround_service as cts
+
+    seen = {}
+
+    def fake_status(self, task_id):
+        seen["thread"] = threading.get_ident()
+        return {"status": "pending", "task_id": task_id, "image_paths": []}
+
+    monkeypatch.setattr(cts, "_find_spec_by_task_id", lambda task_id: None)
+    monkeypatch.setattr(cts.CharacterTurnaroundService,
+                        "get_turnaround_status", fake_status)
+    server, _ = _make_handler_server()
+    resp = await _call(server, _auth(), "drama_get_turnaround_status",
+                       {"project_id": 101, "task_id": "t-off-loop"})
+    assert resp["result"]["isError"] is False
+    assert seen["thread"] != threading.get_ident()  # 主執行緒即 event loop 執行緒
+
+
 async def test_mv_audio_timeline_plan_real_layout():
     server, _ = _make_handler_server()
     scenes = [
