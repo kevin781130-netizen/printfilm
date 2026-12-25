@@ -155,12 +155,18 @@ class _AgentCanvasPort:
 
 
 def _build_agent_mcp_server(
-    db: AsyncSession, allowed_projects: frozenset[int], *, actor_id: int | None = None
+    db: AsyncSession,
+    allowed_projects: frozenset[int],
+    *,
+    actor_id: int | None = None,
+    allow_generate: Any = None,
 ) -> UniversalDirectorMcpServer:
     """Construct the shared MCP server with Agent canvas resolver + production service + run snapshots.
 
     ``actor_id`` is the authenticated token id recorded as created_by/updated_by
-    by the COMMERCIAL-SPRINT-1 project-data service below.
+    by the COMMERCIAL-SPRINT-1 project-data service below. ``allow_generate``
+    is the token-derived generate flag (never from args); FP3-C2 handlers use
+    it via ``require_generate_scope`` so ``None``/legacy semantics never pass.
     """
 
     async def _canvas_resolver(project_id: int):
@@ -709,6 +715,65 @@ def _build_agent_mcp_server(
                         "total_duration_ms": int(plan.total_duration_ms),
                         "scene_layouts": [asdict(lay) for lay in plan.scene_layouts]}
 
+            # ---- FP3-C2：確認卡＋生成排程（MCP 路徑永遠不能核准：只 request/status/
+            # 入列 pending；approve/簽發 token 只能由人類走 REST。核准後的一次性 token
+            # 由 service 驗證；本處絕不呼叫 approve_card、不讀 args 內的 approver/now。----
+            if action in (
+                "confirm_card_request",
+                "confirm_card_status",
+                "generation_schedule_create",
+                "generation_schedule_list",
+            ):
+                if not isinstance(db, AsyncSession):
+                    # 宿主未注入可執行確認卡/排程的 AsyncSession（例如假 DB）→ fail-closed。
+                    raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
+                from sqlalchemy.exc import SQLAlchemyError as _SQLError
+
+                from app.services import confirmation_card as _cc
+                from app.services import generation_schedule as _gs
+
+                try:
+                    if action == "confirm_card_request":
+                        return await _cc.request_card(
+                            db,
+                            project_id=pid,
+                            operation=args["operation"],
+                            payload=args["payload"],
+                            expires_in_sec=args.get("expires_in_sec", 900),
+                            idempotency_key=args.get("idempotency_key"),
+                        )
+                    if action == "confirm_card_status":
+                        return await _cc.get_card_status(
+                            db, project_id=pid, card_id=args["card_id"]
+                        )
+                    if action == "generation_schedule_create":
+                        # 顯式 generate scope（僅 True 放行）取自 token context，非 args；
+                        # confirm 嚴格 True 由 mcp_server 與 service 雙層檢查。
+                        _cc.require_generate_scope(allow_generate)
+                        return await _gs.create_schedule(
+                            db,
+                            project_id=pid,
+                            schedule=args["schedule"],
+                            approval_token=args["approval_token"],
+                            confirm=args.get("confirm"),
+                            allow_generate=allow_generate,
+                        )
+                    return await _gs.list_schedules(
+                        db, project_id=pid, status=args.get("status")
+                    )
+                except (_cc.ConfirmationCardError, _gs.GenerationScheduleError) as exc:
+                    # service 以穩定 CODE 標示（CODE: message）；剝下前綴並以 .code 傳遞，
+                    # 外層 except ValueError 會以「CODE: message」單次前綴轉出，不洩漏細節。
+                    _, _, msg = str(exc).partition(": ")
+                    err = ValueError(msg)
+                    err.code = exc.code  # type: ignore[attr-defined]
+                    raise err from None
+                except _SQLError:
+                    await db.rollback()
+                    err = ValueError("confirmation card / schedule service unavailable")
+                    err.code = "INTERNAL_ERROR"  # type: ignore[attr-defined]
+                    raise err from None
+
             raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
         except McpPermissionError:
             await db.rollback()
@@ -724,6 +789,8 @@ def _build_agent_mcp_server(
             raise ValueError(f"{exc.code}: {exc}") from None
         except ValueError as exc:  # domain validation errors (pm/tl/sa are ValueError subclasses)
             await db.rollback()
+            if getattr(exc, "code", None):  # 已帶穩定 CODE：保留「CODE: message」前綴
+                raise ValueError(f"{exc.code}: {exc}") from None
             raise ValueError(f"{getattr(exc, 'code', 'VALIDATION_ERROR')}: {exc}") from None
         except Exception:
             await db.rollback()
@@ -965,7 +1032,10 @@ async def agent_mcp_jsonrpc(request: Request, db: AsyncSession = Depends(get_db)
         allow_generate=None if scope["allow_generate"] else False,
     )
 
-    server = _build_agent_mcp_server(db, scope["allowed_project_ids"], actor_id=int(token.id))
+    server = _build_agent_mcp_server(
+        db, scope["allowed_project_ids"], actor_id=int(token.id),
+        allow_generate=scope["allow_generate"],
+    )
     try:
         result = await server.handle_jsonrpc(auth, payload)
     except Exception as exc:  # noqa: BLE001 — 不回傳堆疊／連線字串
