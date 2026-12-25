@@ -427,3 +427,224 @@
   font-variant-numeric: tabular-nums;
   color: #8fa6b8;
 }
+
+/* FP-1 三視圖：三格視圖卡、可用單張角色圖、核准卡與轉動畫。 */
+.dc-character-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.dc-character-picker button {
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(140, 180, 210, .3);
+  background: transparent;
+  color: #c6d8e6;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.dc-character-picker button.is-active,
+.dc-character-picker button[aria-pressed='true'] {
+  border-color: #4a6cf7;
+  background: #4a6cf7;
+  color: #fff;
+}
+
+.dc-turnaround-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 760px) {
+  .dc-turnaround-grid { grid-template-columns: 1fr; }
+}
+
+.dc-view-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(140, 180, 210, .25);
+  background: rgba(10, 24, 38, .55);
+}
+
+.dc-view-card.has-image {
+  border-color: rgba(74, 108, 247, .65);
+}
+
+.dc-view-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dc-view-card h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.dc-view-badge {
+  font: 800 11px/1 ui-monospace, monospace;
+  padding: 4px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.dc-view-badge[data-status='ready'] {
+  background: rgba(20, 84, 62, .6);
+  color: #9df3c8;
+}
+
+.dc-view-badge[data-status='missing'] {
+  background: rgba(90, 62, 10, .55);
+  color: #ffd9a0;
+}
+
+.dc-view-media {
+  aspect-ratio: 1 / 1;
+  margin: 8px 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: linear-gradient(160deg, rgba(20, 40, 64, .92), rgba(6, 14, 26, .95));
+  display: grid;
+  place-items: center;
+}
+
+.dc-view-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dc-view-placeholder {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: #8fa6b8;
+}
+
+.dc-view-placeholder.small {
+  padding: 8px;
+  width: 96px;
+  height: 96px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: rgba(6, 14, 26, .8);
+}
+
+.dc-view-meta {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #a9c0d0;
+}
+
+.dc-asset-reference {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0 0;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px dashed rgba(140, 180, 210, .35);
+}
+
+.dc-asset-reference img {
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: 8px;
+  flex: 0 0 auto;
+}
+
+.dc-asset-reference figcaption {
+  font-size: 12px;
+  color: #8fa6b8;
+}
+
+.dc-gap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 190, 90, .5);
+  background: rgba(80, 50, 0, .35);
+  color: #ffd9a0;
+  font-size: 13px;
+}
+
+.dc-approval {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(140, 180, 210, .28);
+  background: rgba(6, 16, 28, .6);
+}
+
+.dc-approval h4 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.dc-approval > p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: #c8d8e4;
+}
+
+.dc-approved {
+  color: #9df3c8;
+  font-weight: 700;
+}
+
+.dc-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(20, 40, 64, .55);
+}
+
+.dc-confirm label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.dc-approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.dc-approval-actions .pf-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dc-approval.is-rotating .dc-view-media img {
+  animation: dc-turn 2.4s linear infinite;
+}
+
+@keyframes dc-turn {
+  to { transform: rotateY(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dc-approval.is-rotating .dc-view-media img { animation: none; }
+}

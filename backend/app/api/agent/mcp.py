@@ -19,6 +19,7 @@ Security invariants:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import UTC, datetime
@@ -154,12 +155,18 @@ class _AgentCanvasPort:
 
 
 def _build_agent_mcp_server(
-    db: AsyncSession, allowed_projects: frozenset[int], *, actor_id: int | None = None
+    db: AsyncSession,
+    allowed_projects: frozenset[int],
+    *,
+    actor_id: int | None = None,
+    allow_generate: Any = None,
 ) -> UniversalDirectorMcpServer:
     """Construct the shared MCP server with Agent canvas resolver + production service + run snapshots.
 
     ``actor_id`` is the authenticated token id recorded as created_by/updated_by
-    by the COMMERCIAL-SPRINT-1 project-data service below.
+    by the COMMERCIAL-SPRINT-1 project-data service below. ``allow_generate``
+    is the token-derived generate flag (never from args); FP3-C2 handlers use
+    it via ``require_generate_scope`` so ``None``/legacy semantics never pass.
     """
 
     async def _canvas_resolver(project_id: int):
@@ -623,6 +630,150 @@ def _build_agent_mcp_server(
                     "script_id": result["script"].id,
                     "total_sec": result["total_sec"],
                 }
+
+            # ---- FP-2（W2473／S2）：唯讀工具薄包裝（後端既有 service，不重複業務邏輯）----
+            if action == "drama_get_turnaround_status":
+                # 三視圖狀態：委 CharacterTurnaroundService.get_turnaround_status（ComfyUI
+                # history＋spec）；無圖絕不宣稱 completed；未知 task 維持 pending。
+                # 輸出過濾：image_paths 僅保留檔名（ComfyUI 端若回全路徑，不外洩本機目錄
+                # 結構）；error 字串（可能含內部 URL）不通過 MCP 輸出。
+                from pathlib import PurePosixPath
+
+                from app.services.character_turnaround_service import (
+                    CharacterTurnaroundService,
+                    _find_spec_by_task_id,
+                )
+                task_id = str(args["task_id"])
+                # P2-1（IDOR）：task_id 必須綁定 project_id。spec 屬於他專案時，
+                # 回與「未知 task」完全相同的 pending／空列表，不呼叫 service、
+                # 不回顯他專案資訊（service 會逐 prompt_id 查 ComfyUI 並洩檔名）。
+                # 磁碟查 spec 與 service 內同步 httpx.get 皆移出 event loop。
+                spec = await asyncio.to_thread(_find_spec_by_task_id, task_id)
+                if spec is not None and spec.project_id != pid:
+                    return {"project_id": pid, "task_id": task_id,
+                            "status": "pending", "image_paths": []}
+                status = await asyncio.to_thread(
+                    CharacterTurnaroundService().get_turnaround_status, task_id)
+                image_paths: list[str] = []
+                for raw in status.get("image_paths") or []:
+                    name = PurePosixPath(str(raw).replace("\\", "/").rstrip("/")).name
+                    if name and name not in (".", ".."):
+                        image_paths.append(name)
+                return {"project_id": pid,
+                        "task_id": str(status.get("task_id", task_id)),
+                        "status": str(status.get("status", "pending")),
+                        "image_paths": image_paths}
+
+            if action == "timeline_get_cut":
+                # A6 timeline 契約讀取：cut＋clips（時長／轉場／軌道位置）。
+                cut_name = str(args["cut_name"])
+                cut = await tl.get_timeline_cut(db, pid, cut_name)
+                if cut is None:
+                    raise LookupError(
+                        f"TIMELINE_CUT_NOT_FOUND: cut {cut_name!r} not found in project {pid}")
+                clips = await tl.list_timeline_clips(db, pid, cut_name)
+                return {"project_id": pid, "cut": _cut_out(cut),
+                        "clips": [_clip_out(c) for c in clips]}
+
+            if action == "timeline_list_cuts":
+                cuts = await tl.list_timeline_cuts(db, pid)
+                return {"project_id": pid, "cuts": [_cut_out(c) for c in cuts]}
+
+            if action == "get_phase_estimate":
+                # 預算／預估引用：委 billing estimate_phase_fen（與 REST /api/tools/estimate
+                # 同源計費）；只估算、絕不提交任務。
+                from app.models import Project
+                from app.services.billing.estimates import estimate_phase_fen
+                phase = str(args["phase"])
+                project = await db.get(Project, pid, populate_existing=True)
+                if project is None:
+                    raise LookupError(f"PROJECT_NOT_FOUND: project {pid} does not exist")
+                fen = estimate_phase_fen(project, phase)
+                return {"project_id": pid, "phase": phase, "estimate_fen": int(fen),
+                        "estimate_yuan": round(int(fen) / 100, 2)}
+
+            if action == "mv_audio_timeline_plan":
+                # MV 音訊／節拍：純計算 plan_audio_driven_layout（DB-free）；
+                # scenes 為 dict 清單（未知欄位由 service 拒止）。
+                from dataclasses import asdict
+
+                from app.services.audio_driven_timeline import (
+                    AudioDrivenBuildOptions,
+                    plan_audio_driven_layout,
+                )
+                scenes = args["scenes"]
+                if not isinstance(scenes, list):
+                    raise ValueError("INVALID_SCENES: scenes must be a list of scene objects")
+                opts_kwargs: dict[str, Any] = {}
+                if args.get("wpm_fallback") is not None:
+                    opts_kwargs["wpm_fallback"] = float(args["wpm_fallback"])
+                if args.get("scene_gap_ms") is not None:
+                    opts_kwargs["scene_gap_ms"] = int(args["scene_gap_ms"])
+                options = AudioDrivenBuildOptions(**opts_kwargs) if opts_kwargs else None
+                plan = plan_audio_driven_layout(scenes, options)
+                return {"project_id": pid, "scene_count": plan.scene_count,
+                        "total_duration_ms": int(plan.total_duration_ms),
+                        "scene_layouts": [asdict(lay) for lay in plan.scene_layouts]}
+
+            # ---- FP3-C2：確認卡＋生成排程（MCP 路徑永遠不能核准：只 request/status/
+            # 入列 pending；approve/簽發 token 只能由人類走 REST。核准後的一次性 token
+            # 由 service 驗證；本處絕不呼叫 approve_card、不讀 args 內的 approver/now。----
+            if action in (
+                "confirm_card_request",
+                "confirm_card_status",
+                "generation_schedule_create",
+                "generation_schedule_list",
+            ):
+                if not isinstance(db, AsyncSession):
+                    # 宿主未注入可執行確認卡/排程的 AsyncSession（例如假 DB）→ fail-closed。
+                    raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
+                from sqlalchemy.exc import SQLAlchemyError as _SQLError
+
+                from app.services import confirmation_card as _cc
+                from app.services import generation_schedule as _gs
+
+                try:
+                    if action == "confirm_card_request":
+                        return await _cc.request_card(
+                            db,
+                            project_id=pid,
+                            operation=args["operation"],
+                            payload=args["payload"],
+                            expires_in_sec=args.get("expires_in_sec", 900),
+                            idempotency_key=args.get("idempotency_key"),
+                        )
+                    if action == "confirm_card_status":
+                        return await _cc.get_card_status(
+                            db, project_id=pid, card_id=args["card_id"]
+                        )
+                    if action == "generation_schedule_create":
+                        # 顯式 generate scope（僅 True 放行）取自 token context，非 args；
+                        # confirm 嚴格 True 由 mcp_server 與 service 雙層檢查。
+                        _cc.require_generate_scope(allow_generate)
+                        return await _gs.create_schedule(
+                            db,
+                            project_id=pid,
+                            schedule=args["schedule"],
+                            approval_token=args["approval_token"],
+                            confirm=args.get("confirm"),
+                            allow_generate=allow_generate,
+                        )
+                    return await _gs.list_schedules(
+                        db, project_id=pid, status=args.get("status")
+                    )
+                except (_cc.ConfirmationCardError, _gs.GenerationScheduleError) as exc:
+                    # service 以穩定 CODE 標示（CODE: message）；剝下前綴並以 .code 傳遞，
+                    # 外層 except ValueError 會以「CODE: message」單次前綴轉出，不洩漏細節。
+                    _, _, msg = str(exc).partition(": ")
+                    err = ValueError(msg)
+                    err.code = exc.code  # type: ignore[attr-defined]
+                    raise err from None
+                except _SQLError:
+                    await db.rollback()
+                    err = ValueError("confirmation card / schedule service unavailable")
+                    err.code = "INTERNAL_ERROR"  # type: ignore[attr-defined]
+                    raise err from None
+
             raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
         except McpPermissionError:
             await db.rollback()
@@ -717,7 +868,16 @@ def _build_agent_mcp_server(
     async def _drama_request_character_turnaround(
         db: AsyncSession, project_id: int, args: dict[str, Any]
     ) -> dict[str, Any]:
-        """觸發角色三視圖身份生成請求（generate scope；誠實標示 status="queued"）。"""
+        """三視圖請求（FP-G2 R2，方案 B）：MCP 只回 ``approval_required``，不觸發生成。
+
+        generate 閘門（``require_generate_scope``，僅顯式 True 放行）通過後，只做
+        專案/資產解析與 IDOR 檢查，回傳需人類核准的指引（建立確認卡的參數）。
+        **絕不**呼叫 ``CharacterTurnaroundService``、不碰 ComfyUI/GPU：只有人類
+        在確認卡核准並經 REST（consume token）才可實際提交（FP_3_DESIGN §2）。
+        """
+        from app.services import confirmation_card as _cc
+
+        _cc.require_generate_scope(allow_generate)
         from app.models_drama import DramaAsset, DramaProject
 
         project = await db.get(DramaProject, project_id, populate_existing=True)
@@ -738,22 +898,47 @@ def _build_agent_mcp_server(
                     f"DRAMA_ASSET_NOT_FOUND: asset {asset_id} not found in project {project_id}"
                 )
             resolved_name = asset.name or f"asset-{asset_id}"
+            character_id = int(asset_id)
         elif character_name:
             resolved_name = str(character_name)
-            asset = None
+            # 無 asset 時以名稱穩定衍生 character_id（與 REST payload 綁定鍵一致）。
+            import hashlib
+
+            character_id = int(hashlib.sha256(resolved_name.encode()).hexdigest()[:8], 16)
         else:
             raise ValueError("MISSING_ARGUMENT: asset_id or character_name is required")
 
-        turnaround_spec = {
+        payload = {
+            "character_id": character_id,
+            "prompt": style_prompt or resolved_name,
+            "costume_version": str(args.get("costume_version") or "v1"),
+            "views": list(views),
+            # 與 REST consume 雜湊鍵一致：seed 影響生成結果，卡片須綁定。
+            "seed": args.get("seed"),
+        }
+        turnaround_spec: dict[str, Any] = {
             "project_id": project_id,
             "asset_id": int(asset_id) if asset_id is not None else None,
+            "character_id": character_id,
             "character_name": resolved_name,
             "style_prompt": style_prompt,
             "views": list(views),
-            "status": "queued",
-            "note": "三視圖生成請求已排隊；實際產圖由後續 GPU 管線處理，此處不假裝已產出圖像。",
+            "status": "approval_required",
+            "task_id": None,
+            "note": "需人類在確認卡核准後才可生成；MCP 不直接觸發 ComfyUI/GPU。",
         }
-        return {"status": "queued", "turnaround_spec": turnaround_spec}
+        return {
+            "status": "approval_required",
+            "turnaround_spec": turnaround_spec,
+            "confirmation_card_request": {
+                "operation": "generation_schedule",
+                "payload": payload,
+                "next": (
+                    "人類核准確認卡取得 approval_token 後，以 REST "
+                    "POST /api/drama/projects/{project_id}/turnaround/request 提交"
+                ),
+            },
+        }
 
     return UniversalDirectorMcpServer(
         _canvas_resolver,
@@ -879,7 +1064,10 @@ async def agent_mcp_jsonrpc(request: Request, db: AsyncSession = Depends(get_db)
         allow_generate=None if scope["allow_generate"] else False,
     )
 
-    server = _build_agent_mcp_server(db, scope["allowed_project_ids"], actor_id=int(token.id))
+    server = _build_agent_mcp_server(
+        db, scope["allowed_project_ids"], actor_id=int(token.id),
+        allow_generate=scope["allow_generate"],
+    )
     try:
         result = await server.handle_jsonrpc(auth, payload)
     except Exception as exc:  # noqa: BLE001 — 不回傳堆疊／連線字串

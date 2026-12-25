@@ -120,7 +120,13 @@ export default function DirectorConsolePage() {
               onDuration={(id, durationSec) => editShots(shots.map((row) => (row.id === id ? { ...row, durationSec } : row)))}
             />
           )}
-          {step === 'turnaround' && <TurnaroundPreviewPanel locked={locked} onToggleLock={() => setLocked((value) => !value)} />}
+          {step === 'turnaround' && (
+            <TurnaroundPreviewPanel
+              projectId={projectId}
+              locked={locked}
+              onToggleLock={() => setLocked((value) => !value)}
+            />
+          )}
           {step === 'final' && (
             <LipsyncFinalPreviewPanel shots={active} locked={locked} voice={voice} onVoiceChange={setVoice} />
           )}
