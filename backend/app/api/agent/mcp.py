@@ -154,6 +154,60 @@ class _AgentCanvasPort:
         return self._version
 
 
+def _assembly_render_preprod_gate(args: dict[str, Any]) -> None:
+    """G5：MCP assembly_render 送審成片閘門（與 REST assemble-episode 同源）。
+
+    總鏡長必須 >= 181 秒（``check_preprod_total_length``）；時長來源優先
+    ``shots``（args 或 kwargs），否則由 ``plan.video_segments`` 的
+    ``duration_ms`` 導出。缺失／非法／NaN／inf／<=0 皆 fail-closed 拒止，
+    絕不呼叫 render。**無任何跳過旗標**：``render_mp4``（頂層或 kwargs）不屬於
+    renderer 簽名、也不代表「不產 MP4」，一律忽略、不影響閘門。
+    raise ValueError 帶穩定 CODE，由 _project_data 外層轉 -32602。
+    """
+    from app.services.preprod_budget import (
+        MIN_TOTAL_SHOT_LENGTH_SEC,
+        PreprodBudgetError,
+        check_preprod_total_length,
+        total_shot_length_sec,
+    )
+
+    kwargs = args.get("kwargs") if isinstance(args.get("kwargs"), dict) else {}
+    # render_mp4 不屬 renderer 簽名，絕不作跳過旗標（見 docstring）。
+    shots = args.get("shots")
+    if shots is None:
+        shots = kwargs.get("shots")
+    if shots is None:
+        plan = args.get("plan")
+        segments = plan.get("video_segments") if isinstance(plan, dict) else None
+        if isinstance(segments, list) and segments:
+            derived: list[dict[str, Any]] = []
+            for seg in segments:
+                if not isinstance(seg, dict) or not isinstance(
+                    seg.get("duration_ms"), (int, float)
+                ) or isinstance(seg.get("duration_ms"), bool):
+                    raise ValueError(
+                        "PREPROD_TOTAL_LENGTH_INVALID: plan video segment "
+                        "duration_ms missing or invalid"
+                    )
+                derived.append({"duration_sec": float(seg["duration_ms"]) / 1000.0})
+            shots = derived
+    if not isinstance(shots, list) or not shots:
+        raise ValueError(
+            "PREPROD_TOTAL_LENGTH_INVALID: assembly_render requires shots "
+            "with duration/duration_sec (fail-closed)"
+        )
+    try:
+        if check_preprod_total_length(shots):
+            return
+        total = total_shot_length_sec(shots)
+    except PreprodBudgetError as exc:
+        raise ValueError(f"PREPROD_TOTAL_LENGTH_INVALID: {exc}") from None
+    raise ValueError(
+        f"PREPROD_TOTAL_LENGTH_INSUFFICIENT: total shot length {round(total, 2)}s "
+        f"< preprod threshold {MIN_TOTAL_SHOT_LENGTH_SEC}s (fail-closed)"
+    )
+
+
 def _build_agent_mcp_server(
     db: AsyncSession,
     allowed_projects: frozenset[int],
@@ -563,6 +617,7 @@ def _build_agent_mcp_server(
                     "verdict": result.verdict,
                 }
             if action == "assembly_render":
+                _assembly_render_preprod_gate(args)
                 from app.services.ffmpeg_plan_compiler import render_assembly_plan_with_ffmpeg
                 return render_assembly_plan_with_ffmpeg(
                     args["plan"], args["output_path"], **args.get("kwargs", {})
