@@ -208,6 +208,74 @@ async def test_approve_issues_token_stored_as_hash_only(db_factory):
     assert exc.value.code == "CARD_NOT_PENDING"
 
 
+@pytest.mark.parametrize("role", [
+    "humanoid", "h", "ｈｕｍａｎ", "\x00", "", " Human ", "HUMAN", "human\n", "human ", " human",
+])
+async def test_approve_rejects_role_lookalikes_exact_match_only(db_factory, role):
+    # P2-1/P3-4：角色必須精確 == "human"，近似值/大小寫/頭尾空白一律拒。
+    card = await _request(db_factory)
+    async with db_factory() as db:
+        with pytest.raises(cc.ConfirmationCardError) as exc:
+            await cc.approve_card(db, project_id=101, card_id=card["card_id"],
+                                  approver_id="h", approver_role=role, now=T0)
+        assert exc.value.code == "BOT_APPROVAL_FORBIDDEN"
+
+
+async def test_request_rejects_payload_over_64kib(db_factory):
+    payload = {f"k{i}": "v" * 100 for i in range(800)}  # 每字串 ≤4096，總量 >65536B
+    assert len(json.dumps(payload).encode()) > 65536
+    async with db_factory() as db:
+        with pytest.raises(cc.ConfirmationCardError) as exc:
+            await cc.request_card(db, project_id=101, operation="generation_schedule",
+                                  payload=payload, now=T0)
+        assert exc.value.code == "INVALID_PAYLOAD"
+
+
+async def test_request_rejects_depth_21_nesting(db_factory):
+    nested: dict = {"shot_ids": []}
+    for _ in range(21):
+        nested = {"level": nested}
+    async with db_factory() as db:
+        with pytest.raises(cc.ConfirmationCardError) as exc:
+            await cc.request_card(db, project_id=101, operation="generation_schedule",
+                                  payload=nested, now=T0)
+        assert exc.value.code == "INVALID_PAYLOAD"
+
+
+async def test_request_rejects_lone_surrogate_as_card_error(db_factory):
+    # P3-1：孤立代理字元的 encode 例外必須轉 ConfirmationCardError，不得外洩原生例外。
+    async with db_factory() as db:
+        with pytest.raises(cc.ConfirmationCardError) as exc:
+            await cc.request_card(db, project_id=101, operation="generation_schedule",
+                                  payload={"x": "\ud800"}, now=T0)
+        assert exc.value.code == "INVALID_PAYLOAD"
+
+
+async def test_concurrent_approve_only_first_wins(db_factory):
+    card = await _request(db_factory)
+
+    async def attempt(approver_id):
+        async with db_factory() as db:
+            return await cc.approve_card(
+                db, project_id=101, card_id=card["card_id"], approver_id=approver_id,
+                approver_role="human", now=T0 + timedelta(seconds=1))
+
+    results = await asyncio.gather(
+        attempt("human-first"), attempt("human-second"), return_exceptions=True)
+    oks = [r for r in results if isinstance(r, dict)]
+    errs = [r for r in results if isinstance(r, cc.ConfirmationCardError)]
+    assert len(oks) == 1 and len(errs) == 1, results
+    assert errs[0].code == "CARD_NOT_PENDING"
+    winner = oks[0]
+    # 先核准者的 token 與 approver_id 不被覆蓋。
+    async with db_factory() as db:
+        row = (await db.execute(select(ConfirmationCard).where(
+            ConfirmationCard.id == card["card_id"]))).scalar_one()
+        assert row.approver_id == winner["approver_id"]
+        assert row.approval_token_hash == hashlib.sha256(winner["approval_token"].encode()).hexdigest()
+        assert row.status == "approved"
+
+
 async def test_approve_expired_card_rejected(db_factory):
     card = await _request(db_factory, expires_in_sec=10)
     async with db_factory() as db:

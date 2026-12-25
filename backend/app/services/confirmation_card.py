@@ -108,11 +108,12 @@ def payload_hash(payload: dict) -> str:
         canonical = json.dumps(
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
         )
-    except (TypeError, ValueError) as exc:
+        encoded = canonical.encode("utf-8")  # 孤立代理字元等 encode 例外亦 fail-closed
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
         raise _fail("INVALID_PAYLOAD", f"payload is not JSON-serializable: {exc}") from None
-    if len(canonical.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+    if len(encoded) > MAX_PAYLOAD_BYTES:
         raise _fail("INVALID_PAYLOAD", "payload too large")
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def require_generate_scope(allow_generate: Any) -> None:
@@ -283,9 +284,14 @@ async def approve_card(
     approver_role: Any,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """人類核准並簽發一次性 approval_token；bot 代核准一律拒。"""
+    """人類核准並簽發一次性 approval_token；bot 代核准一律拒。
+
+    角色必須精確等於 ``"human"``（不 strip、不 lower），且呼叫端必須由已認證
+    session 推導 approver_id/approver_role——絕不得轉傳 MCP/REST args 內的
+    role/now 參數。``now`` 僅供測試注入，生產路徑不應傳入。
+    """
     project_id = _validate_project_id(project_id)
-    if not isinstance(approver_role, str) or approver_role.strip().lower() != "human":
+    if approver_role != "human":
         raise _fail("BOT_APPROVAL_FORBIDDEN", "only a human approver may approve a card")
     if not isinstance(approver_id, str) or not 1 <= len(approver_id.strip()) <= 128:
         raise _fail("INVALID_APPROVER", "approver_id must be a non-empty string")
@@ -306,16 +312,41 @@ async def approve_card(
     if row.status != STATUS_PENDING:
         raise _fail("CARD_NOT_PENDING", f"confirmation card is not pending (status={row.status})")
 
+    # 條件 UPDATE 序列化並發核准：只有先寫入者成功，後者 rowcount==0 → CARD_NOT_PENDING，
+    # 避免先核准者的 token/approver 被覆蓋。token 雜湊用新值寫入，舊 token 即失效。
     token = secrets.token_urlsafe(32)
-    row.approver_id = approver_id.strip()
-    row.approver_role = "human"
-    row.approval_token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    row.token_expires_at = row.card_expires_at
-    row.approved_at = now
-    row.status = STATUS_APPROVED
-    await db.commit()
-    await db.refresh(row)
-    return {**_serialize(row, now), "approval_token": token}
+    try:
+        result = await db.execute(
+            update(ConfirmationCard)
+            .where(
+                ConfirmationCard.id == card_id,
+                ConfirmationCard.project_id == project_id,
+                ConfirmationCard.status == STATUS_PENDING,
+            )
+            .values(
+                approver_id=approver_id.strip(),
+                approver_role="human",
+                approval_token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+                token_expires_at=row.card_expires_at,
+                approved_at=now,
+                status=STATUS_APPROVED,
+            )
+        )
+        if result.rowcount != 1:
+            await db.rollback()
+            raise _fail("CARD_NOT_PENDING", "confirmation card is not pending")
+        await db.commit()
+    except ConfirmationCardError:
+        raise
+    except SQLAlchemyError:
+        await db.rollback()
+        raise _fail("CARD_NOT_PENDING", "confirmation card is not pending") from None
+    fresh = (
+        await db.execute(
+            select(ConfirmationCard).where(ConfirmationCard.id == card_id)
+        )
+    ).scalar_one()
+    return {**_serialize(fresh, now), "approval_token": token}
 
 
 async def consume_approval(
