@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, Integer, String, UniqueConstraint, func
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -34,4 +34,10 @@ class GenerationSchedule(Base):
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     approval_token_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=STATUS_PENDING)
+    # FP3-E P2-2：一張確認卡最多對應一筆排程（unique=True，card_id 取自
+    # consume_approval 回傳的被消費卡 id）。
+    card_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    # FP3 R3 P2-2：入列時 shots 為自報值，未經 DB 核對 shot_ids 歸屬/實長；
+    # 一律 False，FP3-E 派發前重驗通過才可視為已驗證。
+    budget_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
