@@ -20,6 +20,7 @@ import ScriptStagePanel from './ScriptStagePanel'
 import StoryboardStagePanel from './StoryboardStagePanel'
 import TurnaroundPreviewPanel from './TurnaroundPreviewPanel'
 import LipsyncFinalPreviewPanel from './LipsyncFinalPreviewPanel'
+import ConfirmationCardPanel from './ConfirmationCardPanel'
 import './directorConsole.css'
 
 const SAMPLE_SCRIPT = '# 開場：台北夜空\n賽車駛過舊街,霓虹燈反射在車身上\n# 轉折：巷口甩尾\n輪胎摩擦地面,煙霧竄起'
@@ -130,6 +131,7 @@ export default function DirectorConsolePage() {
           {step === 'final' && (
             <LipsyncFinalPreviewPanel shots={active} locked={locked} voice={voice} onVoiceChange={setVoice} />
           )}
+          {(step === 'turnaround' || step === 'final') && <ConfirmationCardPanel projectId={projectId} />}
         </main>
 
         <footer className="dc-foot">

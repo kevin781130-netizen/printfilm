@@ -238,7 +238,7 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
       <div className="pf-card dc-export">
         <div className="pf-section-head">
           <h2>配音與輸出</h2>
-          <p>音色＝單一來源 TTS_VOICES（打算改由後端 GET /voices 驅動，見 ttsVoices.ts TODO）；自訂情感無後端參數已移除（拼進 prompt 會被 TTS 唸出來）。</p>
+          <p>音色由本機音色清單提供，選取後即可產生配音預覽；自訂情感目前不支援，請先選取有效音色。</p>
         </div>
         <label className="dc-label" htmlFor="dc-voice">
           音色

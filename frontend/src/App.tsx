@@ -111,7 +111,8 @@ export default function App() {
         <Route path="/login" element={<Navigate to="/drama/projects/1" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-      <WeChatGroupFab />
+      {/* Solo 本機自用不渲染「加群」浮動鈕，避免遮擋導演台底部主操作按鈕。 */}
+      {!isLocalSoloMode() && <WeChatGroupFab />}
       <PersonalBusinessOverlays />
       <DialogHost />
     </BrowserRouter>
