@@ -10,8 +10,13 @@
   ``consume_approval`` 內部 commit），本切片以事前全驗證降低發生率。
 - 冪等鍵 ``(project_id, approval_token 雜湊, payload_hash)``：同鍵重送回
   原排程 ``replayed=True``；同 token 異 payload 拒 ``IDEMPOTENCY_KEY_REUSED``。
+- 排程列帶 ``card_id``（consume 後的被消費確認卡 id）；一卡一排程
+  （model ``card_id`` unique），replayed 路徑回傳原列含 ``card_id``。
 - ``list_schedules`` 只查本專案，跨專案/未知專案回空列表（同形）。
 - 本模組不 import dispatch/ComfyUI，入列後不派發生成。
+- 入列時 ``shots`` 為呼叫端自報值（未查 DB 核對 ``shot_ids`` 存在/歸屬/實長）：
+  列一律標記 ``budget_verified=False``；FP3-E 派發前必須重驗 shot_ids 歸屬
+  與真實鏡長 >=181s，未重驗通過不得派發。
 """
 from __future__ import annotations
 
@@ -54,11 +59,18 @@ def _validate_project_id(project_id: Any) -> int:
 
 
 def _resolve_now(now: datetime | None) -> datetime:
+    """正規化為 UTC aware datetime（同 confirmation_card._resolve_now，FP3 R3 P2-1）。
+
+    帶時區的 ``now`` 一律 ``.astimezone(timezone.utc)``；naive datetime 語意
+    明確定義為「已是 UTC」，直接補上 ``timezone.utc``。
+    """
     if now is None:
         return datetime.now(timezone.utc)
     if not isinstance(now, datetime):
         raise _fail("INVALID_NOW", "now must be a datetime")
-    return now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
 
 
 def _validate_schedule(schedule: Any) -> None:
@@ -74,6 +86,19 @@ def _validate_schedule(schedule: Any) -> None:
             raise _fail("INVALID_PAYLOAD", "each shot must be an object")
         if "duration" not in shot and "duration_sec" not in shot:
             raise _fail("INVALID_PAYLOAD", "each shot needs duration or duration_sec")
+        if "duration" in shot and "duration_sec" in shot:
+            # P2-2：雙欄位同時出現且值不同（或任一欄位型別不合）一律 fail-closed，
+            # 不得讓預算閘門靜默只讀 duration 而與自報 duration_sec 脫鉤。
+            # 兩值相等的重複宣告無歧義，允許通過。單欄位型別錯誤維持既有
+            # 預算閘門 PREPROD_TOTAL_LENGTH_INVALID 語意，不在此攔截。
+            for key in ("duration", "duration_sec"):
+                if isinstance(shot[key], bool) or not isinstance(shot[key], (int, float)):
+                    raise _fail("INVALID_PAYLOAD", f"each shot {key} must be a number")
+            if float(shot["duration"]) != float(shot["duration_sec"]):
+                raise _fail(
+                    "INVALID_PAYLOAD",
+                    "shot duration and duration_sec conflict; declare only one",
+                )
     if "shot_ids" in schedule:
         ids = schedule["shot_ids"]
         if not isinstance(ids, list) or not ids or any(not _is_int(i) or i <= 0 for i in ids):
@@ -91,6 +116,9 @@ def _serialize(row: GenerationSchedule) -> dict[str, Any]:
         "schedule": row.schedule,
         "payload_hash": row.payload_hash,
         "status": row.status,
+        # FP3-E P2-2：排程與消費的確認卡 1-to-1 綁定。
+        "card_id": row.card_id,
+        "budget_verified": bool(getattr(row, "budget_verified", False)),
         "created_at": row.created_at.isoformat() if row.created_at is not None else None,
     }
 
@@ -141,7 +169,10 @@ async def create_schedule(
     # 預算閘門在 consume 之前：缺口/非法一律 fail-closed 且不燒 token。
     try:
         sufficient = check_preprod_total_length(schedule["shots"])
-    except PreprodBudgetError:
+    except (PreprodBudgetError, OverflowError):
+        # P3-2：duration 溢位（10**400 → float() OverflowError；1e308+1e308 →
+        # math.fsum OverflowError）原生例外會變宿主 500；轉成穩定
+        # GenerationScheduleError（仍發生在 consume 前，不燒 token）。
         raise _fail(
             "PREPROD_TOTAL_LENGTH_INVALID", "total shot length cannot be computed"
         ) from None
@@ -158,12 +189,19 @@ async def create_schedule(
     if consumed.get("operation") != _OPERATION:
         raise _fail("INVALID_OPERATION", "approval was not issued for generation_schedule")
 
+    # FP3-E P2-2：consume 成功回傳被消費卡 id；排程與卡 1-to-1（model 唯一約束）。
+    card_id = consumed.get("card_id")
+    if not isinstance(card_id, str) or not card_id:
+        raise _fail("CARD_ID_MISSING", "consumed approval did not return card_id")
+
     row = GenerationSchedule(
         project_id=project_id,
         schedule=schedule,
         payload_hash=digest,
         approval_token_hash=token_hash,
         status=STATUS_PENDING,
+        card_id=card_id,
+        budget_verified=False,  # 入列自報 shots，未經 DB 重驗（FP3-E 派發前責任）
     )
     db.add(row)
     try:
@@ -197,7 +235,12 @@ async def list_schedules(
 ) -> dict[str, Any]:
     """只查本專案排程；跨專案/未知專案回空列表。"""
     project_id = _validate_project_id(project_id)
-    if status is not None and status not in _ALLOWED_STATUSES:
+    # P3-2：status=[]/{} 會在 `not in frozenset` 觸發原生 TypeError（unhashable）
+    # → 宿主 500；先驗型別（fail-closed → GenerationScheduleError），僅 str 才做
+    # 集合Membership 檢查。
+    if status is not None and (
+        not isinstance(status, str) or status not in _ALLOWED_STATUSES
+    ):
         raise _fail("INVALID_STATUS", f"status must be one of {sorted(_ALLOWED_STATUSES)}")
     query = select(GenerationSchedule).where(GenerationSchedule.project_id == project_id)
     if status is not None:
