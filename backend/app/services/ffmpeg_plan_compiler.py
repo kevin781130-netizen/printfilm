@@ -51,6 +51,7 @@ resolved at execution time.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import shutil
 import subprocess
@@ -96,6 +97,10 @@ XFADE_TRANSITIONS = frozenset(
 
 _MUSIC_DEFAULT_VOLUME = 0.22  # mirrors the KNIFE-14 built-in adapter default
 _AUDIO_SAMPLE_RATE = 48000
+
+#: Largest single timeline gap ``fill_gaps=True`` may bridge (black frame +
+#: silence). Larger gaps fail closed instead of silently padding long pauses.
+MAX_GAP_FILL_MS = 30_000
 _STDERR_TAIL_CHARS = 4000
 
 _FILTER_ESCAPE_CHARS = "\\'\":[];,"
@@ -302,7 +307,70 @@ def _require_contiguous(segments: list[Mapping[str, Any]], kind: str, track_inde
             )
 
 
-def _validate_plan_structure(plan: AssemblyPlan) -> None:
+def _seg_int(seg: Mapping[str, Any], field: str, kind: str) -> int:
+    """Strict finite int-like field for gap math (NaN/inf/bool/non-number fail closed)."""
+    try:
+        value = seg[field]
+    except (KeyError, TypeError) as exc:
+        raise FFmpegPlanInvalidError(
+            f"{kind} seq={seg.get('seq')} missing numeric field {field}"
+        ) from exc
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise FFmpegPlanInvalidError(
+            f"{kind} seq={seg.get('seq')} {field} must be a number, got {type(value).__name__}"
+        )
+    if isinstance(value, float) and not math.isfinite(value):
+        raise FFmpegPlanInvalidError(
+            f"{kind} seq={seg.get('seq')} {field} must be finite, got {value!r}"
+        )
+    return int(value)
+
+
+def _collect_gap_fills(
+    segments: list[Mapping[str, Any]], kind: str, track_index: int
+) -> dict[int, int]:
+    """Return ``{next_segment_index: gap_ms}`` for every positive timeline hole.
+
+    A leading hole (first segment starts after 0) is keyed by index 0. Overlaps
+    and gaps above ``MAX_GAP_FILL_MS`` fail closed; callers only use this when
+    ``fill_gaps=True``.
+    """
+    if not segments:
+        return {}
+    fills: dict[int, int] = {}
+    first_start = _seg_int(segments[0], "timeline_start_ms", kind)
+    if first_start < 0:
+        raise FFmpegPlanInvalidError(
+            f"{kind}:{track_index} timeline gap/overlap at seq={segments[0].get('seq')} "
+            f"(expected start 0, got {first_start}); overlaps are not fillable"
+        )
+    if first_start > 0:
+        if first_start > MAX_GAP_FILL_MS:
+            raise FFmpegPlanInvalidError(
+                f"{kind}:{track_index} leading gap {first_start}ms exceeds "
+                f"MAX_GAP_FILL_MS={MAX_GAP_FILL_MS}; refusing to pad"
+            )
+        fills[0] = first_start
+    for idx, (prev, nxt) in enumerate(zip(segments, segments[1:]), start=1):
+        prev_end = _seg_int(prev, "timeline_start_ms", kind) + _seg_int(prev, "duration_ms", kind)
+        nxt_start = _seg_int(nxt, "timeline_start_ms", kind)
+        gap = nxt_start - prev_end
+        if gap < 0:
+            raise FFmpegPlanInvalidError(
+                f"{kind}:{track_index} timeline gap/overlap at seq={nxt.get('seq')} "
+                f"(expected start {prev_end}, got {nxt_start}); overlaps are not fillable"
+            )
+        if gap > 0:
+            if gap > MAX_GAP_FILL_MS:
+                raise FFmpegPlanInvalidError(
+                    f"{kind}:{track_index} gap {gap}ms at seq={nxt.get('seq')} exceeds "
+                    f"MAX_GAP_FILL_MS={MAX_GAP_FILL_MS}; refusing to pad"
+                )
+            fills[idx] = gap
+    return fills
+
+
+def _validate_plan_structure(plan: AssemblyPlan, *, fill_gaps: bool = False) -> None:
     if not isinstance(plan, AssemblyPlan):
         raise FFmpegPlanInvalidError("plan must be an AssemblyPlan from app.services.studio_assembly")
     if compute_plan_digest(plan.to_dict()) != plan.digest:
@@ -319,7 +387,10 @@ def _validate_plan_structure(plan: AssemblyPlan) -> None:
             f"plan uses multiple video tracks {sorted(video_tracks)}; multi-track video "
             "compositing is not representable by this compiler"
         )
-    _require_contiguous(videos, "video", int(videos[0]["track_index"]))
+    if fill_gaps:
+        _collect_gap_fills(videos, "video", int(videos[0]["track_index"]))
+    else:
+        _require_contiguous(videos, "video", int(videos[0]["track_index"]))
 
     for kind, segments in (
         ("audio", plan.audio_segments),
@@ -329,7 +400,10 @@ def _validate_plan_structure(plan: AssemblyPlan) -> None:
         for seg in segments:
             by_track.setdefault(int(seg["track_index"]), []).append(seg)
         for track_index, segs in by_track.items():
-            _require_contiguous(segs, kind, track_index)
+            if fill_gaps:
+                _collect_gap_fills(segs, kind, track_index)
+            else:
+                _require_contiguous(segs, kind, track_index)
 
     for seg in plan.subtitle_segments:
         text = str((seg.get("properties") or {}).get("text") or seg.get("label") or "").strip()
@@ -458,12 +532,37 @@ def _join_chain(
 # compiler
 # ---------------------------------------------------------------------------
 
-def _expected_render_duration_ms(plan: AssemblyPlan) -> int:
-    """Rendered video-track duration: sum(video durations) - sum(video transitions)."""
+def _expected_render_duration_ms(plan: AssemblyPlan, *, extra_fill_ms: int = 0) -> int:
+    """Rendered video-track duration: sum(video durations) - sum(video transitions).
+
+    ``extra_fill_ms`` adds gap-filler (black frame) durations when
+    ``fill_gaps=True``; each real transition still carves once.
+    """
     videos = list(plan.video_segments)
     total = sum(int(seg["duration_ms"]) for seg in videos)
     total -= sum(int(seg.get("transition_duration_ms") or 0) for seg in videos[1:])
-    return total
+    return total + int(extra_fill_ms)
+
+
+def _video_gap_fill_chain(
+    input_index: int, gap_ms: int, label: str, *, width: int, height: int, fps: int
+) -> str:
+    """Black-frame filler for one video gap (lavfi ``color`` input, trimmed)."""
+    return (
+        f"[{input_index}:v]trim=start=0.000000:end={_sec(gap_ms)},"
+        f"setpts=PTS-STARTPTS,"
+        f"scale=w={width}:h={height}:flags=lanczos,fps={fps},setsar=1,format=yuv420p[{label}]"
+    )
+
+
+def _audio_gap_fill_chain(input_index: int, gap_ms: int, label: str, *, volume: float) -> str:
+    """Silence filler for one audio/music gap (lavfi ``anullsrc`` input, trimmed)."""
+    return (
+        f"[{input_index}:a]atrim=start=0.000000:end={_sec(gap_ms)},"
+        f"asetpts=PTS-STARTPTS,"
+        f"aformat=sample_rates={_AUDIO_SAMPLE_RATE}:channel_layouts=stereo,"
+        f"volume={volume:.6f}[{label}]"
+    )
 
 
 def compile_assembly_plan_to_ffmpeg(
@@ -477,6 +576,7 @@ def compile_assembly_plan_to_ffmpeg(
     target_fps: int = 30,
     burn_subtitles: bool = True,
     subtitle_path: Any = None,
+    fill_gaps: bool = False,
 ) -> list[str]:
     """Compile a verified ``AssemblyPlan`` into one deterministic ffmpeg argv.
 
@@ -484,8 +584,12 @@ def compile_assembly_plan_to_ffmpeg(
     Raises (fail-closed) on: digest mismatch, multi-video-track plans, timeline
     gaps, unknown transitions, missing/invalid media files, bad output path,
     invalid volumes/ducking, or subtitles needing a burn path that is absent.
+    With ``fill_gaps=False`` (default) any timeline hole is refused exactly as
+    before; with ``True`` each hole (including a leading one) up to
+    ``MAX_GAP_FILL_MS`` is bridged by a black-frame / silence filler and
+    overlaps still fail closed.
     """
-    _validate_plan_structure(plan)
+    _validate_plan_structure(plan, fill_gaps=fill_gaps)
 
     # fail-closed: media refs must be strings without control characters
     for ref in plan.media_refs:
@@ -531,20 +635,55 @@ def compile_assembly_plan_to_ffmpeg(
     # deterministic input registration (first-use order over the sorted plan)
     input_index: dict[str, int] = {}
     argv: list[str] = [ffmpeg_binary, "-nostdin", "-hide_banner", "-loglevel", "error"]
+    _input_counter = {"next": 0}
+
+    def _alloc_input() -> int:
+        idx = _input_counter["next"]
+        _input_counter["next"] += 1
+        return idx
 
     def register(ref: str) -> int:
         path_str = os.fspath(resolved[ref])
         if path_str not in input_index:
-            input_index[path_str] = len(input_index)
+            input_index[path_str] = _alloc_input()
             argv.extend(["-i", path_str])
         return input_index[path_str]
+
+    def register_lavfi(spec: str) -> int:
+        """Register a lavfi virtual input (gap fillers only); returns its index."""
+        idx = _alloc_input()
+        argv.extend(["-f", "lavfi", "-i", spec])
+        return idx
 
     parts: list[str] = []
 
     # ---- video track ----
     videos = list(plan.video_segments)
+    video_fills = _collect_gap_fills(videos, "video", int(videos[0]["track_index"])) if fill_gaps else {}
     video_labels: list[str] = []
-    for seg in videos:
+    video_durations: list[int] = []
+    video_boundaries: list[tuple[str, int]] = []
+    _fill_seq = 0
+    _real_seen = 0
+    for seg_idx, seg in enumerate(videos):
+        if seg_idx in video_fills:
+            _fill_seq += 1
+            gap_ms = video_fills[seg_idx]
+            label = f"gapf_v{_fill_seq}"
+            idx = register_lavfi(
+                f"color=c=black:size={int(target_width)}x{int(target_height)}:"
+                f"rate={int(target_fps)}:duration={_sec(gap_ms)}"
+            )
+            parts.append(
+                _video_gap_fill_chain(
+                    idx, gap_ms, label, width=int(target_width),
+                    height=int(target_height), fps=int(target_fps),
+                )
+            )
+            video_labels.append(label)
+            video_durations.append(gap_ms)
+            if video_labels[:-1]:  # filler after a real segment: cut boundary
+                video_boundaries.append(("cut", 0))
         _validate_segment_common(seg, "video")
         idx = register(seg["media_ref"])
         label = f"v{int(seg['seq'])}"
@@ -554,8 +693,12 @@ def compile_assembly_plan_to_ffmpeg(
             )
         )
         video_labels.append(label)
-    video_boundaries = [_validate_transition(seg, "video") for seg in videos[1:]]
-    video_durations = [int(seg["duration_ms"]) for seg in videos]
+        video_durations.append(int(seg["duration_ms"]))
+        _real_seen += 1
+        if _real_seen > 1:  # boundary owned by this incoming segment (first real seg: cut)
+            video_boundaries.append(_validate_transition(seg, "video"))
+        elif video_labels[:-1]:  # leading filler -> first real segment is a cut
+            video_boundaries.append(("cut", 0))
     video_final = _join_chain(
         parts,
         video_labels,
@@ -564,7 +707,9 @@ def compile_assembly_plan_to_ffmpeg(
         boundaries=video_boundaries,
         audio=False,
     )
-    expected_duration_ms = _expected_render_duration_ms(plan)
+    expected_duration_ms = _expected_render_duration_ms(
+        plan, extra_fill_ms=sum(video_fills.values())
+    )
     if expected_duration_ms <= 0:
         raise FFmpegPlanInvalidError("transitions consume the entire timeline; nothing to render")
 
@@ -581,8 +726,23 @@ def compile_assembly_plan_to_ffmpeg(
         voice_by_track.setdefault(int(seg["track_index"]), []).append(seg)
     for track_index in sorted(voice_by_track):
         segs = voice_by_track[track_index]
+        fills = _collect_gap_fills(segs, "audio", track_index) if fill_gaps else {}
         labels: list[str] = []
-        for seg in segs:
+        durations: list[int] = []
+        boundaries: list[tuple[str, int]] = []
+        _fill_seq = 0
+        _real_seen = 0
+        for seg_idx, seg in enumerate(segs):
+            if seg_idx in fills:
+                _fill_seq += 1
+                gap_ms = fills[seg_idx]
+                label = f"gapf_a{track_index}_{_fill_seq}"
+                idx = register_lavfi("anullsrc=r=48000:cl=stereo")
+                parts.append(_audio_gap_fill_chain(idx, gap_ms, label, volume=1.0))
+                labels.append(label)
+                durations.append(gap_ms)
+                if labels[:-1]:
+                    boundaries.append(("cut", 0))
             _validate_segment_common(seg, "audio")
             idx = register(seg["media_ref"])
             volume_raw = (seg.get("properties") or {}).get("volume", 1.0)
@@ -590,8 +750,12 @@ def compile_assembly_plan_to_ffmpeg(
             label = f"a{int(seg['seq'])}"
             parts.append(_audio_segment_chain(idx, seg, label, volume=volume))
             labels.append(label)
-        boundaries = [_validate_transition(seg, "audio") for seg in segs[1:]]
-        durations = [int(seg["duration_ms"]) for seg in segs]
+            durations.append(int(seg["duration_ms"]))
+            _real_seen += 1
+            if _real_seen > 1:
+                boundaries.append(_validate_transition(seg, "audio"))
+            elif labels[:-1]:
+                boundaries.append(("cut", 0))
         track_final = _join_chain(
             parts, labels, durations, kind=f"a{track_index}", boundaries=boundaries, audio=True
         )
@@ -605,8 +769,23 @@ def compile_assembly_plan_to_ffmpeg(
     ducking: dict[str, float] | None = None
     for track_index in sorted(music_by_track):
         segs = music_by_track[track_index]
+        fills = _collect_gap_fills(segs, "music", track_index) if fill_gaps else {}
         labels: list[str] = []
-        for seg in segs:
+        durations: list[int] = []
+        boundaries: list[tuple[str, int]] = []
+        _fill_seq = 0
+        _real_seen = 0
+        for seg_idx, seg in enumerate(segs):
+            if seg_idx in fills:
+                _fill_seq += 1
+                gap_ms = fills[seg_idx]
+                label = f"gapf_m{track_index}_{_fill_seq}"
+                idx = register_lavfi("anullsrc=r=48000:cl=stereo")
+                parts.append(_audio_gap_fill_chain(idx, gap_ms, label, volume=1.0))
+                labels.append(label)
+                durations.append(gap_ms)
+                if labels[:-1]:
+                    boundaries.append(("cut", 0))
             _validate_segment_common(seg, "music")
             idx = register(seg["media_ref"])
             props = seg.get("properties") or {}
@@ -622,8 +801,12 @@ def compile_assembly_plan_to_ffmpeg(
             label = f"m{int(seg['seq'])}"
             parts.append(_audio_segment_chain(idx, seg, label, volume=volume))
             labels.append(label)
-        boundaries = [_validate_transition(seg, "music") for seg in segs[1:]]
-        durations = [int(seg["duration_ms"]) for seg in segs]
+            durations.append(int(seg["duration_ms"]))
+            _real_seen += 1
+            if _real_seen > 1:
+                boundaries.append(_validate_transition(seg, "music"))
+            elif labels[:-1]:
+                boundaries.append(("cut", 0))
         track_final = _join_chain(
             parts, labels, durations, kind=f"m{track_index}", boundaries=boundaries, audio=True
         )
@@ -759,6 +942,7 @@ def render_assembly_plan_with_ffmpeg(
     target_fps: int = 30,
     burn_subtitles: bool = True,
     subtitle_path: Any = None,
+    fill_gaps: bool = False,
 ) -> FFmpegRenderEvidence:
     """Execute one real ffmpeg render for a verified plan (fail-closed).
 
@@ -805,6 +989,7 @@ def render_assembly_plan_with_ffmpeg(
         target_fps=target_fps,
         burn_subtitles=burn_subtitles,
         subtitle_path=sidecar,
+        fill_gaps=fill_gaps,
     )
 
     started = time.perf_counter()
@@ -882,6 +1067,7 @@ def make_pin_aware_ffmpeg_executor(
 
 __all__ = [
     "FFMPEG_COMPILER_VERSION",
+    "MAX_GAP_FILL_MS",
     "FFmpegBinaryNotFoundError",
     "FFmpegMediaRefError",
     "FFmpegPlanCompilerError",
