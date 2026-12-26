@@ -1,0 +1,260 @@
+"""白模走位預演（blocking preview）分鏡 JSON 契約——純 stdlib、fail-closed。
+
+供 FILMPRINT「Step 2 白模走位確認」使用：分鏡 JSON → Blender headless 預演。
+本模組不得 import bpy／任何第三方套件（Blender 內嵌 Python 與一般 Python 共用）。
+
+語意（與 FP_H3_BLOCKING_EVOLUTION_RESEARCH §2 一致）：
+- 時間軸：``fps`` 固定 24；``duration_sec`` 總秒數；影格數
+  ``total_frames = round(duration_sec * fps)``，keyframe 的 ``frame`` 為 0 起算、
+  必須落在 ``[0, total_frames - 1]``。
+- 角色：膠囊身＋球頭＋朝向楔形＋柔和色標（無四肢）；``path`` 為位置＋yaw 關鍵影格
+  （線性插值），``yaw_deg = 0`` 面朝 +Y、正 yaw 向左轉（逆時針）。
+- 攝影機：``lens_mm`` 焦段＋``path`` 推拉搖移軌跡；``yaw_deg``/``pitch_deg`` 同角色
+  慣例（pitch 正＝抬頭）。
+- 道具：簡易方塊，置於地面（z = size/2）。
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+FPS = 24
+MIN_DURATION_SEC = 0.25
+MAX_DURATION_SEC = 60.0
+MAX_SCENE_SIZE_M = 200.0
+MAX_PROPS = 50
+MAX_CHARACTERS = 6
+MAX_KEYFRAMES = 64
+MAX_COORD = 1000.0
+MIN_LENS_MM = 8.0
+MAX_LENS_MM = 200.0
+DEFAULT_RESOLUTION = {"width": 1024, "height": 576}
+MIN_PIXEL = 64
+MAX_PIXEL = 4096
+
+_HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+_TOP_REQUIRED = frozenset({"fps", "duration_sec", "scene", "characters", "camera"})
+_TOP_OPTIONAL = frozenset({"resolution", "props"})
+_TOP_KEYS = _TOP_REQUIRED | _TOP_OPTIONAL
+_SCENE_KEYS = frozenset({"width_m", "depth_m"})
+_PROP_REQUIRED = frozenset({"position", "size_m"})
+_PROP_OPTIONAL = frozenset({"color"})
+_CHARACTER_KEYS = frozenset({"id", "color", "path"})
+_KEYFRAME_KEYS = frozenset({"frame", "position", "yaw_deg"})
+_CAM_KEYFRAME_KEYS = frozenset({"frame", "position", "yaw_deg", "pitch_deg"})
+_CAMERA_KEYS = frozenset({"lens_mm", "path"})
+_RESOLUTION_KEYS = frozenset({"width", "height"})
+
+
+class BlockingSpecError(ValueError):
+    """穩定錯誤碼（``CODE: message``）；呼叫端可映射為 HTTP/MCP 錯誤。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+def _fail(code: str, message: str) -> BlockingSpecError:
+    return BlockingSpecError(code, message)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _finite(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (OverflowError, ValueError):
+        return False
+
+
+def _number(value: Any, lo: float, hi: float, what: str) -> float:
+    if not _finite(value):
+        raise _fail("INVALID_NUMBER", f"{what} must be a finite number")
+    number = float(value)
+    if number < lo or number > hi:
+        raise _fail("OUT_OF_RANGE", f"{what} must be within [{lo}, {hi}]")
+    return number
+
+
+def _hex_color(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not _HEX_RE.match(value):
+        raise _fail("INVALID_COLOR", f"{what} must be a #RRGGBB hex color")
+    return value.lower()
+
+
+def hex_to_rgb01(value: str) -> tuple[float, float, float]:
+    """#RRGGBB → (r, g, b) 0..1（渲染端共用；純函式）。"""
+    return tuple(int(value[i:i + 2], 16) / 255.0 for i in (1, 3, 5))  # type: ignore[return-value]
+
+
+def _require_keys(
+    record: Any,
+    required: frozenset[str],
+    optional: frozenset[str] = frozenset(),
+    what: str = "",
+) -> dict[str, Any]:
+    if not isinstance(record, dict):
+        raise _fail("INVALID_OBJECT", f"{what} must be an object")
+    allowed = required | optional
+    unknown = sorted(set(record) - allowed)
+    if unknown:
+        raise _fail("UNKNOWN_KEYS", f"{what} has unknown keys: {unknown}")
+    missing = sorted(required - set(record))
+    if missing:
+        raise _fail("MISSING_KEYS", f"{what} is missing keys: {missing}")
+    return record
+
+
+def _coord(value: Any, what: str) -> float:
+    return _number(value, -MAX_COORD, MAX_COORD, what)
+
+
+def _point2(value: Any, what: str) -> list[float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise _fail("INVALID_POINT", f"{what} must be [x, y]")
+    return [_coord(value[0], f"{what}[0]"), _coord(value[1], f"{what}[1]")]
+
+
+def _point3(value: Any, what: str) -> list[float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise _fail("INVALID_POINT", f"{what} must be [x, y, z]")
+    return [_coord(value[0], f"{what}[0]"), _coord(value[1], f"{what}[1]"), _coord(value[2], f"{what}[2]")]
+
+
+def _validate_keyframes(path: Any, what: str, total_frames: int, *, camera: bool) -> list[dict[str, Any]]:
+    if not isinstance(path, (list, tuple)) or not path:
+        raise _fail("EMPTY_PATH", f"{what} must be a non-empty list")
+    if len(path) > MAX_KEYFRAMES:
+        raise _fail("TOO_MANY_KEYFRAMES", f"{what} has more than {MAX_KEYFRAMES} keyframes")
+    out: list[dict[str, Any]] = []
+    last_frame = -1
+    for index, raw in enumerate(path):
+        keys = _CAM_KEYFRAME_KEYS if camera else _KEYFRAME_KEYS
+        kf = _require_keys(raw, keys, what=f"{what}[{index}]")
+        frame = kf["frame"]
+        if not _is_int(frame):
+            raise _fail("INVALID_FRAME", f"{what}[{index}].frame must be an int (no bool)")
+        if frame < 0 or frame > total_frames - 1:
+            raise _fail(
+                "FRAME_OUT_OF_RANGE",
+                f"{what}[{index}].frame must be within [0, {total_frames - 1}]",
+            )
+        if frame <= last_frame:
+            raise _fail("NON_MONOTONIC_FRAME", f"{what}[{index}].frame must be strictly increasing")
+        last_frame = frame
+        entry: dict[str, Any] = {
+            "frame": frame,
+            "position": _point3(kf["position"], f"{what}[{index}].position") if camera
+            else _point2(kf["position"], f"{what}[{index}].position"),
+            "yaw_deg": _number(kf["yaw_deg"], -3600.0, 3600.0, f"{what}[{index}].yaw_deg"),
+        }
+        if camera:
+            entry["pitch_deg"] = _number(kf["pitch_deg"], -89.0, 89.0, f"{what}[{index}].pitch_deg")
+        out.append(entry)
+    return out
+
+
+def total_frames_for(spec: dict[str, Any]) -> int:
+    """影格數＝round(duration_sec × fps)；至少 1。"""
+    return max(1, int(round(float(spec["duration_sec"]) * FPS)))
+
+
+def validate_spec(data: Any) -> dict[str, Any]:
+    """驗證並回傳標準化（深拷貝、小寫 hex、float 化）的分鏡契約；任何違規 fail-closed。"""
+    spec = _require_keys(data, _TOP_REQUIRED, _TOP_OPTIONAL, "spec")
+    if not _is_int(spec["fps"]) or spec["fps"] != FPS:
+        raise _fail("INVALID_FPS", f"fps must be exactly {FPS}")
+    duration = _number(spec["duration_sec"], MIN_DURATION_SEC, MAX_DURATION_SEC, "duration_sec")
+    total_frames = max(1, int(round(duration * FPS)))
+
+    resolution = dict(DEFAULT_RESOLUTION)
+    if "resolution" in spec and spec["resolution"] is not None:
+        res = _require_keys(spec["resolution"], _RESOLUTION_KEYS, what="resolution")
+        for key in ("width", "height"):
+            if not _is_int(res[key]) or not MIN_PIXEL <= res[key] <= MAX_PIXEL:
+                raise _fail("INVALID_RESOLUTION", f"resolution.{key} must be an int within [{MIN_PIXEL}, {MAX_PIXEL}]")
+        resolution = {"width": int(res["width"]), "height": int(res["height"])}
+
+    scene = _require_keys(spec["scene"], _SCENE_KEYS, what="scene")
+    scene_out = {
+        "width_m": _number(scene["width_m"], 1.0, MAX_SCENE_SIZE_M, "scene.width_m"),
+        "depth_m": _number(scene["depth_m"], 1.0, MAX_SCENE_SIZE_M, "scene.depth_m"),
+    }
+
+    props_out: list[dict[str, Any]] = []
+    raw_props = spec.get("props") or []
+    if not isinstance(raw_props, (list, tuple)):
+        raise _fail("INVALID_PROPS", "props must be a list")
+    if len(raw_props) > MAX_PROPS:
+        raise _fail("TOO_MANY_PROPS", f"props has more than {MAX_PROPS} entries")
+    for index, raw in enumerate(raw_props):
+        prop = _require_keys(raw, _PROP_REQUIRED, _PROP_OPTIONAL, what=f"props[{index}]")
+        entry: dict[str, Any] = {
+            "position": _point2(prop["position"], f"props[{index}].position"),
+            "size_m": _number(prop["size_m"], 0.05, 20.0, f"props[{index}].size_m"),
+        }
+        if prop.get("color") is not None:
+            entry["color"] = _hex_color(prop["color"], f"props[{index}].color")
+        props_out.append(entry)
+
+    raw_characters = spec["characters"]
+    if not isinstance(raw_characters, (list, tuple)) or not raw_characters:
+        raise _fail("INVALID_CHARACTERS", "characters must be a non-empty list")
+    if len(raw_characters) > MAX_CHARACTERS:
+        raise _fail("TOO_MANY_CHARACTERS", f"characters has more than {MAX_CHARACTERS} entries")
+    characters_out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for index, raw in enumerate(raw_characters):
+        character = _require_keys(raw, _CHARACTER_KEYS, what=f"characters[{index}]")
+        cid = character["id"]
+        if not isinstance(cid, str) or not 1 <= len(cid.strip()) <= 32:
+            raise _fail("INVALID_CHARACTER_ID", f"characters[{index}].id must be a string of 1-32 chars")
+        cid = cid.strip()
+        if cid in seen_ids:
+            raise _fail("DUPLICATE_CHARACTER_ID", f"duplicate character id {cid!r}")
+        seen_ids.add(cid)
+        characters_out.append({
+            "id": cid,
+            "color": _hex_color(character["color"], f"characters[{index}].color"),
+            "path": _validate_keyframes(character["path"], f"characters[{index}].path", total_frames, camera=False),
+        })
+
+    camera_in = _require_keys(spec["camera"], _CAMERA_KEYS, what="camera")
+    camera_out = {
+        "lens_mm": _number(camera_in["lens_mm"], MIN_LENS_MM, MAX_LENS_MM, "camera.lens_mm"),
+        "path": _validate_keyframes(camera_in["path"], "camera.path", total_frames, camera=True),
+    }
+
+    return {
+        "fps": FPS,
+        "duration_sec": duration,
+        "resolution": resolution,
+        "scene": scene_out,
+        "props": props_out,
+        "characters": characters_out,
+        "camera": camera_out,
+    }
+
+
+def load_spec_file(path: str | Path) -> dict[str, Any]:
+    """讀檔→解析→驗證；讀檔/解析錯誤一律 fail-closed 穩定碼。"""
+    p = Path(path)
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise _fail("SPEC_UNREADABLE", f"spec file cannot be read: {type(exc).__name__}") from None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise _fail("SPEC_MALFORMED", "spec file is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise _fail("SPEC_MALFORMED", "spec must be a JSON object")
+    return validate_spec(data)
