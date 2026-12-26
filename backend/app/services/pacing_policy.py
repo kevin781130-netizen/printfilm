@@ -188,3 +188,110 @@ def assert_no_silent_downgrade(requested: Any, actual: Any) -> None:
             "SILENT_DOWNGRADE",
             f"requested {requested!r} but produced {actual!r}; refusing silent downgrade",
         )
+
+
+# --- H3-REF2VA-B1｜MiniMax-H3 Ref2VA 單元節奏（雙軌：與上方高密快切並存） -----------
+REF2VA_FPS = 24
+REF2VA_UNIT_MIN_SEC = 5.0
+REF2VA_UNIT_MAX_SEC = 15.0
+REF2VA_RECOMMENDED_SEC = (10, 12, 15)
+REF2VA_INNER_SHOTS_MIN = 2
+REF2VA_INNER_SHOTS_MAX = 5
+REF2VA_MAX_CAMERA_MOVES = 1
+REF2VA_CHAIN_REANCHOR_AFTER = 3
+
+
+def _int(value: Any, name: str) -> int:
+    if type(value) is not int:
+        raise PacingError("INVALID_NUMBER", f"{name} must be an int, got {type(value).__name__}")
+    return value
+
+
+def is_legal_ref2va_frames(frames: Any) -> bool:
+    """24fps 合法幀數：``17*k + 5``（k ≥ 1）。"""
+    return type(frames) is int and frames >= 22 and (frames - 5) % 17 == 0
+
+
+def snap_ref2va_frames(seconds: Any) -> int:
+    """依秒數向上吸附至最小合法 ``17k+5`` 幀數；超過 15.0 秒 fail-closed。"""
+    s = _num(seconds, "seconds")
+    if s <= 0:
+        raise PacingError("INVALID_NUMBER", "seconds must be > 0")
+    if s > REF2VA_UNIT_MAX_SEC:
+        raise PacingError("UNIT_TOO_LONG", f"{s}s exceeds Ref2VA max {REF2VA_UNIT_MAX_SEC}s")
+    need = math.ceil(round(s * REF2VA_FPS, 6))
+    k = max(1, math.ceil((need - 5) / 17))
+    return 17 * k + 5
+
+
+def validate_ref2va_unit_pacing(unit: Any) -> dict[str, Any]:
+    """驗證單一 Ref2VA 文戲單元；違規拋 :class:`PacingError`。
+
+    unit 欄位：``duration_sec``、``frames``、``shots``（2–5 個內切鏡，每鏡
+    ``camera_moves`` 為 ≤1 條字串、``reverse_shot``/``continues_prev_video`` 為 bool）、
+    ``chain_depth``（連續鏈式續接段數，int ≥ 0）、``reanchored_face_lock``（bool）。
+    """
+    if not isinstance(unit, Mapping):
+        raise PacingError("INVALID_UNIT", "unit must be a mapping")
+    for key in ("duration_sec", "frames", "shots"):
+        if key not in unit:
+            raise PacingError("MISSING_FIELD", f"unit lacks {key}")
+    d = _num(unit["duration_sec"], "unit.duration_sec")
+    if not REF2VA_UNIT_MIN_SEC <= d <= REF2VA_UNIT_MAX_SEC:
+        raise PacingError(
+            "UNIT_DURATION_OUT_OF_RANGE",
+            f"unit lasts {d}s; Ref2VA requires {REF2VA_UNIT_MIN_SEC}-{REF2VA_UNIT_MAX_SEC}s",
+        )
+    frames = _int(unit["frames"], "unit.frames")
+    if not is_legal_ref2va_frames(frames):
+        raise PacingError("ILLEGAL_FRAME_COUNT", f"{frames} frames is not 17k+5")
+    if frames != snap_ref2va_frames(d):
+        raise PacingError(
+            "FRAME_DURATION_MISMATCH",
+            f"{frames} frames does not match {d}s (expected {snap_ref2va_frames(d)})",
+        )
+    shots = unit["shots"]
+    if isinstance(shots, (str, bytes, Mapping)) or not isinstance(shots, Iterable):
+        raise PacingError("INVALID_SHOTS", "unit.shots must be a list")
+    shots = list(shots)
+    if not REF2VA_INNER_SHOTS_MIN <= len(shots) <= REF2VA_INNER_SHOTS_MAX:
+        raise PacingError(
+            "INNER_SHOT_COUNT_OUT_OF_RANGE",
+            f"{len(shots)} inner shots; expected {REF2VA_INNER_SHOTS_MIN}-{REF2VA_INNER_SHOTS_MAX}",
+        )
+    for i, s in enumerate(shots):
+        if not isinstance(s, Mapping):
+            raise PacingError("INVALID_SHOTS", f"shot[{i}] must be a mapping")
+        moves = s.get("camera_moves", [])
+        if isinstance(moves, (str, bytes, Mapping)) or not isinstance(moves, (list, tuple)):
+            raise PacingError("INVALID_CAMERA_MOVES", f"shot[{i}].camera_moves must be a list")
+        if any(type(m) is not str or not m.strip() for m in moves):
+            raise PacingError("INVALID_CAMERA_MOVES", f"shot[{i}].camera_moves must be non-empty strings")
+        if len(moves) > REF2VA_MAX_CAMERA_MOVES:
+            raise PacingError("TOO_MANY_CAMERA_MOVES", f"shot[{i}] has {len(moves)} camera moves (max 1)")
+        for flag in ("reverse_shot", "continues_prev_video"):
+            if flag in s and type(s[flag]) is not bool:
+                raise PacingError("INVALID_FLAG", f"shot[{i}].{flag} must be bool")
+        if s.get("reverse_shot") is True and s.get("continues_prev_video") is True:
+            raise PacingError(
+                "REVERSE_SHOT_MUST_HARD_CUT",
+                f"shot[{i}] is a reverse shot and must hard-cut, not continue the previous video",
+            )
+    depth = _int(unit.get("chain_depth", 0), "unit.chain_depth")
+    if depth < 0:
+        raise PacingError("INVALID_NUMBER", "unit.chain_depth must be >= 0")
+    reanchored = unit.get("reanchored_face_lock", False)
+    if type(reanchored) is not bool:
+        raise PacingError("INVALID_FLAG", "unit.reanchored_face_lock must be bool")
+    if depth > REF2VA_CHAIN_REANCHOR_AFTER and not reanchored:
+        raise PacingError(
+            "CHAIN_REANCHOR_REQUIRED",
+            f"chain depth {depth} > {REF2VA_CHAIN_REANCHOR_AFTER}; must re-anchor original face-lock images",
+        )
+    return {
+        "ok": True,
+        "duration_sec": d,
+        "frames": frames,
+        "inner_shots": len(shots),
+        "recommended": int(d) in REF2VA_RECOMMENDED_SEC and float(int(d)) == d,
+    }
