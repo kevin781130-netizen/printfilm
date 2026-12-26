@@ -344,16 +344,24 @@ def _read_turnaround_lock(project_id: int, character_id: Any) -> Any:
 
 
 def _character_lock_key(raw: Any) -> str | None:
-    """正規化角色參照：str/int 直接用；dict 取 character_id/id；其餘不識別（None，呼叫端 fail-closed）。"""
+    """正規化角色參照：只收數字（int ≥ 0 或純 ASCII 數字字串）——S-x2 P3：鎖檔路徑由
+    拼接構成，拼接前必經數字驗證（非法參照 fail-closed，防路徑注入）；dict 取
+    character_id/id；bool／float／其餘型別一律不識別（None，呼叫端拒發）。"""
     if isinstance(raw, bool):
         return None
-    if isinstance(raw, (str, int)):
-        return str(raw)
+    if isinstance(raw, int):
+        return str(raw) if raw >= 0 else None
+    if isinstance(raw, str):
+        return raw if raw and raw.isascii() and raw.isdigit() else None
     if isinstance(raw, dict):
         for key in ("character_id", "id"):
             value = raw.get(key)
-            if isinstance(value, (str, int)) and not isinstance(value, bool):
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int) and value >= 0:
                 return str(value)
+            if isinstance(value, str) and value and value.isascii() and value.isdigit():
+                return value
     return None
 
 
@@ -365,24 +373,34 @@ def resolve_character_lock_gate(
     （LockRecord 存在、屬該角色、含至少一張帶 sha256 的核准影像）；任一缺漏即
     fail-closed 拒發（全部在 enqueue_generation 之前完成）。
 
-    角色參照由伺服端正規化（shot.characters／character_ids；dict 取 character_id/id），
-    不 trusting 前端自報鎖；lock_reader 為可注入樁（測試用），預設讀 turnaround 服務鎖檔。
+    角色參照由伺服端正規化（shot.characters／character_ids 聯集去重；dict 取
+    character_id/id；只收數字，P3），不 trusting 前端自報鎖；lock_reader 為可注入樁
+    （測試用），預設讀 turnaround 服務鎖檔。
     錯誤碼：CHARACTER_LOCK_MISSING 422（無證據／無核准影像）、CHARACTER_LOCK_MISMATCH 409
     （證據屬他角色）、CHARACTER_LOCK_EVIDENCE_INVALID 422（參照不識別／核准影像缺 sha256）。
     """
-    characters = shot.get("characters")
-    if characters is None:
-        characters = shot.get("character_ids")
-    if characters is None:
+    # S-x2 P2：characters／character_ids 兩欄位聯集去重（保序）——任一欄位存在即逐一驗證；
+    # characters=[] 不再因 is-None 判斷跳過 character_ids。
+    merged: list[Any] = []
+    for field in ("characters", "character_ids"):
+        value = shot.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, (list, tuple)):
+            raise ProductionDispatchError("CHARACTER_LOCK_EVIDENCE_INVALID", f"shot {shot_id!r} declares non-list {field}", 422)
+        merged.extend(value)
+    if shot.get("characters") is None and shot.get("character_ids") is None:
         return []
-    if not isinstance(characters, (list, tuple)):
-        raise ProductionDispatchError("CHARACTER_LOCK_EVIDENCE_INVALID", f"shot {shot_id!r} declares non-list characters", 422)
     reader = lock_reader if lock_reader is not None else _read_turnaround_lock
     refs: list[dict[str, Any]] = []
-    for raw in characters:
+    seen: set[str] = set()
+    for raw in merged:
         cid = _character_lock_key(raw)
         if cid is None:
             raise ProductionDispatchError("CHARACTER_LOCK_EVIDENCE_INVALID", f"shot {shot_id!r} has an unrecognized character reference", 422)
+        if cid in seen:
+            continue
+        seen.add(cid)
         record = reader(project_id, cid)
         if record is None:
             raise ProductionDispatchError("CHARACTER_LOCK_MISSING", f"character {cid!r} of shot {shot_id!r} has no locked face-lock/turnaround evidence", 422)

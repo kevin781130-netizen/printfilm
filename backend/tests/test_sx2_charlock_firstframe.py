@@ -91,6 +91,29 @@ def test_gate_non_list_characters_is_invalid():
     assert e.value.code == "CHARACTER_LOCK_EVIDENCE_INVALID"
 
 
+def test_gate_union_of_characters_and_character_ids():
+    # S-x2 P2：characters=[] 不得跳過 character_ids——兩欄位聯集去重（保序）、逐一驗證。
+    calls: list = []
+
+    def reader(p, c):
+        calls.append(c)
+        return lock_record(character_id=int(c))
+
+    refs = resolve_character_lock_gate({"characters": [], "character_ids": ["8", "8", 9]},
+                                       SID, 7, lock_reader=reader)
+    assert calls == ["8", "9"]  # 去重、保序
+    assert len(refs) == 2
+
+
+def test_gate_non_numeric_character_id_is_invalid():
+    # S-x2 P3：非法參照（路徑注入／負數／非整數／bool）在拼鎖檔路徑前即拒（fail-closed）。
+    for bad in ("../../etc", "-1", "1.5", " 1", "1a", "１", 1.5, True, -1):
+        with pytest.raises(ProductionDispatchError) as e:
+            resolve_character_lock_gate({"characters": [bad]}, SID, 7,
+                                        lock_reader=lambda p, c: pytest.fail("reader must not run for invalid id"))
+        assert e.value.code == "CHARACTER_LOCK_EVIDENCE_INVALID", bad
+
+
 # ── 純函式：首幀必填（W3：不再可選） ─────────────────────────────────────────
 
 def test_pure_first_frame_gate_rejects_without_first_frame():

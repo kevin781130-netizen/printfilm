@@ -68,7 +68,12 @@ class D:
     async def binding(self, shot: str = SHOT) -> dict:
         doc, _ = await self.load()
         s = doc["production"]["shots"][shot]
-        return {"expected_previs_sha256": s["previs"]["sha256"], "expected_storyboard_revision": s["revision"]}
+        out = {"expected_previs_sha256": s["previs"]["sha256"], "expected_storyboard_revision": s["revision"]}
+        # S-x2 W3：首幀必填——綁定隨帶首幀 sha（文件有 first_frame 時；缺者後端 FIRST_FRAME_REQUIRED）。
+        ff = s.get("first_frame")
+        if isinstance(ff, dict) and ff.get("sha256"):
+            out["expected_first_frame_sha256"] = ff["sha256"]
+        return out
 
     async def post(self, user_id: int, shot: str = SHOT, *, pid: int | None = None, **over) -> httpx.Response:
         body = {"model_id": _MODEL, **(await self.binding(shot) if shot == SHOT and "expected_previs_sha256" not in over else {}), **over}
@@ -185,6 +190,21 @@ async def d(request, tmp_path, monkeypatch):
         "89504e470d0a1a0a0000000d49484452000000010000000108020000009077"
         "53de0000000c4944415408d763f8ffff3f03000000070482f13e00000000454e44ae426082"))
     doc["production"]["assets"]["char-hero"]["media_url"] = f"/static/generated/p{pid}/hero.png"
+    # S-x2 W3（首幀必填契約）：為每鏡掛已核准首幀——真實檔案＋sha 登記吻合＋approved；
+    # dispatch 閘會驗檔存在／雜湊／核准，故 fixture 必須提供完整證據（不放寬閘門）。
+    import hashlib as _hashlib
+    _ff_bytes = bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108020000009077"
+        "53de0000000c4944415408d763f8ffff3f03000000070482f13e00000000454e44ae426082")
+    _ff_sha = _hashlib.sha256(_ff_bytes).hexdigest()
+    for _sid, _shot in (doc.get("production") or {}).get("shots", {}).items():
+        if not isinstance(_shot, dict):
+            continue
+        _ff_path = static / "generated" / f"p{pid}" / f"first_frame_{_sid}.png"
+        _ff_path.parent.mkdir(parents=True, exist_ok=True)
+        _ff_path.write_bytes(_ff_bytes)
+        _shot["first_frame"] = {"sha256": _ff_sha, "artifact_path": str(_ff_path), "stale": False,
+                                "approval_state": "approved", "approved_sha256": _ff_sha}
     async with factory() as db:
         db.add(PrintfilmStudioCanvasDocument(project_id=pid, document=doc, document_version=1,
                                              created_by=ids["owner"], updated_by=ids["owner"]))
@@ -218,10 +238,13 @@ async def test_dispatch_creates_task_with_complete_production_contract(d):
     out = res.json()
     task = await d.task(out["platform_task_id"])
     prod = task.payload["production"]
-    sha, rev = (await d.binding())["expected_previs_sha256"], (await d.binding())["expected_storyboard_revision"]
+    binding = await d.binding()
+    sha, rev = binding["expected_previs_sha256"], binding["expected_storyboard_revision"]
     assert prod == {
         "project_id": d.pid, "shot_id": SHOT, "task_id": f"task-{task.id}", "previs_sha256": sha,
         "storyboard_revision": rev, "billing_owner_id": d.owner, "operator_user_id": d.operator, "attempt": 1,
+        # S-x2 W3（契約迁移）：有首幀時 payload.production 登記首幀綁定 sha。
+        "first_frame_sha256": binding["expected_first_frame_sha256"],
     }
     assert (task.domain, task.task_type, task.drama_project_id, task.status) == ("studio", "tool_video", d.pid, "pending")
     # 計費歸屬：Project Owner 為既有個人錢包流程的主體；Operator 另行留痕；Admin 非計費主體
