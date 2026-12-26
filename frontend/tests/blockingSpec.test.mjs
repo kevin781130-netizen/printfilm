@@ -8,7 +8,7 @@ const shots = (txt = '# 開場\n賽車駛過舊街') => parseDirectorScript(txt)
 
 test('default spec satisfies backend contract bounds', () => {
   const spec = buildDefaultBlockingSpec(shots())
-  assert.equal(spec.fps, 24)
+  assert.deepStrictEqual(spec.fps, 24)
   const total = Math.round(spec.duration_sec * 24)
   for (const c of spec.characters) {
     assert.ok(c.path.every((k) => k.frame >= 0 && k.frame <= total - 1))
@@ -20,35 +20,35 @@ test('default spec satisfies backend contract bounds', () => {
 
 test('duration is clamped to [1,12] and follows only selected shots', () => {
   const s = shots('# 一\na\n# 二\nb')
-  assert.equal(blockingDurationSec([]), 1)
+  assert.deepStrictEqual(blockingDurationSec([]), 1)
   const long = s.map((x) => ({ ...x, durationSec: 100 }))
-  assert.equal(blockingDurationSec(long), 12)
+  assert.deepStrictEqual(blockingDurationSec(long), 12)
   const off = s.map((x, i) => ({ ...x, selected: i === 0, durationSec: 3 }))
-  assert.equal(blockingDurationSec(off), 3)
+  assert.deepStrictEqual(blockingDurationSec(off), 3)
 })
 
 test('editing shot duration makes a preview spec stale (specsEqual false)', () => {
   const s = shots()
   const prev = buildDefaultBlockingSpec(s)
-  assert.equal(specsEqual(prev, buildDefaultBlockingSpec(s)), true)
+  assert.deepStrictEqual(specsEqual(prev, buildDefaultBlockingSpec(s)), true)
   const edited = s.map((x, i) => (i === 0 ? { ...x, durationSec: x.durationSec + 1 } : x))
-  assert.equal(specsEqual(prev, buildDefaultBlockingSpec(edited)), false)
+  assert.deepStrictEqual(specsEqual(prev, buildDefaultBlockingSpec(edited)), false)
 })
 
 test('specsEqual: numeric tolerance, key sets and array lengths are strict', () => {
-  assert.equal(specsEqual({ a: [1, 2.0] }, { a: [1, 2] }), true)
-  assert.equal(specsEqual({ a: 1 }, { a: 1, b: 2 }), false)
-  assert.equal(specsEqual([1, 2], [1, 2, 3]), false)
-  assert.equal(specsEqual({ a: 1 }, { a: 1.001 }), false)
-  assert.equal(specsEqual('x', 1), false)
-  assert.equal(specsEqual([], {}), false)
+  assert.deepStrictEqual(specsEqual({ a: [1, 2.0] }, { a: [1, 2] }), true)
+  assert.deepStrictEqual(specsEqual({ a: 1 }, { a: 1, b: 2 }), false)
+  assert.deepStrictEqual(specsEqual([1, 2], [1, 2, 3]), false)
+  assert.deepStrictEqual(specsEqual({ a: 1 }, { a: 1.001 }), false)
+  assert.deepStrictEqual(specsEqual('x', 1), false)
+  assert.deepStrictEqual(specsEqual([], {}), false)
 })
 
 test('parseBlockingMeta rejects malformed responses', () => {
   const ok = { job_id: 'a'.repeat(32), frame_count: 24, duration_sec: 1, spec: {} }
   assert.ok(parseBlockingMeta(ok))
   for (const bad of [null, 5, { ...ok, job_id: '../x' }, { ...ok, spec: [] }, { ...ok, frame_count: '1' }, { ...ok, job_id: 'A'.repeat(32) }]) {
-    assert.equal(parseBlockingMeta(bad), null)
+    assert.deepStrictEqual(parseBlockingMeta(bad), null)
   }
 })
 
