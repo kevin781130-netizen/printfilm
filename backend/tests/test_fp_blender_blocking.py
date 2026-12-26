@@ -473,25 +473,51 @@ def test_allowed_root_confines_out_dir(tmp_path, monkeypatch):
     assert not (tmp_path / "other").exists() and not (tmp_path / "rootx").exists()
 
 
-def test_allowed_root_from_env_and_symlink_escape(tmp_path, monkeypatch):
+def _make_dir_link(link: Path, target: Path) -> bool:
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        if os.name != "nt":
+            return False
+        return subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True).returncode == 0
+
+
+def _links_supported() -> bool:
+    import tempfile
+
+    base = Path(tempfile.mkdtemp(prefix="blk-link-"))
+    try:
+        (base / "t").mkdir()
+        return _make_dir_link(base / "l", base / "t")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+_LINKS_OK = _links_supported()
+
+
+def test_allowed_root_from_env(tmp_path, monkeypatch):
     root = tmp_path / "root"
     root.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
     monkeypatch.setenv("BLOCKING_OUTPUT_ROOT", str(root))
-    fake = _fake_blender(tmp_path)
     with pytest.raises(BlockingRenderError) as ei:
-        run_blocking_preview(_spec(), outside / "job", blender_bin=fake)
+        run_blocking_preview(_spec(), outside / "job", blender_bin=_fake_blender(tmp_path))
     assert ei.value.code == "OUT_DIR_OUTSIDE_ROOT"
+
+
+@pytest.mark.skipif(not _LINKS_OK, reason="symlink/junction creation unavailable")
+def test_symlink_or_junction_escape_is_rejected(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
     link = root / "link"
-    try:
-        os.symlink(outside, link, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        proc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True) if os.name == "nt" else None
-        if proc is None or proc.returncode != 0:
-            pytest.skip("cannot create symlink/junction here")
+    assert _make_dir_link(link, outside)
     with pytest.raises(BlockingRenderError) as ei:
-        run_blocking_preview(_spec(), link / "job", blender_bin=fake)
+        run_blocking_preview(_spec(), link / "job", blender_bin=_fake_blender(tmp_path), allowed_root=root)
     assert ei.value.code == "OUT_DIR_OUTSIDE_ROOT"
     assert not (outside / "job").exists()
 
