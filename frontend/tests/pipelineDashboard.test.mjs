@@ -55,9 +55,9 @@ test('unknown ownership fails closed as denied with zero API calls', async () =>
 test('once mode with no_report loads honestly and maps every stage unverified', async () => {
   const { base, calls } = deps()
   const outcome = await runPipelineDashboard(base)
-  assert.equal(outcome.phase, 'loaded')
-  assert.equal(outcome.view.status, 'no_report')
-  assert.equal(calls.status, 1)
+  assert.deepStrictEqual(outcome.phase, 'loaded')
+  assert.deepStrictEqual(outcome.view.status, 'no_report')
+  assert.deepStrictEqual(calls.status, 1)
   const stages = mapPipelineStages(outcome.view)
   assert.deepStrictEqual(stages.map((s) => s.stage), CANONICAL)
   assert.ok(stages.every((s) => s.state === 'unverified'))
@@ -74,7 +74,7 @@ test('mapPipelineStages on a null view keeps the canonical 8 stages unverified',
 test('full report maps all 8 stages complete', async () => {
   const { base } = deps({ status: async () => reported() })
   const outcome = await runPipelineDashboard(base)
-  assert.equal(outcome.phase, 'loaded')
+  assert.deepStrictEqual(outcome.phase, 'loaded')
   const stages = mapPipelineStages(outcome.view)
   assert.ok(stages.every((s) => s.state === 'complete'))
   assert.deepStrictEqual(stages.map((s) => s.stage), CANONICAL)
@@ -85,11 +85,11 @@ test('partial report marks completed stages complete and the rest pending', () =
   const stages = mapPipelineStages(view)
   const byStage = Object.fromEntries(stages.map((s) => [s.stage, s]))
   for (const stage of ['pacing', 'motion', 'tts', 'upscale', 'post', 'qc']) {
-    assert.equal(byStage[stage].state, 'complete', stage)
+    assert.deepStrictEqual(byStage[stage].state, 'complete', stage)
   }
-  assert.equal(byStage.rife.state, 'complete')
+  assert.deepStrictEqual(byStage.rife.state, 'complete')
   assert.ok(byStage.rife.note, 'rife skip variant must carry an honest note')
-  assert.equal(byStage.deliver.state, 'pending')
+  assert.deepStrictEqual(byStage.deliver.state, 'pending')
 })
 
 // ── 失敗／逾時／取消：如實，不假裝完成 ────────────────────────────────────
@@ -109,16 +109,16 @@ test('watch mode keeps polling until a report appears', async () => {
   let i = 0
   const { base, calls } = deps({ watch: true, status: async () => { calls.status += 1; return views[Math.min(i++, views.length - 1)] } })
   const outcome = await runPipelineDashboard(base)
-  assert.equal(outcome.phase, 'loaded')
-  assert.equal(outcome.view.status, 'reported')
-  assert.equal(calls.status, 3)
+  assert.deepStrictEqual(outcome.phase, 'loaded')
+  assert.deepStrictEqual(outcome.view.status, 'reported')
+  assert.deepStrictEqual(calls.status, 3)
 })
 
 test('watch mode without any report becomes timeout, never loaded', async () => {
   const { base, calls } = deps({ watch: true, maxPolls: 4 })
   const outcome = await runPipelineDashboard(base)
   assert.deepStrictEqual(outcome, { phase: 'timeout' })
-  assert.equal(calls.status, 4)
+  assert.deepStrictEqual(calls.status, 4)
 })
 
 test('shouldStop during watch becomes cancelled (honest, not completed)', async () => {
