@@ -26,6 +26,8 @@ import {
   type WhiteboxConfirmation,
 } from '../../lib/directorConsole'
 import { DEFAULT_MODEL_OVERVIEW, selectModel, type ModelOverview } from '../../lib/modelOptions'
+import { buildDefaultBlockingSpec, specsEqual, type BlockingPreviewMeta } from '../../lib/blockingSpec'
+import { fetchBlockingVideoUrl, fetchLatestBlocking, requestBlockingPreview } from '../../api/blocking'
 import { fetchModelOptions, saveModelSelection } from '../../api/modelOptions'
 import { fetchDirectorShots } from './directorConsoleApi'
 import { productionApi } from '../printfilm-studio/production/productionClient'
@@ -67,6 +69,11 @@ export default function DirectorConsolePage() {
   const [shotsConfirmedFp, setShotsConfirmedFp] = useState<string | null>(null)
   const [whiteboxConfirmation, setWhiteboxConfirmation] = useState<WhiteboxConfirmation | null>(null)
   const [whiteboxRevision, setWhiteboxRevision] = useState(0)
+  const [blockPreview, setBlockPreview] = useState<{ meta: BlockingPreviewMeta; url: string } | null>(null)
+  const [blockStatus, setBlockStatus] = useState<'idle' | 'loading' | 'error'>('idle')
+  const [blockError, setBlockError] = useState<string | null>(null)
+  const blockGuard = useRef(createScopedRequestGuard())
+  const blockUrlRef = useRef<string | null>(null)
   const [batchRunning] = useState(false)
   const [batchMessage, setBatchMessage] = useState<string | null>(null)
   const [modelOpen, setModelOpen] = useState(false)
@@ -92,12 +99,71 @@ export default function DirectorConsolePage() {
     setShotsConfirmedFp(null)
     setWhiteboxConfirmation(null)
     setWhiteboxRevision(0)
+    blockGuard.current.invalidate(projectId)
+    setBlockPreview(null)
+    setBlockStatus('idle')
+    setBlockError(null)
     setBatchMessage(null)
     setModels(DEFAULT_MODEL_OVERVIEW)
     setModelStatus('fallback')
     setModelError(null)
     setStep('confirm')
   }, [projectId])
+
+  const replaceBlockUrl = (url: string | null) => {
+    if (blockUrlRef.current && blockUrlRef.current !== url) URL.revokeObjectURL(blockUrlRef.current)
+    blockUrlRef.current = url
+  }
+  useEffect(() => () => replaceBlockUrl(null), [])
+
+  // 進入專案時載入該專案最近一次白模預覽（若有）；失敗只顯示缺口，不阻塞。
+  useEffect(() => {
+    if (!projectId) return
+    const token = blockGuard.current.begin(projectId)
+    void (async () => {
+      try {
+        const meta = await fetchLatestBlocking(projectId)
+        if (!meta) return
+        const url = await fetchBlockingVideoUrl(projectId)
+        if (!blockGuard.current.isCurrent(token, projectIdRef.current)) {
+          URL.revokeObjectURL(url)
+          return
+        }
+        replaceBlockUrl(url)
+        setBlockPreview({ meta, url })
+      } catch {
+        /* 無預覽或後端不可用：維持無預覽狀態 */
+      }
+    })()
+  }, [projectId])
+
+  const regenerateBlocking = () => {
+    if (!projectId) return
+    setWhiteboxRevision((v) => v + 1)
+    setWhiteboxConfirmation(null)
+    const token = blockGuard.current.begin(projectId)
+    setBlockStatus('loading')
+    setBlockError(null)
+    void (async () => {
+      try {
+        const meta = await requestBlockingPreview(projectId, buildDefaultBlockingSpec(shots))
+        const url = await fetchBlockingVideoUrl(projectId)
+        if (!blockGuard.current.isCurrent(token, projectIdRef.current)) {
+          URL.revokeObjectURL(url)
+          return
+        }
+        replaceBlockUrl(url)
+        setBlockPreview({ meta, url })
+        setBlockStatus('idle')
+      } catch (cause) {
+        if (!blockGuard.current.isCurrent(token, projectIdRef.current)) return
+        setBlockStatus('error')
+        setBlockError(cause instanceof Error && cause.message ? `白模預演失敗：${cause.message}` : '白模預演失敗')
+      }
+    })()
+  }
+
+  const blockCurrent = blockPreview !== null && specsEqual(blockPreview.meta.spec, buildDefaultBlockingSpec(shots))
 
   // 模型清單：後端不可用時優雅退回離線預設，不崩潰。
   useEffect(() => {
@@ -184,9 +250,9 @@ export default function DirectorConsolePage() {
       shotsConfirmedFingerprint: shotsConfirmedFp,
       whiteboxConfirmation,
       whiteboxRevision,
-      whiteboxHasPreview: false, // 後端尚無白模走位 API；有預覽網址後由此處接入
+      whiteboxHasPreview: blockCurrent,
     }),
-    [shots, turnaroundIds, turnaroundLocks, shotsConfirmedFp, whiteboxConfirmation, whiteboxRevision],
+    [shots, turnaroundIds, turnaroundLocks, shotsConfirmedFp, whiteboxConfirmation, whiteboxRevision, blockCurrent],
   )
   const blocked = useMemo(() => !canProceed(step, gate), [step, gate])
   const batchEnabled = canStartBatch(gate, batchRunning)
@@ -267,14 +333,18 @@ export default function DirectorConsolePage() {
             <>
               <WhiteboxPreviewPanel
                 shots={active}
-                previewUrl={null}
+                previewUrl={blockPreview?.url ?? null}
+                previewCurrent={blockCurrent}
+                status={blockStatus}
+                errorText={blockError}
                 confirmed={whiteboxConfirmed(gate)}
                 confirmedMode={whiteboxConfirmation?.mode ?? null}
-                onRegenerate={() => {
-                  setWhiteboxRevision((v) => v + 1)
-                  setWhiteboxConfirmation(null)
+                onRegenerate={regenerateBlocking}
+                onConfirm={() => {
+                  // 僅當預覽與目前分鏡一致才可確認（按鈕也已 disabled，這裡再守一次）。
+                  if (!blockCurrent) return
+                  setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'whitebox' })
                 }}
-                onConfirm={() => undefined /* 無白模影片時鈕為 disabled；有預覽後在此寫入 mode: 'whitebox' */}
                 onConfirmSkip={() =>
                   setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'skipped' })
                 }
