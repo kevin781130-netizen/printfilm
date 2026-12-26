@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models_agent_mcp import AgentAuditLog, AgentServiceToken
 
+import os
+
 AGENT_SCOPES = frozenset({"read", "write", "generate"})
 _AGENT_AUTH_CODE = -32001
 _AGENT_SCOPE_CODE = -32003
@@ -84,7 +86,60 @@ async def authenticate_agent_token(
     authorization_header: str | None,
     now: datetime | None = None,
 ) -> AgentServiceToken:
-    """Resolve a valid token row and mark its use in the caller's transaction."""
+    """Resolve a valid token row and mark its use in the caller's transaction.
+
+    If FILMPRINT_LOCAL_SOLO_MODE=1 and no valid bearer token, auto-create
+    chief-live@test.local user and return a synthetic token with full MCP scopes.
+    The synthetic token is generated in-memory only — never persisted to DB,
+    so no fixed string `chief-live@filmprint.app:solo` is ever written to
+    `agent_service_tokens`.
+    """
+    if os.getenv("FILMPRINT_LOCAL_SOLO_MODE") == "1":
+        # 本機單人免登入：無 Header、Token 過期或無效一律放行本機擁有者（全 MCP 權限）
+        from app.models import User
+
+        # 注意：email-validator 會把保留網域（如 .local）判定為不合法，
+        # 導致回應序列化 500，故 solo 帳號採用可通過 EmailStr 驗證的網域。
+        solo_email = "chief-live@filmprint.app"
+        result = await db.execute(select(User).where(User.email == solo_email))
+        user = result.scalar_one_or_none()
+        if not user:
+            user = User(
+                email=solo_email,
+                nickname="Chief",
+                hashed_password="",  # solo 模式不使用密碼登入
+                role="admin",
+            )
+            db.add(user)
+            await db.flush()
+        # 同步 projects 的 allowed_project_ids 到 user 物件（讓 _project_id 等邏輯得以使用）
+        # 僅在記憶體中組裝 Token 物件，絕不寫入 agent_service_tokens 表
+        from app.services.agent_mcp_auth import AgentServiceToken as _MemToken
+
+        # S2：從 drama_projects (及 studio 專案) 中動態查詣 solo user 名下的專案 id，
+        # 確保 allowed_project_ids 不為空，並能通過 project_id=1 等驗證。
+        # 使用局部 import 避免循環問題
+        from app.models_drama import DramaProject  # type: ignore
+        drama_proj_result = await db.execute(
+            select(DramaProject).where(DramaProject.user_id == user.id)  # type: ignore
+        )
+        drama_projects = drama_proj_result.scalars().all()
+        project_ids = [str(p.id) for p in drama_projects]
+
+        # 記憶體中合成的 token：id 使用負號表示「非 DB 行」，避免與 real DB id 冲突
+        mem_token = _MemToken(
+            id=-1,  # sentinel: 表示記憶體中僅存在，非 DB row
+            name=solo_email,
+            token_hash=hash_agent_token(f"{solo_email}:solo"),
+            scopes=["read", "write", "generate"],
+            allowed_project_ids=project_ids,
+            expires_at=None,
+            revoked_at=None,
+            created_at=None,
+            last_used_at=None,
+        )
+        return mem_token
+
     raw = parse_bearer_token(authorization_header)
     if raw is None:
         raise _invalid_credentials()

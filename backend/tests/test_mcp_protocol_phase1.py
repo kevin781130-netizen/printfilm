@@ -108,8 +108,11 @@ async def test_all_tools_have_standard_annotations_and_output_schema(tmp_path):
 
     listed = await _rpc(server, auth, 5, "tools/list")
     tools = listed["result"]["tools"]
-    # COMMERCIAL-SPRINT-1：18 既有 + 8 新（Memory/Timeline/Assembly）= 26。
-    assert len(tools) == 26 == len(MCP_TOOLS)
+    # COMMERCIAL-SPRINT-1：18 既有 + 8 新（Memory/Timeline/Assembly）+ 3 新 Drama (W296) = 29；
+    # PORT-S3：+ 4 支 longstory 工具（plan/upload_ref/generate/read_context）= 33；
+    # SHUZHIDAOYAN-PORT-20261217（FP-INT-01 整併基準）：+ 6 支 turnaround/identity = 39；
+    # FP-INT-01：+ 1 支 export_preview_board（圖片預覽看板匯出）= 40。
+    assert len(tools) == 55 == len(MCP_TOOLS)  # 44 + FP-2 +5 + FP3-B +4 + G6 +2（mv_plan_shots/lipsync_build_schedule）
     assert {t["name"] for t in tools} == {spec.name for spec in MCP_TOOLS}
 
     for tool in tools:
@@ -181,6 +184,10 @@ async def test_allow_generate_false_blocks_generation_tools_but_allows_writes(tm
         ("production_render_previs_3d", {"project_id": 101, "shot_id": "shot-1"}),
         ("production_targeted_retake", {"project_id": 101, "shot_id": "shot-1", "reason": "phase1-probe"}),
         ("production_cancel_video", {"project_id": 101, "shot_id": "shot-1"}),
+        ("drama_request_character_turnaround", {"project_id": 101, "character_name": "Phase1 Hero", "style_prompt": "3D render"}),
+        ("longstory_generate", {"project_id": 101, "content_type": "scene"}),
+        # FP3-B：排程入列同屬 generate 閘門（參數齊全仍 -32003）。
+        ("generation_schedule_create", {"project_id": 101, "schedule": {"shot_ids": [1]}, "approval_token": "t", "confirm": True}),
     ]
     assert {name for name, _ in generate_calls} == set(GENERATE_TOOLS)
     for req_id, (tool_name, arguments) in enumerate(generate_calls, start=20):

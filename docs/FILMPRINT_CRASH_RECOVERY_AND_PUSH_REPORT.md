@@ -105,7 +105,7 @@ PostgreSQL 以 `default_transaction_read_only=on`、psql `-X` 只執行 SELECT�
 
 原專案沒有產品 BAT／CMD 入口。找到的 `deploy/scripts/up-infra.ps1` 是 infrastructure 啟動，不能代替 UAT；staged Bash 是舊診斷的逐段 gate 版本，不適用雙擊入口。
 
-新增完整路徑：`E:\FILMPRINT\source\START_PRINTFILM_UAT.bat`。
+新增完整路徑：`<FP_ROOT>/source\START_PRINTFILM_UAT.bat`。
 
 BAT 自動 `cd /d %~dp0`；檢查 Git for Windows（實機是 `C:\Program Files\Git\bin\bash.exe`）與既有 `.work/real-machine/engines/start_engine_uat_comfy.sh`，明確排除 PATH 中的 `C:\Windows\System32\bash.exe`（WSL）。只呼叫原腳本 `start`，不重寫服務邏輯。既有參數已完整閱讀：`start | preflight | status | stop`。
 
@@ -116,7 +116,7 @@ BAT 自動 `cd /d %~dp0`；檢查 Git for Windows（實機是 `C:\Program Files\
 使用者自行雙擊 BAT，或在 CMD 執行：
 
 ```bat
-cd /d E:\FILMPRINT\source
+cd /d <FP_ROOT>/source
 START_PRINTFILM_UAT.bat
 ```
 

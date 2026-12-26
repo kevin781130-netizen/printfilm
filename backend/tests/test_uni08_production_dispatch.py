@@ -173,6 +173,18 @@ async def d(request, tmp_path, monkeypatch):
     env = D(factory=factory, client=client, server=server, manager=manager, gateway=gateway, tmp=tmp_path, static=static, pid=pid, other_pid=other_pid,
             owner=ids["owner"], operator=ids["operator"], outsider=ids["outsider"], admin=ids["admin"])
     doc = build_document(static / "generated" / f"p{pid}", project_id=pid)
+    # 導演審批閘門（W288）：派發僅允許 approval_status="approved" 且 execution_mode!="skip"。
+    # 既有測試套件需顯式核准鏡頭，方可進入正常的派發與綁定驗證流程。
+    for _sid, _shot in (doc.get("production") or {}).get("shots", {}).items():
+        if isinstance(_shot, dict):
+            _shot["approval_status"] = "approved"
+    # FP-HARDEN-PATHS：參考圖本機 URL 必須是「目前專案」目錄內的真實檔案（不再接受不存在的共用 /static/hero.png）。
+    _hero = static / "generated" / f"p{pid}" / "hero.png"
+    _hero.parent.mkdir(parents=True, exist_ok=True)
+    _hero.write_bytes(bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108020000009077"
+        "53de0000000c4944415408d763f8ffff3f03000000070482f13e00000000454e44ae426082"))
+    doc["production"]["assets"]["char-hero"]["media_url"] = f"/static/generated/p{pid}/hero.png"
     async with factory() as db:
         db.add(PrintfilmStudioCanvasDocument(project_id=pid, document=doc, document_version=1,
                                              created_by=ids["owner"], updated_by=ids["owner"]))

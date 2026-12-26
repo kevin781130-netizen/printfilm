@@ -1,5 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { useI18n } from './i18n'
 import DialogHost from './components/ui/DialogHost'
 import BillingAlertHost from './components/billing/BillingAlertHost'
@@ -31,6 +31,7 @@ import ProjectWorkspacePage from './pages/drama/ProjectWorkspacePage'
 import EpisodeEditPage from './pages/drama/EpisodeEditPage'
 import EpisodesPage from './pages/drama/EpisodesPage'
 import PrintfilmStudioPage from './features/printfilm-studio/PrintfilmStudioPage'
+import DirectorConsolePage from './features/director-console/DirectorConsolePage'
 import EpisodeStoryboardPage from './pages/drama/episodeCanvas/EpisodeStoryboardPage'
 import ProjectInvitationPage from './features/printfilm-studio/ProjectInvitationPage'
 import RequireAuth from './pages/drama/RequireAuth'
@@ -38,6 +39,7 @@ import './styles/printfilm.css'
 import './App.css'
 
 import { CODE_VIDEO_GUEST_ACCESS } from './lib/siteLinks'
+import { isLocalSoloMode, LOCAL_SOLO_TOKEN } from './lib/solo'
 
 const CodeVideoPage = lazy(() => import('./pages/CodeVideoPage'))
 const Marketplace = lazy(() => import('./features/marketplace/Marketplace'))
@@ -50,6 +52,11 @@ function PersonalBusinessOverlays() {
 /** 用户端路由及全局交互宿主；旧团队书签转向项目团队。 */
 export default function App() {
   const { locale } = useI18n()
+  useEffect(() => {
+    if (isLocalSoloMode() && !localStorage.getItem('token')) {
+      localStorage.setItem('token', LOCAL_SOLO_TOKEN) // 全站約定 key 為 'token'（api/client.ts、SiteNav 等）
+    }
+  }, [])
   return (
     <BrowserRouter>
       <Routes>
@@ -99,10 +106,13 @@ export default function App() {
         {/* Legacy URL remains routable for bookmarks but opens the new workspace. */}
         <Route path="/drama/projects/:projectId/canvas" element={<RequireAuth><PrintfilmStudioPage /></RequireAuth>} />
         <Route path="/drama/projects/:projectId/printfilm-studio" element={<RequireAuth><PrintfilmStudioPage /></RequireAuth>} />
+        <Route path="/drama/projects/:projectId/director-console" element={<RequireAuth><DirectorConsolePage /></RequireAuth>} />
         <Route path="/payments/return" element={<PaymentReturnPage />} />
+        <Route path="/login" element={<Navigate to="/drama/projects/1" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-      <WeChatGroupFab />
+      {/* Solo 本機自用不渲染「加群」浮動鈕，避免遮擋導演台底部主操作按鈕。 */}
+      {!isLocalSoloMode() && <WeChatGroupFab />}
       <PersonalBusinessOverlays />
       <DialogHost />
     </BrowserRouter>

@@ -12,6 +12,7 @@ import ComingSoon from '../components/ui/ComingSoon'
 import { useI18n } from '../i18n'
 import CanvasProjectTeams from '../features/printfilm-studio/CanvasProjectTeams'
 import { USER_UPDATED_EVENT } from '../lib/userEvents'
+import { isLocalSoloMode } from '../lib/solo'
 
 type SettingsTab = 'account' | 'subscription' | 'team' | 'notify' | 'security'
 
@@ -82,8 +83,9 @@ function AccountSettings() {
     setParams(sp, { replace: true })
   }
 
-  /** 退出后同步所有会话订阅者并回到首页。 */
+  /** 退出后同步所有会话订阅者并回到首页。本機單人模式不執行登出。 */
   function logout() {
+    if (isLocalSoloMode()) return
     localStorage.removeItem('token')
     window.dispatchEvent(new Event(USER_UPDATED_EVENT))
     nav('/')
@@ -108,9 +110,11 @@ function AccountSettings() {
               </button>
             ))}
           </nav>
-          <button type="button" className="pf-btn pf-btn-ghost pf-btn-sm pf-settings-logout" onClick={logout}>
-            {t('settings.logout')}
-          </button>
+          {!isLocalSoloMode() && (
+            <button type="button" className="pf-btn pf-btn-ghost pf-btn-sm pf-settings-logout" onClick={logout}>
+              {t('settings.logout')}
+            </button>
+          )}
         </aside>
 
         <main className="pf-settings-main">

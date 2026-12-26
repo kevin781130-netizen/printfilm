@@ -36,7 +36,9 @@ async def middleware(request, call_next):
         return await call_next(request)
     write = guarded(request.method, request.url.path)
     async with (BarrierSession() if write else AsyncSessionLocal()) as db:
-        if write:
+        if write and str(_engine.url).startswith("sqlite"):
+            pass  # SQLite has no advisory locks; single-process by design
+        elif write:
             await db.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": cutover.LOCK})
         value = await cutover.runtime_state(db)
         await cutover.sync_runtime(db, value)

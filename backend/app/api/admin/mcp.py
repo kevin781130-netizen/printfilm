@@ -61,11 +61,13 @@ class _DbCanvasPort:
         self._version = int(row.document_version or 1)
         return self._doc, self._version
 
-    async def save(self, document: dict[str, Any]) -> int:
+    async def save(self, document: dict[str, Any], *, trusted_first_frame_write: bool = False) -> int:
         from app.printfilm_studio.canvas.service import get_project, save as canvas_save
 
         project = await get_project(self._db, self._project_id, self._user)
-        row = await canvas_save(self._db, project, self._user, document, self._version)
+        row = await canvas_save(
+            self._db, project, self._user, document, self._version, trusted_first_frame_write=trusted_first_frame_write
+        )
         self._version = int(row.document_version or 1)
         return self._version
 
@@ -85,6 +87,7 @@ def _build_mcp_server(db: AsyncSession, user: User) -> UniversalDirectorMcpServe
         binding = {
             "model_id": str(args.get("model_id") or ""), "expected_previs_sha256": str(args.get("expected_previs_sha256") or ""),
             "expected_storyboard_revision": args.get("expected_storyboard_revision"),
+            "expected_first_frame_sha256": (str(args["expected_first_frame_sha256"]) if args.get("expected_first_frame_sha256") else None),
             "resolution": str(args.get("resolution") or "480p"), "aspect_ratio": str(args.get("aspect_ratio") or "16:9"),
             "generate_audio": bool(args.get("generate_audio") or False),
             "client_request_id": args.get("client_request_id"),

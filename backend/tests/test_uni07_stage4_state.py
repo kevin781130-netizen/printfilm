@@ -30,7 +30,7 @@ def _record(doc, path, task_id="task-1", **kw):
     return record_video_output(doc, project_id=PROJECT_ID, shot_id=SHOT, task_id=task_id,
                                output_url=f"/static/{path.name}", model_id="wan2.1-local", media_path=path,
                                expected_previs_sha256=kw.pop("sha", sha), expected_storyboard_revision=kw.pop("rev", rev),
-                               strict=True, **kw)
+                               strict=True, trusted_roots=(path.parent,), **kw)
 
 
 def test_no_previs_means_no_video_dispatch(tmp_path):

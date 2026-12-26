@@ -19,6 +19,7 @@ Security invariants:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -72,6 +74,26 @@ def _limiter_for_token(token_id: int) -> TokenBucketRateLimiter:
 def reset_dedicated_rate_limiters() -> None:
     """Clear dedicated per-token buckets (tests/maintenance)."""
     _dedicated_rate_limiters.clear()
+
+
+# FP180-S2（MCP_DEFERRED §4.1，Chief 核准 2026-12-23）：preprod plan 每次都是真 LLM
+# 呼叫（timeout 120s）——宿主側 per-project 限流，沿用既有 TokenBucketRateLimiter
+# （per-key 桶、不加依賴）。容量 3 burst／每分鐘回補 1：保守防 MCP 高頻觸發計費暴衝。
+_PREPROD_PLAN_LIMITER_CAPACITY = 3.0
+_PREPROD_PLAN_LIMITER_REFILL = 1.0 / 60.0
+_preprod_plan_rate_limiter = TokenBucketRateLimiter(
+    capacity=_PREPROD_PLAN_LIMITER_CAPACITY,
+    refill_rate_per_second=_PREPROD_PLAN_LIMITER_REFILL,
+)
+
+
+def reset_preprod_plan_rate_limiter() -> None:
+    """測試鉤子：重建 per-project 限流器（與 reset_dedicated_rate_limiters 同模式）。"""
+    global _preprod_plan_rate_limiter
+    _preprod_plan_rate_limiter = TokenBucketRateLimiter(
+        capacity=_PREPROD_PLAN_LIMITER_CAPACITY,
+        refill_rate_per_second=_PREPROD_PLAN_LIMITER_REFILL,
+    )
 
 _RECOGNIZED_SCOPES = frozenset({"read", "write", "generate"})
 
@@ -120,23 +142,85 @@ class _AgentCanvasPort:
         self._version = int(row.document_version or 1)
         return self._doc, self._version
 
-    async def save(self, document: dict[str, Any]) -> int:
+    async def save(self, document: dict[str, Any], *, trusted_first_frame_write: bool = False) -> int:
         from app.printfilm_studio.canvas.service import save as canvas_save
 
         project, owner = await self._project_and_owner()
         self._owner = owner
-        row = await canvas_save(self._db, project, owner, document, self._version)
+        row = await canvas_save(
+            self._db, project, owner, document, self._version, trusted_first_frame_write=trusted_first_frame_write
+        )
         self._version = int(row.document_version or 1)
         return self._version
 
 
+def _assembly_render_preprod_gate(args: dict[str, Any]) -> None:
+    """G5：MCP assembly_render 送審成片閘門（與 REST assemble-episode 同源）。
+
+    總鏡長必須 >= 181 秒（``check_preprod_total_length``）；時長來源優先
+    ``shots``（args 或 kwargs），否則由 ``plan.video_segments`` 的
+    ``duration_ms`` 導出。缺失／非法／NaN／inf／<=0 皆 fail-closed 拒止，
+    絕不呼叫 render。**無任何跳過旗標**：``render_mp4``（頂層或 kwargs）不屬於
+    renderer 簽名、也不代表「不產 MP4」，一律忽略、不影響閘門。
+    raise ValueError 帶穩定 CODE，由 _project_data 外層轉 -32602。
+    """
+    from app.services.preprod_budget import (
+        MIN_TOTAL_SHOT_LENGTH_SEC,
+        PreprodBudgetError,
+        check_preprod_total_length,
+        total_shot_length_sec,
+    )
+
+    kwargs = args.get("kwargs") if isinstance(args.get("kwargs"), dict) else {}
+    # render_mp4 不屬 renderer 簽名，絕不作跳過旗標（見 docstring）。
+    shots = args.get("shots")
+    if shots is None:
+        shots = kwargs.get("shots")
+    if shots is None:
+        plan = args.get("plan")
+        segments = plan.get("video_segments") if isinstance(plan, dict) else None
+        if isinstance(segments, list) and segments:
+            derived: list[dict[str, Any]] = []
+            for seg in segments:
+                if not isinstance(seg, dict) or not isinstance(
+                    seg.get("duration_ms"), (int, float)
+                ) or isinstance(seg.get("duration_ms"), bool):
+                    raise ValueError(
+                        "PREPROD_TOTAL_LENGTH_INVALID: plan video segment "
+                        "duration_ms missing or invalid"
+                    )
+                derived.append({"duration_sec": float(seg["duration_ms"]) / 1000.0})
+            shots = derived
+    if not isinstance(shots, list) or not shots:
+        raise ValueError(
+            "PREPROD_TOTAL_LENGTH_INVALID: assembly_render requires shots "
+            "with duration/duration_sec (fail-closed)"
+        )
+    try:
+        if check_preprod_total_length(shots):
+            return
+        total = total_shot_length_sec(shots)
+    except PreprodBudgetError as exc:
+        raise ValueError(f"PREPROD_TOTAL_LENGTH_INVALID: {exc}") from None
+    raise ValueError(
+        f"PREPROD_TOTAL_LENGTH_INSUFFICIENT: total shot length {round(total, 2)}s "
+        f"< preprod threshold {MIN_TOTAL_SHOT_LENGTH_SEC}s (fail-closed)"
+    )
+
+
 def _build_agent_mcp_server(
-    db: AsyncSession, allowed_projects: frozenset[int], *, actor_id: int | None = None
+    db: AsyncSession,
+    allowed_projects: frozenset[int],
+    *,
+    actor_id: int | None = None,
+    allow_generate: Any = None,
 ) -> UniversalDirectorMcpServer:
     """Construct the shared MCP server with Agent canvas resolver + production service + run snapshots.
 
     ``actor_id`` is the authenticated token id recorded as created_by/updated_by
-    by the COMMERCIAL-SPRINT-1 project-data service below.
+    by the COMMERCIAL-SPRINT-1 project-data service below. ``allow_generate``
+    is the token-derived generate flag (never from args); FP3-C2 handlers use
+    it via ``require_generate_scope`` so ``None``/legacy semantics never pass.
     """
 
     async def _canvas_resolver(project_id: int):
@@ -164,6 +248,7 @@ def _build_agent_mcp_server(
             "model_id": str(args.get("model_id") or ""),
             "expected_previs_sha256": str(args.get("expected_previs_sha256") or ""),
             "expected_storyboard_revision": args.get("expected_storyboard_revision"),
+            "expected_first_frame_sha256": (str(args["expected_first_frame_sha256"]) if args.get("expected_first_frame_sha256") else None),
             "resolution": str(args.get("resolution") or "480p"),
             "aspect_ratio": str(args.get("aspect_ratio") or "16:9"),
             "generate_audio": bool(args.get("generate_audio") or False),
@@ -474,6 +559,432 @@ def _build_agent_mcp_server(
                 )
                 return {**plan.to_dict(), "digest": plan.digest}
 
+            # W296：Drama 劇本讀寫與角色三視圖請求（project_data_service 統一入口）。
+            if action == "drama_get_script":
+                return await _drama_get_script(db, pid)
+
+            if action == "drama_update_script":
+                return await _drama_update_script(db, pid, args, actor_id)
+
+            if action == "drama_request_character_turnaround":
+                return await _drama_request_character_turnaround(db, pid, args)
+
+            if action == "longstory_dispatch":
+                from app.services.h3_comfy_executor import H3ComfyExecutor
+                ex = H3ComfyExecutor()
+                return ex.dispatch_segment(
+                    str(args["project_id"]), int(args["episode_no"]), int(args["segment_index"]),
+                    str(args.get("prompt", "")), refs=args.get("refs"),
+                    subject_definitions=args.get("subject_definitions"),
+                    add_source_as_reference=args.get("add_source_as_reference"),
+                )
+            if action == "longstory_status":
+                from app.services.h3_comfy_executor import H3ComfyExecutor
+                ex = H3ComfyExecutor()
+                return ex.get_segment_status(
+                    str(args["project_id"]), int(args["episode_no"]), int(args["segment_index"]),
+                )
+            if action == "longstory_retake":
+                from app.services.h3_comfy_executor import H3ComfyExecutor
+                ex = H3ComfyExecutor()
+                return ex.retake_segment(
+                    str(args["project_id"]), int(args["episode_no"]), int(args["segment_index"]),
+                )
+            if action == "shot_resolve_identity":
+                from app.services.shot_identity_service import ShotIdentityService
+                svc = ShotIdentityService()
+                result = svc.resolve(args.get("project", {}), args.get("shot", {}))
+                return {
+                    "refs": [
+                        {"character_id": r.character_id, "name": r.name, "image_path": r.image_path}
+                        for r in result.refs
+                    ],
+                    "missing_character_ids": result.missing_character_ids,
+                    "bound_subjects": result.bound_subjects,
+                }
+            if action == "evaluate_identity_qc":
+                from app.services.identity_qc_service import IdentityQcService
+                svc = IdentityQcService()
+                result = svc.evaluate_identity(
+                    str(args["reference_image_path"]), str(args["candidate_image_path"]),
+                    face_threshold=float(args.get("face_threshold", 0.72)),
+                    costume_threshold=float(args.get("costume_threshold", 0.68)),
+                )
+                return {
+                    "face_score": result.face_score,
+                    "costume_score": result.costume_score,
+                    "passed": result.passed,
+                    "verdict": result.verdict,
+                }
+            if action == "assembly_render":
+                _assembly_render_preprod_gate(args)
+                from app.services.ffmpeg_plan_compiler import render_assembly_plan_with_ffmpeg
+                return render_assembly_plan_with_ffmpeg(
+                    args["plan"], args["output_path"], **args.get("kwargs", {})
+                )
+            # ---- FP180-S2（MCP_DEFERRED §2.1/§2.2）：A7 preprod 重進兩分支 ----
+            if action == "preprod_plan":
+                # 階段一：只生成計畫（**不寫庫**）；與 REST 同源（复用 production_routes.
+                # _plan_with_default_llm：injectable LLM 路由＋穩定錯誤碼＋asyncio.to_thread）。
+                # 入口驗證先於限流：驗證失敗不扣限流額度、也不呼叫 LLM（fail-closed）。
+                from app.printfilm_studio.production_routes import _plan_with_default_llm
+                from app.services.idea_to_preprod import FORMATS, MAX_TARGET, MIN_TOTAL_SEC
+                idea = args.get("idea")
+                if not isinstance(idea, str) or not 1 <= len(idea) <= 4000:
+                    raise ValueError("INVALID_IDEA: idea must be a string of 1-4000 characters")
+                if not idea.strip():
+                    raise ValueError("INVALID_IDEA: idea must not be blank")
+                idea = idea.strip()
+                fmt = args.get("format")
+                if not isinstance(fmt, str) or fmt not in FORMATS:
+                    raise ValueError(f"FORMAT_UNSUPPORTED: format {fmt!r} must be one of {FORMATS}")
+                if args.get("target_total_sec") is not None:
+                    target = args["target_total_sec"]
+                    if (isinstance(target, bool) or not isinstance(target, int)
+                            or not MIN_TOTAL_SEC <= target <= MAX_TARGET):
+                        raise ValueError(
+                            f"TARGET_OUT_OF_RANGE: target_total_sec must be an int in "
+                            f"[{MIN_TOTAL_SEC}, {MAX_TARGET}]")
+                else:
+                    target = MIN_TOTAL_SEC
+                # 宿主側 per-project 限流（§4.1）：plan 每次真 LLM 呼叫，防計費暴衝。
+                # key 以 project_id 隔離，跨專案互不扣額度。
+                if not _preprod_plan_rate_limiter.allow(f"preprod_plan:{pid}"):
+                    raise ValueError(
+                        "PREPROD_PLAN_RATE_LIMITED: per-project rate limit exceeded for "
+                        f"preprod plan (project {pid}); retry later")
+                return await _plan_with_default_llm(idea, fmt, target)
+            if action == "preprod_commit":
+                # 階段二：以 plan 寫入專案（前製規劃＋分鏡＋角色，走既有
+                # write_plan_to_project_async，同一專案不建重複模型）。冪等：第二次
+                # commit → PREPROD_PLAN_ALREADY_EXISTS（service 語意，本層不吞不改形）。
+                # confirm 嚴格 True 已由 mcp_server dispatch gate 攔下（本函式不再驗）。
+                from app.models_drama import DramaProject
+                from app.services.idea_to_preprod import write_plan_to_project_async
+                project = await db.get(DramaProject, pid, populate_existing=True)
+                if project is None:
+                    raise LookupError(f"PROJECT_NOT_FOUND: project {pid} does not exist")
+                if "plan" not in args or not isinstance(args["plan"], dict) or not args["plan"]:
+                    raise ValueError("MISSING_REQUIRED_ARGUMENT: plan is required for preprod_commit")
+                episode_name = str(args.get("episode_name") or "第 1 集")
+                try:
+                    result = await write_plan_to_project_async(
+                        project, args["plan"], session=db, episode_name=episode_name,
+                        source="mcp:preprod_commit",
+                    )
+                except IntegrityError:
+                    # 僅 preprod_commit 的並發寫入衝突映射為 PREPROD_CONFLICT（REST 409
+                    # 同語意）；其他工具的 IntegrityError 不在此映射。
+                    await db.rollback()
+                    raise ValueError(
+                        "PREPROD_CONFLICT: concurrent write conflict; "
+                        "retry after re-fetching the plan"
+                    ) from None
+                return {
+                    "status": "committed",
+                    "script_id": result["script"].id,
+                    "total_sec": result["total_sec"],
+                }
+
+            # ---- FP-2（W2473／S2）：唯讀工具薄包裝（後端既有 service，不重複業務邏輯）----
+            if action == "drama_get_turnaround_status":
+                # 三視圖狀態：委 CharacterTurnaroundService.get_turnaround_status（ComfyUI
+                # history＋spec）；無圖絕不宣稱 completed；未知 task 維持 pending。
+                # 輸出過濾：image_paths 僅保留檔名（ComfyUI 端若回全路徑，不外洩本機目錄
+                # 結構）；error 字串（可能含內部 URL）不通過 MCP 輸出。
+                from pathlib import PurePosixPath
+
+                from app.services.character_turnaround_service import (
+                    CharacterTurnaroundService,
+                    _find_spec_by_task_id,
+                )
+                task_id = str(args["task_id"])
+                # P2-1（IDOR）：task_id 必須綁定 project_id。spec 屬於他專案時，
+                # 回與「未知 task」完全相同的 pending／空列表，不呼叫 service、
+                # 不回顯他專案資訊（service 會逐 prompt_id 查 ComfyUI 並洩檔名）。
+                # 磁碟查 spec 與 service 內同步 httpx.get 皆移出 event loop。
+                spec = await asyncio.to_thread(_find_spec_by_task_id, task_id)
+                if spec is not None and spec.project_id != pid:
+                    return {"project_id": pid, "task_id": task_id,
+                            "status": "pending", "image_paths": []}
+                status = await asyncio.to_thread(
+                    CharacterTurnaroundService().get_turnaround_status, task_id)
+                image_paths: list[str] = []
+                for raw in status.get("image_paths") or []:
+                    name = PurePosixPath(str(raw).replace("\\", "/").rstrip("/")).name
+                    if name and name not in (".", ".."):
+                        image_paths.append(name)
+                return {"project_id": pid,
+                        "task_id": str(status.get("task_id", task_id)),
+                        "status": str(status.get("status", "pending")),
+                        "image_paths": image_paths}
+
+            if action == "timeline_get_cut":
+                # A6 timeline 契約讀取：cut＋clips（時長／轉場／軌道位置）。
+                cut_name = str(args["cut_name"])
+                cut = await tl.get_timeline_cut(db, pid, cut_name)
+                if cut is None:
+                    raise LookupError(
+                        f"TIMELINE_CUT_NOT_FOUND: cut {cut_name!r} not found in project {pid}")
+                clips = await tl.list_timeline_clips(db, pid, cut_name)
+                return {"project_id": pid, "cut": _cut_out(cut),
+                        "clips": [_clip_out(c) for c in clips]}
+
+            if action == "timeline_list_cuts":
+                cuts = await tl.list_timeline_cuts(db, pid)
+                return {"project_id": pid, "cuts": [_cut_out(c) for c in cuts]}
+
+            if action == "get_phase_estimate":
+                # 預算／預估引用：委 billing estimate_phase_fen（與 REST /api/tools/estimate
+                # 同源計費）；只估算、絕不提交任務。
+                from app.models import Project
+                from app.services.billing.estimates import estimate_phase_fen
+                phase = str(args["phase"])
+                project = await db.get(Project, pid, populate_existing=True)
+                if project is None:
+                    raise LookupError(f"PROJECT_NOT_FOUND: project {pid} does not exist")
+                fen = estimate_phase_fen(project, phase)
+                return {"project_id": pid, "phase": phase, "estimate_fen": int(fen),
+                        "estimate_yuan": round(int(fen) / 100, 2)}
+
+            if action == "mv_audio_timeline_plan":
+                # MV 音訊／節拍：純計算 plan_audio_driven_layout（DB-free）；
+                # scenes 為 dict 清單（未知欄位由 service 拒止）。
+                from dataclasses import asdict
+
+                from app.services.audio_driven_timeline import (
+                    AudioDrivenBuildOptions,
+                    plan_audio_driven_layout,
+                )
+                scenes = args["scenes"]
+                if not isinstance(scenes, list):
+                    raise ValueError("INVALID_SCENES: scenes must be a list of scene objects")
+                opts_kwargs: dict[str, Any] = {}
+                if args.get("wpm_fallback") is not None:
+                    opts_kwargs["wpm_fallback"] = float(args["wpm_fallback"])
+                if args.get("scene_gap_ms") is not None:
+                    opts_kwargs["scene_gap_ms"] = int(args["scene_gap_ms"])
+                options = AudioDrivenBuildOptions(**opts_kwargs) if opts_kwargs else None
+                plan = plan_audio_driven_layout(scenes, options)
+                return {"project_id": pid, "scene_count": plan.scene_count,
+                        "total_duration_ms": int(plan.total_duration_ms),
+                        "scene_layouts": [asdict(lay) for lay in plan.scene_layouts]}
+
+            # ---- G6（FP）：MV／對嘴唯讀工具（純 CPU；不寫庫、不生成、不碰 GPU/ComfyUI。
+            # 歌聲對嘴與 VACE GATED NOT RUN）。錯誤映射仿 FP3-C2：ValueError 帶 .code，
+            # 外層 _project_data 以「CODE: message」單次前綴轉出；LipsyncError(ValueError,
+            # .code) 直接 propagates 由外層映射。----
+            def _g6_bad(code: str, msg: str) -> ValueError:
+                err = ValueError(msg)
+                err.code = code  # type: ignore[attr-defined]
+                return err
+
+            if action == "mv_plan_shots":
+                import math
+
+                from app.services import mv_preproduction_service as _mvp
+
+                def _g6_num(name: Any, default: Any = None, *, gt: float | None = None,
+                            le: float | None = None) -> Any:
+                    v = args.get(name, default) if isinstance(args, dict) else default
+                    if v is None:
+                        return None
+                    if isinstance(v, bool) or not isinstance(v, (int, float)):
+                        raise _g6_bad(f"INVALID_{str(name).upper()}",
+                                      f"{name} must be a number")
+                    fv = float(v)
+                    if not math.isfinite(fv):
+                        raise _g6_bad(f"INVALID_{str(name).upper()}", f"{name} must be finite")
+                    if (gt is not None and fv <= gt) or (le is not None and fv > le):
+                        raise _g6_bad(f"INVALID_{str(name).upper()}", f"{name} out of range")
+                    return fv
+
+                duration_sec = _g6_num("duration_sec", gt=0, le=24 * 3600)
+                bpm = _g6_num("bpm", gt=0, le=1000)
+                if duration_sec is None:
+                    raise _g6_bad("MISSING_REQUIRED_ARGUMENT", "duration_sec is required")
+                if bpm is None:
+                    raise _g6_bad("MISSING_REQUIRED_ARGUMENT", "bpm is required")
+                lyrics = args.get("lyrics") or []
+                character_ids = args.get("character_ids") or []
+                if not isinstance(lyrics, list) or not isinstance(character_ids, list):
+                    raise _g6_bad("INVALID_ARGUMENT", "lyrics/character_ids must be lists")
+                if len(lyrics) > 512 or len(character_ids) > 512:
+                    raise _g6_bad("INVALID_ARGUMENT", "lyrics/character_ids too many")
+                if any(not isinstance(s, str) or len(s) > 4096 for s in lyrics) or \
+                        any(not isinstance(s, str) or len(s) > 4096 for s in character_ids):
+                    raise _g6_bad("INVALID_ARGUMENT", "string item invalid or too long")
+                rms_curve = args.get("rms_curve")
+                if rms_curve is not None:
+                    if not isinstance(rms_curve, list) or len(rms_curve) > 200000 or \
+                            any(isinstance(x, bool) or not isinstance(x, (int, float))
+                                or not math.isfinite(float(x)) for x in rms_curve):
+                        raise _g6_bad("INVALID_RMS_CURVE",
+                                      "rms_curve must be a list of finite numbers (<=200000)")
+                frame_ms = args.get("frame_ms", 100)
+                threshold = args.get("threshold", 0.05)
+                if isinstance(frame_ms, bool) or not isinstance(frame_ms, int) \
+                        or not (1 <= frame_ms <= 10000):
+                    raise _g6_bad("INVALID_ARGUMENT", "frame_ms must be int in [1,10000]")
+                threshold = _g6_num("threshold", 0.05, gt=None, le=1)
+                if threshold is None or threshold < 0:
+                    raise _g6_bad("INVALID_ARGUMENT", "threshold must be in [0,1]")
+                vocal = _mvp.detect_vocal_segments(rms_curve or [], frame_ms, threshold)
+                cues = _mvp.align_lyrics_no_overlap(lyrics, vocal["vocal"], duration_sec)
+                if _mvp.estimated_shot_count(duration_sec, bpm) > _mvp.MAX_ESTIMATED_SHOTS:
+                    # R2 (P2-1)：產出前即拒（MCP INVALID_ARGUMENT）。
+                    raise _g6_bad(
+                        "INVALID_ARGUMENT",
+                        f"TOO_MANY_SHOTS: estimated shots exceed cap "
+                        f"{_mvp.MAX_ESTIMATED_SHOTS}")
+                plan = _mvp.plan_mv_shots(duration_sec, bpm, cues,
+                                          vocal["vocal"], character_ids)
+                return {"project_id": pid, **plan,
+                        "vocal_segments": vocal["vocal"], "lyric_cues": cues}
+
+            if action == "lipsync_build_schedule":
+                import math
+                from dataclasses import asdict
+
+                from app.services import lipsync_schedule as _lsp
+
+                scene = args.get("scene")
+                if not isinstance(scene, dict):
+                    raise _g6_bad("INVALID_SCENE", "scene must be an object")
+                shot_id = scene.get("shot_id")
+                if shot_id is None or isinstance(shot_id, bool) \
+                        or not isinstance(shot_id, (str, int)):
+                    raise _g6_bad("INVALID_SCENE", "shot_id must be str or int")
+                duration_ms = scene.get("duration_ms")
+                if isinstance(duration_ms, bool) or not isinstance(duration_ms, (int, float)) \
+                        or not math.isfinite(float(duration_ms)) or float(duration_ms) <= 0:
+                    raise _g6_bad("INVALID_SCENE",
+                                  "duration_ms must be a finite number > 0")
+                dialogues_raw = scene.get("dialogues") or []
+                if not isinstance(dialogues_raw, list) or len(dialogues_raw) > 512:
+                    raise _g6_bad("INVALID_SCENE", "dialogues must be a list (<=512)")
+
+                def _g6_opt_num(d: dict, name: str, *, default: Any = None,
+                                minimum: float | None = None) -> Any:
+                    v = d.get(name, default)
+                    if v is None:
+                        return None
+                    if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                            or not math.isfinite(float(v)):
+                        raise _g6_bad("INVALID_SCENE", f"{name} must be a finite number")
+                    fv = float(v)
+                    if minimum is not None and fv < minimum:
+                        raise _g6_bad("INVALID_SCENE", f"{name} must be >= {minimum}")
+                    return fv
+
+                dialogues = []
+                for d in dialogues_raw:
+                    if not isinstance(d, dict):
+                        raise _g6_bad("INVALID_SCENE", "each dialogue must be an object")
+                    speaker = d.get("speaker_id")
+                    text = d.get("text")
+                    if not isinstance(speaker, str) or not speaker or len(speaker) > 4096 \
+                            or not isinstance(text, str) or not text or len(text) > 4096:
+                        raise _g6_bad("INVALID_SCENE",
+                                      "dialogue speaker_id/text required (<=4096 chars)")
+                    s_ms = _g6_opt_num(d, "start_ms", minimum=0)
+                    e_ms = _g6_opt_num(d, "end_ms", minimum=0)
+                    if s_ms is None or e_ms is None:
+                        raise _g6_bad("INVALID_SCENE", "dialogue start_ms/end_ms required")
+                    d_shot = d.get("shot_id", shot_id)
+                    if isinstance(d_shot, bool) or not isinstance(d_shot, (str, int)):
+                        raise _g6_bad("INVALID_SCENE", "dialogue shot_id must be str or int")
+                    sub_text = d.get("subtitle_text")
+                    if sub_text is not None and (not isinstance(sub_text, str)
+                                                 or len(sub_text) > 4096):
+                        raise _g6_bad("INVALID_SCENE", "subtitle_text invalid or too long")
+                    dialogues.append(_lsp.DialogueLine(
+                        shot_id=d_shot, speaker_id=speaker, text=text,
+                        start_ms=s_ms, end_ms=e_ms, subtitle_text=sub_text,
+                        subtitle_start_ms=_g6_opt_num(d, "subtitle_start_ms", minimum=0),
+                        subtitle_end_ms=_g6_opt_num(d, "subtitle_end_ms", minimum=0)))
+                track = scene.get("audio_track_id")
+                if track is not None and (not isinstance(track, str) or len(track) > 4096):
+                    raise _g6_bad("INVALID_SCENE", "audio_track_id must be a string (<=4096)")
+                plan_scene = _lsp.ScenePlan(
+                    shot_id=shot_id, duration_ms=float(duration_ms),
+                    audio_start_ms=_g6_opt_num(scene, "audio_start_ms", default=0.0, minimum=0),
+                    audio_end_ms=_g6_opt_num(scene, "audio_end_ms", minimum=0),
+                    audio_track_id=track, dialogues=tuple(dialogues),
+                    offset_ms=_g6_opt_num(scene, "offset_ms", default=0.0, minimum=0))
+                kw: dict[str, Any] = {}
+                tol = args.get("tolerance_ms")
+                if tol is not None:
+                    if isinstance(tol, bool) or not isinstance(tol, (int, float)) \
+                            or not math.isfinite(float(tol)) or not (0 <= float(tol) <= 60000):
+                        raise _g6_bad("INVALID_ARGUMENT", "tolerance_ms must be in [0,60000]")
+                    kw["tolerance_ms"] = float(tol)
+                # LipsyncError(ValueError, .code) propagates → outer maps "CODE: message".
+                schedule = _lsp.build_schedule(plan_scene, **kw)
+                return {"project_id": pid,
+                        "entries": [asdict(e) for e in schedule.entries],
+                        "restrictions": [asdict(r) for r in schedule.restrictions],
+                        "tolerance_ms": schedule.tolerance_ms}
+
+            # ---- FP3-C2：確認卡＋生成排程（MCP 路徑永遠不能核准：只 request/status/
+            # 入列 pending；approve/簽發 token 只能由人類走 REST。核准後的一次性 token
+            # 由 service 驗證；本處絕不呼叫 approve_card、不讀 args 內的 approver/now。----
+            if action in (
+                "confirm_card_request",
+                "confirm_card_status",
+                "generation_schedule_create",
+                "generation_schedule_list",
+            ):
+                if not isinstance(db, AsyncSession):
+                    # 宿主未注入可執行確認卡/排程的 AsyncSession（例如假 DB）→ fail-closed。
+                    raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
+                from sqlalchemy.exc import SQLAlchemyError as _SQLError
+
+                from app.services import confirmation_card as _cc
+                from app.services import generation_schedule as _gs
+
+                try:
+                    if action == "confirm_card_request":
+                        return await _cc.request_card(
+                            db,
+                            project_id=pid,
+                            operation=args["operation"],
+                            payload=args["payload"],
+                            expires_in_sec=args.get("expires_in_sec", 900),
+                            idempotency_key=args.get("idempotency_key"),
+                        )
+                    if action == "confirm_card_status":
+                        return await _cc.get_card_status(
+                            db, project_id=pid, card_id=args["card_id"]
+                        )
+                    if action == "generation_schedule_create":
+                        # 顯式 generate scope（僅 True 放行）取自 token context，非 args；
+                        # confirm 嚴格 True 由 mcp_server 與 service 雙層檢查。
+                        _cc.require_generate_scope(allow_generate)
+                        return await _gs.create_schedule(
+                            db,
+                            project_id=pid,
+                            schedule=args["schedule"],
+                            approval_token=args["approval_token"],
+                            confirm=args.get("confirm"),
+                            allow_generate=allow_generate,
+                        )
+                    return await _gs.list_schedules(
+                        db, project_id=pid, status=args.get("status")
+                    )
+                except (_cc.ConfirmationCardError, _gs.GenerationScheduleError) as exc:
+                    # service 以穩定 CODE 標示（CODE: message）；剝下前綴並以 .code 傳遞，
+                    # 外層 except ValueError 會以「CODE: message」單次前綴轉出，不洩漏細節。
+                    _, _, msg = str(exc).partition(": ")
+                    err = ValueError(msg)
+                    err.code = exc.code  # type: ignore[attr-defined]
+                    raise err from None
+                except _SQLError:
+                    await db.rollback()
+                    err = ValueError("confirmation card / schedule service unavailable")
+                    err.code = "INTERNAL_ERROR"  # type: ignore[attr-defined]
+                    raise err from None
+
             raise ValueError(f"UNKNOWN_PROJECT_DATA_ACTION: {action}")
         except McpPermissionError:
             await db.rollback()
@@ -493,6 +1004,152 @@ def _build_agent_mcp_server(
         except Exception:
             await db.rollback()
             raise
+
+    # ------------------------------------------------------------------
+    # W296：Drama 劇本讀寫與角色三視圖請求（由 _project_data 分發）。
+    # ------------------------------------------------------------------
+
+    async def _drama_get_script(db: AsyncSession, project_id: int) -> dict[str, Any]:
+        """讀取專案既有 Drama 劇本 5 欄位（read scope）。"""
+        from app.models_drama import DramaProject, DramaScript
+
+        project = await db.get(DramaProject, project_id, populate_existing=True)
+        if project is None:
+            raise LookupError(f"DRAMA_PROJECT_NOT_FOUND: project {project_id} does not exist")
+        script = await db.scalar(
+            select(DramaScript).where(DramaScript.project_id == project_id)
+        )
+        if script is None:
+            raise LookupError(f"DRAMA_SCRIPT_NOT_FOUND: project {project_id} has no script")
+        params = dict(script.params or {})
+        return {
+            "project_id": project_id,
+            "name": script.name,
+            "source": script.source,
+            "summary": script.summary,
+            "episode_content": script.episode_content,
+            "image_style_id": params.get("image_style_id", ""),
+        }
+
+    async def _drama_update_script(
+        db: AsyncSession, project_id: int, args: dict[str, Any], actor_id: int | None
+    ) -> dict[str, Any]:
+        """更新專案 Drama 劇本 5 欄位並寫回（write scope；agent_audit_log 由端點層統一寫入）。"""
+        from app.models_drama import DramaProject, DramaScript
+
+        project = await db.get(DramaProject, project_id, populate_existing=True)
+        if project is None:
+            raise LookupError(f"DRAMA_PROJECT_NOT_FOUND: project {project_id} does not exist")
+        script = await db.scalar(
+            select(DramaScript).where(DramaScript.project_id == project_id)
+        )
+        if script is None:
+            script = DramaScript(project_id=project_id)
+            db.add(script)
+            await db.flush()
+
+        if "name" in args and args["name"] is not None:
+            script.name = str(args["name"])
+        if "source" in args and args["source"] is not None:
+            script.source = str(args["source"])
+        if "summary" in args and args["summary"] is not None:
+            script.summary = args["summary"]
+        if "episode_content" in args and args["episode_content"] is not None:
+            script.episode_content = args["episode_content"]
+        if "image_style_id" in args and args["image_style_id"] is not None:
+            params = dict(script.params or {})
+            params["image_style_id"] = str(args["image_style_id"])
+            script.params = params
+            pparams = dict(project.params or {})
+            pparams["image_style_id"] = str(args["image_style_id"])
+            project.params = pparams
+
+        await db.commit()
+        await db.refresh(script)
+        params = dict(script.params or {})
+        return {
+            "project_id": project_id,
+            "name": script.name,
+            "source": script.source,
+            "summary": script.summary,
+            "episode_content": script.episode_content,
+            "image_style_id": params.get("image_style_id", ""),
+        }
+
+    async def _drama_request_character_turnaround(
+        db: AsyncSession, project_id: int, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        """三視圖請求（FP-G2 R2，方案 B）：MCP 只回 ``approval_required``，不觸發生成。
+
+        generate 閘門（``require_generate_scope``，僅顯式 True 放行）通過後，只做
+        專案/資產解析與 IDOR 檢查，回傳需人類核准的指引（建立確認卡的參數）。
+        **絕不**呼叫 ``CharacterTurnaroundService``、不碰 ComfyUI/GPU：只有人類
+        在確認卡核准並經 REST（consume token）才可實際提交（FP_3_DESIGN §2）。
+        """
+        from app.services import confirmation_card as _cc
+
+        _cc.require_generate_scope(allow_generate)
+        from app.models_drama import DramaAsset, DramaProject
+
+        project = await db.get(DramaProject, project_id, populate_existing=True)
+        if project is None:
+            raise LookupError(f"DRAMA_PROJECT_NOT_FOUND: project {project_id} does not exist")
+
+        asset_id = args.get("asset_id")
+        character_name = args.get("character_name")
+        style_prompt = str(args.get("style_prompt") or "")
+        views = args.get("views") or ["front", "side", "back"]
+        if not isinstance(views, list):
+            views = ["front", "side", "back"]
+
+        if asset_id is not None:
+            asset = await db.get(DramaAsset, int(asset_id), populate_existing=True)
+            if asset is None or int(asset.project_id) != project_id:
+                raise LookupError(
+                    f"DRAMA_ASSET_NOT_FOUND: asset {asset_id} not found in project {project_id}"
+                )
+            resolved_name = asset.name or f"asset-{asset_id}"
+            character_id = int(asset_id)
+        elif character_name:
+            resolved_name = str(character_name)
+            # 無 asset 時以名稱穩定衍生 character_id（與 REST payload 綁定鍵一致）。
+            import hashlib
+
+            character_id = int(hashlib.sha256(resolved_name.encode()).hexdigest()[:8], 16)
+        else:
+            raise ValueError("MISSING_ARGUMENT: asset_id or character_name is required")
+
+        payload = {
+            "character_id": character_id,
+            "prompt": style_prompt or resolved_name,
+            "costume_version": str(args.get("costume_version") or "v1"),
+            "views": list(views),
+            # 與 REST consume 雜湊鍵一致：seed 影響生成結果，卡片須綁定。
+            "seed": args.get("seed"),
+        }
+        turnaround_spec: dict[str, Any] = {
+            "project_id": project_id,
+            "asset_id": int(asset_id) if asset_id is not None else None,
+            "character_id": character_id,
+            "character_name": resolved_name,
+            "style_prompt": style_prompt,
+            "views": list(views),
+            "status": "approval_required",
+            "task_id": None,
+            "note": "需人類在確認卡核准後才可生成；MCP 不直接觸發 ComfyUI/GPU。",
+        }
+        return {
+            "status": "approval_required",
+            "turnaround_spec": turnaround_spec,
+            "confirmation_card_request": {
+                "operation": "generation_schedule",
+                "payload": payload,
+                "next": (
+                    "人類核准確認卡取得 approval_token 後，以 REST "
+                    "POST /api/drama/projects/{project_id}/turnaround/request 提交"
+                ),
+            },
+        }
 
     return UniversalDirectorMcpServer(
         _canvas_resolver,
@@ -618,7 +1275,10 @@ async def agent_mcp_jsonrpc(request: Request, db: AsyncSession = Depends(get_db)
         allow_generate=None if scope["allow_generate"] else False,
     )
 
-    server = _build_agent_mcp_server(db, scope["allowed_project_ids"], actor_id=int(token.id))
+    server = _build_agent_mcp_server(
+        db, scope["allowed_project_ids"], actor_id=int(token.id),
+        allow_generate=scope["allow_generate"],
+    )
     try:
         result = await server.handle_jsonrpc(auth, payload)
     except Exception as exc:  # noqa: BLE001 — 不回傳堆疊／連線字串

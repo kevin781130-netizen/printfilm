@@ -168,8 +168,9 @@ async def test_capabilities_models_engines_workflows_lifecycle_payloads(tmp_path
 
     caps = await _read_text(server, auth, "filmprint://capabilities")
     assert {row["name"] for row in caps["tools"]} == {spec.name for spec in MCP_TOOLS}
-    # COMMERCIAL-SPRINT-1：18 既有 + 8 新（Memory/Timeline/Assembly）= 26。
-    assert len(caps["tools"]) == 26
+    # 工具數隨註冊表擴充：以 len(caps["tools"]) == len(MCP_TOOLS) 為準（merge-safe，
+    # 不硬釘現值——FP-2 增為 49 後仍綠）；工具誤刪／誤增時上方 set 相等斷言與本行都會變紅。
+    assert len(caps["tools"]) == len(MCP_TOOLS)
 
     models = await _read_text(server, auth, "filmprint://models/catalog")
     assert isinstance(models["logical_models"], list)

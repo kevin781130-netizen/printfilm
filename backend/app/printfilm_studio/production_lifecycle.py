@@ -289,6 +289,9 @@ async def retry_production_video(
     aspect_ratio: str = "16:9",
     generate_audio: bool = False,
     client_request_id: str | None = None,
+    expected_first_frame_sha256: str | None = None,
+    expected_script_revision: int | None = None,
+    expected_script_sha256: str | None = None,
 ) -> dict[str, Any]:
     """正式重試：新 task_id、沿用 S3 派發流程（Owner 錢包／預算、Previs SHA／修訂驗證、單鏡互斥、同一交易）。"""
     _, _, _, sid, shot, _task = await _locate(db, operator, project_id, shot_id, lock=False)
@@ -301,4 +304,8 @@ async def retry_production_video(
         expected_previs_sha256=expected_previs_sha256, expected_storyboard_revision=expected_storyboard_revision,
         resolution=resolution, aspect_ratio=aspect_ratio, generate_audio=generate_audio,
         client_request_id=client_request_id, retry_of=previous,
+        # G3-S5b：有首幀的鏡頭 retry 與 dispatch 走同一閘門／重驗（S3）；無首幀＝None＝行為不變。
+        expected_first_frame_sha256=expected_first_frame_sha256,
+        # K02-S2：劇本來源綁定與 dispatch 同閘門（已追蹤鏡頭不帶＝422，不得以舊綁定重放）。
+        expected_script_revision=expected_script_revision, expected_script_sha256=expected_script_sha256,
     )

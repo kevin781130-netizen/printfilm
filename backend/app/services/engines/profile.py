@@ -15,7 +15,8 @@ from app.services.engine_channels import LOCAL_COMFYUI_IMAGE_CHANNEL_ID, LOCAL_C
 from .manifest import EngineManifest
 
 # 非 ComfyUI Runtime 沿用既有槽位；ComfyUI 依能力使用獨立槽位。
-ENGINE_SLOTS: dict[str, str] = {"video": "local-video", "image": "localai-image"}
+# 每種能力對應一個固定的引擎槽位（沿用既有渠道 ID、GPU Lease 引擎名與 Controller 設定鍵）
+ENGINE_SLOTS: dict[str, str] = {"video": "local-video", "image": "localai-image", "text": "localai-text"}
 _EXTRA_ARG = re.compile(r"^[A-Za-z0-9_.,=:+\-]{1,120}$")
 _PROFILE_ID = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 

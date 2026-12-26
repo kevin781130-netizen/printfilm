@@ -77,23 +77,23 @@ def test_full_four_stage_pipeline_reopen_invalidation_and_single_shot_regen(tmp_
     # Stage 4: Capability-aware video preparation rejects unsupported reference_videos / audio on LocalVideoStrategy
     with pytest.raises(ProductionPipelineError, match="UNSUPPORTED_REFERENCE_VIDEO"):
         prepare_video_generation(
-            doc, project_id=project_id, shot_id="shot-01", model_id="wan2.1-local",
+            doc, trusted_roots=[tmp_path], project_id=project_id, shot_id="shot-01", model_id="wan2.1-local",
             reference_videos=["http://127.0.0.1:8000/static/ref.mp4"],
         )
     with pytest.raises(ProductionPipelineError, match="UNSUPPORTED_AUDIO"):
         prepare_video_generation(
-            doc, project_id=project_id, shot_id="shot-01", model_id="wan2.1-local",
+            doc, trusted_roots=[tmp_path], project_id=project_id, shot_id="shot-01", model_id="wan2.1-local",
             generate_audio=True,
         )
 
-    plan1 = prepare_video_generation(doc, project_id=project_id, shot_id="shot-01", model_id="wan2.1-local")
+    plan1 = prepare_video_generation(doc, trusted_roots=[tmp_path], project_id=project_id, shot_id="shot-01", model_id="wan2.1-local")
     assert plan1["project_id"] == project_id
     assert plan1["shot_id"] == "shot-01"
     assert plan1["previs_sha256"] == previs1["sha256"]
     assert plan1["asset_revisions"] == {"char-hero": 1, "scene-alley": 1}
 
     doc, _ = record_video_output(
-        doc, project_id=project_id, shot_id="shot-01", task_id="local-video:job-1",
+        doc, trusted_roots=[tmp_path], project_id=project_id, shot_id="shot-01", task_id="local-video:job-1",
         output_url="http://127.0.0.1:8000/static/shot1.mp4", model_id="wan2.1-local",
     )
 

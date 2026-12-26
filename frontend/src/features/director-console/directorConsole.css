@@ -1,0 +1,689 @@
+/* 導演台樣式：沿用既有 pf-* 設計語言（AppShell / pf-card / pf-btn），
+   只新增 dc- 前綴的版面類別，不修改任何既有樣式。 */
+
+.dc-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px clamp(12px, 3vw, 28px) 22px;
+  min-height: 100%;
+}
+
+.dc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.dc-head h1 {
+  font-size: clamp(18px, 2.4vw, 26px);
+  line-height: 1.3;
+  margin: 4px 0 0;
+}
+
+.dc-kicker {
+  color: #ffd200;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .18em;
+}
+
+.dc-body {
+  flex: 1;
+}
+
+.dc-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+/* 兩欄卡片不被壓縮成直排：子欄允許收縮但維持最小寬度，標題區改直排給 h2 完整寬度。 */
+.dc-grid > * {
+  min-width: 0;
+}
+
+.dc-grid > .pf-card > .pf-section-head {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.dc-grid .pf-section-head h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dc-grid .pf-section-head p {
+  max-width: 60ch;
+}
+
+/* 導演台不顯示右下角浮動鈕：非 Solo 模式亦不得遮擋底部「下一步」等主按鈕。 */
+body:has(.dc-page) .pf-wx-fab-root {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .dc-grid { grid-template-columns: 1fr; }
+}
+
+.dc-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: #9fb4c7;
+  margin: 4px 0 6px;
+}
+
+.dc-textarea {
+  width: 100%;
+  resize: vertical;
+  background: rgba(6, 16, 28, .72);
+  border: 1px solid rgba(140, 180, 210, .28);
+  border-radius: 8px;
+  color: #eaf3f8;
+  font: 14px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 12px;
+}
+
+.dc-textarea:focus-visible {
+  outline: 2px solid #4a6cf7;
+  outline-offset: 1px;
+}
+
+.dc-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #8fa6b8;
+  margin-top: 10px;
+  line-height: 1.5;
+}
+
+.dc-hint > svg {
+  flex: none;
+}
+
+.dc-outline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 380px;
+  overflow: auto;
+}
+
+.dc-outline li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(12, 28, 44, .55);
+}
+
+.dc-outline-empty {
+  color: #7d93a5;
+  background: none !important;
+}
+
+.dc-outline-no {
+  font: 800 12px/1 ui-monospace, monospace;
+  color: #ffd200;
+}
+
+.dc-outline-text {
+  font-size: 13px;
+  color: #dbe8f1;
+}
+
+.dc-shot-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dc-shot-list li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid rgba(140, 180, 210, .18);
+  border-radius: 10px;
+  background: rgba(10, 24, 38, .5);
+}
+
+.dc-shot-list li.is-selected {
+  border-color: rgba(74, 108, 247, .7);
+  background: rgba(30, 52, 92, .45);
+}
+
+.dc-shot-thumb {
+  width: 52px;
+  height: 52px;
+  flex: none;
+  border-radius: 8px;
+  border: 1px dashed rgba(150, 190, 215, .4);
+  background: rgba(8, 20, 34, .7);
+  color: #b9d2e3;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.dc-shot-list li.is-selected .dc-shot-thumb {
+  border-style: solid;
+  color: #7ef0c0;
+}
+
+.dc-shot-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dc-shot-title {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.dc-shot-no {
+  font: 800 12px/1 ui-monospace, monospace;
+  color: #ffd200;
+  flex: none;
+}
+
+.dc-shot-text {
+  font-size: 13px;
+  color: #dbe8f1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dc-shot-duration {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #9fb4c7;
+}
+
+.dc-shot-duration input[type='range'] {
+  flex: 1;
+  accent-color: #4a6cf7;
+}
+
+.dc-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.dc-stats dt {
+  font-size: 12px;
+  color: #8fa6b8;
+}
+
+.dc-stats dd {
+  margin: 2px 0 0;
+  font-size: 22px;
+  font-weight: 800;
+  color: #eaf3f8;
+}
+
+.dc-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dc-viewer-stage {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  border-radius: 12px;
+  border: 1px solid rgba(140, 180, 210, .25);
+  background:
+    radial-gradient(circle at 50% 35%, rgba(90, 140, 190, .28), transparent 60%),
+    linear-gradient(160deg, rgba(18, 38, 60, .9), rgba(8, 16, 28, .9));
+  display: grid;
+  place-items: center;
+}
+
+.dc-viewer-stage::after {
+  content: '';
+  position: absolute;
+  inset: 14% 26%;
+  border: 1px dashed rgba(160, 200, 225, .35);
+  border-radius: 50% 50% 42% 42%;
+}
+
+.dc-viewer-stage[data-view='side']::after {
+  inset: 14% 38%;
+  border-radius: 46%;
+}
+
+.dc-viewer-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  font: 800 11px/1 ui-monospace, monospace;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(4, 14, 26, .75);
+  color: #ffd200;
+}
+
+.dc-viewer-hint {
+  font-size: 12px;
+  color: #8fa6b8;
+  margin: 0;
+}
+
+.dc-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.dc-tabs button {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(140, 180, 210, .28);
+  background: transparent;
+  color: #c6d8e6;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.dc-tabs button.is-active {
+  border-color: #4a6cf7;
+  background: #4a6cf7;
+  color: #fff;
+}
+
+.dc-lock {
+  min-width: 0;
+}
+
+.dc-lock-state {
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(10, 24, 38, .6);
+  color: #b9d2e3;
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+
+.dc-lock-state.is-locked {
+  background: rgba(20, 84, 62, .45);
+  color: #9df3c8;
+}
+
+.dc-stage {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  border: 1px solid rgba(140, 180, 210, .25);
+  background: linear-gradient(160deg, rgba(20, 40, 64, .92), rgba(6, 14, 26, .95));
+  display: grid;
+  place-items: center;
+  gap: 8px;
+}
+
+.dc-stage-play {
+  width: 56px;
+  height: 56px;
+  border-radius: 999px;
+  background: rgba(74, 108, 247, .92);
+  border-color: transparent;
+  color: #fff;
+}
+
+.dc-stage-badge,
+.dc-stage-time {
+  position: absolute;
+  font: 800 11px/1 ui-monospace, monospace;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(4, 14, 26, .78);
+  color: #cfe3f0;
+}
+
+.dc-stage-badge { top: 10px; left: 10px; }
+.dc-stage-time { bottom: 10px; right: 10px; }
+
+.dc-stage.is-playing .dc-stage-play {
+  animation: dc-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes dc-pulse {
+  50% { box-shadow: 0 0 0 10px rgba(74, 108, 247, .18); }
+}
+
+.dc-timeline {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  gap: 4px;
+  min-height: 46px;
+}
+
+.dc-timeline li {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 6px;
+  background: rgba(74, 108, 247, .42);
+  border-top: 3px solid #8fb0ff;
+  font-size: 11px;
+  color: #ffffff;
+}
+
+.dc-timeline-label {
+  font-weight: 800;
+}
+
+.dc-timeline-range {
+  color: #e3ecf4;
+}
+
+.dc-select {
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(140, 180, 210, .28);
+  background: rgba(6, 16, 28, .72);
+  color: #eaf3f8;
+  font-size: 13px;
+}
+
+.dc-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.dc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(140, 180, 210, .18);
+}
+
+.dc-foot-note {
+  font-size: 12px;
+  color: #8fa6b8;
+}
+
+.dc-audio-preview {
+  width: 100%;
+  margin-top: 10px;
+}
+
+.dc-asr {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dc-asr-cue {
+  font-size: 13px;
+  color: #c8d8e4;
+}
+
+.dc-asr-time {
+  font-variant-numeric: tabular-nums;
+  color: #8fa6b8;
+}
+
+/* FP-1 三視圖：三格視圖卡、可用單張角色圖、核准卡與轉動畫。 */
+.dc-character-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.dc-character-picker button {
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(140, 180, 210, .3);
+  background: transparent;
+  color: #c6d8e6;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.dc-character-picker button.is-active,
+.dc-character-picker button[aria-pressed='true'] {
+  border-color: #4a6cf7;
+  background: #4a6cf7;
+  color: #fff;
+}
+
+.dc-turnaround-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 760px) {
+  .dc-turnaround-grid { grid-template-columns: 1fr; }
+}
+
+.dc-view-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(140, 180, 210, .25);
+  background: rgba(10, 24, 38, .55);
+}
+
+.dc-view-card.has-image {
+  border-color: rgba(74, 108, 247, .65);
+}
+
+.dc-view-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dc-view-card h3 {
+  margin: 0;
+  font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dc-view-badge {
+  flex: none;
+  font: 800 11px/1 ui-monospace, monospace;
+  padding: 4px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.dc-view-badge[data-status='ready'] {
+  background: rgba(20, 84, 62, .6);
+  color: #9df3c8;
+}
+
+.dc-view-badge[data-status='missing'] {
+  background: rgba(90, 62, 10, .55);
+  color: #ffd9a0;
+}
+
+.dc-view-media {
+  aspect-ratio: 1 / 1;
+  margin: 8px 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: linear-gradient(160deg, rgba(20, 40, 64, .92), rgba(6, 14, 26, .95));
+  display: grid;
+  place-items: center;
+}
+
+.dc-view-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dc-view-placeholder {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: #8fa6b8;
+}
+
+.dc-view-placeholder.small {
+  padding: 8px;
+  width: 96px;
+  height: 96px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: rgba(6, 14, 26, .8);
+}
+
+.dc-view-meta {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #a9c0d0;
+}
+
+.dc-asset-reference {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0 0;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px dashed rgba(140, 180, 210, .35);
+}
+
+.dc-asset-reference img {
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: 8px;
+  flex: 0 0 auto;
+}
+
+.dc-asset-reference figcaption {
+  font-size: 12px;
+  color: #8fa6b8;
+}
+
+.dc-gap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 190, 90, .5);
+  background: rgba(80, 50, 0, .35);
+  color: #ffd9a0;
+  font-size: 13px;
+}
+
+.dc-approval {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(140, 180, 210, .28);
+  background: rgba(6, 16, 28, .6);
+}
+
+.dc-approval h4 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.dc-approval > p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: #c8d8e4;
+}
+
+.dc-approved {
+  color: #9df3c8;
+  font-weight: 700;
+}
+
+.dc-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(20, 40, 64, .55);
+}
+
+.dc-confirm label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.dc-approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.dc-approval-actions .pf-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dc-approval.is-rotating .dc-view-media img {
+  animation: dc-turn 2.4s linear infinite;
+}
+
+@keyframes dc-turn {
+  to { transform: rotateY(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dc-approval.is-rotating .dc-view-media img { animation: none; }
+}

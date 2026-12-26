@@ -187,12 +187,12 @@ async def test_late_result_after_cancel_is_rejected_and_artifact_preserved(d):
     await _poll(d, pid)
     assert (await d.task(pid)).status == "cancelled" and (await d.load()) == (doc_before, v_before)
     # 即使有人強行把 TaskRun 改成 succeeded 並重送，S2 仍因 Shot 狀態為 cancelled 而拒收
-    artifact = d.static / "generated" / "p0" / "late.mp4"
+    artifact = d.static / "generated" / f"p{d.pid}" / "late.mp4"  # 產物位於專案媒體目錄（FP-HARDEN-PATHS）
     artifact.parent.mkdir(parents=True, exist_ok=True)
     artifact.write_bytes(d.server.video_bytes)
     async with d.factory() as db:
         task = await db.get(TaskRun, pid)
-        task.status, task.result_payload = "succeeded", {"urls": ["/static/generated/p0/late.mp4"]}
+        task.status, task.result_payload = "succeeded", {"urls": [f"/static/generated/p{d.pid}/late.mp4"]}
         prod = {k: v for k, v in task.payload["production"].items() if k != "writeback"}
         task.payload = {**task.payload, "production": prod}
         await db.commit()

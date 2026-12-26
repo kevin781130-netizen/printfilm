@@ -147,7 +147,7 @@ async def env(request, tmp_path, monkeypatch):
         await db.commit()
         uid, pid = int(user.id), int(project.id)
     e = Env(tmp_path, factory, pid, uid)
-    await e.seed_document(build_document(tmp_path, project_id=pid))
+    await e.seed_document(build_document(static / "generated" / f"p{pid}", project_id=pid))  # 專案目錄內的 previs（FP-HARDEN-PATHS）
     yield e
     await pw.drain_notifications()
     async with factory() as db:  # 共用 PG 庫：清掉本測試資料
@@ -197,7 +197,7 @@ async def test_missing_or_escaping_artifact_is_qc_failed(env):
     assert shot["video_task"]["error_type"] == "ARTIFACT_MISSING" and not shot.get("video")
     outside = env.tmp / "outside.mp4"
     shutil.copyfile(env.valid, outside)
-    assert pw._resolve_artifact(f"/static/../{outside.name}") is None
+    assert pw._resolve_artifact(f"/static/../{outside.name}", env.pid) is None
 
 
 # 3. 同一 task_id 事件重複送達
@@ -228,7 +228,7 @@ async def test_old_previs_sha_rejected(env):
     tid = await env.new_task()
     doc, _ = await env.load()
     doc, _ = render_previs_3d(doc, project_id=env.pid, shot_id=SHOT, scene_spec={"camera": {"yaw": 80.0}},
-                              output_dir=env.tmp / "previs")
+                              output_dir=env.static / "generated" / f"p{env.pid}" / "previs")
     await env.store(doc)
     _, v = await env.load()
     assert (await env.reconcile(tid))[tid] == "rejected_stale"
@@ -246,7 +246,7 @@ async def test_old_storyboard_revision_rejected(env):
     tid = await env.new_task()
     doc, _ = await env.load()
     doc, _ = regenerate_shot(doc, project_id=env.pid, shot_id=SHOT)
-    doc, _ = render_previs_3d(doc, project_id=env.pid, shot_id=SHOT, output_dir=env.tmp / "previs")
+    doc, _ = render_previs_3d(doc, project_id=env.pid, shot_id=SHOT, output_dir=env.static / "generated" / f"p{env.pid}" / "previs")
     await env.store(doc)
     assert (await env.reconcile(tid))[tid] == "rejected_stale"
     assert not (await env.shot()).get("video")
@@ -360,7 +360,7 @@ async def test_late_old_task_cannot_overwrite_new_video(env):
     assert (await env.reconcile(old))[old] == "written"
     doc, _ = await env.load()
     doc, _ = regenerate_shot(doc, project_id=env.pid, shot_id=SHOT)
-    doc, _ = render_previs_3d(doc, project_id=env.pid, shot_id=SHOT, output_dir=env.tmp / "previs")
+    doc, _ = render_previs_3d(doc, project_id=env.pid, shot_id=SHOT, output_dir=env.static / "generated" / f"p{env.pid}" / "previs")
     await env.store(doc)
     new = await env.new_task(url=env.artifact())
     assert (await env.reconcile(new))[new] == "written"
@@ -425,7 +425,7 @@ async def test_executor_finalizers_trigger_automatic_writeback(env):
 
     doc, _ = await env.load()
     doc, _ = regenerate_shot(doc, project_id=env.pid, shot_id=SHOT)
-    doc, _ = render_previs_3d(doc, project_id=env.pid, shot_id=SHOT, output_dir=env.tmp / "previs")
+    doc, _ = render_previs_3d(doc, project_id=env.pid, shot_id=SHOT, output_dir=env.static / "generated" / f"p{env.pid}" / "previs")
     await env.store(doc)
     bad = await env.new_task(status="running")
     async with env.factory() as db:

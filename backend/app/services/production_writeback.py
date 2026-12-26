@@ -26,6 +26,7 @@ from app.database import AsyncSessionLocal
 from app.models_printfilm_studio import PrintfilmStudioCanvasDocument
 from app.models_tasks import TaskRun
 from app.printfilm_studio.canvas.codec import decode_canvas_document
+from app.printfilm_studio.project_paths import ProjectPathError, resolve_project_reference
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     mark_video_failed,
@@ -98,21 +99,26 @@ async def _safe_rollback(db: AsyncSession) -> None:
         logger.exception("production writeback rollback failed")
 
 
-def _resolve_artifact(url: Any) -> Path | None:
-    """把任務結果 URL 解析為 static 根目錄內、確實存在的本機檔案；否則回傳 None。"""
+def _owner_output_roots(owner_user_id: int | None) -> tuple[Path, ...]:
+    """生成引擎把成片寫在 ``generated/p0/tools/u{owner}``（任務擁有者的輸出目錄）；只信任該擁有者自己的目錄。"""
+    if owner_user_id is None:
+        return ()
+    return (Path(storage.GENERATED_ROOT) / "p0" / "tools" / f"u{int(owner_user_id)}",)
+
+
+def _resolve_artifact(url: Any, project_id: int, owner_user_id: int | None = None) -> Path | None:
+    """把任務結果 URL 解析為本機、確實存在的一般檔案；否則回傳 None。
+
+    只接受：目前專案媒體目錄（``generated/p{id}``）或任務擁有者自己的生成輸出目錄。
+    經 project_paths 檢查（逐層 lstat 拒絕符號連結／junction、編碼／穿越／file:// 變體一律拒絕）；
+    他專案檔案、他人輸出目錄、外部 URL 一律回傳 None，不區分原因。
+    """
     if not isinstance(url, str) or not url.strip():
         return None
-    local = storage.local_path_from_url(url.strip())
-    if local is None:
-        return None
     try:
-        resolved = local.resolve()
-        root = storage.STATIC_ROOT.resolve()
-    except OSError:
+        return resolve_project_reference(project_id, url.strip(), extra_roots=_owner_output_roots(owner_user_id))
+    except ProjectPathError:
         return None
-    if root not in resolved.parents or not resolved.is_file():
-        return None
-    return resolved
 
 
 def _mark(task: TaskRun, outcome: str, **extra: Any) -> None:
@@ -141,12 +147,12 @@ async def _compute_new_document(
         if task.status == "succeeded":
             urls = (task.result_payload or {}).get("urls") or []
             url = urls[0] if urls else ""
-            path = _resolve_artifact(url)
+            path = _resolve_artifact(url, project_id, task.requested_by)
             if path is None:
                 new_doc, _ = mark_video_failed(
                     document, project_id=project_id, shot_id=shot_id, task_id=tid, status="qc_failed",
                     error_type="ARTIFACT_MISSING",
-                    error_message="video artifact is missing or not a local file inside the static root",
+                    error_message="video artifact is missing or not a local file inside the current project",
                 )
                 return new_doc, "qc_failed"
             try:
@@ -163,6 +169,7 @@ async def _compute_new_document(
                     expected_previs_sha256=binding["previs_sha256"],
                     expected_storyboard_revision=binding["storyboard_revision"],
                     strict=True,
+                    trusted_roots=_owner_output_roots(task.requested_by),
                 )
                 return new_doc, "written"
             except ProductionPipelineError as exc:

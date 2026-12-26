@@ -17,6 +17,7 @@ import math
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from app.printfilm_studio.canvas.codec import decode_canvas_document, encode_canvas_document
+from app.printfilm_studio.project_paths import PROJECT_FILE_REQUIRED_MESSAGE, ProjectPathError, resolve_project_file
 from app.services import storage
 from app.services.media_models import MediaValidationError, get_strategy
 
@@ -100,8 +102,12 @@ def mark_video_pending(
     task_id: str,
     expected_previs_sha256: str,
     expected_storyboard_revision: int,
+    expected_first_frame_sha256: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """派發前登記影片任務（同一 Shot 同時僅允許一個進行中任務）；相同 task_id 重複登記為冪等。"""
+    """派發前登記影片任務（同一 Shot 同時僅允許一個進行中任務）；相同 task_id 重複登記為冪等。
+
+    當 shot 有 current first_frame 時，expected_first_frame_sha256 必填且必須吻合
+    （缺→FIRST_FRAME_REQUIRED；不符→STALE_FIRST_FRAME）；舊文件（無 first_frame）不受影響。"""
     shot_id = validate_shot_id(shot_id)
     tid = _require_task_id(task_id)
     doc = _ensure_production_state(document, project_id)
@@ -117,6 +123,14 @@ def mark_video_pending(
         raise ProductionPipelineError("STALE_VIDEO_TASK", f"previs of shot {shot_id!r} changed before dispatch")
     if expected_storyboard_revision is None or int(expected_storyboard_revision) != int(shot["revision"]):
         raise ProductionPipelineError("STALE_VIDEO_TASK", f"storyboard revision of shot {shot_id!r} changed before dispatch")
+    first_frame = shot.get("first_frame")
+    if first_frame is not None:
+        if not isinstance(first_frame, dict) or first_frame.get("stale"):
+            raise ProductionPipelineError("STALE_FIRST_FRAME", f"first_frame of shot {shot_id!r} is stale or invalid")
+        if expected_first_frame_sha256 is None:
+            raise ProductionPipelineError("FIRST_FRAME_REQUIRED", f"expected_first_frame_sha256 is required when first_frame of shot {shot_id!r} exists")
+        if expected_first_frame_sha256 != first_frame.get("sha256"):
+            raise ProductionPipelineError("STALE_FIRST_FRAME", f"first_frame of shot {shot_id!r} changed before dispatch")
 
     history = shot.setdefault("video_task_history", [])
     current = shot.get("video_task")
@@ -145,6 +159,8 @@ def mark_video_pending(
         "error_type": "",
         "error_message": "",
     }
+    if first_frame is not None:
+        record["first_frame_sha256"] = expected_first_frame_sha256
     shot["video_task"] = record
     return encode_canvas_document(doc), deepcopy(record)
 
@@ -362,6 +378,90 @@ def confirm_asset(
     return encode_canvas_document(doc), deepcopy(asset)
 
 
+_VALID_EXECUTION_MODES = frozenset({"image", "video", "skip"})
+_VALID_APPROVAL_STATUSES = frozenset({"draft", "approved", "retake_requested"})
+_TARGET_DURATION_MIN = 2.0
+_TARGET_DURATION_MAX = 15.0
+
+
+def _coerce_execution_mode(value: Any) -> str:
+    mode = str(value or "video").strip().lower()
+    if mode not in _VALID_EXECUTION_MODES:
+        raise ProductionPipelineError(
+            "INVALID_EXECUTION_MODE",
+            f"execution_mode must be one of {sorted(_VALID_EXECUTION_MODES)}, got {value!r}",
+        )
+    return mode
+
+
+def _coerce_target_duration_sec(value: Any) -> float:
+    try:
+        secs = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ProductionPipelineError(
+            "INVALID_TARGET_DURATION", f"target_duration_sec must be a float, got {value!r}"
+        ) from exc
+    if not (_TARGET_DURATION_MIN <= secs <= _TARGET_DURATION_MAX):
+        raise ProductionPipelineError(
+            "INVALID_TARGET_DURATION",
+            f"target_duration_sec must be in [{_TARGET_DURATION_MIN}, {_TARGET_DURATION_MAX}], got {secs}",
+        )
+    return secs
+
+
+def _coerce_approval_status(value: Any) -> str:
+    status = str(value or "draft").strip().lower()
+    if status not in _VALID_APPROVAL_STATUSES:
+        raise ProductionPipelineError(
+            "INVALID_APPROVAL_STATUS",
+            f"approval_status must be one of {sorted(_VALID_APPROVAL_STATUSES)}, got {value!r}",
+        )
+    return status
+
+
+def get_dispatchable_shots(doc: dict[str, Any], project_id: int) -> list[dict[str, Any]]:
+    """回傳可派發生成的鏡頭清單：僅限 approval_status == 'approved' 且 execution_mode != 'skip'。
+
+    完全向下相容：舊資料若無這兩個欄位，execution_mode 預設 'video'（可派發）、
+    approval_status 預設 'draft'（不可派發），故舊分鎮預設不會被誤派發。
+    """
+    prod = doc.get("production") or {}
+    shots = prod.get("shots") or {}
+    dispatchable: list[dict[str, Any]] = []
+    for shot in shots.values():
+        if not isinstance(shot, dict):
+            continue
+        if shot.get("approval_status") != "approved":
+            continue
+        if shot.get("execution_mode") == "skip":
+            continue
+        dispatchable.append(shot)
+    return dispatchable
+
+
+def update_shot_director_fields(
+    document: dict[str, Any],
+    *,
+    project_id: int,
+    shot_id: str,
+    execution_mode: str | None = None,
+    target_duration_sec: float | None = None,
+    approval_status: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """更新單鏡的導演審批／派發欄位（完全向下相容，未傳入者不動）。"""
+    sid = validate_shot_id(shot_id)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, sid)
+    if execution_mode is not None:
+        shot["execution_mode"] = _coerce_execution_mode(execution_mode)
+    if target_duration_sec is not None:
+        shot["target_duration_sec"] = _coerce_target_duration_sec(target_duration_sec)
+    if approval_status is not None:
+        shot["approval_status"] = _coerce_approval_status(approval_status)
+    shot["updated_at"] = time.time()
+    return encode_canvas_document(doc), deepcopy(shot)
+
+
 def create_storyboard_shot(
     document: dict[str, Any],
     *,
@@ -373,8 +473,17 @@ def create_storyboard_shot(
     asset_ids: list[str],
     duration: int = 5,
     camera: str = "medium_shot",
+    execution_mode: str = "video",
+    target_duration_sec: float = 5.0,
+    approval_status: str = "draft",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Bind confirmed assets and their exact revisions into a storyboard shot."""
+    """Bind confirmed assets and their exact revisions into a storyboard shot.
+
+    新增三個導演審批／派發欄位（完全向下相容，舊資料不受影響）：
+      - execution_mode: 'image' | 'video' | 'skip'（預設 'video'）
+      - target_duration_sec: float，範圍 2.0–15.0（預設 5.0）
+      - approval_status: 'draft' | 'approved' | 'retake_requested'（預設 'draft'）
+    """
     sid = validate_shot_id(shot_id)
     if not asset_ids:
         raise ProductionPipelineError("ASSET_REQUIRED", "storyboard shot must reference at least one confirmed asset")
@@ -403,6 +512,9 @@ def create_storyboard_shot(
         "prompt": (prompt or "").strip(),
         "duration": int(duration),
         "camera": camera.strip() or "medium_shot",
+        "execution_mode": _coerce_execution_mode(execution_mode),
+        "target_duration_sec": _coerce_target_duration_sec(target_duration_sec),
+        "approval_status": _coerce_approval_status(approval_status),
         "asset_ids": list(dict.fromkeys(asset_ids)),
         "asset_revisions": locked_revisions,
         "revision": revision,
@@ -622,8 +734,13 @@ def prepare_video_generation(
     aspect_ratio: str = "16:9",
     generate_audio: bool = False,
     reference_videos: list[str] | None = None,
+    trusted_roots: Sequence[Path | str] = (),
 ) -> dict[str, Any]:
-    """Stage 4: Build capability-checked video generation payload from real previs & asset bindings."""
+    """Stage 4: Build capability-checked video generation payload from real previs & asset bindings.
+
+    ``trusted_roots`` 僅供伺服器設定的額外媒體根目錄（例如 previs 輸出目錄）；絕不可來自文件內容。
+    Previs 路徑來自可被使用者寫入的 Canvas 文件，必須屬於目前專案（FP-HARDEN-PATHS）。
+    """
     doc = _ensure_production_state(document, project_id)
     shot = doc["production"]["shots"].get(shot_id)
     if not shot:
@@ -644,9 +761,14 @@ def prepare_video_generation(
             "STALE_PREVIS",
             f"3D previs for shot {shot_id!r} is stale ({previs.get('stale_reason')})",
         )
-    artifact_path = Path(str(previs.get("artifact_path") or ""))
-    if not artifact_path.is_file() or artifact_path.stat().st_size <= 0:
-        raise ProductionPipelineError("MISSING_PREVIS_ARTIFACT", "3D previs artifact file does not exist on disk")
+    try:
+        artifact_path = resolve_project_file(project_id, str(previs.get("artifact_path") or ""), extra_roots=trusted_roots)
+        empty = artifact_path.stat().st_size <= 0
+    except (ProjectPathError, OSError):
+        empty = True
+    if empty:
+        # 他專案／越界／符號連結／缺檔／空檔一律同一錯誤，不透露檔案是否存在。
+        raise ProductionPipelineError("MISSING_PREVIS_ARTIFACT", PROJECT_FILE_REQUIRED_MESSAGE)
 
     assets = doc["production"]["assets"]
     ref_images: list[str] = []
@@ -717,6 +839,7 @@ def record_video_output(
     expected_previs_sha256: str | None = None,
     expected_storyboard_revision: int | None = None,
     strict: bool = False,
+    trusted_roots: Sequence[Path | str] = (),
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Persist stage-4 video task output on the shot and canvas node while enforcing real QC when media_path is provided.
 
@@ -776,8 +899,13 @@ def record_video_output(
         previs = shot.get("previs")
         if not isinstance(previs, dict) or previs.get("stale") or not previs.get("sha256"):
             raise ProductionPipelineError("PREVIS_REQUIRED", f"shot {shot_id!r} has no current previs; refusing video")
-        previs_file = Path(str(previs.get("artifact_path") or ""))
-        if not previs_file.is_file() or hashlib.sha256(previs_file.read_bytes()).hexdigest() != previs["sha256"]:
+        try:
+            previs_file = resolve_project_file(project_id, str(previs.get("artifact_path") or ""), extra_roots=trusted_roots)
+            previs_ok = hashlib.sha256(previs_file.read_bytes()).hexdigest() == previs["sha256"]
+        except (ProjectPathError, OSError):
+            # 路徑不屬於本專案／不存在／無法讀取：與 ProjectPathError 同一訊息，不透露他專案檔案是否存在。
+            raise ProductionPipelineError("PREVIS_ARTIFACT_MISMATCH", PROJECT_FILE_REQUIRED_MESSAGE) from None
+        if not previs_ok:
             raise ProductionPipelineError("PREVIS_ARTIFACT_MISMATCH", f"previs artifact of shot {shot_id!r} is missing or altered")
         if not isinstance(video_task, dict) or video_task.get("task_id") != tid:
             raise ProductionPipelineError("STALE_VIDEO_TASK", f"task {tid!r} is not the current video task of shot {shot_id!r}")
@@ -790,6 +918,14 @@ def record_video_output(
             or int(video_task.get("storyboard_revision") or 0) != int(expected_storyboard_revision)
         ):
             raise ProductionPipelineError("STALE_VIDEO_OUTPUT", f"task {tid!r} is bound to a different previs/revision")
+
+    # first_frame 綁定校驗：任務已綁 first_frame_sha256 時，當前 first_frame 必須存在、非 stale 且一致。
+    video_task = shot.get("video_task")
+    bound_ff_sha = video_task.get("first_frame_sha256") if isinstance(video_task, dict) else None
+    if bound_ff_sha is not None:
+        ff = shot.get("first_frame")
+        if not isinstance(ff, dict) or ff.get("stale") or ff.get("sha256") != bound_ff_sha:
+            raise ProductionPipelineError("STALE_FIRST_FRAME", f"first_frame of shot {shot_id!r} is stale or changed")
 
     qc_status = QC_STATUS_NOT_RUN
     qc_summary: dict[str, Any] = {
@@ -806,6 +942,8 @@ def record_video_output(
             media_path=media_path,
             expected_kind="video",
             require_media_probe=True,
+            project_id=project_id,
+            trusted_roots=trusted_roots,
         )
         qc_status = report.status
         qc_summary = {
@@ -866,6 +1004,8 @@ def record_video_output(
         "stale_reason": "",
         "completed_at": time.time(),
     }
+    if bound_ff_sha is not None:
+        video_record["first_frame_sha256"] = bound_ff_sha
     shot["video"] = video_record
     if isinstance(video_task, dict) and video_task.get("task_id") == tid and tid:
         now = time.time()
@@ -894,6 +1034,117 @@ def record_video_output(
     )
     _ensure_canvas_edge(doc, f"director3d:{shot_id}", video_node_id)
     return encode_canvas_document(doc), deepcopy(video_record)
+
+
+def _require_first_frame_record(shot: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the shot's current first_frame record; reject missing/stale/invalid values."""
+    ff = shot.get("first_frame")
+    if ff is None:
+        return None
+    if not isinstance(ff, dict) or ff.get("stale"):
+        raise ProductionPipelineError("STALE_FIRST_FRAME", "first_frame is stale or invalid")
+    return ff
+
+
+def _require_first_frame_sha(first_frame: dict[str, Any]) -> str:
+    sha = first_frame.get("sha256")
+    if not isinstance(sha, str) or not sha:
+        raise ProductionPipelineError("INVALID_FIRST_FRAME_SHA", "first_frame sha256 is required")
+    return sha
+
+
+def first_frame_is_approved(shot: dict[str, Any]) -> bool:
+    """True only when first_frame exists, is not stale, is approved, and approved_sha256 matches its sha256."""
+    ff = shot.get("first_frame")
+    if not isinstance(ff, dict) or ff.get("stale"):
+        return False
+    if ff.get("approval_state") != "approved":
+        return False
+    return ff.get("approved_sha256") == ff.get("sha256")
+
+
+def set_first_frame(
+    document: dict[str, Any],
+    *,
+    project_id: int,
+    shot_id: str,
+    first_frame: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Set (or replace) the shot's first_frame record.
+
+    Writing a new sha256 atomically resets approval_state to 'pending' and clears
+    approved_sha256/approved_at/approver; changing the sha also marks any active
+    video task stale (first_frame changed).
+    """
+    shot_id = validate_shot_id(shot_id)
+    if not isinstance(first_frame, dict):
+        raise ProductionPipelineError("INVALID_FIRST_FRAME", "first_frame must be a dict")
+    new_sha = _require_first_frame_sha(first_frame)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, shot_id)
+    if shot.get("stale"):
+        raise ProductionPipelineError(
+            "STALE_UPSTREAM_ASSET", f"shot {shot_id!r} is stale ({shot.get('stale_reason')})"
+        )
+    old_ff = _require_first_frame_record(shot)
+    old_sha = old_ff.get("sha256") if old_ff is not None else None
+    if old_ff is None or old_sha != new_sha:
+        _stale_active_video_task(shot, "first_frame changed")
+    ff = deepcopy(old_ff) if old_ff is not None else {}
+    ff.update(first_frame)
+    ff.setdefault("stale", False)
+    ff.setdefault("stale_reason", "")
+    if old_sha is None or old_sha != new_sha:
+        ff["approval_state"] = "pending"
+        ff["approved_sha256"] = None
+        ff["approved_at"] = None
+        ff["approver"] = None
+    shot["first_frame"] = ff
+    shot["updated_at"] = time.time()
+    return encode_canvas_document(doc), deepcopy(ff)
+
+
+def approve_first_frame(
+    document: dict[str, Any],
+    *,
+    project_id: int,
+    shot_id: str,
+    decision: str,
+    expected_first_frame_sha256: str,
+    approver: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Approve or reject the current first_frame; the expected sha must match the current first_frame.sha256."""
+    if decision not in {"approved", "rejected"}:
+        raise ProductionPipelineError(
+            "INVALID_FIRST_FRAME_DECISION", f"decision must be 'approved' or 'rejected', got {decision!r}"
+        )
+    shot_id = validate_shot_id(shot_id)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, shot_id)
+    ff = _require_first_frame_record(shot)
+    if ff is None:
+        raise ProductionPipelineError("FIRST_FRAME_NOT_FOUND", f"shot {shot_id!r} has no first_frame")
+    current_sha = _require_first_frame_sha(ff)
+    if expected_first_frame_sha256 != current_sha:
+        raise ProductionPipelineError(
+            "STALE_FIRST_FRAME", f"expected_first_frame_sha256 does not match first_frame sha256"
+        )
+    if ff.get("approval_state") == decision and ff.get("approved_sha256") == (expected_first_frame_sha256 if decision == "approved" else None):
+        # Idempotent replay of the same decision.
+        return encode_canvas_document(doc), deepcopy(ff)
+    ff = deepcopy(ff)
+    ff["approval_state"] = decision
+    if decision == "approved":
+        ff["approved_sha256"] = expected_first_frame_sha256
+        ff["approved_at"] = time.time()
+        ff["approver"] = approver
+    else:
+        ff["approved_sha256"] = None
+        ff["approved_at"] = None
+        ff["approver"] = approver
+    shot["first_frame"] = ff
+    shot["updated_at"] = time.time()
+    return encode_canvas_document(doc), deepcopy(ff)
 
 
 def regenerate_shot(
@@ -973,3 +1224,13 @@ def resume_production(document: dict[str, Any]) -> dict[str, Any]:
         "complete": not (unconfirmed_assets or stale_shots or needs_previs or needs_video) and bool(completed_shots),
         "qc_complete": not (unconfirmed_assets or stale_shots or needs_previs or needs_video or qc_pending_shots) and bool(qc_passed_shots),
     }
+
+
+# K02-S1：劇本→分鏡來源追蹤（純函式實作於 story_source_tracking.py；此處僅薄層匯出，避免循環匯入故置於檔尾）
+from app.printfilm_studio.story_source_tracking import (  # noqa: E402,F401
+    apply_script_revision,
+    compute_script_sha256,
+    rebind_shot_source,
+    register_script_revision,
+    resolve_storyboard_gate,
+)

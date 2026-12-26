@@ -12,7 +12,7 @@ Use the backend Python environment. The library has a per-user default root and 
 python scripts/model_library.py init
 
 # Optional: choose another drive
-$env:FILMPRINT_MODEL_ROOT = "E:\FILMPRINT\models"
+$env:FILMPRINT_MODEL_ROOT = "<FP_ROOT>/models"
 python scripts/model_library.py init
 python scripts/model_library.py watch --import-models
 ```

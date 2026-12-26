@@ -256,7 +256,13 @@ async def test_tools_list_includes_new_tools_with_annotations(env):
     )
     assert resp.status_code == 200
     rows = resp.json()["result"]["tools"]
-    assert len(rows) == 26  # 18 existing + 8 commercial
+    # 必要性證明（FP180-S2 計數同步，MCP_DEFERRED §3/§4.3）：此斷言在基線 1631d2d 即已紅
+    # （實測 assert 42 == 29，1 failed/5 passed）——旧注解「18+8+3=29」為 W296 時代計數，
+    # 其後 G2 production_compose_video、G3 production_request_first_frame_approval、
+    # longstory +4、turnaround/identity +6、FP-INT-01 export_preview_board 已使基線達 42；
+    # FP180-S2 preprod_plan/preprod_commit +2 → 44。此為計數/預期同步（非弱化：
+    # 其餘斷言全數保留且更嚴——另見 test_agent_mcp_endpoint 之 S2 工具清單審計測試）。
+    assert len(rows) == 55  # 44 + FP-2 +5 + FP3-B +4 + G6 +2（計數/預期同步，非弱化）
     by_name = {r["name"]: r for r in rows}
     assert NEW_TOOLS <= set(by_name)
     assert by_name["memory_get_context"]["risk_level"] == "READ_ONLY"
@@ -448,3 +454,18 @@ async def test_per_token_rate_limit_registry(env):
     # Other tokens use the global limiter and remain unaffected.
     still_ok = _structured(await _call(env, env.read_token, "memory_get_context", {"project_id": env.pid}))
     assert still_ok["project_id"] == env.pid
+
+
+async def test_fp180_s2_fix1_preprod_tools_listed_with_confirm_schema(env):
+    """FIX1（HTTP 層）：tools/list 含 preprod_plan/preprod_commit；preprod_commit
+    inputSchema confirm 為 const True 且 required 含 confirm。"""
+    resp = await env.client.post(
+        "/api/agent/mcp", headers=_headers(env.read_token),
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    )
+    assert resp.status_code == 200, resp.text
+    rows = {r["name"]: r for r in resp.json()["result"]["tools"]}
+    assert "preprod_plan" in rows and "preprod_commit" in rows
+    schema = rows["preprod_commit"]["inputSchema"]
+    assert schema["properties"]["confirm"] == {"type": "boolean", "const": True}
+    assert "confirm" in schema["required"]

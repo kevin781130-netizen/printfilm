@@ -7,7 +7,7 @@ from app.printfilm_studio.model_library_catalog import public_model_library_cata
 
 def _scan():
     return {
-        "roots_scanned": ["E:/FILMPRINT/models/Video"],
+        "roots_scanned": ["E:/fpdata/models/Video"],
         "root_errors": [{"root": "E:/private/models", "code": "ROOT_UNAVAILABLE", "message": "cannot read E:/private/models/private-secret"}],
         "packs": [{
             "status": "ADAPTER_REQUIRED",
@@ -59,7 +59,7 @@ def test_unverified_models_and_loras_are_not_advertised_as_selectable():
 def test_public_catalog_never_leaks_model_or_root_paths():
     result = public_model_library_catalog(_scan(), discovery_enabled=True)
     serialized = json.dumps(result)
-    assert "E:/FILMPRINT" not in serialized
+    assert "E:/fpdata" not in serialized
     assert "E:/private" not in serialized
     assert "weights/model.safetensors" not in serialized
     assert "loras/detail.safetensors" not in serialized

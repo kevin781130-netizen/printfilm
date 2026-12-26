@@ -53,6 +53,7 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 async def init_db(engine_override: AsyncEngine | None = None) -> None:
     """注册全部模型建表；独立迁移可显式提供引擎而不改变应用连接池。"""
     from app import models  # noqa: F401
+    from app import models_approval  # noqa: F401
     from app import models_agent  # noqa: F401
     from app import models_creation  # noqa: F401
     from app import models_drama  # noqa: F401
@@ -62,6 +63,8 @@ async def init_db(engine_override: AsyncEngine | None = None) -> None:
     from app import models_printfilm_studio  # noqa: F401
     from app import models_engines  # noqa: F401
     from app import models_agent_mcp  # noqa: F401
+    from app import models_confirmation_card  # noqa: F401
+    from app import models_generation_schedule  # noqa: F401
     from app import models_project_memory  # noqa: F401
     from app import models_timeline_v3  # noqa: F401
 

@@ -1,6 +1,7 @@
 from pathlib import Path
 import logging
 import time
+import os
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,8 +9,10 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.api import auth, billing, capabilities, creation, projects, tasks, templates, tools
+from app.api import auth, billing, capabilities, creation, longstory_studio, projects, tasks, templates, tools
 from app.api import team_content
+from app.api import director_core
+from app.director_core import wiring  # noqa: F401  # 匯入即安裝接線（api._default）
 from app.api.admin import router as admin_router
 from app.api.drama import router as drama_router
 from app.printfilm_studio.canvas.routes import router as printfilm_studio_canvas_router
@@ -129,6 +132,43 @@ async def log_requests(request: Request, call_next):
         logger.info(msg)
     return response
 
+def _solo_mode_host_ok(request: Request) -> bool:
+    """Solo 模式下 /api/ 请求必须带安全 Host（127.0.0.1 / localhost / [::1]）。"""
+    host = request.headers.get("host")
+    if host is None:
+        return True
+    if host.startswith("["):
+        close = host.find("]")
+        hostname = host[1:close] if close != -1 else host[1:]
+    else:
+        hostname = host.split(":", 1)[0]
+    return hostname in ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def _solo_mode_origin_ok(request: Request) -> bool:
+    """Solo 模式下 /api/ 请求若带 Origin，必须是 http://127.0.0.1[:port] 或 http://localhost[:port]。"""
+    from urllib.parse import urlparse
+
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    try:
+        parsed = urlparse(origin)
+    except ValueError:
+        return False
+    return parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost")
+
+
+@app.middleware("http")
+async def solo_local_origin_guard(request: Request, call_next):
+    if os.environ.get("FILMPRINT_LOCAL_SOLO_MODE") == "1" and request.url.path.startswith("/api/"):
+        if not _solo_mode_host_ok(request) or not _solo_mode_origin_ok(request):
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(status_code=403, content={"detail": "cross-site request rejected"})
+    return await call_next(request)
+
+
 static_dir = Path(__file__).resolve().parent.parent / "static"
 static_dir.mkdir(parents=True, exist_ok=True)
 (static_dir / "templates").mkdir(exist_ok=True)
@@ -153,6 +193,10 @@ app.include_router(templates.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
 app.include_router(creation.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
+app.include_router(longstory_studio.router, prefix="/api")
+# G6（FP）：MV／對嘴唯讀規劃 REST（純 CPU 契約；歌聲對嘴／VACE GATED）。
+from app.api import mv_routes as _mv_routes
+app.include_router(_mv_routes.router, prefix="/api")
 app.include_router(billing.router, prefix="/api")
 from app.api.android_epay import router as android_epay_router
 app.include_router(android_epay_router)
@@ -176,6 +220,7 @@ from app.api.retired_teams import router as retired_teams_router
 app.include_router(retired_teams_router, prefix="/api")
 app.include_router(team_content.personal_router, prefix="/api")
 app.include_router(admin_router, prefix="/api")
+app.include_router(director_core.router, prefix="/api")
 # Agent MCP（Bearer 服務令牌）：刪除以下兩行即可秒回滾停用，不影響 /api/admin/mcp。
 from app.api.agent.mcp import router as agent_mcp_router
 app.include_router(agent_mcp_router, prefix="/api")

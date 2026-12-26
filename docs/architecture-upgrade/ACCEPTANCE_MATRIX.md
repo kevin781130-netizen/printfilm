@@ -20,7 +20,7 @@
 | G14 | Autopilot 有界授權（預算/次數/時間硬限、pause/resume/cancel) | FAIL | 未建；現行人工逐階段（`agent/runtime.py:27,33` 停止等待）；KNIFE 09 |
 | G15 | 專案封裝匯出/匯入（去密鑰、驗證 schema/hash/路徑/大小、重映射） | FAIL | API 零命中；KNIFE 11 |
 | G16 | 非破壞多軌剪輯（具名版本、revision conflict、轉場/字幕/音樂） | FAIL | 僅預覽分段計算（`dramaEpisodeVideoTimeline.ts:34-63`)；KNIFE 12 |
-| G17 | 基線測試全綠（MCP＋Character Identity,EXIT=0） | PASS | 2026-12-16 實跑：`13 passed, 9 skipped, 0 failed in 8.70s`，EXIT=0（`E:\FILMPRINT\venv\Scripts\python.exe -m pytest -p no:cacheprovider tests/test_uni06_mcp_server.py tests/test_character_identity.py -q`，cwd=`backend\`；9 skipped 為既有跳過項，如實揭露不計 FAIL) |
+| G17 | 基線測試全綠（MCP＋Character Identity,EXIT=0） | PASS | 2026-12-16 實跑：`13 passed, 9 skipped, 0 failed in 8.70s`，EXIT=0（`<FP_ROOT>/venv\Scripts\python.exe -m pytest -p no:cacheprovider tests/test_uni06_mcp_server.py tests/test_character_identity.py -q`，cwd=`backend\`；9 skipped 為既有跳過項，如實揭露不計 FAIL) |
 | G18 | 授權潔淨室合規（零 ArcReel 原碼、概念層對照、第三方授權登記） | PASS | 本 PHASE 00 八份文件潔淨室撰寫（僅本機路徑行號＋路線圖公開引用）；持續門檻，見 LICENSE_REVIEW |
 
 ## 門檻升級規則

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "manifest_id": "shuzhidaoyan-ref2va-9b",
+  "manifest_version": "1.1.0",
+  "engine_id": "shuzhidaoyan-ref2va-9b",
+  "engine_version": "1.0.0",
+  "model_id": "shuzhidaoyan-ref2va-9b",
+  "model_name": "ShuZhidaoyan Ref2VA-9B（本機多模態 LLM）",
+  "architecture": "ref2va-9b",
+  "model_format": "gguf",
+  "capability": "text",
+  "adapter_id": "shuzhidaoyan.ref2va.v1",
+  "api_protocol": "llama.cpp",
+  "runtime": {
+    "kind": "llama-server",
+    "served_model_id": "ref2va-9b",
+    "health_path": "/v1/models",
+    "default_port": 18082,
+    "startup_timeout_sec": 300,
+    "shutdown_timeout_sec": 30,
+    "executable_hint": "llama-server.exe",
+    "extra_args": [
+      "--ctx-size", "32768",
+      "--n-gpu-layers", "0",
+      "--main-gpu", "0"
+    ]
+  },
+  "components": [
+    {
+      "id": "llm",
+      "label": "主語言模型（GGUF）",
+      "role": "text_encoder",
+      "kind": "file",
+      "required": true,
+      "extensions": [".gguf"],
+      "binding": "--model",
+      "description": "Ref2VA-9B Q4_K_M GGUF：本機多模態 LLM，用作 H3 Ref2VA 六欄位英文提示詞工程與視覺理解，並非影像／影片產生器"
+    },
+    {
+      "id": "mmproj",
+      "label": "多模態投影模型（GGUF）",
+      "role": "clip_vision",
+      "kind": "file",
+      "required": true,
+      "extensions": [".gguf"],
+      "binding": "--mmproj",
+      "description": "Ref2VA-9B Q8_0 多模態投影模型（圖像編碼端）"
+    }
+  ],
+  "options": [],
+  "hardware": {
+    "accelerator": "cuda",
+    "min_vram_gb": 12,
+    "recommended_vram_gb": 16,
+    "notes": "Q4_K_M 量化，RTX 5090 32GB VRAM 可負載；ShuZhidaoyan 預設 llm_gpu_layers=0（走 CPU 卸載），此處保留 GPU 卸載參數供選擇"
+  },
+  "quantization": "Q4_K_M",
+  "supported_capabilities": ["text_generation", "image_understanding", "visual_question_answering"],
+  "input_formats": ["text/plain", "image/png", "image/jpeg", "image/webp"],
+  "output_formats": ["text/plain"],
+  "generation_defaults": {
+    "temperature": 0.7,
+    "top_p": 0.9,
+    "max_tokens": 2048
+  },
+  "description": "ShuZhidaoyan Ref2VA-9B 多模態 LLM，經 llama.cpp llama-server（http://127.0.0.1:18082）提供本機推論。角色為提示詞工程／視覺理解（E:\\ShuZhidaoyan\\app\\backend\\ai_service.py 的六欄位 Ref2VA 提示詞規則），不是文生圖或影片模型。權重來源 E:\\ShuZhidaoyan\\app\\models\\local_llm\\。"
+}

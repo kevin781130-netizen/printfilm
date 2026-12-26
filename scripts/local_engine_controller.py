@@ -1,8 +1,8 @@
 """Standalone launcher for the FILMPRINT Local Engine Controller (P2-05A).
 
 Usage:
-    E:\\FILMPRINT\\venv\\Scripts\\python.exe scripts/local_engine_controller.py ^
-        --config E:\\FILMPRINT\\tmp\\engine_controller_config.json ^
+    <FP_ROOT>/venv\\Scripts\\python.exe scripts/local_engine_controller.py ^
+        --config <FP_ROOT>/tmp\\engine_controller_config.json ^
         --host 127.0.0.1 --port 9100
 """
 from __future__ import annotations

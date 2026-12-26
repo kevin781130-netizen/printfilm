@@ -23,9 +23,15 @@
   "task_id": "task-1"
  },
  "dispatch": {
+  "attached_reference_images": [
+   "/static/generated/p1/previs/previs_shot-01.png",
+   "/static/generated/p1/hero.png"
+  ],
   "attempt": 1,
   "billing_owner_id": 1,
   "document_version": 2,
+  "first_frame_sha256": null,
+  "first_frame_used": false,
   "operator_user_id": 2,
   "platform_task_id": 1,
   "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
@@ -35,6 +41,15 @@
   "shot_id": "shot-01",
   "status": "pending",
   "storyboard_revision": 1,
+  "subject_bindings": [
+   {
+    "asset_id": "char-hero",
+    "character_id": "character",
+    "index": 1,
+    "label": "林岚",
+    "subject": "<Subject 1>"
+   }
+  ],
   "task_id": "task-1"
  },
  "eligibility": {
@@ -47,9 +62,15 @@
   "task_id": "task-3"
  },
  "retry": {
+  "attached_reference_images": [
+   "/static/generated/p1/previs/previs_shot-01.png",
+   "/static/generated/p1/hero.png"
+  ],
   "attempt": 2,
   "billing_owner_id": 1,
   "document_version": 5,
+  "first_frame_sha256": null,
+  "first_frame_used": false,
   "operator_user_id": 1,
   "platform_task_id": 2,
   "previs_sha256": "d0c8bd9c1efb2f2d39b4db3fb27ae4951e6203e1d613f7a9f7e5657d2d9c13c8",
@@ -59,6 +80,15 @@
   "shot_id": "shot-01",
   "status": "pending",
   "storyboard_revision": 1,
+  "subject_bindings": [
+   {
+    "asset_id": "char-hero",
+    "character_id": "character",
+    "index": 1,
+    "label": "林岚",
+    "subject": "<Subject 1>"
+   }
+  ],
   "task_id": "task-2"
  },
  "task_cancelled": {
@@ -451,6 +481,7 @@
   "document_version": 3,
   "shots": {
    "shot-01": {
+    "approval_status": "approved",
     "asset_ids": [
      "char-hero"
     ],
@@ -459,6 +490,8 @@
     },
     "camera": "medium_shot",
     "duration": 5,
+    "execution_mode": "video",
+    "first_frame": null,
     "order": 1,
     "previs": {
      "artifact_url": "/static/generated/p1/previs/previs_shot-01_rev1_1796624852525_0bdbb42a.png",
@@ -477,6 +510,7 @@
     "shot_id": "shot-01",
     "stale": false,
     "stale_reason": "",
+    "target_duration_sec": 5.0,
     "title": "镜头1",
     "video": {
      "asset_revisions": {
@@ -565,6 +599,7 @@
   "document_version": 1,
   "shots": {
    "shot-01": {
+    "approval_status": "approved",
     "asset_ids": [
      "char-hero"
     ],
@@ -573,6 +608,8 @@
     },
     "camera": "medium_shot",
     "duration": 5,
+    "execution_mode": "video",
+    "first_frame": null,
     "order": 1,
     "previs": {
      "artifact_url": "/static/generated/p1/previs/previs_shot-01_rev1_1796624852525_0bdbb42a.png",
@@ -591,6 +628,7 @@
     "shot_id": "shot-01",
     "stale": false,
     "stale_reason": "",
+    "target_duration_sec": 5.0,
     "title": "镜头1",
     "video": null,
     "video_task": null
