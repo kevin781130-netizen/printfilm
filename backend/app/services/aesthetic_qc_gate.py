@@ -37,6 +37,13 @@ MIN_BITRATE_KBPS = 8000.0
 ALLOWED_TTS_ENGINES = frozenset({"indextts2"})
 VIDEO_RENDERS = frozenset({"i2v", "fl2va", "ref2va"})
 STILL_RENDERS = frozenset({"ken_burns"})
+# Ref2VA 原生單元（H3-REF2VA-B2）：單元 5.0–15.0s、單元內自切 2–5 鏡；節奏以「內部鏡數」計。
+REF2VA_RENDER = "ref2va"
+REF2VA_MIN_UNIT_SEC = 5.0
+REF2VA_MAX_UNIT_SEC = 15.0
+REF2VA_MIN_INTERNAL_SHOTS = 2
+REF2VA_MAX_INTERNAL_SHOTS = 5
+REQUIRED_SUBTITLE_SOURCE = "audio_measured"
 
 
 def _finite_float(val: Any) -> float | None:
@@ -81,6 +88,7 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
     total_sec = 0.0
     still_sec = 0.0
     valid_shot_count = 0
+    effective_shot_count = 0
 
     for idx, shot in enumerate(shots):
         if not isinstance(shot, Mapping):
@@ -95,9 +103,20 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
         else:
             valid_shot_count += 1
             total_sec += dur
-            if dur > MAX_SINGLE_SHOT_SEC:
-                shot_reasons.append("SHOT_TOO_LONG")
             render = shot.get("render")
+            if render == REF2VA_RENDER:
+                internal = _plain_int(shot.get("internal_shot_count"))
+                if not REF2VA_MIN_UNIT_SEC <= dur <= REF2VA_MAX_UNIT_SEC:
+                    shot_reasons.append("REF2VA_UNIT_DURATION_OUT_OF_RANGE")
+                if internal is None or not REF2VA_MIN_INTERNAL_SHOTS <= internal <= REF2VA_MAX_INTERNAL_SHOTS:
+                    shot_reasons.append("REF2VA_INTERNAL_SHOTS_INVALID")
+                    effective_shot_count += 1
+                else:
+                    effective_shot_count += internal
+            else:
+                effective_shot_count += 1
+                if dur > MAX_SINGLE_SHOT_SEC:
+                    shot_reasons.append("SHOT_TOO_LONG")
             if type(render) is not str or render not in VIDEO_RENDERS | STILL_RENDERS:
                 shot_reasons.append("UNKNOWN_RENDER")
                 still_sec += dur  # fail-closed: unknown render counts as still
@@ -117,6 +136,11 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
             if face_sim is None or face_sim < MIN_FACE_SIMILARITY:
                 shot_reasons.append("LOW_FACE_SIMILARITY")
 
+        if "speaker_on_screen" in shot and shot.get("speaker_on_screen") is not True:
+            shot_reasons.append("SPEAKER_NOT_ON_SCREEN")
+        if "subtitle_source" in shot and shot.get("subtitle_source") != REQUIRED_SUBTITLE_SOURCE:
+            shot_reasons.append("SUBTITLE_SOURCE_NOT_MEASURED")
+
         has_dialogue = shot.get("has_dialogue")
         if type(has_dialogue) is not bool:
             shot_reasons.append("INVALID_HAS_DIALOGUE")
@@ -132,7 +156,9 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
         reasons.append("SHOT_QC_FAILED")
 
     still_ratio = (still_sec / total_sec) if total_sec > 0 else 1.0
-    avg_shot_sec = (total_sec / valid_shot_count) if valid_shot_count > 0 else 0.0
+    avg_shot_sec = (total_sec / effective_shot_count) if effective_shot_count > 0 else 0.0
+    if "subtitle_source" in report and report.get("subtitle_source") != REQUIRED_SUBTITLE_SOURCE:
+        reasons.append("SUBTITLE_SOURCE_NOT_MEASURED")
 
     if still_ratio > MAX_STILL_RATIO:
         reasons.append("STILL_RATIO_EXCEEDED")
@@ -179,6 +205,7 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
         failed_shots=tuple(failed_shots),
         metrics={
             "shot_count": valid_shot_count,
+            "effective_shot_count": effective_shot_count,
             "total_sec": round(total_sec, 3),
             "still_sec": round(still_sec, 3),
             "still_ratio": round(still_ratio, 4),
