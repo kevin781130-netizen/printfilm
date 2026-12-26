@@ -696,3 +696,77 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-whitebox-shots { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
 .dc-whitebox-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .dc-models-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+
+/* 左右雙欄：左＝編輯與步驟控制，右＝固定預覽與確認（大螢幕 sticky）；窄螢幕上下堆疊。 */
+.dc-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(340px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.dc-left,
+.dc-right {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.dc-right {
+  position: sticky;
+  top: 12px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+}
+
+.dc-card-list,
+.dc-assess-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dc-shot-card.is-off {
+  opacity: .5;
+}
+
+.dc-assess-level {
+  display: block;
+  font-size: 12px;
+  opacity: .8;
+}
+
+.dc-assess-actions {
+  display: inline-flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.dc-assess-actions [aria-pressed='true'] {
+  outline: 2px solid #ffd200;
+}
+
+.dc-radio {
+  display: block;
+  margin: 6px 0;
+}
+
+.dc-summary-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.dc-summary-row {
+  display: contents;
+}
+
+@media (max-width: 960px) {
+  .dc-split { grid-template-columns: 1fr; }
+  .dc-right { position: static; max-height: none; overflow: visible; }
+}

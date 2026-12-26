@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -109,6 +110,7 @@ def run_h3_delivery(
     delivery: DeliverySpec | None = None,
     lut_cube_path: str | Path | None = None,
     ass_subtitle_path: str | Path | None = None,
+    burn_subtitles: bool = True,
     ffmpeg_bin: str = "ffmpeg",
     upscale_probe: DimensionProbe = probe_video_dimensions,
 ) -> dict[str, Any]:
@@ -125,8 +127,12 @@ def run_h3_delivery(
         raise H3PipelineError("config", "RUNNER_UNCONFIGURED", "post_runner/qc_probe/rife_runner must be callable")
     if not is_upscale_stage(upscale_stage):
         raise H3PipelineError("config", "UPSCALE_STAGE_INVALID", "upscale_stage must implement run() (UpscaleStage protocol)")
+    if type(burn_subtitles) is not bool:
+        raise H3PipelineError("config", "BURN_SUBTITLES_INVALID", "burn_subtitles must be a bool")
+    if not burn_subtitles:
+        ass_subtitle_path = None  # clean feed：絕不硬燒字幕
 
-    report: dict[str, Any] = {"stages": []}
+    report: dict[str, Any] = {"stages": [], "burn_subtitles": burn_subtitles}
 
     # 1) 分鏡節奏 -> 2) 動態計畫（禁靜圖 PPT）
     try:
@@ -267,6 +273,7 @@ def run_h3_ref2va_delivery(
     steps: int = 20,
     preset_name: str = "realistic_cinema",
     delivery: DeliverySpec | None = None,
+    burn_subtitles: bool = True,
     ffmpeg_bin: str = "ffmpeg",
     upscale_probe: DimensionProbe = probe_video_dimensions,
 ) -> dict[str, Any]:
@@ -278,6 +285,11 @@ def run_h3_ref2va_delivery(
         raise H3PipelineError("output", "DST_DIR_MISSING", dst_p.parent.name)
     if dst_p.suffix.lower() != ".mp4":
         raise H3PipelineError("output", "INVALID_OUTPUT_PATH", "dst must end with .mp4")
+    if type(burn_subtitles) is not bool:
+        raise H3PipelineError("config", "BURN_SUBTITLES_INVALID", "burn_subtitles must be a bool")
+    cues_p = dst_p.with_name(dst_p.stem + ".cues.json")
+    if not burn_subtitles and cues_p.exists():
+        raise H3PipelineError("output", "DST_EXISTS", f"{cues_p.name} already exists; refusing to overwrite")
     for name, fn in (("tts_runner", tts_runner), ("ref2va_runner", ref2va_runner),
                      ("post_runner", post_runner), ("qc_probe", qc_probe)):
         if not callable(fn):
@@ -285,7 +297,7 @@ def run_h3_ref2va_delivery(
     if not is_upscale_stage(upscale_stage):
         raise H3PipelineError("config", "UPSCALE_STAGE_INVALID", "upscale_stage must implement run() (UpscaleStage protocol)")
 
-    report: dict[str, Any] = {"stages": [], "mode": "ref2va"}
+    report: dict[str, Any] = {"stages": [], "mode": "ref2va", "burn_subtitles": burn_subtitles}
     try:
         assert_production_tts_allowed(tts_provider)
     except TtsGateError as exc:
@@ -369,7 +381,8 @@ def run_h3_ref2va_delivery(
         # 8) 電影後期：0 黑邊 scale+crop、原音軌 copy、實測時間戳 ASS
         out_tmp = tmp / "final.mp4"
         try:
-            ass = write_ass_subtitles([c.to_subtitle_cue() for c in audio["cues"]], tmp / "subs.ass")
+            ass = (write_ass_subtitles([c.to_subtitle_cue() for c in audio["cues"]], tmp / "subs.ass")
+                   if burn_subtitles else None)  # clean feed：不硬燒，改輸出時間戳 JSON
             argv = build_cinema_post_argv(up, out_tmp, preset_name=preset_name, delivery=spec,
                                           ass_subtitle_path=ass, ffmpeg_bin=ffmpeg_bin, audio_copy=True)
             post_runner(argv)
@@ -402,7 +415,21 @@ def run_h3_ref2va_delivery(
         # 10) 原子落檔
         if dst_p.exists():
             raise H3PipelineError("output", "DST_EXISTS", f"{dst_p.name} appeared during run")
-        os.replace(out_tmp, dst_p)
+        if not burn_subtitles:
+            cues_tmp = tmp / "cues.json"
+            cues_tmp.write_text(json.dumps({
+                "schema": "filmprint.cues/v1", "source": "measured_tts",
+                "cues": [{"start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text, "speaker": c.speaker}
+                         for c in audio["cues"]],
+            }, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+            os.replace(cues_tmp, cues_p)
+            report["cues_json"] = cues_p.name
+        try:
+            os.replace(out_tmp, dst_p)
+        except BaseException:
+            if not burn_subtitles:
+                cues_p.unlink(missing_ok=True)
+            raise
         report["stages"].append("deliver")
         report["dst"] = dst_p.name
         report["ok"] = True

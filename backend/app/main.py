@@ -195,6 +195,8 @@ from app.api import model_options as _model_options
 app.include_router(_model_options.router, prefix="/api")
 from app.api import blocking as _blocking
 app.include_router(_blocking.router, prefix="/api")
+from app.api import batch_generate as _batch_generate
+app.include_router(_batch_generate.router, prefix="/api")
 app.include_router(creation.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(longstory_studio.router, prefix="/api")

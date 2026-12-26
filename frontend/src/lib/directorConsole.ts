@@ -92,6 +92,8 @@ export interface GateState {
   whiteboxRevision: number
   /** 目前是否有可預覽的白模影片。 */
   whiteboxHasPreview: boolean
+  /** 逐鏡白模決定（鏡頭 id → use／skip）；全部已選鏡頭皆 skip 時 Step 2 免白模放行。未提供 = 不啟用按需略過。 */
+  shotBlockingDecisions?: Readonly<Record<string, 'use' | 'skip'>>
 }
 
 export type GateBlocker =
@@ -199,8 +201,18 @@ export function step1Blockers(state: GateState): GateBlocker[] {
   return out
 }
 
+/** 全專案無鏡頭需要白模（已選鏡頭全部決定為 skip）→ Step 2 可直接放行。無已選鏡頭一律 false。 */
+export function whiteboxNotNeeded(state: Pick<GateState, 'shots' | 'shotBlockingDecisions'>): boolean {
+  const decisions = state.shotBlockingDecisions
+  if (!decisions) return false
+  const active = selectedShots([...state.shots])
+  if (active.length === 0) return false
+  return active.every((s) => Object.prototype.hasOwnProperty.call(decisions, s.id) && decisions[s.id] === 'skip')
+}
+
 /** Step 2 閘門：白模確認須對應目前鏡頭指紋與目前白模版本；「無白模」須為明確人工選擇。 */
 export function whiteboxConfirmed(state: GateState): boolean {
+  if (whiteboxNotNeeded(state)) return true // 全專案無需白模：直接放行（仍須先通過 Step 1）
   const c = state.whiteboxConfirmation
   if (!c) return false
   if (c.fingerprint !== shotsFingerprint(state.shots) || c.revision !== state.whiteboxRevision) return false

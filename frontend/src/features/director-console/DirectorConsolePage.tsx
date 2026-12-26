@@ -28,6 +28,14 @@ import {
 import { DEFAULT_MODEL_OVERVIEW, selectModel, type ModelOverview } from '../../lib/modelOptions'
 import { buildDefaultBlockingSpec, specsEqual, type BlockingPreviewMeta } from '../../lib/blockingSpec'
 import { fetchBlockingVideoUrl, fetchLatestBlocking, requestBlockingPreview } from '../../api/blocking'
+import { createBatchGenerate } from '../../api/batchGenerate'
+import {
+  buildBatchRequest,
+  effectiveBlockingDecisions,
+  whiteboxNotNeeded,
+  type BatchPlanSummary,
+  type BlockingDecision,
+} from '../../lib/shotBlocking'
 import { fetchModelOptions, saveModelSelection } from '../../api/modelOptions'
 import { fetchDirectorShots } from './directorConsoleApi'
 import { productionApi } from '../printfilm-studio/production/productionClient'
@@ -39,6 +47,11 @@ import ConfirmationCardPanel from './ConfirmationCardPanel'
 import GateStatusPanel from './GateStatusPanel'
 import WhiteboxPreviewPanel from './WhiteboxPreviewPanel'
 import BatchGeneratePanel from './BatchGeneratePanel'
+import DirectorSplit from './DirectorSplit'
+import Step1SummaryPanel from './Step1SummaryPanel'
+import ShotAssessmentPanel from './ShotAssessmentPanel'
+import SubtitleModePanel from './SubtitleModePanel'
+import BatchSummaryPanel from './BatchSummaryPanel'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -74,8 +87,14 @@ export default function DirectorConsolePage() {
   const [blockError, setBlockError] = useState<string | null>(null)
   const blockGuard = useRef(createScopedRequestGuard())
   const blockUrlRef = useRef<string | null>(null)
-  const [batchRunning] = useState(false)
+  const [batchRunning, setBatchRunning] = useState(false)
   const [batchMessage, setBatchMessage] = useState<string | null>(null)
+  const [batchPlan, setBatchPlan] = useState<BatchPlanSummary | null>(null)
+  const batchGuard = useRef(createScopedRequestGuard())
+  // 字幕模式：預設本層自動上字幕；false = 輸出無字幕純淨片（交給 CutPilot）。
+  const [burnSubtitles, setBurnSubtitles] = useState(true)
+  // 逐鏡白模覆寫（鏡頭 id → use／skip）；未覆寫者依自動評估。
+  const [blockingOverrides, setBlockingOverrides] = useState<Record<string, BlockingDecision>>({})
   const [modelOpen, setModelOpen] = useState(false)
   const [models, setModels] = useState<ModelOverview>(DEFAULT_MODEL_OVERVIEW)
   const [modelStatus, setModelStatus] = useState<ModelPanelStatus>('fallback')
@@ -104,6 +123,11 @@ export default function DirectorConsolePage() {
     setBlockStatus('idle')
     setBlockError(null)
     setBatchMessage(null)
+    batchGuard.current.invalidate(projectId)
+    setBatchRunning(false)
+    setBatchPlan(null)
+    setBurnSubtitles(true)
+    setBlockingOverrides({})
     setModels(DEFAULT_MODEL_OVERVIEW)
     setModelStatus('fallback')
     setModelError(null)
@@ -241,6 +265,7 @@ export default function DirectorConsolePage() {
   }
 
   const active = selectedShots(shots)
+  const blockingDecisions = useMemo(() => effectiveBlockingDecisions(shots, blockingOverrides), [shots, blockingOverrides])
   const currentIndex = stepIndex(step)
   const gate: GateState = useMemo(
     () => ({
@@ -251,15 +276,44 @@ export default function DirectorConsolePage() {
       whiteboxConfirmation,
       whiteboxRevision,
       whiteboxHasPreview: blockCurrent,
+      shotBlockingDecisions: blockingDecisions,
     }),
-    [shots, turnaroundIds, turnaroundLocks, shotsConfirmedFp, whiteboxConfirmation, whiteboxRevision, blockCurrent],
+    [shots, turnaroundIds, turnaroundLocks, shotsConfirmedFp, whiteboxConfirmation, whiteboxRevision, blockCurrent, blockingDecisions],
   )
   const blocked = useMemo(() => !canProceed(step, gate), [step, gate])
   const batchEnabled = canStartBatch(gate, batchRunning)
+  // 確認內容一變動（鏡頭、鎖定、白模、字幕模式），已建立的任務紀錄即視為過期，需重新建立。
+  useEffect(() => {
+    setBatchPlan(null)
+    setBatchMessage(null)
+  }, [shots, turnaroundLocks, shotsConfirmedFp, whiteboxConfirmation, whiteboxRevision, burnSubtitles, blockingOverrides, models])
   const onStartBatch = () => {
     if (!canStartBatch(gate, batchRunning)) return
-    // 後端目前沒有批量派發端點（僅逐鏡 POST shots/{id}/video）；本面板不自動呼叫任何生成。
-    setBatchMessage(`已確認 ${active.length} 鏡；批量派發端點尚未接線，請至製片面板逐鏡派發。`)
+    if (!projectId) return
+    // 只建立並落盤批量計畫（後端標記 queued_awaiting_gpu_approval）；本頁絕不啟動任何生成／GPU。
+    const built = buildBatchRequest(gate, { burnSubtitles, blockingJobId: blockPreview?.meta.job_id ?? null, decisions: blockingDecisions })
+    if (!built.ok) {
+      setBatchMessage(
+        built.code === 'DURATION_OUT_OF_RANGE' ? '有鏡頭秒數超出 0–15 秒，請先修正分鏡。' : built.code === 'BLOCKING_JOB_UNKNOWN' ? '找不到白模任務，請重新生成白模。' : '確認閘門尚未全部通過。',
+      )
+      return
+    }
+    const token = batchGuard.current.begin(projectId)
+    setBatchRunning(true)
+    setBatchMessage(null)
+    void createBatchGenerate(projectId, built.body)
+      .then((plan) => {
+        if (!batchGuard.current.isCurrent(token, projectIdRef.current)) return
+        setBatchPlan(plan)
+        setBatchMessage(`已建立批量任務 ${plan.batchJobId.slice(0, 8)}（${active.length} 鏡，${plan.burnSubtitles ? '含字幕' : '無字幕純淨片'}）；狀態：等待 GPU 核准，尚未開始生成。`)
+      })
+      .catch((cause) => {
+        if (!batchGuard.current.isCurrent(token, projectIdRef.current)) return
+        setBatchMessage(cause instanceof Error && cause.message ? `建立批量任務失敗：${cause.message}` : '建立批量任務失敗')
+      })
+      .finally(() => {
+        if (batchGuard.current.isCurrent(token, projectIdRef.current)) setBatchRunning(false)
+      })
   }
 
   const go = (delta: number) => {
@@ -282,87 +336,132 @@ export default function DirectorConsolePage() {
         </header>
 
         <main className="dc-body">
-          <div className="dc-model-bar">
-            <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={modelOpen} onClick={() => setModelOpen((v) => !v)}>
-              模型自選設定
-            </button>
-          </div>
-          {modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} />}
+          {step !== 'generate' && (
+            <div className="dc-model-bar">
+              <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={modelOpen} onClick={() => setModelOpen((v) => !v)}>
+                模型自選設定
+              </button>
+            </div>
+          )}
+          {step !== 'generate' && modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} />}
           {step === 'confirm' && (
-            <>
-              <ScriptStagePanel
-                value={script}
-                shots={shots}
-                dirty={dirty}
-                backendLoaded={backendLoaded}
-                backendError={backendError}
-                onChangeScript={editScript}
-                onChangeShots={editShots}
-              />
-              <StoryboardStagePanel
-                shots={shots}
-                dirty={dirty}
-                onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
-                onDuration={(id, durationSec) => editShots(shots.map((row) => (row.id === id ? { ...row, durationSec } : row)))}
-              />
-              <TurnaroundPreviewPanel
-                projectId={projectId}
-                locked={locked}
-                onToggleLock={() => setLocked((value) => !value)}
-                lockedAssetIds={Object.keys(turnaroundLocks)}
-                onCharactersLoaded={(pid, ids) => {
-                  if (pid === projectIdRef.current) setTurnaroundIds(ids)
-                }}
-                onBackendLocked={(pid, assetId, hash) => {
-                  if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withTurnaroundLock(cur, assetId, hash))
-                }}
-                onTurnaroundInvalidated={(pid, assetId) => {
-                  if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
-                }}
-              />
-              <GateStatusPanel
-                title="第一步確認"
-                blockers={step1Blockers(gate)}
-                actionLabel="確認腳本與分鏡"
-                actionDisabled={shots.length === 0 || active.length === 0}
-                onAction={() => setShotsConfirmedFp(shotsFingerprint(shots))}
-              />
-            </>
+            <DirectorSplit
+              left={
+                <>
+                  <ScriptStagePanel
+                    value={script}
+                    shots={shots}
+                    dirty={dirty}
+                    backendLoaded={backendLoaded}
+                    backendError={backendError}
+                    onChangeScript={editScript}
+                    onChangeShots={editShots}
+                  />
+                  <StoryboardStagePanel
+                    shots={shots}
+                    dirty={dirty}
+                    onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
+                    onDuration={(id, durationSec) => editShots(shots.map((row) => (row.id === id ? { ...row, durationSec } : row)))}
+                  />
+                </>
+              }
+              right={
+                <>
+                  <Step1SummaryPanel
+                    shots={shots}
+                    confirmedFingerprintMatches={shotsConfirmedFp === shotsFingerprint(shots)}
+                    characterCount={turnaroundIds.length}
+                    lockedCount={turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length}
+                  />
+                  <TurnaroundPreviewPanel
+                    projectId={projectId}
+                    locked={locked}
+                    onToggleLock={() => setLocked((value) => !value)}
+                    lockedAssetIds={Object.keys(turnaroundLocks)}
+                    onCharactersLoaded={(pid, ids) => {
+                      if (pid === projectIdRef.current) setTurnaroundIds(ids)
+                    }}
+                    onBackendLocked={(pid, assetId, hash) => {
+                      if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withTurnaroundLock(cur, assetId, hash))
+                    }}
+                    onTurnaroundInvalidated={(pid, assetId) => {
+                      if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
+                    }}
+                  />
+                  <GateStatusPanel
+                    title="第一步確認"
+                    blockers={step1Blockers(gate)}
+                    actionLabel="確認腳本與分鏡"
+                    actionDisabled={shots.length === 0 || active.length === 0}
+                    onAction={() => setShotsConfirmedFp(shotsFingerprint(shots))}
+                  />
+                </>
+              }
+            />
           )}
           {step === 'whitebox' && (
-            <>
-              <WhiteboxPreviewPanel
-                shots={active}
-                previewUrl={blockPreview?.url ?? null}
-                previewCurrent={blockCurrent}
-                status={blockStatus}
-                errorText={blockError}
-                confirmed={whiteboxConfirmed(gate)}
-                confirmedMode={whiteboxConfirmation?.mode ?? null}
-                onRegenerate={regenerateBlocking}
-                onConfirm={() => {
-                  // 僅當預覽與目前分鏡一致才可確認（按鈕也已 disabled，這裡再守一次）。
-                  if (!blockCurrent) return
-                  setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'whitebox' })
-                }}
-                onConfirmSkip={() =>
-                  setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'skipped' })
-                }
-              />
-              <GateStatusPanel title="第二步確認" blockers={step2Blockers(gate)} />
-            </>
+            <DirectorSplit
+              left={
+                <ShotAssessmentPanel
+                  shots={active}
+                  decisions={blockingDecisions}
+                  onDecide={(shotId, decision) => setBlockingOverrides((cur) => ({ ...cur, [shotId]: decision }))}
+                />
+              }
+              right={
+                <>
+                  <WhiteboxPreviewPanel
+                    shots={active}
+                    previewUrl={blockPreview?.url ?? null}
+                    previewCurrent={blockCurrent}
+                    status={blockStatus}
+                    errorText={blockError}
+                    confirmed={whiteboxConfirmed(gate)}
+                    confirmedMode={whiteboxNotNeeded(gate) ? 'skipped' : (whiteboxConfirmation?.mode ?? null)}
+                    onRegenerate={regenerateBlocking}
+                    onConfirm={() => {
+                      // 僅當預覽與目前分鏡一致才可確認（按鈕也已 disabled，這裡再守一次）。
+                      if (!blockCurrent) return
+                      setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'whitebox' })
+                    }}
+                    onConfirmSkip={() =>
+                      setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'skipped' })
+                    }
+                  />
+                  <GateStatusPanel title="第二步確認" blockers={step2Blockers(gate)} />
+                </>
+              }
+            />
           )}
           {step === 'generate' && (
-            <>
-              <LipsyncFinalPreviewPanel shots={active} locked={locked} voice={voice} onVoiceChange={setVoice} />
-              <BatchGeneratePanel
-                shotCount={active.length}
-                enabled={batchEnabled}
-                running={batchRunning}
-                message={batchMessage}
-                onStart={onStartBatch}
-              />
-            </>
+            <DirectorSplit
+              left={
+                <>
+                  <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} />
+                  <SubtitleModePanel burnSubtitles={burnSubtitles} onChange={setBurnSubtitles} />
+                  <LipsyncFinalPreviewPanel shots={active} locked={locked} voice={voice} onVoiceChange={setVoice} />
+                </>
+              }
+              right={
+                <>
+                  <BatchSummaryPanel
+                    shots={active}
+                    whiteboxMode={whiteboxConfirmation?.mode === 'whitebox' && !whiteboxNotNeeded(gate) ? 'approved' : 'skipped'}
+                    whiteboxShotCount={active.filter((s) => blockingDecisions[s.id] === 'use').length}
+                    burnSubtitles={burnSubtitles}
+                    models={models}
+                  />
+                  <BatchGeneratePanel
+                    shotCount={active.length}
+                    enabled={batchEnabled}
+                    running={batchRunning}
+                    done={batchPlan !== null}
+                    message={batchMessage}
+                    onStart={onStartBatch}
+                  />
+                </>
+              }
+            />
           )}
           {(step === 'confirm' || step === 'generate') && <ConfirmationCardPanel projectId={projectId} />}
         </main>

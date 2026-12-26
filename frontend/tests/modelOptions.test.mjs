@@ -26,29 +26,29 @@ test('default overview has six capabilities and only indextts2 enabled for TTS',
 })
 
 test('parseModelOverview accepts backend shape and rejects malformed input (fallback, no crash)', () => {
-  assert.equal(parseModelOverview(backend()).revision, 3)
+  assert.deepStrictEqual(parseModelOverview(backend()).revision, 3)
   for (const bad of [null, undefined, 5, 'x', [], {}, { revision: 1 }, { revision: 'a', capabilities: [] },
     { ...backend(), capabilities: backend().capabilities.slice(1) },
     { ...backend(), capabilities: [...backend().capabilities.slice(1), { ...backend().capabilities[1] }] },
     { ...backend(), capabilities: backend().capabilities.map((c, i) => (i === 0 ? { ...c, capability: 'sapi' } : c)) },
     { ...backend(), capabilities: backend().capabilities.map((c, i) => (i === 0 ? { ...c, selected: 5 } : c)) },
     { ...backend(), capabilities: backend().capabilities.map((c, i) => (i === 0 ? { ...c, options: [{ id: 1 }] } : c)) }]) {
-    assert.equal(parseModelOverview(bad), null)
+    assert.deepStrictEqual(parseModelOverview(bad), null)
   }
 })
 
 test('selectModel switches state, and rejects unknown/unavailable without mutating', () => {
   const base = parseModelOverview(backend())
   const r = selectModel(base, 'video', 'video-a')
-  assert.equal(r.ok, true)
-  assert.equal(r.overview.capabilities.find((c) => c.capability === 'video').selected, 'video-a')
-  assert.equal(base.capabilities.find((c) => c.capability === 'video').selected, null)
+  assert.deepStrictEqual(r.ok, true)
+  assert.deepStrictEqual(r.overview.capabilities.find((c) => c.capability === 'video').selected, 'video-a')
+  assert.deepStrictEqual(base.capabilities.find((c) => c.capability === 'video').selected, null)
   assert.deepEqual(selectModel(base, 'video', 'video-b'), { ok: false, code: 'OPTION_UNAVAILABLE' })
   assert.deepEqual(selectModel(base, 'video', 'nope'), { ok: false, code: 'UNKNOWN_OPTION' })
   assert.deepEqual(selectModel(base, 'sapi', 'x'), { ok: false, code: 'UNKNOWN_CAPABILITY' })
   const sapi = selectModel(DEFAULT_MODEL_OVERVIEW, 'tts', 'sapi')
-  assert.equal(sapi.ok, false)
-  assert.equal(selectModel(DEFAULT_MODEL_OVERVIEW, 'tts', 'qwen3_tts').ok, false) // 未啟用
+  assert.deepStrictEqual(sapi.ok, false)
+  assert.deepStrictEqual(selectModel(DEFAULT_MODEL_OVERVIEW, 'tts', 'qwen3_tts').ok, false) // 未啟用
 })
 
 test('effectiveSelection shows the first available option as default', () => {
@@ -85,7 +85,7 @@ test('ModelSettingsPanel and BatchGeneratePanel render and react to selection / 
     await act(async () => root.render(createElement(Models, {
       overview: DEFAULT_MODEL_OVERVIEW, status: 'fallback', error: null, onSelect: (c, o) => picks.push([c, o]),
     })))
-    assert.equal(doc.querySelectorAll('select').length, 6)
+    assert.deepStrictEqual(doc.querySelectorAll('select').length, 6)
     assert.ok(doc.body.textContent.includes('後端模型清單暫不可用'))
     const tts = doc.querySelector('select[data-capability="tts"]')
     assert.ok([...tts.options].find((o) => o.value === 'qwen3_tts').disabled, '未啟用引擎不可選')
@@ -100,14 +100,14 @@ test('ModelSettingsPanel and BatchGeneratePanel render and react to selection / 
     const mount = (enabled) => act(async () => root.render(createElement(Batch, { shotCount: 2, enabled, running: false, message: null, onStart: () => { started += 1 } })))
     await mount(false)
     const btn = () => doc.querySelector('[data-testid="batch-start"]')
-    assert.equal(btn().disabled, true)
-    assert.ok(btn().textContent.includes('確認無誤，開始批量生成影片'))
+    assert.deepStrictEqual(btn().disabled, true)
+    assert.ok(btn().textContent.includes('確認無誤，建立批量生成任務'))
     await act(async () => btn().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
-    assert.equal(started, 0)
+    assert.deepStrictEqual(started, 0)
     await mount(true)
-    assert.equal(btn().disabled, false)
+    assert.deepStrictEqual(btn().disabled, false)
     await act(async () => btn().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
-    assert.equal(started, 1)
+    assert.deepStrictEqual(started, 1)
   } finally {
     if (root) await act(async () => root.unmount())
     await server.close()
