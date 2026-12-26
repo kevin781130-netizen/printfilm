@@ -89,6 +89,7 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
     still_sec = 0.0
     valid_shot_count = 0
     effective_shot_count = 0
+    has_ref2va = False
 
     for idx, shot in enumerate(shots):
         if not isinstance(shot, Mapping):
@@ -136,6 +137,11 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
             if face_sim is None or face_sim < MIN_FACE_SIMILARITY:
                 shot_reasons.append("LOW_FACE_SIMILARITY")
 
+        if isinstance(shot, Mapping) and shot.get("render") == REF2VA_RENDER:
+            has_ref2va = True
+            if shot.get("has_dialogue") is True and shot.get("speaker_on_screen") is not True:
+                # Ref2VA 對白單元：缺 speaker_on_screen 或非 True 一律 fail-closed。
+                shot_reasons.append("SPEAKER_NOT_ON_SCREEN")
         if "speaker_on_screen" in shot and shot.get("speaker_on_screen") is not True:
             shot_reasons.append("SPEAKER_NOT_ON_SCREEN")
         if "subtitle_source" in shot and shot.get("subtitle_source") != REQUIRED_SUBTITLE_SOURCE:
@@ -157,7 +163,8 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
 
     still_ratio = (still_sec / total_sec) if total_sec > 0 else 1.0
     avg_shot_sec = (total_sec / effective_shot_count) if effective_shot_count > 0 else 0.0
-    if "subtitle_source" in report and report.get("subtitle_source") != REQUIRED_SUBTITLE_SOURCE:
+    if (has_ref2va or "subtitle_source" in report) and report.get("subtitle_source") != REQUIRED_SUBTITLE_SOURCE:
+        # 含 Ref2VA 單元的報告必填 subtitle_source="audio_measured"（缺欄 fail-closed）。
         reasons.append("SUBTITLE_SOURCE_NOT_MEASURED")
 
     if still_ratio > MAX_STILL_RATIO:

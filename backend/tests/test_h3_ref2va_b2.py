@@ -306,7 +306,8 @@ def _unit(i, dur=12.0, **kw):
 def _report(units=None, **over):
     r = {"shots": units or [_unit(i) for i in range(3)],
          "audio": {"tts_engine": "indextts2", "voice_naturalness": 4.3, "loudness_lufs": -14.0},
-         "delivery": {"width": 1920, "height": 1080, "fps": 24, "bitrate_kbps": 9000}}
+         "delivery": {"width": 1920, "height": 1080, "fps": 24, "bitrate_kbps": 9000},
+         "subtitle_source": "audio_measured"}
     r.update(over)
     return r
 
@@ -360,11 +361,13 @@ def test_qc_speaker_on_screen_must_be_true_when_provided(val):
     assert v.status == "FAIL" and "SPEAKER_NOT_ON_SCREEN" in why
 
 
-def test_qc_speaker_on_screen_optional_when_absent():
+def test_qc_speaker_on_screen_required_for_ref2va_dialogue():
+    # B3: Ref2VA 對白單元缺 speaker_on_screen 一律 fail-closed（原 B2 為選填）。
     u = [_unit(i) for i in range(3)]
     for x in u:
         del x["speaker_on_screen"]
-    assert _reasons(_report(u))[0].status == "PASS"
+    v, why = _reasons(_report(u))
+    assert v.status == "FAIL" and "SPEAKER_NOT_ON_SCREEN" in why
 
 
 @pytest.mark.parametrize("val", ["manual", "", None, "AUDIO_MEASURED", "audio_measured ", 1, True])
@@ -378,6 +381,9 @@ def test_qc_subtitle_source_must_be_audio_measured(val):
 def test_qc_subtitle_source_audio_measured_passes():
     assert _reasons(_report(subtitle_source="audio_measured"))[0].status == "PASS"
     u = [_unit(i, subtitle_source="audio_measured") for i in range(3)]
+    r = _report(u)
+    del r["subtitle_source"]
+    assert _reasons(r)[0].status == "FAIL"  # B3: ref2va 報告缺 subtitle_source -> FAIL
     assert _reasons(_report(u))[0].status == "PASS"
 
 

@@ -88,34 +88,46 @@ def assemble_unit_audio(
         raise AudioAssemblyError("OUT_DIR_MISSING", "out_dir must be an existing directory")
 
     params0 = None
-    clips: list[tuple[bytes, int, str, str]] = []
-    for i, ln in enumerate(items):
-        if not isinstance(ln, Mapping) or type(ln.get("text")) is not str or not ln["text"].strip():
-            raise AudioAssemblyError("INVALID_LINE", f"line[{i}] needs non-empty text")
-        sid = ln.get("speaker_id")
-        if sid not in ("S1", "S2"):
-            raise AudioAssemblyError("INVALID_SPEAKER", f"line[{i}].speaker_id must be S1/S2")
-        assert_no_sapi(ln.get("voice"))
-        expected = (out / f"{unit_id}_L{i:02d}.wav").resolve()
-        got = runner(text=ln["text"], speaker_id=sid, voice=ln.get("voice"), output_path=expected)
-        if got is None or Path(got).resolve() != expected:
-            raise AudioAssemblyError("TTS_OUTPUT_PATH_MISMATCH", f"line[{i}] runner returned {got!r}")
-        if not expected.is_file() or expected.stat().st_size == 0:
-            raise AudioAssemblyError("TTS_OUTPUT_EMPTY", f"line[{i}] produced no file")
-        params, data, ms = _read_wav(expected)
-        if params0 is None:
-            params0 = params
-        elif params != params0:
-            raise AudioAssemblyError("WAV_FORMAT_MISMATCH", f"line[{i}] format {params} != {params0}")
-        clips.append((data, ms, ln["text"].strip(), sid))
+    created: list[Path] = []
+    try:
+        clips: list[tuple[bytes, int, str, str]] = []
+        for i, ln in enumerate(items):
+            if not isinstance(ln, Mapping) or type(ln.get("text")) is not str or not ln["text"].strip():
+                raise AudioAssemblyError("INVALID_LINE", f"line[{i}] needs non-empty text")
+            sid = ln.get("speaker_id")
+            if sid not in ("S1", "S2"):
+                raise AudioAssemblyError("INVALID_SPEAKER", f"line[{i}].speaker_id must be S1/S2")
+            assert_no_sapi(ln.get("voice"))
+            expected = (out / f"{unit_id}_L{i:02d}.wav").resolve()
+            created.append(expected)
+            got = runner(text=ln["text"], speaker_id=sid, voice=ln.get("voice"), output_path=expected)
+            if got is None or Path(got).resolve() != expected:
+                raise AudioAssemblyError("TTS_OUTPUT_PATH_MISMATCH", f"line[{i}] runner returned {got!r}")
+            if not expected.is_file() or expected.stat().st_size == 0:
+                raise AudioAssemblyError("TTS_OUTPUT_EMPTY", f"line[{i}] produced no file")
+            params, data, ms = _read_wav(expected)
+            if params0 is None:
+                params0 = params
+            elif params != params0:
+                raise AudioAssemblyError("WAV_FORMAT_MISMATCH", f"line[{i}] format {params} != {params0}")
+            clips.append((data, ms, ln["text"].strip(), sid))
 
-    assert params0 is not None
-    total_ms = LEAD_MS + sum(c[1] for c in clips) + GAP_MS * (len(clips) - 1) + TAIL_MS
-    if total_ms > MAX_UNIT_MS:
-        raise AudioAssemblyError(
-            "UNIT_AUDIO_EXCEEDS_15S",
-            f"unit audio {total_ms}ms > {MAX_UNIT_MS}ms; re-split the unit (no speed-up allowed)",
-        )
+        assert params0 is not None
+        total_ms = LEAD_MS + sum(c[1] for c in clips) + GAP_MS * (len(clips) - 1) + TAIL_MS
+        if total_ms > MAX_UNIT_MS:
+            raise AudioAssemblyError(
+                "UNIT_AUDIO_EXCEEDS_15S",
+                f"unit audio {total_ms}ms > {MAX_UNIT_MS}ms; re-split the unit (no speed-up allowed)",
+            )
+
+    except BaseException:
+        # 失敗（含 UNIT_AUDIO_EXCEEDS_15S / runner 例外）：清掉已產生的逐句暫存 WAV，目錄零殘留。
+        for f in created:
+            try:
+                f.unlink()
+            except FileNotFoundError:
+                pass
+        raise
 
     cues: list[MeasuredCue] = []
     t = LEAD_MS

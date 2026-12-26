@@ -53,7 +53,8 @@ _TS_RE = re.compile(r"^ At (\d{2}):([0-5]\d)\.(\d{3}),")
 _NEGATIVE_RES = tuple(re.compile(p, re.I) for p in (
     r"negative[\s_-]*prompt", r"\b(?:avoid|forbid(?:den)?|prohibit(?:ed)?|ban(?:ned)?)\b",
     r"\bdo not\b", r"\bdon'?t\b", r"\bmust not\b", r"\bnever\b",
-    r"\bno\s+(?:blur|distortion|watermarks?|text|subtitles?|captions?|deformed|extra|artifacts?|low[\s-]*quality|bad)\b",
+    r"\bno\s+(?:blur\w*|distort\w*|watermark\w*|text\w*|subtitle\w*|caption\w*|deform\w*|extra\w*|artifact\w*|"
+    r"low[\s-]*quality|bad\w*|noise\w*|grain\w*|flicker\w*|jitter\w*|glitch\w*|ugly|mutat\w*|disfigur\w*)\b",
     r"\b(?:worst|low)[\s-]*quality\b", r"\bbad anatomy\b", r"\bextra (?:fingers|limbs)\b",
 ))
 

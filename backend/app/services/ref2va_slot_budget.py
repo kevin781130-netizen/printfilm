@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import unicodedata
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any, Iterable, Mapping
 
 MAX_PICTURES = 9
@@ -31,6 +31,9 @@ def _path(raw: Any, where: str, root: Path | None) -> str:
         raise SlotBudgetError("INVALID_PATH", f"{where}.path contains control characters")
     if ".." in PurePath(raw.replace("\\", "/")).parts:
         raise SlotBudgetError("PATH_ESCAPE", f"{where}.path contains '..'")
+    if root is None and (PureWindowsPath(raw).drive or PureWindowsPath(raw).root
+                         or PurePosixPath(raw.replace("\\", "/")).is_absolute()):
+        raise SlotBudgetError("ABSOLUTE_PATH_NOT_ALLOWED", f"{where}.path must be relative when no root is given")
     if root is not None:
         p = Path(raw)
         p = (p if p.is_absolute() else root / p).resolve()
