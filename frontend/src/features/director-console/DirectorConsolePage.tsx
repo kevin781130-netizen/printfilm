@@ -51,6 +51,7 @@ import GpuApprovalPanel from './GpuApprovalPanel'
 import OutputLayerPanel from './OutputLayerPanel'
 import PipelineDashboardPanel from './PipelineDashboardPanel'
 import DirectorHistoryPanel from './DirectorHistoryPanel'
+import LipsyncPanel from './LipsyncPanel'
 import DirectorSplit from './DirectorSplit'
 import Step1SummaryPanel from './Step1SummaryPanel'
 import ShotAssessmentPanel from './ShotAssessmentPanel'
@@ -471,6 +472,7 @@ export default function DirectorConsolePage() {
                   <OutputLayerPanel projectId={projectId} batchPlan={batchPlan} />
                   <PipelineDashboardPanel projectId={projectId} />
                   <DirectorHistoryPanel projectId={projectId} />
+                  <LipsyncPanel projectId={projectId} />
                 </>
               }
             />

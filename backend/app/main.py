@@ -201,6 +201,8 @@ from app.api import output_layer as _output_layer
 app.include_router(_output_layer.router, prefix="/api")
 from app.api import pipeline_status as _pipeline_status
 app.include_router(_pipeline_status.router, prefix="/api")
+from app.api import lipsync_trigger as _lipsync_trigger
+app.include_router(_lipsync_trigger.router, prefix="/api")
 app.include_router(creation.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(longstory_studio.router, prefix="/api")
