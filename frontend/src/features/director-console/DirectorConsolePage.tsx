@@ -48,6 +48,7 @@ import GateStatusPanel from './GateStatusPanel'
 import WhiteboxPreviewPanel from './WhiteboxPreviewPanel'
 import BatchGeneratePanel from './BatchGeneratePanel'
 import GpuApprovalPanel from './GpuApprovalPanel'
+import OutputLayerPanel from './OutputLayerPanel'
 import DirectorSplit from './DirectorSplit'
 import Step1SummaryPanel from './Step1SummaryPanel'
 import ShotAssessmentPanel from './ShotAssessmentPanel'
@@ -465,6 +466,7 @@ export default function DirectorConsolePage() {
                     batchPlan={batchPlan}
                     videoModelId={models.capabilities.find((c) => c.capability === 'video')?.selected ?? null}
                   />
+                  <OutputLayerPanel projectId={projectId} batchPlan={batchPlan} />
                 </>
               }
             />
