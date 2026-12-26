@@ -191,6 +191,8 @@ app.include_router(_media_ref.router, prefix="/api")
 app.include_router(capabilities.router, prefix="/api")
 app.include_router(templates.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
+from app.api import model_options as _model_options
+app.include_router(_model_options.router, prefix="/api")
 app.include_router(creation.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(longstory_studio.router, prefix="/api")

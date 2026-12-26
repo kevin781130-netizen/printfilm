@@ -176,6 +176,7 @@ def probe_video_dimensions(path: Path) -> tuple[int, int] | None:
             capture_output=True,
             text=True,
             check=False,
+            timeout=15,
         )
         if proc.returncode != 0:
             return None
