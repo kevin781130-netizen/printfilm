@@ -106,6 +106,15 @@ test('shouldStop before query becomes cancelled', async () => {
   assert.deepStrictEqual(calls, { history: 0, read: 0 })
 })
 
+// ── 源級守衛：owner gate 不得被常數旁路（tsx 無法被 node 載入，改掃原始碼）──
+
+test('panel passes the real owner state to runDirectorHistory (no constant-true bypass)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(new URL('../src/features/director-console/DirectorHistoryPanel.tsx', import.meta.url), 'utf8')
+  assert.ok(!source.includes('isOwner: () => true'), 'constant-true owner bypass must not exist')
+  assert.match(source, /isOwner:\s*\(\)\s*=>\s*isOwner\b/, 'runDirectorHistory call site must pass the real owner state variable')
+})
+
 // ── 源級守衛：目錄守衛同款規則＋端點接线核對 ───────────────────────────────
 
 test('feature modules contain no write-call literals and api wires the real endpoints', async () => {

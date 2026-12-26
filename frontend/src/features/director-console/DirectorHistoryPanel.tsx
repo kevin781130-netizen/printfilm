@@ -69,7 +69,7 @@ export default function DirectorHistoryPanel({ projectId }: Props) {
     setMessage(null)
     const outcome: DirectorHistoryOutcome = await runDirectorHistory(
       {
-        isOwner: () => true,
+        isOwner: () => isOwner,
         history: (id) => fetchShotHistory(id),
         readCurrent: async (id) => {
           const result = await readShotViaCommand(id)
