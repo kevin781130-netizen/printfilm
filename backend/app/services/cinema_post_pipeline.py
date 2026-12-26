@@ -500,8 +500,16 @@ def build_cinema_post_argv(
     lut_cube_path: str | Path | None = None,
     ass_subtitle_path: str | Path | None = None,
     ffmpeg_bin: str = "ffmpeg",
+    audio_copy: bool = False,
 ) -> list[str]:
-    """確定性編譯後期調色／顆粒／LUT／ASS 字幕與 1080p >=8Mbps 24fps 成片 FFmpeg argv。"""
+    """確定性編譯後期調色／顆粒／LUT／ASS 字幕與 1080p >=8Mbps 24fps 成片 FFmpeg argv。
+
+    縮放採「等比放大填滿＋置中裁切」（``force_original_aspect_ratio=increase`` + ``crop``），
+    例如 SeedVR2 的 1872 寬輸出放大到 1920 後裁成 1920x1080，**0 像素黑邊**（不再 ``pad``）。
+    ``audio_copy=True`` 時以 ``-c:a copy`` 無損保留原音軌（不重新編碼、不改採樣率）。
+    """
+    if type(audio_copy) is not bool:
+        raise CinemaPostError("OUTPUT_SPEC_VIOLATION", "audio_copy must be a bool")
     in_p = _validate_path_str(input_video, "input_video")
     out_p = _validate_path_str(output_video, "output_video")
     if not in_p.is_file():
@@ -515,8 +523,8 @@ def build_cinema_post_argv(
     spec = delivery or DeliverySpec()
 
     vf_filters: list[str] = [
-        f"scale={spec.width}:{spec.height}:flags=lanczos:force_original_aspect_ratio=decrease",
-        f"pad={spec.width}:{spec.height}:(ow-iw)/2:(oh-ih)/2:black",
+        f"scale={spec.width}:{spec.height}:flags=lanczos:force_original_aspect_ratio=increase",
+        f"crop={spec.width}:{spec.height}",
     ]
     if lut_cube_path is not None:
         lut_p = _validate_path_str(lut_cube_path, "lut_cube_path")
@@ -556,12 +564,8 @@ def build_cinema_post_argv(
         f"{bufsize}k",
         "-pix_fmt",
         spec.pix_fmt,
-        "-c:a",
-        "aac",
-        "-b:a",
-        f"{spec.audio_bitrate_kbps}k",
-        "-ar",
-        "48000",
+        *(["-c:a", "copy"] if audio_copy else
+          ["-c:a", "aac", "-b:a", f"{spec.audio_bitrate_kbps}k", "-ar", "48000"]),
         "-movflags",
         "+faststart",
         str(out_p),
