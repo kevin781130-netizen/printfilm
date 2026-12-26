@@ -4,6 +4,7 @@ import {
   DIRECTOR_STEPS,
   canProceed,
   canStartBatch,
+  createGenerationTracker,
   createScopedRequestGuard,
   initialGateState,
   parseDirectorScript,
@@ -174,5 +175,51 @@ test('TurnaroundPreviewPanel clears the lock synchronously before any await on r
   assert.match(body, /setLock\(idleLock\(\)\)/)
   const confirm = src.slice(src.indexOf('const onConfirmRegenerate'), src.indexOf('const onCancelRegenerate'))
   assert.match(confirm, /onTurnaroundInvalidated\?\.\(projectId, active\.assetId\)/)
-  assert.match(src, /onBackendLocked\?\.\(projectId, active\.assetId, result\.lock_hash\)/)
+  assert.match(src, /onBackendLocked\?\.\(projectId, lockedAssetId, result\.lock_hash\)/)
+})
+
+// ---- FIX2：A 鎖定中→切 B→切回 A 重生→舊 A 回應晚回必須丟棄 ----
+test('generation tracker: a lock response issued before a regenerate is discarded', () => {
+  const t = createGenerationTracker()
+  const gen = t.snapshot('A') // A 鎖定請求送出
+  // 使用者切到 B 再切回 A（不影響 A 的世代），然後對 A 按重生
+  assert.equal(t.isCurrent('A', gen), true)
+  t.bump('A')
+  assert.equal(t.isCurrent('A', gen), false) // 舊 A 回應晚回 → 丟棄
+  assert.equal(t.isCurrent('A', t.snapshot('A')), true) // 重生後新請求可正常寫入
+  assert.equal(t.isCurrent('B', t.snapshot('B')), true) // 其他角色互不影響
+  t.reset()
+  assert.equal(t.snapshot('A'), 0) // reset 後世代回到 0
+})
+
+test('simulated sequence: stale A lock response never writes its hash back to the gate', () => {
+  const t = createGenerationTracker()
+  let locks = {}
+  const ids = ['A', 'B']
+  const submitA = t.snapshot('A')
+  t.bump('A') // 切回 A 後按重生
+  const respond = (id, gen, hash) => {
+    if (t.isCurrent(id, gen)) locks = withTurnaroundLock(locks, id, hash)
+  }
+  respond('A', submitA, 'old-hash')
+  assert.deepEqual(locks, {}) // 舊回應被丟棄
+  const gate = { turnaroundCharacterIds: ids, turnaroundLocks: locks }
+  assert.equal(turnaroundAllLocked(gate), false)
+  respond('A', t.snapshot('A'), 'new-hash')
+  assert.deepEqual(locks, { A: 'new-hash' })
+})
+
+test('TurnaroundPreviewPanel guards lock responses with a per-character generation', async () => {
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('../src/features/director-console/TurnaroundPreviewPanel.tsx', import.meta.url), 'utf8')
+  const lock = src.slice(src.indexOf('const onConfirmLock'), src.indexOf('const onRotate'))
+  assert.ok(lock.indexOf('lockGen.current.snapshot(lockedAssetId)') < lock.indexOf('await '), 'snapshot before the first await')
+  assert.ok(lock.indexOf('lockGen.current.isCurrent(lockedAssetId, gen)') < lock.indexOf('onBackendLocked?.('))
+  assert.equal((lock.match(/isCurrent\(lockedAssetId, gen\)/g) ?? []).length, 2) // 成功與失敗路徑都檢查
+  const regen = src.slice(src.indexOf('const onRegenerate'), src.indexOf('const onConfirmRegenerate'))
+  assert.match(regen, /lockGen\.current\.bump\(active\.assetId\)/)
+  assert.ok(regen.indexOf('lockGen.current.bump') < regen.indexOf('await '))
+  const confirm = src.slice(src.indexOf('const onConfirmRegenerate'), src.indexOf('const onCancelRegenerate'))
+  assert.match(confirm, /lockGen\.current\.bump\(active\.assetId\)/)
+  assert.match(src, /lockGen\.current\.reset\(\)/)
 })

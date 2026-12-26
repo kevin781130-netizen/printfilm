@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createGenerationTracker } from '../../lib/directorConsole'
 import { AlertTriangle, RefreshCw, RotateCw, Scan, ShieldCheck } from 'lucide-react'
 import {
   BACKEND_NO_TURNAROUND_API,
@@ -75,6 +76,8 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
   const [regenEstimateGap, setRegenEstimateGap] = useState<string | null>(null)
   // 最新請求守衛：只接受最新一次 load 的結果，舊請求晚到不得覆蓋新專案。
   const loadGuard = useRef(createLoadGuard())
+  // 每角色失效世代：重生遞增；在途的舊鎖定回應世代不符即丟棄（A 鎖定中→切 B→切回 A 重生）。
+  const lockGen = useRef(createGenerationTracker())
 
   const load = async (id: number) => {
     const token = loadGuard.current.next()
@@ -103,6 +106,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
       setLoading(false)
       return
     }
+    lockGen.current.reset()
     setSelectedAssetId(null)
     setBroken({})
     setWire(idleWire())
@@ -150,6 +154,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
   const onRegenerate = async () => {
     if (!projectId || !active || busy) return
     // 先清鎖再做任何非同步工作：新三視圖未重新審核鎖定前，閘門不得放行。
+    lockGen.current.bump(active.assetId)
     onTurnaroundInvalidated?.(projectId, active.assetId)
     setLock(idleLock())
     setLockConfirmed(false)
@@ -188,6 +193,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
     if (!projectId || !active || !wireConfirmed || !wire.cardId) return
     const built = buildTurnaroundRequestInput(active)
     if (!built.ok) return
+    lockGen.current.bump(active.assetId)
     onTurnaroundInvalidated?.(projectId, active.assetId)
     setLock(idleLock())
     dispatchWire({ type: 'SUBMIT_START' })
@@ -209,6 +215,8 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
 
   const onConfirmLock = async () => {
     if (!projectId || !active || !lockConfirmed) return
+    const lockedAssetId = active.assetId
+    const gen = lockGen.current.snapshot(lockedAssetId)
     dispatchLock({ type: 'LOCKING' })
     try {
       if (!active.imageUrl) throw new TurnaroundWireError('沒有可用角色圖，無法鎖定', 'NO_IMAGE', 0)
@@ -224,10 +232,12 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
         costume_version: built.input.costume_version,
         approved_images: [entry.entry],
       })
+      if (!lockGen.current.isCurrent(lockedAssetId, gen)) return // 期間已重生：舊回應作廢
       dispatchLock({ type: 'LOCKED', lockHash: result.lock_hash })
-      onBackendLocked?.(projectId, active.assetId, result.lock_hash)
+      onBackendLocked?.(projectId, lockedAssetId, result.lock_hash)
       setLockConfirmed(false)
     } catch (cause) {
+      if (!lockGen.current.isCurrent(lockedAssetId, gen)) return
       const err = wireErrorFrom(cause)
       dispatchLock({ type: 'LOCK_ERROR', code: err.code, message: err.message })
     }

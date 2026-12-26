@@ -166,6 +166,25 @@ export function createScopedRequestGuard() {
   }
 }
 
+/** 每個角色一個失效世代：重生時遞增；鎖定請求只在送出時的世代仍是目前世代才可寫入。 */
+export function createGenerationTracker() {
+  const gens = new Map<string, number>()
+  return {
+    snapshot(assetId: string): number {
+      return gens.get(assetId) ?? 0
+    },
+    bump(assetId: string): void {
+      gens.set(assetId, (gens.get(assetId) ?? 0) + 1)
+    },
+    isCurrent(assetId: string, snapshot: number): boolean {
+      return (gens.get(assetId) ?? 0) === snapshot
+    },
+    reset(): void {
+      gens.clear()
+    },
+  }
+}
+
 /** Step 1 閘門：全部鏡頭資料有效且已確認、三視圖已鎖定。 */
 export function step1Blockers(state: GateState): GateBlocker[] {
   const out: GateBlocker[] = []
