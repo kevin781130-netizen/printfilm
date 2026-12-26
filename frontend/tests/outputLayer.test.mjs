@@ -33,19 +33,19 @@ class ApiError extends Error {
 test('non-owner is denied with zero API calls', async () => {
   const { base, calls } = deps()
   const outcome = await runOutputLayer({ ...base, isOwner: () => false }, JOB)
-  assert.equal(outcome.phase, 'denied')
-  assert.equal(outcome.reason, 'NOT_OWNER')
-  assert.equal(calls.trigger, 0)
-  assert.equal(calls.status, 0)
+  assert.deepStrictEqual(outcome.phase, 'denied')
+  assert.deepStrictEqual(outcome.reason, 'NOT_OWNER')
+  assert.deepStrictEqual(calls.trigger, 0)
+  assert.deepStrictEqual(calls.status, 0)
 })
 
 test('unknown ownership fails closed as denied with zero API calls', async () => {
   const { base, calls } = deps()
   const outcome = await runOutputLayer({ ...base, isOwner: () => null }, JOB)
-  assert.equal(outcome.phase, 'denied')
-  assert.equal(outcome.reason, 'OWNER_UNKNOWN')
-  assert.equal(calls.trigger, 0)
-  assert.equal(calls.status, 0)
+  assert.deepStrictEqual(outcome.phase, 'denied')
+  assert.deepStrictEqual(outcome.reason, 'OWNER_UNKNOWN')
+  assert.deepStrictEqual(calls.trigger, 0)
+  assert.deepStrictEqual(calls.status, 0)
 })
 
 // ── 觸發被拒：產物未就緒/不適用 → unverified，不假裝成功、不輪詢 ────────────
@@ -53,32 +53,32 @@ test('unknown ownership fails closed as denied with zero API calls', async () =>
 test('trigger rejection SHOT_VIDEOS_UNAVAILABLE becomes unverified without polling', async () => {
   const { base, calls } = deps({ trigger: async () => { calls.trigger += 1; throw new ApiError('SHOT_VIDEOS_UNAVAILABLE') } })
   const outcome = await runOutputLayer(base, JOB)
-  assert.equal(outcome.phase, 'unverified')
-  assert.equal(outcome.code, 'SHOT_VIDEOS_UNAVAILABLE')
-  assert.equal(calls.status, 0)
+  assert.deepStrictEqual(outcome.phase, 'unverified')
+  assert.deepStrictEqual(outcome.code, 'SHOT_VIDEOS_UNAVAILABLE')
+  assert.deepStrictEqual(calls.status, 0)
 })
 
 test('burned plan (OUTPUT_NOT_APPLICABLE_BURNED) becomes unverified', async () => {
   const { base } = deps({ trigger: async () => { throw new ApiError('OUTPUT_NOT_APPLICABLE_BURNED') } })
   const outcome = await runOutputLayer(base, JOB)
-  assert.equal(outcome.phase, 'unverified')
-  assert.equal(outcome.code, 'OUTPUT_NOT_APPLICABLE_BURNED')
+  assert.deepStrictEqual(outcome.phase, 'unverified')
+  assert.deepStrictEqual(outcome.code, 'OUTPUT_NOT_APPLICABLE_BURNED')
 })
 
 test('OUTPUT_JOB_ACTIVE / OUTPUT_JOB_COMPLETED become unverified (honest, not failed)', async () => {
   for (const code of ['OUTPUT_JOB_ACTIVE', 'OUTPUT_JOB_COMPLETED']) {
     const { base } = deps({ trigger: async () => { throw new ApiError(code) } })
     const outcome = await runOutputLayer(base, JOB)
-    assert.equal(outcome.phase, 'unverified')
-    assert.equal(outcome.code, code)
+    assert.deepStrictEqual(outcome.phase, 'unverified')
+    assert.deepStrictEqual(outcome.code, code)
   }
 })
 
 test('trigger without a stable code becomes failed (network-level error)', async () => {
   const { base } = deps({ trigger: async () => { throw new Error('network down') } })
   const outcome = await runOutputLayer(base, JOB)
-  assert.equal(outcome.phase, 'failed')
-  assert.equal(outcome.code, 'OUTPUT_LAYER_REQUEST_FAILED')
+  assert.deepStrictEqual(outcome.phase, 'failed')
+  assert.deepStrictEqual(outcome.code, 'OUTPUT_LAYER_REQUEST_FAILED')
 })
 
 // ── 正向閉環：觸發 → 輪詢 → completed ──────────────────────────────────────
@@ -88,11 +88,11 @@ test('completed flow reports shot count and handoff file', async () => {
   let i = 0
   const { base, calls } = deps({ status: async () => { calls.status += 1; return states[Math.min(i++, states.length - 1)] } })
   const outcome = await runOutputLayer(base, JOB)
-  assert.equal(outcome.phase, 'completed')
-  assert.equal(outcome.shotCount, 3)
-  assert.equal(outcome.handoffFile, 'cutpilot_handoff.json')
-  assert.equal(calls.trigger, 1)
-  assert.equal(calls.status, 3)
+  assert.deepStrictEqual(outcome.phase, 'completed')
+  assert.deepStrictEqual(outcome.shotCount, 3)
+  assert.deepStrictEqual(outcome.handoffFile, 'cutpilot_handoff.json')
+  assert.deepStrictEqual(calls.trigger, 1)
+  assert.deepStrictEqual(calls.status, 3)
 })
 
 // ── 失敗終態：後端 reported failed ─────────────────────────────────────────
@@ -102,9 +102,9 @@ test('failed job state becomes failed with stable code and safe message', async 
     status: async () => okStatus({ status: 'failed', code: 'CONCAT_MISSING', message: 'some shot video files are missing' }),
   })
   const outcome = await runOutputLayer(base, JOB)
-  assert.equal(outcome.phase, 'failed')
-  assert.equal(outcome.code, 'CONCAT_MISSING')
-  assert.equal(outcome.message, 'some shot video files are missing')
+  assert.deepStrictEqual(outcome.phase, 'failed')
+  assert.deepStrictEqual(outcome.code, 'CONCAT_MISSING')
+  assert.deepStrictEqual(outcome.message, 'some shot video files are missing')
 })
 
 // ── 逾時/取消：如實回報，不視為完成 ────────────────────────────────────────
@@ -112,8 +112,8 @@ test('failed job state becomes failed with stable code and safe message', async 
 test('always-running job becomes timeout, never completed', async () => {
   const { base, calls } = deps({ maxPolls: 4 })
   const outcome = await runOutputLayer(base, JOB)
-  assert.equal(outcome.phase, 'timeout')
-  assert.equal(calls.status, 4)
+  assert.deepStrictEqual(outcome.phase, 'timeout')
+  assert.deepStrictEqual(calls.status, 4)
 })
 
 test('shouldStop during polling becomes cancelled (backend job may still run)', async () => {
@@ -123,7 +123,7 @@ test('shouldStop during polling becomes cancelled (backend job may still run)', 
     shouldStop: () => polls >= 2,
   })
   const outcome = await runOutputLayer(base, JOB)
-  assert.equal(outcome.phase, 'cancelled')
+  assert.deepStrictEqual(outcome.phase, 'cancelled')
 })
 
 test('transient status errors are retried, then completion still reported', async () => {
@@ -137,8 +137,8 @@ test('transient status errors are retried, then completion still reported', asyn
     maxPolls: 6,
   })
   const outcome = await runOutputLayer(base, JOB)
-  assert.equal(outcome.phase, 'completed')
-  assert.equal(attempts, 3)
+  assert.deepStrictEqual(outcome.phase, 'completed')
+  assert.deepStrictEqual(attempts, 3)
 })
 
 // ── 源級守衛：director-console 功能檔不得含寫入呼叫（目錄守衛同款規則） ────
