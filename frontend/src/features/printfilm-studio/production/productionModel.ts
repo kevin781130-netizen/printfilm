@@ -23,6 +23,12 @@ export type ShotVideo = {
   storyboard_revision: number; previs_sha256: string; stale: boolean; stale_reason: string; completed_at?: number
 }
 export type QcSummary = { status?: string; checks?: unknown[]; issues?: unknown[]; [key: string]: unknown }
+/** 首幀對外視圖（backend _public_first_frame）：S-x2 W3 派發必填綁定的來源。 */
+export type PublicFirstFrame = {
+  sha256: string | null; media_url?: string | null; width?: number | null; height?: number | null
+  approval_state?: string | null; stale?: boolean | null; stale_reason?: string | null
+  generation?: { status?: string | null } | null
+}
 export type ProductionShot = {
   shot_id: string; order: number; title: string; prompt: string; duration: number; camera: string; revision: number
   stale: boolean; stale_reason: string; asset_ids: string[]; asset_revisions: Record<string, number>
@@ -31,6 +37,8 @@ export type ProductionShot = {
   target_duration_sec?: number
   approval_status?: 'draft' | 'approved' | 'retake_requested'
   previs: ProductionPrevis | null; video_task: ShotVideoTask | null; video: ShotVideo | null
+  /** S-x2 W3：首幀綁定（ ProductionView  always serializes；舊 client 可選型以容錯誤值）。 */
+  first_frame?: PublicFirstFrame | null
 }
 export type ProductionSummary = {
   in_flight_shots: string[]; qc_failed_shots: string[]; failed_shots: string[]; unconfirmed_assets: string[]; stale_shots: string[]

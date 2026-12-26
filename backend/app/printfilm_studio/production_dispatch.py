@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -336,13 +337,88 @@ def _reverify_first_frame_file(path: Path, expected_sha256: str, shot_id: str) -
         )
 
 
+def _read_turnaround_lock(project_id: int, character_id: Any) -> Any:
+    """預設鎖讀取器：自 turnaround 服務讀取角色鎖臉／三視圖鎖定記錄（lazy import 避免模組載入副作用）。"""
+    from app.services.character_turnaround_service import _read_lock
+    return _read_lock(project_id, character_id)
+
+
+def _character_lock_key(raw: Any) -> str | None:
+    """正規化角色參照：str/int 直接用；dict 取 character_id/id；其餘不識別（None，呼叫端 fail-closed）。"""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (str, int)):
+        return str(raw)
+    if isinstance(raw, dict):
+        for key in ("character_id", "id"):
+            value = raw.get(key)
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                return str(value)
+    return None
+
+
+def resolve_character_lock_gate(
+    shot: dict[str, Any], shot_id: str, project_id: int,
+    *, lock_reader: Callable[[int, Any], Any] | None = None,
+) -> list[dict[str, Any]]:
+    """S-x2 W2：角色鎖臉證據閘——shot 宣告的每個角色必須有已鎖定的鎖臉／三視圖證據
+    （LockRecord 存在、屬該角色、含至少一張帶 sha256 的核准影像）；任一缺漏即
+    fail-closed 拒發（全部在 enqueue_generation 之前完成）。
+
+    角色參照由伺服端正規化（shot.characters／character_ids；dict 取 character_id/id），
+    不 trusting 前端自報鎖；lock_reader 為可注入樁（測試用），預設讀 turnaround 服務鎖檔。
+    錯誤碼：CHARACTER_LOCK_MISSING 422（無證據／無核准影像）、CHARACTER_LOCK_MISMATCH 409
+    （證據屬他角色）、CHARACTER_LOCK_EVIDENCE_INVALID 422（參照不識別／核准影像缺 sha256）。
+    """
+    characters = shot.get("characters")
+    if characters is None:
+        characters = shot.get("character_ids")
+    if characters is None:
+        return []
+    if not isinstance(characters, (list, tuple)):
+        raise ProductionDispatchError("CHARACTER_LOCK_EVIDENCE_INVALID", f"shot {shot_id!r} declares non-list characters", 422)
+    reader = lock_reader if lock_reader is not None else _read_turnaround_lock
+    refs: list[dict[str, Any]] = []
+    for raw in characters:
+        cid = _character_lock_key(raw)
+        if cid is None:
+            raise ProductionDispatchError("CHARACTER_LOCK_EVIDENCE_INVALID", f"shot {shot_id!r} has an unrecognized character reference", 422)
+        record = reader(project_id, cid)
+        if record is None:
+            raise ProductionDispatchError("CHARACTER_LOCK_MISSING", f"character {cid!r} of shot {shot_id!r} has no locked face-lock/turnaround evidence", 422)
+        record_cid = getattr(record, "character_id", None)
+        if record_cid is None and isinstance(record, dict):
+            record_cid = record.get("character_id")
+        if record_cid is None or str(record_cid) != cid:
+            raise ProductionDispatchError("CHARACTER_LOCK_MISMATCH", f"lock evidence of shot {shot_id!r} does not belong to character {cid!r}", 409)
+        images = getattr(record, "approved_images", None)
+        if images is None and isinstance(record, dict):
+            images = record.get("approved_images")
+        if not isinstance(images, (list, tuple)) or not images:
+            raise ProductionDispatchError("CHARACTER_LOCK_MISSING", f"character {cid!r} of shot {shot_id!r} has no approved lockface image", 422)
+        for image in images:
+            digest = image.get("sha256") if isinstance(image, dict) else None
+            if not isinstance(digest, str) or not digest:
+                raise ProductionDispatchError("CHARACTER_LOCK_EVIDENCE_INVALID", f"approved image of character {cid!r} lacks sha256", 422)
+        refs.append({"character_id": cid, "locked": True})
+    return refs
+
+
 def resolve_first_frame_gate(
     shot: dict[str, Any], shot_id: str, project_id: int, expected_first_frame_sha256: str | None
 ) -> dict[str, Any] | None:
-    """依序執行首幀閘門。無首幀回 None（舊路徑不變）；通過回 {"path": Path, "sha256": str}。"""
+    """依序執行首幀閘門。通過回 {"path": Path, "sha256": str}。
+
+    S-x2 W3：首幀綁定必填——無 first_frame 的舊鏡頭不再放行（FIRST_FRAME_REQUIRED 409，
+    fail-closed；不再是「存在才強制」的可選綁定）。
+    """
     first_frame = shot.get("first_frame")
     if first_frame is None:
-        return None
+        raise ProductionDispatchError(
+            "FIRST_FRAME_REQUIRED",
+            f"shot {shot_id!r} has no bound first frame; video generation requires an approved first frame",
+            409,
+        )
     if not isinstance(first_frame, dict) or first_frame.get("stale"):
         raise ProductionDispatchError("STALE_FIRST_FRAME", f"first frame of shot {shot_id!r} is stale or invalid", 409)
     if not expected_first_frame_sha256:
@@ -459,7 +535,9 @@ async def dispatch_production_video(
         raise ProductionDispatchError("STALE_VIDEO_TASK", f"previs of shot {sid!r} changed (stale expected SHA256)", 409)
     if int(expected_storyboard_revision) != int(shot["revision"]):
         raise ProductionDispatchError("STALE_VIDEO_TASK", f"storyboard revision of shot {sid!r} changed", 409)
-    # G3-S3：首幀閘門（全部在 enqueue_generation 之前）；無 first_frame 的舊鏡頭回 None、行為不變。
+    # S-x2 W2：角色鎖臉證據閘（先於首幀閘；全部在 enqueue_generation 之前）。
+    resolve_character_lock_gate(shot, sid, project.id)
+    # G3-S3：首幀閘門（全部在 enqueue_generation 之前）；S-x2 W3：無 first_frame 一律拒（FIRST_FRAME_REQUIRED）。
     first_frame_gate = resolve_first_frame_gate(shot, sid, project.id, expected_first_frame_sha256)
     first_frame_sha = first_frame_gate["sha256"] if first_frame_gate else None
 

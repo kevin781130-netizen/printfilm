@@ -42,6 +42,8 @@ export function hasDispatchBinding(shot: ProductionShot): boolean {
   if (!shot.previs || shot.previs.stale || shot.stale) return false
   if (Number(shot.previs.storyboard_revision) !== Number(shot.revision)) return false
   if (shot.execution_mode === 'skip') return false
+  // S-x2 W3：首幀綁定必填——缺首幀／stale／無 sha256 一律不可派發（backend FIRST_FRAME_REQUIRED fail-closed）。
+  if (!shot.first_frame || shot.first_frame.stale || !shot.first_frame.sha256) return false
   const active = shot.video_task && ['pending', 'generating'].includes(shot.video_task.status)
   return !active
 }
@@ -61,6 +63,8 @@ export function dispatchableShots(
         model_id: modelId,
         expected_previs_sha256: shot.previs!.sha256,
         expected_storyboard_revision: shot.previs!.storyboard_revision,
+        // S-x2 W3：首幀綁定隨派發帶入（hasDispatchBinding 已滤；後端仍為權威 fail-closed）。
+        expected_first_frame_sha256: shot.first_frame?.sha256 ?? undefined,
         client_request_id: `gpu-loop-${shot.shot_id}`,
       },
     }))

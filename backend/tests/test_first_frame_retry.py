@@ -99,11 +99,12 @@ async def test_retry_toctou_swap_caught_before_enqueue(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_retry_without_first_frame_is_unchanged(tmp_path, monkeypatch):
+async def test_retry_without_first_frame_is_rejected_sx2(tmp_path, monkeypatch):
+    # S-x2 W3（契约迁移）：無首幀鏡頭的重試也不再放行——FIRST_FRAME_REQUIRED 409。
     e = make_env(tmp_path, monkeypatch, first_frame=False)
-    out = await lc.retry_production_video(           # 舊呼叫：完全不帶新參數
-        e.db, operator=SimpleNamespace(id=7), project_id=7, shot_id=SID, model_id="m",
-        expected_previs_sha256=sha(PREVIS), expected_storyboard_revision=2)
-    assert e.calls["enqueue"][0]["files"] == [e.files["previs.png"]]
-    assert out["first_frame_sha256"] is None and out["first_frame_used"] is False
-    assert "first_frame_sha256" not in e.calls["enqueue"][0]["params"]["production"]
+    with pytest.raises(pd.ProductionDispatchError) as ex:   # 舊呼叫：完全不帶新參數
+        await lc.retry_production_video(
+            e.db, operator=SimpleNamespace(id=7), project_id=7, shot_id=SID, model_id="m",
+            expected_previs_sha256=sha(PREVIS), expected_storyboard_revision=2)
+    assert ex.value.code == "FIRST_FRAME_REQUIRED" and ex.value.status == 409
+    assert e.calls["enqueue"] == []

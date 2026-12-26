@@ -126,19 +126,13 @@ async def test_approved_first_frame_replaces_previs_and_references_unchanged(env
 
 
 @pytest.mark.asyncio
-async def test_no_first_frame_legacy_path_unchanged(tmp_path, monkeypatch):
+async def test_no_first_frame_is_rejected_sx2(tmp_path, monkeypatch):
+    # S-x2 W3（契约迁移）：無綁定首幀不再可選——一律 FIRST_FRAME_REQUIRED 409，enqueue 前拒發。
     env = Env(tmp_path, monkeypatch, first_frame=False)
-    out = await env.dispatch(expected_first_frame_sha256=None)
-    assert env.calls["enqueue"][0]["files"] == [env.files["previs.png"]]
-    assert out["first_frame_sha256"] is None and out["first_frame_used"] is False   # 欄位存在、值 None
-    assert env.calls["events"][0]["payload"]["first_frame_sha256"] is None
-    assert "first_frame_sha256" not in env.calls["enqueue"][0]["params"]["production"]   # TaskRun payload 形狀不變
-    assert "first_frame_sha256" not in env.saved["record"]
-    assert env.saved["kw"]["expected_first_frame_sha256"] is None
-    # 舊 client 即使帶了多餘的 expected_first_frame_sha256 也不影響（無首幀不強制）
+    await rejected(env, "FIRST_FRAME_REQUIRED", 409, expected_first_frame_sha256=None)
+    # 舊 client 帶多餘的 expected_first_frame_sha256 也一樣拒（shot 無首幀是狀態問題，非參數問題）
     env2 = Env(tmp_path, monkeypatch, first_frame=False)
-    await env2.dispatch(expected_first_frame_sha256="x" * 64)
-    assert env2.calls["enqueue"][0]["files"] == [env2.files["previs.png"]]
+    await rejected(env2, "FIRST_FRAME_REQUIRED", 409, expected_first_frame_sha256="x" * 64)
 
 
 @pytest.mark.asyncio
@@ -247,5 +241,8 @@ async def test_shot_level_gates_precede_first_frame_gates(tmp_path, monkeypatch)
     await rejected(env, "SHOT_NOT_APPROVED", 403)
 
 
-def test_pure_gate_returns_none_without_first_frame():
-    assert pd.resolve_first_frame_gate({"prompt": "x"}, SID, 1, None) is None
+def test_pure_gate_rejects_without_first_frame_sx2():
+    # S-x2 W3（契约迁移）：無首幀不再回 None 放行——fail-closed 拒發。
+    with pytest.raises(ProductionDispatchError) as e:
+        pd.resolve_first_frame_gate({"prompt": "x"}, SID, 1, None)
+    assert e.value.code == "FIRST_FRAME_REQUIRED" and e.value.status == 409

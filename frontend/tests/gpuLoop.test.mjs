@@ -15,6 +15,8 @@ function makeShot(over = {}) {
     stale: false, stale_reason: '', asset_ids: [], asset_revisions: {},
     execution_mode: 'video', approval_status: 'approved',
     previs: { sha256: sha('a'), artifact_url: '', storyboard_revision: 2, asset_revisions: {}, stale: false, stale_reason: '' },
+    // S-x2 W3：首幀綁定必填——fixture 預設帶可用首幀（缺者不可派發，見專項測試）。
+    first_frame: { sha256: sha('f'), media_url: '', width: 1280, height: 720, approval_state: 'approved', stale: false, stale_reason: '', generation: { status: 'completed' } },
     video_task: null, video: null,
     ...over,
   }
@@ -52,6 +54,20 @@ test('dispatchableShots: uses previs binding only, no invented sha; no model -> 
   assert.deepStrictEqual(out[0].params.expected_previs_sha256, sha('a'))
   assert.deepStrictEqual(out[0].params.expected_storyboard_revision, 2)
   assert.deepStrictEqual(out[0].params.model_id, 'minimax-h3-ref2va')
+  // S-x2 W3：首幀綁定隨派發帶入（不捏造 sha）。
+  assert.deepStrictEqual(out[0].params.expected_first_frame_sha256, sha('f'))
+})
+
+test('hasDispatchBinding: S-x2 requires a bound usable first frame', () => {
+  // W3：缺首幀／stale／無 sha256 一律不可派發（backend FIRST_FRAME_REQUIRED fail-closed）。
+  assert.deepStrictEqual(hasDispatchBinding(makeShot({ first_frame: null })), false)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot({ first_frame: undefined })), false)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot({ first_frame: { ...makeShot().first_frame, stale: true } })), false)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot({ first_frame: { ...makeShot().first_frame, sha256: null } })), false)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot()), true)
+  // 無首幀鏡頭不進可派發清單（狀態機同步 gate）。
+  const view = viewOf([makeShot({ first_frame: null }), makeShot({ shot_id: 's2', order: 2 })])
+  assert.deepStrictEqual(dispatchableShots(view, 'model-x').map((x) => x.shot.shot_id), ['s2'])
 })
 
 test('classifyTaskStatus: polling / terminal mapping', () => {

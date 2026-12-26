@@ -117,12 +117,13 @@ async def test_rest_retry_with_sha_succeeds_and_missing_sha_fails_closed(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_rest_without_first_frame_legacy_behaviour_unchanged(tmp_path, monkeypatch):
+async def test_rest_without_first_frame_is_rejected_sx2(tmp_path, monkeypatch):
+    # S-x2 W3（契约迁移）：無首幀鏡頭的 REST dispatch／retry 一律 FIRST_FRAME_REQUIRED 409。
     env = Env(tmp_path, monkeypatch, first_frame=False)
     client, _ = _client(env, monkeypatch)
     r = await client.post(f"{BASE}/{SID}/video", json=body(env, expected_first_frame_sha256=...))   # 舊 client：不帶新欄位
-    assert r.status_code == 202, r.text
-    assert env.calls["enqueue"][0]["files"] == [env.files["previs.png"]]
-    assert r.json()["first_frame_sha256"] is None and r.json()["first_frame_used"] is False
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "FIRST_FRAME_REQUIRED"
+    assert env.calls["enqueue"] == []
     r2 = await client.post(f"{BASE}/{SID}/retry", json=body(env, retry_of="task-1", expected_first_frame_sha256=...))
-    assert r2.status_code == 202 and env.calls["enqueue"][-1]["files"] == [env.files["previs.png"]]
+    assert r2.status_code == 409 and r2.json()["detail"]["code"] == "FIRST_FRAME_REQUIRED"
+    assert len(env.calls["enqueue"]) == 0

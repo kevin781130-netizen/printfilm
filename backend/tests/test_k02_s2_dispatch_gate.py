@@ -177,12 +177,12 @@ async def test_feature_off_never_blocks_even_when_flagged(env):
 
 
 @pytest.mark.asyncio
-async def test_no_first_frame_tracked_shot_dispatches_with_previs(tmp_path, monkeypatch):
+async def test_no_first_frame_tracked_shot_is_rejected_sx2(tmp_path, monkeypatch):
+    # S-x2 W3（契约迁移）：無首幀鏡頭（即使劇本來源已綁）一律 FIRST_FRAME_REQUIRED 拒發。
     e = Env(tmp_path, monkeypatch, first_frame=False)
     rev, sha_ = _track(e)
-    out = await e.dispatch(expected_first_frame_sha256=None, expected_script_revision=rev, expected_script_sha256=sha_)
-    assert e.calls["enqueue"][0]["files"] == [e.files["previs.png"]]
-    assert "storyboard_source" in e.calls["enqueue"][0]["params"]["production"] and out["first_frame_sha256"] is None
+    await rejected(e, "FIRST_FRAME_REQUIRED", 409, expected_first_frame_sha256=None,
+                   expected_script_revision=rev, expected_script_sha256=sha_)
 
 
 # ------------------------------------------------------------------ retry（真實 lifecycle→dispatch）

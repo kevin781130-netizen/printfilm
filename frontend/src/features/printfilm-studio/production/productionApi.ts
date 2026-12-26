@@ -9,6 +9,8 @@ export type Request = <T>(path: string, init?: RequestInit) => Promise<T>
 
 export type DispatchParams = {
   model_id: string; expected_previs_sha256: string; expected_storyboard_revision: number
+  /** S-x2 W3：首幀綁定必填（backend FIRST_FRAME_REQUIRED fail-closed；缺者不得派發）。 */
+  expected_first_frame_sha256?: string
   resolution?: string; aspect_ratio?: string; generate_audio?: boolean; client_request_id: string
 }
 export type DispatchResult = {
