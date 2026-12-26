@@ -112,7 +112,9 @@ test('panel passes the real owner state to runDirectorHistory (no constant-true 
   const { readFileSync } = await import('node:fs')
   const source = readFileSync(new URL('../src/features/director-console/DirectorHistoryPanel.tsx', import.meta.url), 'utf8')
   assert.ok(!source.includes('isOwner: () => true'), 'constant-true owner bypass must not exist')
-  assert.match(source, /isOwner:\s*\(\)\s*=>\s*isOwner\b/, 'runDirectorHistory call site must pass the real owner state variable')
+  // W2915 P2：錨定結尾——`isOwner` 後必為 ,/}/換行；`?? true`／`|| true`／`?? false`
+  // 等任何後綴（owner 未知時放行/改寫）一律轉紅，只容裸真實 owner 狀態。
+  assert.match(source, /isOwner:\s*\(\)\s*=>\s*isOwner\s*[,}\n]/, 'runDirectorHistory call site must pass the bare real owner state (no ?? / || suffix)')
 })
 
 // ── 源級守衛：目錄守衛同款規則＋端點接线核對 ───────────────────────────────
