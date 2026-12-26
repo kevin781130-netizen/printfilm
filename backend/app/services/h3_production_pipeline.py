@@ -25,11 +25,12 @@ from app.services.aesthetic_qc_gate import evaluate_aesthetic_qc
 from app.services.cinema_post_pipeline import (
     CinemaPostError,
     DeliverySpec,
-    SeedVR2UpscaleStage,
+    SeedVR2UpscaleStage,  # noqa: F401 — 向後相容再匯出（管線已不再 isinstance 綁定）
     build_cinema_post_argv,
 )
 from app.services.pacing_policy import PacingError, validate_motion_plan, validate_pacing
 from app.services.rife_interp_stage import RifeError, interpolate
+from app.services.upscale_stage_protocol import UpscaleStage, is_upscale_stage
 from app.services.tts_production_gate import TtsGateError, assert_production_tts_allowed
 
 PostRunner = Callable[[list[str]], Any]
@@ -49,6 +50,16 @@ def _guard(stage: str, exc: Exception) -> H3PipelineError:
     return H3PipelineError(stage, str(getattr(exc, "code", type(exc).__name__)), str(exc)[:300])
 
 
+def _require_output(path: Any) -> None:
+    """超分階段（可為任意實作）必須真的產出非空檔，否則 fail-closed。"""
+    try:
+        ok = Path(path).is_file() and Path(path).stat().st_size > 0
+    except (TypeError, ValueError, OSError):
+        ok = False
+    if not ok:
+        raise H3PipelineError("upscale", "UPSCALE_OUTPUT_MISSING", "upscale stage produced no output file")
+
+
 def run_h3_delivery(
     *,
     shots: Any,
@@ -60,7 +71,7 @@ def run_h3_delivery(
     src_width: int,
     src_height: int,
     src_fps: Any,
-    upscale_stage: SeedVR2UpscaleStage,
+    upscale_stage: UpscaleStage,
     rife_index_path: str | Path,
     rife_runner: Callable[..., None],
     post_runner: PostRunner,
@@ -84,8 +95,8 @@ def run_h3_delivery(
         raise H3PipelineError("output", "INVALID_OUTPUT_PATH", "dst must end with .mp4")
     if not callable(post_runner) or not callable(qc_probe) or not callable(rife_runner):
         raise H3PipelineError("config", "RUNNER_UNCONFIGURED", "post_runner/qc_probe/rife_runner must be callable")
-    if not isinstance(upscale_stage, SeedVR2UpscaleStage):
-        raise H3PipelineError("config", "UPSCALE_STAGE_INVALID", "upscale_stage must be a SeedVR2UpscaleStage")
+    if not is_upscale_stage(upscale_stage):
+        raise H3PipelineError("config", "UPSCALE_STAGE_INVALID", "upscale_stage must implement run() (UpscaleStage protocol)")
 
     report: dict[str, Any] = {"stages": []}
 
@@ -125,6 +136,7 @@ def run_h3_delivery(
             )
         except CinemaPostError as exc:
             raise _guard("upscale", exc) from exc
+        _require_output(up)
         report["stages"].append("upscale")
 
         # 5) RIFE 補幀（16fps -> 24fps；已是 24fps 則不需補幀，但仍需確認檔案可用）
@@ -218,7 +230,7 @@ def run_h3_ref2va_delivery(
     prompt_spec: Mapping[str, Any],
     unit_shots: Any,
     ref2va_runner: Ref2vaRunner,
-    upscale_stage: SeedVR2UpscaleStage,
+    upscale_stage: UpscaleStage,
     post_runner: PostRunner,
     qc_probe: QcProbe,
     dst: str | Path,
@@ -246,8 +258,8 @@ def run_h3_ref2va_delivery(
                      ("post_runner", post_runner), ("qc_probe", qc_probe)):
         if not callable(fn):
             raise H3PipelineError("config", "RUNNER_UNCONFIGURED", f"{name} must be callable")
-    if not isinstance(upscale_stage, SeedVR2UpscaleStage):
-        raise H3PipelineError("config", "UPSCALE_STAGE_INVALID", "upscale_stage must be a SeedVR2UpscaleStage")
+    if not is_upscale_stage(upscale_stage):
+        raise H3PipelineError("config", "UPSCALE_STAGE_INVALID", "upscale_stage must implement run() (UpscaleStage protocol)")
 
     report: dict[str, Any] = {"stages": [], "mode": "ref2va"}
     try:
@@ -328,6 +340,7 @@ def run_h3_ref2va_delivery(
                                    target_width=spec.width, target_height=spec.height, fps=spec.fps)
         except CinemaPostError as exc:
             raise _guard("upscale", exc) from exc
+        _require_output(up)
         report["stages"].append("upscale")
 
         # 8) 電影後期：0 黑邊 scale+crop、原音軌 copy、實測時間戳 ASS

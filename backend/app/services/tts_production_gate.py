@@ -21,7 +21,9 @@ from app.services.models_index_resolver import (
     entries_for,
     safe_path_under_root,
 )
+from app.services.tts_engine_registry import DEFAULT_REGISTRY, TtsEngineRegistry, TtsRegistryError
 
+# 基線（向後相容常數）：實際允許集合由 tts_engine_registry 決定，預設僅此一項。
 PRODUCTION_PROVIDERS = frozenset({"indextts2"})
 _SAPI_RE = re.compile(
     r"sapi|pyttsx3|system\.speech|speechsynthesizer|spvoice|"
@@ -102,23 +104,43 @@ def assert_no_sapi(*values: Any) -> None:
             raise TtsGateError("SAPI_FORBIDDEN_IN_PRODUCTION", "Windows SAPI voices are forbidden in production output")
 
 
-def assert_production_tts_allowed(provider: Any, *, voice: Any = None, argv: Any = None) -> None:
-    """正式成片語音閘門：非 IndexTTS-2 或帶 SAPI 標記一律 fail-closed。"""
-    assert_no_sapi(provider, voice, argv)
-    if not isinstance(provider, str) or provider.strip().lower() not in PRODUCTION_PROVIDERS:
+def assert_production_tts_allowed(
+    provider: Any, *, voice: Any = None, argv: Any = None, registry: TtsEngineRegistry | None = None
+) -> None:
+    """正式成片語音閘門：非「註冊表已啟用」的開源引擎或帶 SAPI 標記一律 fail-closed。"""
+    assert_no_sapi(provider, voice, argv)  # SAPI 底線永遠先於註冊表判斷
+    reg = registry or DEFAULT_REGISTRY
+    if not isinstance(provider, str) or not reg.is_production_allowed(provider):
         raise TtsGateError("TTS_PROVIDER_NOT_PRODUCTION", f"provider {provider!r} is not allowed for production")
 
 
 def resolve_indextts_model(index_path: str | Path, models_root: str | Path | None = None) -> dict[str, Any]:
-    """回傳 ``{slot_id, path}``；缺權重/路徑逃逸/多重候選皆 fail-closed。"""
+    """向後相容：等同 ``resolve_tts_model(index_path, "indextts2")``。"""
+    return resolve_tts_model(index_path, "indextts2", models_root)
+
+
+def resolve_tts_model(
+    index_path: str | Path,
+    engine_id: str,
+    models_root: str | Path | None = None,
+    *,
+    registry: TtsEngineRegistry | None = None,
+) -> dict[str, Any]:
+    """回傳 ``{slot_id, path}``；引擎須已註冊且啟用，缺權重/路徑逃逸/多重候選皆 fail-closed。"""
+    reg = registry or DEFAULT_REGISTRY
+    assert_production_tts_allowed(engine_id, registry=reg)
     try:
-        found = entries_for(index_path, "tts", "indextts2")
+        family = reg.spec(engine_id.strip().lower()).family
+    except TtsRegistryError as exc:
+        raise TtsGateError("TTS_PROVIDER_NOT_PRODUCTION", str(exc)) from exc
+    try:
+        found = entries_for(index_path, "tts", family)
     except ModelIndexError as exc:
         raise TtsGateError("TTS_MODEL_MISSING" if exc.code == "INDEX_MISSING" else exc.code, str(exc)) from exc
     if not found:
-        raise TtsGateError("TTS_MODEL_MISSING", "no indextts2 entry in models index; refusing SAPI fallback")
+        raise TtsGateError("TTS_MODEL_MISSING", f"no {family} entry in models index; refusing SAPI fallback")
     if len(found) > 1:
-        raise TtsGateError("TTS_MODEL_AMBIGUOUS", f"{len(found)} indextts2 entries")
+        raise TtsGateError("TTS_MODEL_AMBIGUOUS", f"{len(found)} {family} entries")
     entry = found[0]
     root = Path(models_root) if models_root is not None else Path(index_path).resolve().parent
     try:

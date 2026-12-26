@@ -17,6 +17,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.services.tts_engine_registry import enabled_engine_ids
+
 MAX_STILL_RATIO = 0.10
 MIN_VLM_AESTHETIC_SCORE = 7.0
 MAX_HAND_YOLO_ANOMALIES = 0
@@ -34,7 +36,7 @@ MIN_FPS = 24.0
 MIN_BITRATE_KBPS = 8000.0
 
 # 嚴格白名單（與 H3-P0-B tts_production_gate.PRODUCTION_PROVIDERS 對齊）；其餘一律 FAIL。
-ALLOWED_TTS_ENGINES = frozenset({"indextts2"})
+ALLOWED_TTS_ENGINES = frozenset({"indextts2"})  # 基線；實際以 tts_engine_registry 已啟用集合為準
 VIDEO_RENDERS = frozenset({"i2v", "fl2va", "ref2va"})
 STILL_RENDERS = frozenset({"ken_burns"})
 # Ref2VA 原生單元（H3-REF2VA-B2）：單元 5.0–15.0s、單元內自切 2–5 鏡；節奏以「內部鏡數」計。
@@ -179,7 +181,7 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
     else:
         raw_engine = audio.get("tts_engine")
         tts_engine = raw_engine.strip().lower() if type(raw_engine) is str else ""
-        if tts_engine not in ALLOWED_TTS_ENGINES:
+        if tts_engine not in enabled_engine_ids():
             reasons.append("FORBIDDEN_TTS_ENGINE")
         nat = _finite_float(audio.get("voice_naturalness"))
         if nat is None or nat < MIN_VOICE_NATURALNESS:
