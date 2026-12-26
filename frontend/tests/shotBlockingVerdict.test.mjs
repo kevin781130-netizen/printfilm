@@ -11,24 +11,24 @@ import { initialGateState, parseDirectorScript, shotsFingerprint } from '../src/
 
 test('三態對齊：recommended→WHITEBOX、ambiguous→REVIEW、skippable→SKIP', () => {
   assert.deepEqual(VERDICT_BY_LEVEL, { recommended: 'WHITEBOX', ambiguous: 'REVIEW', skippable: 'SKIP' })
-  assert.equal(verdictFor('recommended'), 'WHITEBOX')
-  assert.equal(verdictFor('ambiguous'), 'REVIEW')
-  assert.equal(verdictFor('skippable'), 'SKIP')
+  assert.deepStrictEqual(verdictFor('recommended'), 'WHITEBOX')
+  assert.deepStrictEqual(verdictFor('ambiguous'), 'REVIEW')
+  assert.deepStrictEqual(verdictFor('skippable'), 'SKIP')
 })
 
 test('評估結果附帶規範判定詞彙（與後端 director-blocking-judge 同詞彙）', () => {
   const motion = assessShotBlocking({ narration: '賽車追逐穿越街頭', visual: 'tracking shot' })
-  assert.equal(motion.verdict, 'WHITEBOX')
+  assert.deepStrictEqual(motion.verdict, 'WHITEBOX')
   const still = assessShotBlocking({ narration: '特寫靜止凝視', visual: 'close-up' })
-  assert.equal(still.verdict, 'SKIP')
+  assert.deepStrictEqual(still.verdict, 'SKIP')
   const unsure = assessShotBlocking({ narration: '他看著遠方', visual: '' })
-  assert.equal(unsure.verdict, 'REVIEW')
+  assert.deepStrictEqual(unsure.verdict, 'REVIEW')
 })
 
 test('預設決策不因三態改名而改變（保守：僅明確靜態才 skip）', () => {
-  assert.equal(defaultDecision({ level: 'skippable', verdict: 'SKIP', reasons: [] }), 'skip')
-  assert.equal(defaultDecision({ level: 'recommended', verdict: 'WHITEBOX', reasons: [] }), 'use')
-  assert.equal(defaultDecision({ level: 'ambiguous', verdict: 'REVIEW', reasons: [] }), 'use')
+  assert.deepStrictEqual(defaultDecision({ level: 'skippable', verdict: 'SKIP', reasons: [] }), 'skip')
+  assert.deepStrictEqual(defaultDecision({ level: 'recommended', verdict: 'WHITEBOX', reasons: [] }), 'use')
+  assert.deepStrictEqual(defaultDecision({ level: 'ambiguous', verdict: 'REVIEW', reasons: [] }), 'use')
 })
 
 test('batch request 組裝在改名後維持後端契約（回歸釘住）', () => {
@@ -41,6 +41,6 @@ test('batch request 組裝在改名後維持後端契約（回歸釘住）', () 
     whiteboxConfirmation: { mode: 'skipped', fingerprint: shotsFingerprint(shots), revision: 0 },
   }
   const built = buildBatchRequest(state, { burnSubtitles: true, blockingJobId: null, decisions: {} })
-  assert.equal(built.ok, true)
+  assert.deepStrictEqual(built.ok, true)
   assert.deepEqual(built.body.shots.map((s) => s.blocking), ['skip', 'skip'])
 })
