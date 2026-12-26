@@ -68,14 +68,20 @@ export default function GpuApprovalPanel({ projectId, batchPlan, videoModelId }:
       videoModelId,
     )
     runningRef.current = false
+    // S-x4 W5：聚合回報——逐鏡成／敗＋穩定碼如實顯示（部分失敗不吞成全成功）。
+    const failedDetail = (entries: { shot_id: string; code?: string }[]) =>
+      entries.map((entry) => `${entry.shot_id} [${entry.code ?? 'UNKNOWN'}]`).join('、')
     if (outcome.phase === 'completed') {
       setMessage(`GPU 派發完成：${outcome.dispatched.join('、')} 已回報完成（後端任務狀態為準）。`)
+    } else if (outcome.phase === 'partial') {
+      const okCount = outcome.results.filter((entry) => entry.ok).length
+      const failed = outcome.results.filter((entry) => !entry.ok)
+      setMessage(`GPU 派發部分成功：${okCount}/${outcome.results.length} 成功；失敗：${failedDetail(failed)}。`)
     } else if (outcome.phase === 'failed') {
-      setMessage(`GPU 派發失敗：${outcome.error}`)
+      const failed = outcome.results.filter((entry) => !entry.ok)
+      setMessage(`GPU 派發失敗：${outcome.error}${failed.length ? `；失敗：${failedDetail(failed)}` : ''}`)
     } else if (outcome.phase === 'cancelled') {
       setMessage('已取消：已請求取消進行中的任務，等待上游確認終止。')
-    } else if (outcome.phase === 'timeout') {
-      setMessage(`輪詢逾時：${outcome.pending.join('、')} 仍未回報終態，未視為完成。`)
     } else if (outcome.phase === 'unverified') {
       setMessage('未取得可派發的 previs 綁定（鏡頭缺 Previs／已過期／分鏡修訂不符），未派發任何任務（NOT VERIFIED）。')
     }

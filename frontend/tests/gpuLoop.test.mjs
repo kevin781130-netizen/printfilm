@@ -133,9 +133,12 @@ test('runGpuLoop: dispatch then poll to completion', async () => {
   assert.deepEqual(out.dispatched, ['s1'])
   assert.deepStrictEqual(out.polled.s1, 'completed')
   assert.deepEqual(phases, ['dispatching', 'polling', 'completed'])
+  // S-x4 W5：聚合回報——全成功。
+  assert.deepStrictEqual(out.overall, 'all_succeeded')
+  assert.deepStrictEqual(out.results, [{ shot_id: 's1', ok: true }])
 })
 
-test('runGpuLoop: poll failure -> failed', async () => {
+test('runGpuLoop: poll failure -> failed with per-shot stable code', async () => {
   const out = await runGpuLoop({
     isOwner: () => true,
     fetchView: async () => viewOf([makeShot()]),
@@ -144,9 +147,12 @@ test('runGpuLoop: poll failure -> failed', async () => {
     sleep: noSleep,
   }, 'model-x')
   assert.deepStrictEqual(out.phase, 'failed')
+  // S-x4 W5：全失敗聚合＋逐鏡稳定碼（错误不静默吞）。
+  assert.deepStrictEqual(out.overall, 'all_failed')
+  assert.deepStrictEqual(out.results, [{ shot_id: 's1', ok: false, code: 'TASK_FAILED', message: 'task failed' }])
 })
 
-test('runGpuLoop: poll timeout -> timeout, never claims completion', async () => {
+test('runGpuLoop: poll timeout -> per-shot TASK_TIMEOUT, never claims completion', async () => {
   const out = await runGpuLoop({
     isOwner: () => true,
     fetchView: async () => viewOf([makeShot()]),
@@ -155,8 +161,10 @@ test('runGpuLoop: poll timeout -> timeout, never claims completion', async () =>
     sleep: noSleep,
     maxPolls: 3,
   }, 'model-x')
-  assert.deepStrictEqual(out.phase, 'timeout')
-  assert.deepEqual(out.pending, ['s1'])
+  // S-x4 W5（契约迁移）：逾時不再整批 'timeout' 相位——該鏡 TASK_TIMEOUT，聚合 all_failed。
+  assert.deepStrictEqual(out.phase, 'failed')
+  assert.deepStrictEqual(out.overall, 'all_failed')
+  assert.deepStrictEqual(out.results, [{ shot_id: 's1', ok: false, code: 'TASK_TIMEOUT', message: 'task did not reach a terminal state' }])
 })
 
 test('runGpuLoop: shouldStop cancels and calls cancel once', async () => {
@@ -173,6 +181,73 @@ test('runGpuLoop: shouldStop cancels and calls cancel once', async () => {
   }, 'model-x')
   assert.deepStrictEqual(out.phase, 'cancelled')
   assert.deepStrictEqual(cancelCalls, 1)
+  assert.deepStrictEqual(out.results, [{ shot_id: 's1', ok: true }])
+})
+
+// ── S-x4 W5：批量部分失敗聚合（單鏡失敗不拖垮整批、不静默吞） ─────────────────
+
+const okDispatch = (shotId) => async () => ({ task_id: `task-${shotId}`, platform_task_id: 1, status: 'pending', project_id: 7, shot_id: shotId, previs_sha256: sha('a'), storyboard_revision: 2, billing_owner_id: 1, operator_user_id: 1, document_version: 1 })
+const apiError = (code, message, status) => Object.assign(new Error(message), { code, status })
+
+test('runGpuLoop: dispatch failure on first shot does not abort the batch (partial)', async () => {
+  const dispatched = []
+  const out = await runGpuLoop({
+    isOwner: () => true,
+    fetchView: async () => viewOf([makeShot(), makeShot({ shot_id: 's2', order: 2 })]),
+    dispatch: async (shotId, params) => {
+      dispatched.push(shotId)
+      if (shotId === 's1') throw apiError('FIRST_FRAME_REQUIRED', 'no bound first frame', 409)
+      return okDispatch(shotId)(params)
+    },
+    task: async (shotId) => statusOf('completed'),
+    sleep: noSleep,
+  }, 'model-x')
+  // 首鏡派發失敗后续跑 s2（不拖垮整批），聚合為部分成功，失敗帶稳定碼。
+  assert.deepStrictEqual(dispatched, ['s1', 's2'])
+  assert.deepStrictEqual(out.phase, 'partial')
+  assert.deepStrictEqual(out.overall, 'partial')
+  assert.deepEqual(out.dispatched, ['s2'])
+  assert.deepStrictEqual(out.polled, { s2: 'completed' })
+  assert.deepStrictEqual(out.results, [
+    { shot_id: 's1', ok: false, code: 'FIRST_FRAME_REQUIRED', message: 'no bound first frame' },
+    { shot_id: 's2', ok: true },
+  ])
+})
+
+test('runGpuLoop: task failure aggregates while other shots keep polling (partial)', async () => {
+  const out = await runGpuLoop({
+    isOwner: () => true,
+    fetchView: async () => viewOf([makeShot(), makeShot({ shot_id: 's2', order: 2 })]),
+    dispatch: async (shotId, params) => okDispatch(shotId)(params),
+    task: async (shotId) => statusOf(shotId === 's1' ? 'failed' : 'completed'),
+    sleep: noSleep,
+  }, 'model-x')
+  assert.deepStrictEqual(out.phase, 'partial')
+  assert.deepStrictEqual(out.overall, 'partial')
+  assert.deepEqual(out.dispatched, ['s1', 's2'])
+  assert.deepStrictEqual(out.polled, { s2: 'completed' })
+  assert.deepStrictEqual(out.results, [
+    { shot_id: 's1', ok: false, code: 'TASK_FAILED', message: 'task failed' },
+    { shot_id: 's2', ok: true },
+  ])
+})
+
+test('runGpuLoop: all dispatch failures aggregate as all_failed', async () => {
+  const out = await runGpuLoop({
+    isOwner: () => true,
+    fetchView: async () => viewOf([makeShot(), makeShot({ shot_id: 's2', order: 2 })]),
+    dispatch: async (shotId) => { throw apiError('CHARACTER_LOCK_MISSING', 'no locked evidence', 422) },
+    task: async () => { throw new Error('must not poll when nothing dispatched') },
+    sleep: noSleep,
+  }, 'model-x')
+  assert.deepStrictEqual(out.phase, 'failed')
+  assert.deepStrictEqual(out.overall, 'all_failed')
+  assert.deepStrictEqual(out.error, '2 of 2 shots failed')
+  assert.deepEqual(out.dispatched, [])
+  assert.deepStrictEqual(out.results, [
+    { shot_id: 's1', ok: false, code: 'CHARACTER_LOCK_MISSING', message: 'no locked evidence' },
+    { shot_id: 's2', ok: false, code: 'CHARACTER_LOCK_MISSING', message: 'no locked evidence' },
+  ])
 })
 
 // ── 源級守衛：owner gate 不得被常數旁路（tsx 無法被 node 載入，改掃原始碼）──

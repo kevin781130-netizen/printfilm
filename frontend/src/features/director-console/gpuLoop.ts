@@ -23,19 +23,23 @@ export type GpuLoopPhase =
   | 'dispatching'
   | 'polling'
   | 'completed'
+  | 'partial'
   | 'failed'
   | 'cancelled'
-  | 'timeout'
   | 'denied'
   | 'unverified'
+
+/** S-x4 W5：逐鏡結果（派發＋終態聚合）；ok=false 必帶穩定碼，錯誤不静默吞。 */
+export type ShotDispatchResult = { shot_id: string; ok: boolean; code?: string; message?: string }
+export type GpuLoopOverall = 'all_succeeded' | 'partial' | 'all_failed'
 
 export type GpuLoopOutcome =
   | { phase: 'denied'; reason: 'NOT_OWNER' | 'OWNER_UNKNOWN' }
   | { phase: 'unverified'; reason: 'NO_DISPATCHABLE_SHOTS' | 'NO_BATCH_PLAN' }
-  | { phase: 'completed'; dispatched: string[]; polled: Record<string, string> }
-  | { phase: 'failed'; error: string; dispatched: string[] }
-  | { phase: 'cancelled'; dispatched: string[] }
-  | { phase: 'timeout'; dispatched: string[]; pending: string[] }
+  | { phase: 'completed'; dispatched: string[]; polled: Record<string, string>; results: ShotDispatchResult[]; overall: GpuLoopOverall }
+  | { phase: 'partial'; dispatched: string[]; polled: Record<string, string>; results: ShotDispatchResult[]; overall: 'partial' }
+  | { phase: 'failed'; error: string; dispatched: string[]; results: ShotDispatchResult[]; overall: 'all_failed' }
+  | { phase: 'cancelled'; dispatched: string[]; results: ShotDispatchResult[] }
 
 /** shot 是否具備可派發的 previs 綁定（與 productionModel.previsStage 同規則）。 */
 export function hasDispatchBinding(shot: ProductionShot): boolean {
@@ -108,9 +112,14 @@ export interface GpuLoopDeps {
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /**
- * 驅動一次閉環：owner gate → 取 view → 逐鏡派發 → 輪詢至終態。
+ * 驅動一次閉環：owner gate → 取 view → 逐鏡派發 → 逐鏡輪詢至終態 → 聚合回報。
  * 非擁有者／所有權未知一律 `denied` 且不呼叫任何派發 API；
  * 無可派發綁定時 `unverified`（NOT VERIFIED，不假裝派發成功）。
+ *
+ * S-x4 W5（批量韌性）：單鏡失敗不拖垮整批——派發／輪詢逐鏡收集結果（catch 並續跑），
+ * 错误不静默吞（每筆失敗帶穩定碼）；結束時聚合 overall：
+ * 全成功 `completed`／部分成功 `partial`／全失敗 `failed`。逾時不再整批中止，
+ * 而是該鏡 `TASK_TIMEOUT`（其他鏡繼續）。
  */
 export async function runGpuLoop(deps: GpuLoopDeps, modelId: string | null | undefined): Promise<GpuLoopOutcome> {
   const emit = (phase: GpuLoopPhase) => deps.onPhase?.(phase)
@@ -125,7 +134,7 @@ export async function runGpuLoop(deps: GpuLoopDeps, modelId: string | null | und
     view = await deps.fetchView()
   } catch (cause) {
     emit('failed')
-    return { phase: 'failed', error: cause instanceof Error ? cause.message : String(cause), dispatched: [] }
+    return { phase: 'failed', error: cause instanceof Error ? cause.message : String(cause), dispatched: [], results: [], overall: 'all_failed' }
   }
   const targets = dispatchableShots(view, modelId)
   if (targets.length === 0) {
@@ -134,53 +143,89 @@ export async function runGpuLoop(deps: GpuLoopDeps, modelId: string | null | und
   }
   const dispatched: string[] = []
   const polled: Record<string, string> = {}
-  const results: DispatchResult[] = []
-  try {
-    emit('dispatching')
-    for (const { shot, params } of targets) {
-      if (deps.shouldStop?.()) return { phase: 'cancelled', dispatched }
-      const result = await deps.dispatch(shot.shot_id, params)
-      results.push(result)
-      dispatched.push(shot.shot_id)
+  const taskIds: Record<string, string> = {}
+  const results: ShotDispatchResult[] = []
+  // S-x4 W5：逐鏡派發——單鏡失敗 catch 並續跑（不拖垮整批），失敗帶穩定碼（不静默吞）。
+  emit('dispatching')
+  for (const { shot, params } of targets) {
+    if (deps.shouldStop?.()) {
+      emit('cancelled')
+      return { phase: 'cancelled', dispatched, results }
     }
-  } catch (cause) {
-    emit('failed')
-    return { phase: 'failed', error: cause instanceof Error ? cause.message : String(cause), dispatched }
+    try {
+      const result = await deps.dispatch(shot.shot_id, params)
+      dispatched.push(shot.shot_id)
+      taskIds[shot.shot_id] = result?.task_id ?? ''
+      results.push({ shot_id: shot.shot_id, ok: true })
+    } catch (cause) {
+      const err = cause as { code?: unknown; message?: unknown } | null
+      results.push({
+        shot_id: shot.shot_id,
+        ok: false,
+        code: typeof err?.code === 'string' && err.code ? err.code : 'DISPATCH_FAILED',
+        message: typeof err?.message === 'string' && err.message ? err.message : 'dispatch failed',
+      })
+    }
   }
+  // S-x4 W5：逐鏡輪詢——每鏡收集終態（completed／failed／cancelled／timeout），單鏡失敗不中止其他鏡。
   emit('polling')
   for (const result of results) {
+    if (!result.ok) continue
+    const shotId = result.shot_id
+    let terminal = false
     for (let attempt = 0; attempt < maxPolls; attempt += 1) {
       if (deps.shouldStop?.()) {
-        try { await deps.cancel?.(result.shot_id, result.task_id) } catch { /* 取消請求失敗不掩蓋終態 */ }
-        return { phase: 'cancelled', dispatched }
+        try { await deps.cancel?.(shotId, taskIds[shotId]) } catch { /* 取消請求失敗不掩蓋終態 */ }
+        emit('cancelled')
+        return { phase: 'cancelled', dispatched, results }
       }
       let status: TaskStatusView
       try {
-        status = await deps.task(result.shot_id)
+        status = await deps.task(shotId)
       } catch {
         await sleep(deps.pollIntervalMs ?? 1000)
         continue
       }
       const phase = classifyTaskStatus(status)
       if (phase === 'completed') {
-        polled[result.shot_id] = 'completed'
+        polled[shotId] = 'completed'
+        terminal = true
+        break
+      }
+      if (phase === 'failed') {
+        result.ok = false
+        result.code = status.failure?.error_type || status.shot_task?.error_type || 'TASK_FAILED'
+        result.message = status.failure?.error_message || status.shot_task?.error_message || 'task failed'
+        terminal = true
         break
       }
       if (phase === 'cancelled') {
-        emit(phase)
-        return { phase: 'cancelled', dispatched }
-      }
-      if (phase === 'failed') {
-        emit(phase)
-        return { phase: 'failed', error: status.failure?.error_message || status.shot_task?.error_message || 'task failed', dispatched }
+        result.ok = false
+        result.code = 'TASK_CANCELLED'
+        result.message = 'task cancelled'
+        terminal = true
+        break
       }
       if (attempt < maxPolls - 1) await sleep(deps.pollIntervalMs ?? 1000)
     }
-    if (!polled[result.shot_id]) {
-      emit('timeout')
-      return { phase: 'timeout', dispatched, pending: [result.shot_id] }
+    if (!terminal) {
+      // S-x4 W5：逾時是該鏡的終態碼（TASK_TIMEOUT），不再整批 timeout 中止。
+      result.ok = false
+      result.code = 'TASK_TIMEOUT'
+      result.message = 'task did not reach a terminal state'
     }
   }
-  emit('completed')
-  return { phase: 'completed', dispatched, polled }
+  // S-x4 W5：聚合——部分失敗绝不吞成全成功。
+  const succeeded = results.filter((entry) => entry.ok).length
+  const total = results.length
+  if (succeeded === total) {
+    emit('completed')
+    return { phase: 'completed', dispatched, polled, results, overall: 'all_succeeded' }
+  }
+  if (succeeded === 0) {
+    emit('failed')
+    return { phase: 'failed', error: `${total} of ${total} shots failed`, dispatched, results, overall: 'all_failed' }
+  }
+  emit('partial')
+  return { phase: 'partial', dispatched, polled, results, overall: 'partial' }
 }
