@@ -770,3 +770,13 @@ body:has(.dc-page) .pf-wx-fab-root {
   .dc-split { grid-template-columns: 1fr; }
   .dc-right { position: static; max-height: none; overflow: visible; }
 }
+
+/* S-c 管線儀表：8 段狀態芯片（complete/pending/unverified） */
+.dc-pipeline-stages { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 8px 0; padding: 0; }
+.dc-pipeline-stage { border: 1px solid var(--pf-line, #333); border-radius: 8px; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 72px; }
+.dc-pipeline-stage strong { font-size: 13px; }
+.dc-pipeline-stage span { font-size: 12px; opacity: 0.85; }
+.dc-pipeline-stage em { font-size: 11px; opacity: 0.7; }
+.dc-pipeline-stage.is-complete { border-color: #7fbf7f; background: rgba(127, 191, 127, 0.12); }
+.dc-pipeline-stage.is-pending { border-color: #d9a441; background: rgba(217, 164, 65, 0.10); }
+.dc-pipeline-stage.is-unverified { border-style: dashed; opacity: 0.75; }
