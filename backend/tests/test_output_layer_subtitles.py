@@ -263,3 +263,13 @@ async def test_existing_gates_unchanged_with_subtitle_fields(tmp_path, monkeypat
         assert not (_batch_dir(env) / "master.srt").exists()
     finally:
         await env.engine.dispose()
+
+
+def test_renderer_rejects_unknown_format_even_if_api_validation_is_bypassed():
+    from app.api.output_layer import OutputLayerError, _render_subtitles
+
+    cues = [{"start_ms": 0.0, "end_ms": 1000.0, "text": "x"}]
+    for bad in ("ass", "SRT", "", "txt"):
+        with pytest.raises(OutputLayerError) as exc:
+            _render_subtitles(cues, bad)
+        assert exc.value.code == "SUBTITLE_FORMAT_INVALID"

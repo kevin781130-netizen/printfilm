@@ -110,6 +110,7 @@ test('panel exposes the four subtitle modes and forwards options to the API', as
 
 test('api module sends subtitle fields only when options are given', async () => {
   const api = readFileSync(new URL('../src/api/outputLayer.ts', import.meta.url), 'utf8')
-  assert.ok(api.includes('subtitle_mode'))
-  assert.ok(api.includes('sidecar_format'))
+  assert.match(api, /if \(options\?\.subtitleMode !== undefined\) body\.subtitle_mode = options\.subtitleMode/)
+  assert.match(api, /if \(options\?\.sidecarFormat !== undefined\) body\.sidecar_format = options\.sidecarFormat/)
+  assert.match(api, /const body: Record<string, unknown> = \{ batch_job_id: batchJobId \}/)
 })
