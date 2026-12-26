@@ -267,6 +267,8 @@ def test_run_fail_closed_paths(tmp_path: Path):
     p = payload()
     assert code(run_ref2va, p, tmp_path / "a.mp4", runner=None) == "F-007"
     assert code(run_ref2va, p, tmp_path / "a.mp4", runner=lambda *_: None) == "F-008"
+    assert code(run_ref2va, p, tmp_path / "z.mp4", runner=lambda _p, part: part.write_bytes(b"")) == "F-008"
+    assert not (tmp_path / "z.mp4.part").exists() and not (tmp_path / "z.mp4").exists()
 
     def boom(*_):
         (tmp_path / "b.mp4.part").write_bytes(b"half")
