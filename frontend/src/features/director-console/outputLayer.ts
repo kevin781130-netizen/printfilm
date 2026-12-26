@@ -8,7 +8,11 @@
  *
  * 本模組只做狀態分類與可注入的驅動器；不呼叫真 ffmpeg/GPU。
  */
-import type { OutputLayerStatusView } from '../../api/outputLayer.ts'
+import type {
+  OutputLayerOptions,
+  OutputLayerStatusView,
+  OutputLayerSubtitles,
+} from '../../api/outputLayer.ts'
 
 export type OutputLayerPhase =
   | 'idle'
@@ -32,19 +36,34 @@ const UNVERIFIED_TRIGGER_CODES = new Set([
   'OUTPUT_NOT_APPLICABLE_BURNED',
   'OUTPUT_JOB_ACTIVE',
   'OUTPUT_JOB_COMPLETED',
+  // W7：字幕軌缺失／缺陷／硬燒不可用——產物未就緒，不假裝完成。
+  'SUBTITLE_TRACK_MISSING',
+  'SUBTITLE_TRACK_INVALID',
+  'SUBTITLE_BURN_UNAVAILABLE',
 ])
+
+const SUBTITLE_MODES = new Set(['none', 'sidecar', 'burn', 'both'])
+const SIDECAR_FORMATS = new Set(['srt', 'vtt', 'both'])
+
+/** W7：字幕決策白名單（與後端枚舉一致；未知值 fail-closed，不送出請求）。 */
+function subtitleOptionsValid(options: OutputLayerOptions | undefined): boolean {
+  if (options === undefined) return true
+  if (options.subtitleMode !== undefined && !SUBTITLE_MODES.has(options.subtitleMode)) return false
+  if (options.sidecarFormat !== undefined && !SIDECAR_FORMATS.has(options.sidecarFormat)) return false
+  return true
+}
 
 export type OutputLayerOutcome =
   | { phase: 'denied'; reason: 'NOT_OWNER' | 'OWNER_UNKNOWN' }
   | { phase: 'unverified'; code: string }
-  | { phase: 'completed'; shotCount: number; handoffFile: string | null }
+  | { phase: 'completed'; shotCount: number; handoffFile: string | null; subtitles?: OutputLayerSubtitles }
   | { phase: 'failed'; code: string; message: string }
   | { phase: 'cancelled' }
   | { phase: 'timeout' }
 
 export interface OutputLayerDeps {
   isOwner: () => boolean | null | undefined
-  trigger: (batchJobId: string) => Promise<unknown>
+  trigger: (batchJobId: string, options?: OutputLayerOptions) => Promise<unknown>
   status: (batchJobId: string) => Promise<OutputLayerStatusView>
   shouldStop?: () => boolean
   sleep?: (ms: number) => Promise<void>
@@ -69,17 +88,22 @@ function codeOf(cause: unknown): string {
 export async function runOutputLayer(
   deps: OutputLayerDeps,
   batchJobId: string,
+  options?: OutputLayerOptions,
 ): Promise<OutputLayerOutcome> {
   const emit = (phase: OutputLayerPhase) => deps.onPhase?.(phase)
   if (deps.isOwner() !== true) {
     emit('denied')
     return { phase: 'denied', reason: deps.isOwner() === false ? 'NOT_OWNER' : 'OWNER_UNKNOWN' }
   }
+  if (!subtitleOptionsValid(options)) {
+    emit('failed')
+    return { phase: 'failed', code: 'SUBTITLE_OPTIONS_INVALID', message: 'invalid subtitle options' }
+  }
   const sleep = deps.sleep ?? defaultSleep
   const maxPolls = deps.maxPolls ?? 30
   emit('triggering')
   try {
-    await deps.trigger(batchJobId)
+    await deps.trigger(batchJobId, options)
   } catch (cause) {
     const code = codeOf(cause)
     if (UNVERIFIED_TRIGGER_CODES.has(code)) {
@@ -109,6 +133,7 @@ export async function runOutputLayer(
         phase: 'completed',
         shotCount: Number(view.shot_count ?? view.handoff?.shot_count ?? 0),
         handoffFile: view.handoff?.file ?? null,
+        ...(view.subtitles ? { subtitles: view.subtitles } : {}),
       }
     }
     if (view.status === 'failed') {

@@ -37,6 +37,20 @@ const jsonRequest = createJsonRequester((response, detail) => {
   throw outputLayerErrorFromResponse(response.status, detail)
 })
 
+/** W7：字幕決策（與後端 OutputLayerBody 同枚舉；後端為最終裁決）。 */
+export type SubtitleMode = 'none' | 'sidecar' | 'burn' | 'both'
+export type SidecarFormat = 'srt' | 'vtt' | 'both'
+export type OutputLayerOptions = { subtitleMode?: SubtitleMode; sidecarFormat?: SidecarFormat }
+
+export type OutputLayerSubtitleFile = { name: string; format: 'srt' | 'vtt'; cue_count: number }
+export type OutputLayerSubtitles = {
+  mode: SubtitleMode
+  formats: string[]
+  files: OutputLayerSubtitleFile[]
+  cue_count: number
+  shots_without_cues: number
+}
+
 export type OutputLayerStatusView = {
   batch_job_id: string
   status: 'none' | 'running' | 'completed' | 'failed'
@@ -47,21 +61,28 @@ export type OutputLayerStatusView = {
   finished_at?: number
   master_file?: string
   handoff?: { file: string; shot_count: number }
+  subtitles?: OutputLayerSubtitles
 }
 
 export type OutputLayerTriggerView = {
   batch_job_id: string
   status: string
   shot_count: number
+  subtitles?: OutputLayerSubtitles
 }
 
 export async function triggerOutputLayer(
   projectId: number,
   batchJobId: string,
+  options?: OutputLayerOptions,
 ): Promise<OutputLayerTriggerView> {
+  // W7：僅在呼叫端提供字幕決策時才送 subtitle_mode／sidecar_format（舊呼叫的 body 不變）。
+  const body: Record<string, unknown> = { batch_job_id: batchJobId }
+  if (options?.subtitleMode !== undefined) body.subtitle_mode = options.subtitleMode
+  if (options?.sidecarFormat !== undefined) body.sidecar_format = options.sidecarFormat
   return jsonRequest<OutputLayerTriggerView>(`/api/projects/${projectId}/output-layer`, {
     method: 'POST',
-    body: JSON.stringify({ batch_job_id: batchJobId }),
+    body: JSON.stringify(body),
   })
 }
 

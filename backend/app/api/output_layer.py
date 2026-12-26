@@ -9,6 +9,19 @@
   → 背景工作以 ffmpeg concat 串接母帶＋build handoff→ 狀態寫入 ``output_job.json``。
 - ``GET  /api/projects/{id}/output-layer?batch_job_id=...``：工作狀態（none/running/completed/failed）。
 
+W7 字幕併入輸出層契約（請求 ``subtitle_mode``／``sidecar_format``；回應與狀態 ``subtitles``）：
+
+- ``subtitle_mode``：``none``（預設，維持純淨母帶）／``sidecar``（外掛字幕檔）／``burn``／``both``。
+  ``burn``／``both`` 需對母帶重編碼硬燒，輸出層（``-c copy`` concat）不具此能力 → 409
+  ``SUBTITLE_BURN_UNAVAILABLE``（硬燒屬逐鏡後期管線 ``burn_subtitles=true`` 計畫，不假成功）。
+- ``sidecar_format``：``srt``／``vtt``／``both``；產物固定命名 ``master.srt``／``master.vtt``
+  （與母帶 ``master.mp4`` 同 stem），UTF-8、LF；時間＝逐鏡 cue（ms）＋前序鏡頭 ``duration_sec`` 累計偏移。
+- 字幕軌來源＝各鏡影片旁的 ``<stem>.cues.json``（``filmprint.cues/v1``，由 ref2va 管線產出）；
+  全部缺失 → 409 ``SUBTITLE_TRACK_MISSING``；內容缺陷（非 JSON／schema 錯／時間非有限、
+  end<=start、超出鏡頭時長／空文字／含 ``-->``）→ 409 ``SUBTITLE_TRACK_INVALID``。
+  兩者皆在起工作前 fail-closed（零產物、零狀態檔），絕不假成功。
+- 產物清單落地 ``subtitles.json``（POST 回應與 GET 狀態皆回報，與工作執行器無關）。
+
 fail-closed：計畫缺失／burned 計畫／作用中或已完成工作／產物缺失、stale、參數不一致 →
 404/409，绝不假裝成功；回應與狀態檔**不含任何本機路徑**（failed 只回穩定碼＋通用訊息，
 原始例外訊息可能含檔案路徑，一律不轉出）。可注入依賴（檔案解析器／工作執行器）供測試，
@@ -23,7 +36,7 @@ import re
 import time
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -46,6 +59,11 @@ _BATCH_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 JOB_NAME = "output_job.json"
 MASTER_NAME = "master.mp4"
 PLAN_NAME = "plan.json"
+SUBTITLES_NAME = "subtitles.json"
+SUBTITLE_STEM = "master"
+CUES_SCHEMA = "filmprint.cues/v1"
+_CUE_TOLERANCE_MS = 50.0  # cue 結束時間可超出鏡頭時長的容差（TTS 量測誤差）
+_MAX_CUE_TEXT = 500
 # failed 狀態只回穩定碼＋通用訊息（原始例外訊息可能含本機路徑，绝不轉出）。
 _SAFE_MESSAGES = {
     "CONCAT_EMPTY": "no shot files to concatenate",
@@ -72,6 +90,8 @@ def _root() -> Path:
 class OutputLayerBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     batch_job_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    subtitle_mode: Literal["none", "sidecar", "burn", "both"] = "none"
+    sidecar_format: Literal["srt", "vtt", "both"] = "srt"
 
 
 def _batch_dir(root: Path, project_id: int, batch_id: str) -> Path:
@@ -188,6 +208,138 @@ async def _collect_shot_videos(db: AsyncSession, project_id: int, plan_shots: li
     return media_paths, video_info
 
 
+def _finite_ms(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _load_shot_cues(cues_file: Path, shot_id: str, duration_ms: float) -> list[dict[str, Any]] | None:
+    """讀＋驗單鏡 cues 檔。檔案不存在 → None；存在但缺陷 → SUBTITLE_TRACK_INVALID（訊息不含路徑）。"""
+    if not cues_file.is_file():
+        return None
+    try:
+        data = json.loads(cues_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise OutputLayerError("SUBTITLE_TRACK_INVALID", f"shot {shot_id} subtitle track is unreadable") from None
+    if not isinstance(data, dict) or data.get("schema") != CUES_SCHEMA or not isinstance(data.get("cues"), list):
+        raise OutputLayerError("SUBTITLE_TRACK_INVALID", f"shot {shot_id} subtitle track has an unsupported schema")
+    cues: list[dict[str, Any]] = []
+    for index, raw in enumerate(data["cues"], start=1):
+        label = f"shot {shot_id} cue {index}"
+        if not isinstance(raw, dict):
+            raise OutputLayerError("SUBTITLE_TRACK_INVALID", f"{label} is not an object")
+        start, end = _finite_ms(raw.get("start_ms")), _finite_ms(raw.get("end_ms"))
+        if start is None or end is None:
+            raise OutputLayerError("SUBTITLE_TRACK_INVALID", f"{label} has non-numeric or non-finite times")
+        if start < 0 or end <= start:
+            raise OutputLayerError("SUBTITLE_TRACK_INVALID", f"{label} has an invalid time range")
+        if end > duration_ms + _CUE_TOLERANCE_MS:
+            raise OutputLayerError("SUBTITLE_TRACK_INVALID", f"{label} ends beyond the shot duration")
+        text = raw.get("text")
+        if not isinstance(text, str):
+            raise OutputLayerError("SUBTITLE_TRACK_INVALID", f"{label} text is not a string")
+        text = "\n".join(line.strip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+                         if line.strip())
+        if not text or len(text) > _MAX_CUE_TEXT:
+            raise OutputLayerError("SUBTITLE_TRACK_INVALID", f"{label} text is empty or too long")
+        if "-->" in text:
+            raise OutputLayerError("SUBTITLE_TRACK_INVALID", f"{label} text contains a cue-timing arrow")
+        cues.append({"start_ms": start, "end_ms": end, "text": text})
+    return cues
+
+
+def _timestamp(ms: float, sep: str) -> str:
+    total = int(round(ms))
+    hours, rest = divmod(total, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    seconds, millis = divmod(rest, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}{sep}{millis:03d}"
+
+
+def _render_subtitles(cues: list[dict[str, Any]], fmt: str) -> str:
+    if fmt not in ("srt", "vtt"):
+        raise OutputLayerError("SUBTITLE_FORMAT_INVALID", "unsupported subtitle format")
+    sep = "," if fmt == "srt" else "."
+    blocks: list[str] = []
+    for index, cue in enumerate(cues, start=1):
+        text = cue["text"]
+        if fmt == "vtt":
+            text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        blocks.append(f"{index}\n{_timestamp(cue['start_ms'], sep)} --> {_timestamp(cue['end_ms'], sep)}\n{text}\n")
+    body = "\n".join(blocks)
+    return ("WEBVTT\n\n" + body) if fmt == "vtt" else body
+
+
+def _write_text_atomic(target: Path, text: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    os.replace(tmp, target)
+
+
+def _plan_subtitles(
+    body: "OutputLayerBody", plan_shots: list[Any], shot_files: list[Path],
+) -> dict[str, Any]:
+    """依字幕決策＋各鏡 cues 檔合併出字幕計畫（純函式；不寫檔）。失敗一律 OutputLayerError。"""
+    mode = body.subtitle_mode
+    if mode in ("burn", "both"):
+        raise OutputLayerError(
+            "SUBTITLE_BURN_UNAVAILABLE",
+            "burn-in is not available in the clean-feed output layer (it applies to per-shot post plans)")
+    if mode == "none":
+        return {"mode": "none", "formats": [], "cues": [], "shots_without_cues": 0}
+    merged: list[dict[str, Any]] = []
+    offset_ms = 0.0
+    with_cues = 0
+    for item, video_file in zip(plan_shots, shot_files):
+        shot_id = str(item.get("shot_id"))
+        duration_ms = float(item.get("duration_sec")) * 1000.0
+        cues = _load_shot_cues(video_file.with_name(video_file.stem + ".cues.json"), shot_id, duration_ms)
+        if cues is not None:
+            with_cues += 1
+            for cue in cues:
+                merged.append({"start_ms": cue["start_ms"] + offset_ms, "end_ms": cue["end_ms"] + offset_ms,
+                               "text": cue["text"]})
+        offset_ms += duration_ms
+    if with_cues == 0 or not merged:
+        raise OutputLayerError("SUBTITLE_TRACK_MISSING", "no subtitle track (cues) is available for this plan")
+    merged.sort(key=lambda cue: (cue["start_ms"], cue["end_ms"]))
+    formats = ["srt", "vtt"] if body.sidecar_format == "both" else [body.sidecar_format]
+    return {"mode": "sidecar", "formats": formats, "cues": merged,
+            "shots_without_cues": len(plan_shots) - with_cues}
+
+
+def _write_subtitle_artifacts(batch_dir: Path, subtitle_plan: dict[str, Any]) -> dict[str, Any]:
+    """清舊產物 → 依計畫寫 master.srt／master.vtt → 落 subtitles.json 並回傳清單。"""
+    for stale in (f"{SUBTITLE_STEM}.srt", f"{SUBTITLE_STEM}.vtt"):
+        (batch_dir / stale).unlink(missing_ok=True)
+    files: list[dict[str, Any]] = []
+    for fmt in subtitle_plan["formats"]:
+        name = f"{SUBTITLE_STEM}.{fmt}"
+        _write_text_atomic(batch_dir / name, _render_subtitles(subtitle_plan["cues"], fmt))
+        files.append({"name": name, "format": fmt, "cue_count": len(subtitle_plan["cues"])})
+    manifest = {
+        "mode": subtitle_plan["mode"],
+        "formats": list(subtitle_plan["formats"]),
+        "files": files,
+        "cue_count": len(subtitle_plan["cues"]),
+        "shots_without_cues": subtitle_plan["shots_without_cues"],
+    }
+    _write_text_atomic(batch_dir / SUBTITLES_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
+    return manifest
+
+
+def _read_subtitles_manifest(batch_dir: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads((batch_dir / SUBTITLES_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def default_run_job(
     batch_dir: Path,
     plan: dict[str, Any],
@@ -278,8 +430,14 @@ async def trigger_output_layer(
             str(resolve_video_file(project_id, str(item.get("shot_id")), media_path))
             for item, media_path in zip(plan["shots"], media_paths)
         ]
+        subtitle_plan = _plan_subtitles(body, plan["shots"], [Path(path) for path in shot_paths])
     except OutputLayerError as exc:
         raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from None
+    try:
+        subtitles = _write_subtitle_artifacts(batch_dir, subtitle_plan)
+    except OSError:
+        raise HTTPException(status_code=500, detail={
+            "code": "SUBTITLE_WRITE_FAILED", "message": "failed to write subtitle artifacts"}) from None
     _write_state(state_file, {
         "status": "running",
         "batch_job_id": body.batch_job_id,
@@ -291,6 +449,7 @@ async def trigger_output_layer(
         "batch_job_id": body.batch_job_id,
         "status": "running",
         "shot_count": len(plan["shots"]),
+        "subtitles": subtitles,
     }
 
 
@@ -304,5 +463,10 @@ async def output_layer_status(
         _load_plan(root, project_id, batch_job_id)
     except OutputLayerError:
         raise HTTPException(status_code=404, detail={"code": "PLAN_NOT_FOUND", "message": "batch plan not found"}) from None
-    state = _read_state(_batch_dir(root, project_id, batch_job_id) / JOB_NAME)
-    return {"batch_job_id": batch_job_id, **state}
+    batch_dir = _batch_dir(root, project_id, batch_job_id)
+    state = _read_state(batch_dir / JOB_NAME)
+    result: dict[str, Any] = {"batch_job_id": batch_job_id, **state}
+    subtitles = _read_subtitles_manifest(batch_dir) if state["status"] != "none" else None
+    if subtitles is not None:
+        result["subtitles"] = subtitles
+    return result
