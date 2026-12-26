@@ -500,3 +500,206 @@ def test_generate_shot_keyframe_empty_character_ids_fails(service: CharacterTurn
             character_ids=[],
             prompt="nothing",
         )
+
+
+# ----------------------------------------------------------------------------
+# Tests: real ComfyUI API workflow payload (live-test P1 regression pins)
+#
+# The legacy request_turnaround submitted the stub body {"seed","text","view"}
+# which is not a ComfyUI node graph; real ComfyUI answered HTTP 500.  These
+# tests pin: /prompt bodies are real API node maps, defaults are 2304x1536
+# @ 6 steps, prompt/seed/view are injected, the workflow file is overridable
+# (never bound to a single model path) and loading fails closed.
+# ----------------------------------------------------------------------------
+
+from app.services.character_turnaround_service import (  # noqa: E402
+    TURNAROUND_DEFAULT_HEIGHT,
+    TURNAROUND_DEFAULT_STEPS,
+    TURNAROUND_DEFAULT_WIDTH,
+    _inject_turnaround_params,
+    _turnaround_workflow_path,
+    _workflow_to_api_nodes,
+)
+
+
+def _capture_prompt_payloads(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Capture every JSON body the service POSTs to ComfyUI /prompt."""
+    import app.services.character_turnaround_service as svc_mod
+
+    captured: list = []
+    real_post = svc_mod.httpx.post
+
+    def _capturing_post(url, json=None, timeout=30.0):
+        captured.append(json)
+        return real_post(url, json=json, timeout=timeout)
+
+    monkeypatch.setattr(svc_mod.httpx, "post", _capturing_post)
+    return captured
+
+
+def test_request_turnaround_submits_real_api_node_graph(
+    service: CharacterTurnaroundService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST /prompt bodies are real ComfyUI API node maps (old stub is gone)."""
+    captured = _capture_prompt_payloads(monkeypatch)
+    service.request_turnaround(
+        project_id=1,
+        character_id=10,
+        prompt="a knight in silver armor",
+        costume_version="cv1",
+        seed=42,
+    )
+
+    assert len(captured) == 3  # front, side, back
+    for payload in captured:
+        assert set(payload) == {"prompt", "client_id"}
+        body = payload["prompt"]
+        assert isinstance(body, dict) and body, "payload must be a node map"
+        for nid, node in body.items():
+            assert isinstance(node, dict)
+            assert isinstance(node.get("class_type"), str) and node["class_type"]
+            assert isinstance(node.get("inputs"), dict)
+        # The legacy non-node-graph stub keys must never appear at top level.
+        assert "view" not in body
+
+
+def test_request_turnaround_defaults_2304x1536_6steps(
+    service: CharacterTurnaroundService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """User-fixed defaults: width 2304, height 1536, steps 6 on every view."""
+    captured = _capture_prompt_payloads(monkeypatch)
+    service.request_turnaround(
+        project_id=1, character_id=11, prompt="full body", costume_version="cv1", seed=7
+    )
+
+    assert len(captured) == 3
+    for payload in captured:
+        body = payload["prompt"]
+        size_nodes = [n for n in body.values() if "width" in n["inputs"]]
+        step_nodes = [n for n in body.values() if "steps" in n["inputs"]]
+        assert size_nodes and step_nodes
+        assert size_nodes[0]["inputs"]["width"] == TURNAROUND_DEFAULT_WIDTH == 2304
+        assert size_nodes[0]["inputs"]["height"] == TURNAROUND_DEFAULT_HEIGHT == 1536
+        assert step_nodes[0]["inputs"]["steps"] == TURNAROUND_DEFAULT_STEPS == 6
+
+
+def test_request_turnaround_injects_prompt_seed_and_view(
+    service: CharacterTurnaroundService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prompt text, seed and per-view markers are injected into the graph."""
+    captured = _capture_prompt_payloads(monkeypatch)
+    service.request_turnaround(
+        project_id=1,
+        character_id=12,
+        prompt="warrior in red armor",
+        costume_version="cv1",
+        seed=42,
+    )
+
+    texts = []
+    for payload, view in zip(captured, ["front", "side", "back"]):
+        body = payload["prompt"]
+        text_nodes = [n for n in body.values() if "text" in n["inputs"]]
+        seed_nodes = [
+            n for n in body.values() if "noise_seed" in n["inputs"] or "seed" in n["inputs"]
+        ]
+        assert len(text_nodes) == 1 and len(seed_nodes) == 1
+        assert "warrior in red armor" in text_nodes[0]["inputs"]["text"]
+        assert f"({view} view)" in text_nodes[0]["inputs"]["text"]
+        seed_val = seed_nodes[0]["inputs"].get(
+            "noise_seed", seed_nodes[0]["inputs"].get("seed")
+        )
+        assert seed_val == 42
+        texts.append(text_nodes[0]["inputs"]["text"])
+    assert len(set(texts)) == 3  # three views produce three distinct prompts
+
+
+def test_turnaround_workflow_env_override(
+    service: CharacterTurnaroundService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """FILMPRINT_TURNAROUND_WORKFLOW swaps the template (not bound to MiniMax)."""
+    custom = {
+        "11": {
+            "class_type": "StubTextEncode",
+            "inputs": {"text": "placeholder", "clip": ["12", 0]},
+        },
+        "12": {"class_type": "StubCLIPLoader", "inputs": {"clip_name": "stub.safetensors"}},
+        "21": {"class_type": "StubNoise", "inputs": {"noise_seed": 0}},
+        "22": {
+            "class_type": "StubLatent",
+            "inputs": {"width": 512, "height": 512, "batch_size": 1},
+        },
+        "31": {"class_type": "StubScheduler", "inputs": {"steps": 20, "model": ["12", 0]}},
+    }
+    wf = tmp_path / "custom_turnaround.json"
+    wf.write_text(json.dumps(custom), encoding="utf-8")
+    monkeypatch.setenv("FILMPRINT_TURNAROUND_WORKFLOW", str(wf))
+
+    captured = _capture_prompt_payloads(monkeypatch)
+    service.request_turnaround(
+        project_id=1,
+        character_id=13,
+        prompt="warrior in red armor",
+        costume_version="cv1",
+        seed=42,
+    )
+
+    body = captured[0]["prompt"]
+    class_types = {n["class_type"] for n in body.values()}
+    assert "StubTextEncode" in class_types
+    assert "UNETLoader" not in class_types  # MiniMax template must not be used
+    assert body["11"]["inputs"]["text"] == "warrior in red armor (front view)"
+    assert body["21"]["inputs"]["noise_seed"] == 42
+    assert body["22"]["inputs"]["width"] == 2304
+    assert body["22"]["inputs"]["height"] == 1536
+    assert body["31"]["inputs"]["steps"] == 6
+
+
+def test_turnaround_workflow_missing_file_fail_closed(
+    service: CharacterTurnaroundService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing workflow file fails closed before any POST is issued."""
+    captured = _capture_prompt_payloads(monkeypatch)
+    monkeypatch.setenv("FILMPRINT_TURNAROUND_WORKFLOW", "does-not-exist.json")
+    with pytest.raises(RuntimeError, match="submission failed"):
+        service.request_turnaround(
+            project_id=1, character_id=14, prompt="x", costume_version="cv1", seed=1
+        )
+    assert captured == []  # nothing reached ComfyUI
+
+
+def test_turnaround_default_workflow_is_committed_template() -> None:
+    """Default path resolves to the committed MiniMax pDMD template in-repo."""
+    path = _turnaround_workflow_path()
+    assert path.is_file(), f"committed template missing: {path.name}"
+    assert path.name == "minimax-h3-image-pdmd-6step-t2i.json"
+    nodes = _workflow_to_api_nodes(json.loads(path.read_text(encoding="utf-8")))
+    class_types = {n["class_type"] for n in nodes.values()}
+    assert {"UNETLoader", "CLIPTextEncode", "RandomNoise", "BasicScheduler"} <= class_types
+
+
+def test_workflow_conversion_fail_closed_units() -> None:
+    """Converter/injector fail closed on unsupported or incomplete workflows."""
+    # API-format passthrough keeps class_type/inputs and string node ids.
+    nodes = _workflow_to_api_nodes({"1": {"class_type": "A", "inputs": {"text": "x"}}})
+    assert nodes == {"1": {"class_type": "A", "inputs": {"text": "x"}}}
+    # API node without inputs mapping is rejected.
+    with pytest.raises(RuntimeError):
+        _workflow_to_api_nodes({"1": {"class_type": "A"}})
+    # UI virtual nodes are rejected.
+    with pytest.raises(RuntimeError):
+        _workflow_to_api_nodes(
+            {"nodes": [{"id": 1, "type": "GetNode", "mode": 0}], "links": []}
+        )
+    # Bypassed UI nodes (mode != 0) are dropped, never executed.
+    nodes = _workflow_to_api_nodes(
+        {"nodes": [{"id": 1, "type": "Note", "mode": 0},
+                   {"id": 2, "type": "B", "mode": 4},
+                   {"id": 3, "type": "C", "mode": 0}], "links": []}
+    )
+    assert "2" not in nodes and "3" in nodes
+    # Injection without a text target fails closed.
+    with pytest.raises(RuntimeError, match="injection targets"):
+        _inject_turnaround_params(
+            {"1": {"class_type": "A", "inputs": {"noise_seed": 0}}}, "p", 1
+        )

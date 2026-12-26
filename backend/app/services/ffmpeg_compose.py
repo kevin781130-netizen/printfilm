@@ -1404,3 +1404,16 @@ def _mix_bgm(video: Path, bgm: Path, output: Path, *, volume: float = 0.22) -> N
             str(output),
         ]
     )
+
+
+def deliver_h3_production(**kwargs):
+    """正式 H3 交付出口（明確接線鉤子）：委派 :func:`h3_production_pipeline.run_h3_delivery`。
+
+    舊的 ``compose_project`` 等呼叫路徑完全不變；只有走此鉤子才會經過全部 H3 閘門。
+    若未提供 ``post_runner``，預設以本模組的 ``_run`` 執行 FFmpeg argv。
+    任一閘門不過即拋 ``H3PipelineError``，不會產出降級成片。
+    """
+    from app.services.h3_production_pipeline import run_h3_delivery  # 延遲匯入，避免循環依賴
+
+    kwargs.setdefault("post_runner", _run)
+    return run_h3_delivery(**kwargs)

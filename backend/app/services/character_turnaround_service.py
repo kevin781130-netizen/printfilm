@@ -268,6 +268,209 @@ def _find_spec_by_task_id(task_id: str) -> Optional[TurnaroundSpec]:
 
 
 # ---------------------------------------------------------------------------
+# Turnaround ComfyUI workflow (real /prompt API node graph)
+# ---------------------------------------------------------------------------
+#
+# Live testing (FP_LIVE_DRAMA_01) showed the legacy stub body
+# ``{"seed", "text", "view"}`` is not a ComfyUI node graph and ComfyUI
+# answers POST /prompt with HTTP 500.  The turnaround now submits a real
+# API-format workflow loaded from an in-repo template with the user-fixed
+# 3-view defaults (2304x1536 @ 6 steps) injected per request.
+
+#: Directory holding committed ComfyUI workflow templates (next to this file).
+_TURNAROUND_WORKFLOW_DIR = (
+    Path(__file__).resolve().parent
+    / "director_modes"
+    / "templates"
+    / "comfyui_workflows"
+)
+#: Default template: MiniMax-H3-Image pDMD 6-step text-to-image.
+_TURNAROUND_WORKFLOW_DEFAULT = "minimax-h3-image-pdmd-6step-t2i.json"
+#: Env override for the workflow file -- the loader is never bound to a
+#: single model path; point this at any UI-graph or API-format workflow.
+_TURNAROUND_WORKFLOW_ENV = "FILMPRINT_TURNAROUND_WORKFLOW"
+
+#: User-fixed turnaround defaults: full-body 3-view is always 2304x1536 @ 6 steps.
+TURNAROUND_DEFAULT_WIDTH = 2304
+TURNAROUND_DEFAULT_HEIGHT = 1536
+TURNAROUND_DEFAULT_STEPS = 6
+
+#: UI-graph-only node types (no class_type; must never reach /prompt).
+_NON_EXECUTABLE_NODE_TYPES = frozenset({"MarkdownNote", "Note"})
+#: UI virtual nodes (GetNode/SetNode) have no API-format representation.
+_VIRTUAL_NODE_TYPES = frozenset({"GetNode", "SetNode"})
+#: UI-only pseudo widgets that must be stripped from API inputs.
+_PSEUDO_WIDGET_KEYS = frozenset({"control_after_generate"})
+
+
+def _turnaround_workflow_path() -> Path:
+    """Resolve the turnaround workflow file (env override wins)."""
+    override = os.environ.get(_TURNAROUND_WORKFLOW_ENV, "").strip()
+    if override:
+        candidate = Path(override)
+        if not candidate.is_absolute():
+            candidate = _TURNAROUND_WORKFLOW_DIR / override
+        return candidate
+    return _TURNAROUND_WORKFLOW_DIR / _TURNAROUND_WORKFLOW_DEFAULT
+
+
+def _load_workflow_json(path: Path) -> dict:
+    """Load a ComfyUI workflow JSON (fail-closed on missing/invalid file)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as e:
+        raise RuntimeError(f"turnaround workflow file not found: {path.name}") from e
+    except (json.JSONDecodeError, OSError) as e:
+        raise RuntimeError(f"turnaround workflow file unreadable: {path.name}") from e
+    if not isinstance(data, dict):
+        raise RuntimeError(f"turnaround workflow must be a JSON object: {path.name}")
+    return data
+
+
+def _workflow_to_api_nodes(data: dict) -> dict:
+    """Normalize a workflow to the ComfyUI ``/prompt`` API node-map format.
+
+    Accepts an API-format node map (``{"<id>": {"class_type", "inputs"}}``)
+    or a ComfyUI UI graph export (``{"nodes": [...], "links": [...]}``) and
+    returns an API-format node map.  Fail-closed: unsupported virtual nodes,
+    unresolvable links, or zero executable nodes raise ``RuntimeError``.
+    """
+    if data and all(isinstance(v, dict) and "class_type" in v for v in data.values()):
+        out: dict = {}
+        for nid, node in data.items():
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                raise RuntimeError(f"workflow node '{nid}' has no inputs mapping")
+            out[str(nid)] = {
+                "class_type": str(node["class_type"]),
+                "inputs": {
+                    str(k): v
+                    for k, v in inputs.items()
+                    if str(k) not in _PSEUDO_WIDGET_KEYS
+                },
+            }
+        return out
+
+    nodes = data.get("nodes")
+    links = data.get("links")
+    if not isinstance(nodes, list) or not isinstance(links, list):
+        raise RuntimeError("unsupported workflow format (need UI graph or API node map)")
+
+    link_src: dict = {}
+    for link in links:
+        if isinstance(link, list) and len(link) >= 4:
+            link_src[int(link[0])] = (int(link[1]), int(link[2]))
+
+    api: dict = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        ntype = str(node.get("type", ""))
+        if ntype in _NON_EXECUTABLE_NODE_TYPES:
+            continue
+        if ntype in _VIRTUAL_NODE_TYPES:
+            raise RuntimeError(f"workflow uses unsupported virtual node '{ntype}'")
+        if int(node.get("mode", 0)) != 0:
+            continue  # muted/bypassed UI node: never execute
+        named = node.get("widgets_values_named")
+        if not isinstance(named, dict):
+            named = {}
+        inputs: dict = {}
+        widget_slot = 0  # positional fallback over widget inputs
+        for entry in node.get("inputs") or []:
+            if not isinstance(entry, dict):
+                continue
+            link_id = entry.get("link")
+            if link_id is not None:
+                src = link_src.get(int(link_id))
+                if src is None:
+                    raise RuntimeError(f"workflow link {link_id} cannot be resolved")
+                inputs[str(entry.get("name"))] = [str(src[0]), src[1]]
+            elif entry.get("widget") is not None:
+                wname = str((entry.get("widget") or {}).get("name") or entry.get("name"))
+                if wname in named:
+                    inputs[wname] = named[wname]
+                else:
+                    wvals = node.get("widgets_values") or []
+                    if widget_slot < len(wvals):
+                        inputs[wname] = wvals[widget_slot]
+                widget_slot += 1
+        api[str(node.get("id"))] = {
+            "class_type": ntype,
+            "inputs": {k: v for k, v in inputs.items() if k not in _PSEUDO_WIDGET_KEYS},
+        }
+    if not api:
+        raise RuntimeError("workflow conversion produced no executable nodes")
+    return api
+
+
+def _inject_turnaround_params(
+    nodes: dict,
+    prompt: str,
+    seed: int,
+    *,
+    width: int = TURNAROUND_DEFAULT_WIDTH,
+    height: int = TURNAROUND_DEFAULT_HEIGHT,
+    steps: int = TURNAROUND_DEFAULT_STEPS,
+) -> dict:
+    """Inject prompt/seed/size/steps into an API node map (fail-closed).
+
+    Injection targets are located by widget-input name (``text``,
+    ``noise_seed``/``seed``, ``width``+``height``, ``steps``) so the loader
+    is not bound to one model or workflow layout.
+    """
+    text_node = seed_node = size_node = steps_node = None
+    for nid in sorted(nodes):
+        inputs = nodes[nid].get("inputs") or {}
+        if text_node is None and "text" in inputs:
+            text_node = nid
+        if seed_node is None and ("noise_seed" in inputs or "seed" in inputs):
+            seed_node = nid
+        if size_node is None and "width" in inputs and "height" in inputs:
+            size_node = nid
+        if steps_node is None and "steps" in inputs:
+            steps_node = nid
+
+    missing: List[str] = []
+    if text_node is None:
+        missing.append("text")
+    if seed_node is None:
+        missing.append("noise_seed/seed")
+    if size_node is None:
+        missing.append("width/height")
+    if steps_node is None:
+        missing.append("steps")
+    if missing:
+        raise RuntimeError(
+            f"turnaround workflow missing injection targets: {', '.join(missing)}"
+        )
+
+    nodes[text_node]["inputs"]["text"] = prompt
+    seed_key = "noise_seed" if "noise_seed" in nodes[seed_node]["inputs"] else "seed"
+    nodes[seed_node]["inputs"][seed_key] = int(seed)
+    nodes[size_node]["inputs"]["width"] = int(width)
+    nodes[size_node]["inputs"]["height"] = int(height)
+    nodes[steps_node]["inputs"]["steps"] = int(steps)
+    return nodes
+
+
+def _build_turnaround_prompt_body(
+    prompt: str,
+    seed: int,
+    *,
+    width: int = TURNAROUND_DEFAULT_WIDTH,
+    height: int = TURNAROUND_DEFAULT_HEIGHT,
+    steps: int = TURNAROUND_DEFAULT_STEPS,
+) -> dict:
+    """Build the ComfyUI ``/prompt`` node-map body for one turnaround view."""
+    data = _load_workflow_json(_turnaround_workflow_path())
+    nodes = _workflow_to_api_nodes(data)
+    return _inject_turnaround_params(
+        nodes, prompt, seed, width=width, height=height, steps=steps
+    )
+
+
+# ---------------------------------------------------------------------------
 # CharacterTurnaroundService
 # ---------------------------------------------------------------------------
 
@@ -312,17 +515,17 @@ class CharacterTurnaroundService:
 
         effective_seed = seed if seed is not None else int(time.time())
 
-        # Build per-view prompt IDs (3 views: front, side, back)
+        # Build per-view prompt IDs (3 views: front, side, back).  Each view
+        # submits a real ComfyUI API node-graph workflow; the view marker is
+        # appended to the prompt so the three generations differ.
         prompt_ids: List[str] = []
         for view in ["front", "side", "back"]:
             try:
-                prompt_ids.append(
-                    _comfy_post_prompt(
-                        {"seed": effective_seed, "text": prompt, "view": view},
-                        "turnaround",
-                    )
+                body = _build_turnaround_prompt_body(
+                    f"{prompt} ({view} view)", effective_seed
                 )
-            except Exception as e:  # any ComfyUI error -> fail-closed
+                prompt_ids.append(_comfy_post_prompt(body, "turnaround"))
+            except Exception as e:  # any ComfyUI/workflow error -> fail-closed
                 raise RuntimeError(
                     f"ComfyUI submission failed for view '{view}': {e}"
                 ) from e

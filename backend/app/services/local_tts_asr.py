@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from app.services.video_gate import video_gate
+from app.services.tts_production_gate import assert_no_sapi
 
 __all__ = [
     "SubtitleCue",
@@ -463,6 +464,7 @@ class LocalTtsAdapter:
 
     # -- execution ----------------------------------------------------------
     def _run(self, argv: Sequence[str], cancel_check: Optional[Callable[[], bool]]) -> subprocess.CompletedProcess:
+        assert_no_sapi(argv)  # H3-P0-B: SAPI voices can never reach production output
         if self._execute is not None:
             return self._execute(list(argv))
         proc = subprocess.Popen(list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
