@@ -62,10 +62,29 @@ test('FU2 U7: DirectorConsolePage default voice is a valid backend voice (kills 
     const next = [...doc.querySelectorAll('button')]
       .find((b) => b.textContent.trim() === '下一步')
     assert.ok(next, '下一步 button must exist')
-    for (let step = 0; step < 3; step += 1) {
-      assert.equal(next.disabled, false, `step ${step} must be proceedable`)
-      await act(async () => next.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
-    }
+    // 三步確認閘門：未確認三視圖鎖定前，下一步必須被擋下（不得自動放行）。
+    assert.equal(next.disabled, true, 'step 1 must be gated until confirmed + turnaround locked')
+    const confirm = [...doc.querySelectorAll('button')].find((b) => /^確認.{1,3}與分鏡$/.test(b.textContent.trim()))
+    assert.ok(confirm, 'confirm-shots button must exist')
+    await act(async () => confirm.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
+    assert.equal(next.disabled, true, 'still gated: turnaround not locked')
+    assert.ok(doc.body.textContent.includes('三視圖尚未通過並鎖定'))
+
+    // 預設音色驗證：直接渲染成片預覽面板（成片步驟現在需 Step 1+2 確認才可到達）。
+    const { default: Panel } = await server.ssrLoadModule('/src/features/director-console/LipsyncFinalPreviewPanel.tsx')
+    const { DEFAULT_DIRECTOR_VOICE } = await server.ssrLoadModule('/src/lib/directorConsole.ts')
+    await act(async () => root.render(createElement(
+      MemoryRouter,
+      { initialEntries: ['/drama/projects/1/director-console'] },
+      createElement(I18nProvider, null,
+        createElement(Routes, null,
+          createElement(Route, {
+            path: '/drama/projects/:id/director-console',
+            element: createElement(Panel, { shots: [], locked: false, voice: DEFAULT_DIRECTOR_VOICE, onVoiceChange: () => {} }),
+          }),
+        ),
+      ),
+    )))
 
     const select = doc.querySelector('#dc-voice')
     assert.ok(select, 'voice select must exist on the final step')

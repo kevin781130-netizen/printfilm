@@ -687,3 +687,12 @@ body:has(.dc-page) .pf-wx-fab-root {
 @media (prefers-reduced-motion: reduce) {
   .dc-approval.is-rotating .dc-view-media img { animation: none; }
 }
+/* 三步確認閘門／白模／批量／模型自選（新增 dc- 類別，不改既有樣式） */
+.dc-gate, .dc-whitebox, .dc-batch, .dc-models { display: grid; gap: 12px; padding: 16px; }
+.dc-gate-state { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.dc-gate-state.is-ok { color: var(--pf-success, #2e7d32); }
+.dc-gate-list { margin: 0; padding-left: 20px; }
+.dc-whitebox-video { width: 100%; max-height: 360px; background: #111; border-radius: 8px; }
+.dc-whitebox-shots { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.dc-whitebox-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.dc-models-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
