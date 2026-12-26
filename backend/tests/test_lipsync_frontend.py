@@ -10,7 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]  # backend/tests/ → repo root
 
 
 def test_lipsync_frontend_node_tests_pass() -> None:
