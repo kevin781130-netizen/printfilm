@@ -114,7 +114,7 @@ test('panel passes the real owner state to runDirectorHistory (no constant-true 
   assert.ok(!source.includes('isOwner: () => true'), 'constant-true owner bypass must not exist')
   // W2915 P2／W2919 P3：錨定結尾且限同行——`isOwner` 後只容同行空白（space/tab）
   // 接 ,/}；`?? true`／`|| true`／`?? false` 與換行續寫（如 `isOwner` 換行後 `?? true`）一律轉紅。
-  assert.match(source, /isOwner:\s*\(\)\s*=>\s*isOwner[ \t]*[,}\r]/, 'runDirectorHistory call site must pass the bare real owner state on the same line (no suffix)')
+  assert.match(source, /isOwner:\s*\(\)\s*=>\s*isOwner[ \t]*[,}]/, 'runDirectorHistory call site must pass the bare real owner state on the same line (no suffix)')
 })
 
 // ── 源級守衛：目錄守衛同款規則＋端點接线核對 ───────────────────────────────
