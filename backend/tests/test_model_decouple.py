@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -121,18 +126,20 @@ def test_manifest_is_all_or_nothing_and_rejects_sapi_dupes_and_bad_shapes(tmp_pa
     assert ei.value.code == "TTS_MANIFEST_TOO_LARGE"
 
 
-def test_qc_gate_follows_registry_and_still_rejects_sapi(monkeypatch):
+def test_qc_gate_uses_explicit_snapshot_and_still_rejects_sapi():
     r = TtsEngineRegistry()
     r.enable("cosyvoice3")
-    monkeypatch.setattr(aesthetic_qc_gate, "enabled_engine_ids", lambda: r.enabled_ids())
     from tests.test_h3_upgrade_e2e import _qc  # type: ignore
     rep = _qc()
     rep["audio"] = {"tts_engine": "cosyvoice3", "voice_naturalness": 4.3, "loudness_lufs": -14.0}
-    res = aesthetic_qc_gate.evaluate_aesthetic_qc(rep)
+    assert "FORBIDDEN_TTS_ENGINE" in aesthetic_qc_gate.evaluate_aesthetic_qc(rep).reasons
+    allowed = r.enabled_ids()
+    r.disable("cosyvoice3")
+    res = aesthetic_qc_gate.evaluate_aesthetic_qc(rep, allowed_tts_engines=allowed)
     assert res.status == "PASS", res.reasons
     for eng in ("qwen3_tts", "sapi", "SAPI", None, 3):
         rep["audio"]["tts_engine"] = eng
-        assert "FORBIDDEN_TTS_ENGINE" in aesthetic_qc_gate.evaluate_aesthetic_qc(rep).reasons
+        assert "FORBIDDEN_TTS_ENGINE" in aesthetic_qc_gate.evaluate_aesthetic_qc(rep, allowed_tts_engines=allowed | {"sapi"}).reasons
 
 
 def test_resolve_tts_model_uses_family_and_requires_enabled(tmp_path):
@@ -276,6 +283,7 @@ def _pipeline_kw(tmp_path, upscaler):
         rife_runner=lambda model, s, part, a, b: part.write_bytes(b"R"),
         post_runner=lambda argv: Path(argv[-1]).write_bytes(b"FINAL"),
         qc_probe=lambda p: _qc(), target_total_sec=120,
+        upscale_probe=lambda p: (1920, 1080),
     ), out
 
 
@@ -405,14 +413,13 @@ def test_extra_options_can_be_registered_but_not_for_managed_caps(catalog, tmp_p
 
 # ---------------------------------------------------------------- HTTP API
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, monkeypatch):
     pytest.importorskip("jose", reason="app.deps needs python-jose (present in filmprint venv, absent in py3.11)")
     from app.api import model_options as mo
 
     app = FastAPI()
     app.include_router(mo.router, prefix="/api")
-    store = SelectionStore(tmp_path, ModelCatalog(TtsEngineRegistry()))
-    app.dependency_overrides[mo.get_store] = lambda: store
+    monkeypatch.setenv("FILMPRINT_MODEL_SELECTION_DIR", str(tmp_path))
 
     async def _owned(project_id: int):
         if project_id != 1:  # 非擁有者／不存在專案
@@ -427,22 +434,170 @@ def client(tmp_path):
 def test_api_list_and_switch(client):
     r = client.get("/api/projects/1/model-options")
     assert r.status_code == 200 and len(r.json()["capabilities"]) == 6
-    r = client.put("/api/projects/1/model-selection", json={"selection": {"video": "minimax-h3-fl2va"}})
+    r = client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"video": "minimax-h3-fl2va"}})
     assert r.status_code == 200
     vid = next(c for c in r.json()["capabilities"] if c["capability"] == "video")
     assert vid["selected"] == "minimax-h3-fl2va" and r.json()["revision"] == 1
 
 
 def test_api_rejects_sapi_unknown_conflict_and_extra_fields(client):
-    assert client.put("/api/projects/1/model-selection", json={"selection": {"tts": "sapi"}}).status_code == 422
-    assert client.put("/api/projects/1/model-selection", json={"selection": {"tts": "qwen3_tts"}}).json()["detail"]["code"] == "OPTION_UNAVAILABLE"
-    assert client.put("/api/projects/1/model-selection", json={"selection": {"video": "x"}, "evil": 1}).status_code == 422
-    assert client.put("/api/projects/1/model-selection", json={"selection": {}}).status_code == 422
-    client.put("/api/projects/1/model-selection", json={"selection": {"music": "ace-step"}})
+    assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"tts": "sapi"}}).status_code == 422
+    assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"tts": "qwen3_tts"}}).json()["detail"]["code"] == "OPTION_UNAVAILABLE"
+    assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"video": "x"}, "evil": 1}).status_code == 422
+    assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {}}).status_code == 422
+    assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"music": "ace-step"}}).status_code == 200
     r = client.put("/api/projects/1/model-selection", json={"selection": {"music": "ace-step"}, "expected_revision": 0})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "REVISION_CONFLICT"
 
 
 def test_api_ownership_is_enforced(client):
     assert client.get("/api/projects/2/model-options").status_code == 404
-    assert client.put("/api/projects/2/model-selection", json={"selection": {"music": "ace-step"}}).status_code == 404
+    assert client.put("/api/projects/2/model-selection", json={"revision": 0, "selection": {"music": "ace-step"}}).status_code == 404
+
+
+@pytest.mark.parametrize("entry", [
+    {"id": "zira"}, {"id": "narrator"}, {"id": "edge_tts"},
+    {"id": "Edge-TTS"}, {"id": "ZIRA"}, {"id": "edge__tts2"},
+    {"id": "espeak"}, {"id": "sam_tts"},
+    {"id": "custom_tts", "family": "my_narrator"},
+    {"id": "custom_tts", "display_name": "Microsoft Zira"},
+])
+def test_external_manifest_cannot_register_or_enable_system_voices(tmp_path, entry):
+    registry = TtsEngineRegistry()
+    path = _manifest(tmp_path, [{"id": "valid_tts"}, {**entry, "enabled": True}])
+    with pytest.raises(TtsRegistryError):
+        registry.load_manifest(path, allow_enable=True)
+    assert registry.enabled_ids() == frozenset({"indextts2"})
+    assert "valid_tts" not in {item["engine_id"] for item in registry.list_specs()}
+
+
+@pytest.mark.parametrize("text", ["\u3002\u3002\u3002", "\u2026\u2026", "!!!"])
+def test_speech_rejects_punctuation_only(text):
+    with pytest.raises(TtsStabilityError, match="TTS_TEXT_EMPTY"):
+        split_sentences(text)
+
+
+def test_sentence_files_do_not_overwrite_existing_audio(tmp_path):
+    original = tmp_path / "s000.wav"
+    original.write_bytes(b"existing")
+
+    def synth(engine, text, path):
+        path.write_bytes(text.encode("utf-8"))
+
+    def asr(path):
+        return path.read_bytes().decode("utf-8")
+
+    result = synthesize_verified("\u4f60\u597d\u3002", engines=["indextts2"], synth=synth, asr=asr, out_dir=tmp_path)
+    assert result[0].path.parent.parent == tmp_path
+    assert asr(result[0].path) == "\u4f60\u597d\u3002"
+    assert original.read_bytes() == b"existing"
+
+
+@pytest.mark.parametrize(("mode", "code"), [
+    ("source", "UPSCALE_OUTPUT_MISSING"),
+    ("unrelated", "UPSCALE_OUTPUT_MISSING"),
+    ("source_hardlink", "UPSCALE_OUTPUT_MISSING"),
+    ("exception", "UPSCALE_RUNNER_FAILED"),
+    ("low_resolution", "UPSCALE_OUTPUT_INVALID"),
+    ("no_resolution", "UPSCALE_OUTPUT_INVALID"),
+])
+def test_upscale_checks_return_value_file_identity_and_dimensions(tmp_path, mode, code):
+    unrelated = tmp_path / "unrelated.mp4"
+    unrelated.write_bytes(b"other")
+
+    class Stage:
+        def run(self, source, target, **kwargs):
+            if mode == "exception":
+                raise RuntimeError("runner failed")
+            if mode == "source_hardlink":
+                os.link(source, target)
+            else:
+                target.write_bytes(b"output")
+            return {"source": source, "unrelated": unrelated}.get(mode, target)
+
+    kw, out = _pipeline_kw(tmp_path, Stage())
+    if mode == "low_resolution":
+        kw["upscale_probe"] = lambda path: (960, 540)
+    if mode == "no_resolution":
+        kw["upscale_probe"] = lambda path: None
+    with pytest.raises(H3PipelineError) as caught:
+        run_h3_delivery(**kw)
+    assert (caught.value.stage, caught.value.code) == ("upscale", code)
+    assert list(out.iterdir()) == []
+    assert unrelated.read_bytes() == b"other"
+
+
+def test_api_requires_revision(client):
+    for revision in ({}, {"revision": None}, {"revision": True}):
+        response = client.put("/api/projects/1/model-selection",
+                              json={"selection": {"music": "ace-step"}, **revision})
+        assert response.status_code == 422
+
+
+def test_api_concurrent_same_revision_only_one_succeeds(client):
+    barrier = threading.Barrier(8)
+
+    def put(_):
+        barrier.wait(timeout=10)
+        response = client.put("/api/projects/1/model-selection",
+                              json={"revision": 0, "selection": {"music": "ace-step"}})
+        return response.status_code, response.json()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(put, range(8)))
+    assert sorted(status for status, _ in results) == [200] + [409] * 7
+    assert all(body["detail"]["code"] == "REVISION_CONFLICT" for status, body in results if status == 409)
+    assert next(body for status, body in results if status == 200)["revision"] == 1
+
+
+def test_independent_processes_share_file_lock(tmp_path):
+    script = """
+from app.services.model_options import ModelCatalog, ModelOptionsError, SelectionStore
+from pathlib import Path
+import sys
+import time
+
+root = Path(sys.argv[1])
+(root / (sys.argv[2] + ".ready")).touch()
+deadline = time.monotonic() + 10
+while not (root / "go").exists():
+    if time.monotonic() >= deadline:
+        raise TimeoutError("missing start marker")
+    time.sleep(0.01)
+try:
+    result = SelectionStore(root, ModelCatalog()).set(7, {"music": "ace-step"}, expected_revision=0)
+    print(result["revision"])
+except ModelOptionsError as error:
+    print(error.code)
+"""
+
+    def write(index):
+        return subprocess.run([sys.executable, "-B", "-c", script, str(tmp_path), str(index)],
+                              cwd=Path(__file__).resolve().parents[1],
+                              capture_output=True, text=True, timeout=20, check=True).stdout.strip()
+
+    import time
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(write, i) for i in range(8)]
+        deadline = time.monotonic() + 10
+        while len(list(tmp_path.glob("*.ready"))) != 8 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        (tmp_path / "go").touch()
+        assert sorted(future.result() for future in futures) == ["1"] + ["REVISION_CONFLICT"] * 7
+
+
+def test_selection_retries_transient_windows_replace(tmp_path, monkeypatch):
+    attempts = 0
+    replace = os.replace
+
+    def transient(source, destination):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise PermissionError("file temporarily held by reader")
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", transient)
+    store = SelectionStore(tmp_path, ModelCatalog())
+    assert store.set(7, {"music": "ace-step"}, expected_revision=0)["revision"] == 1
+    assert attempts == 2

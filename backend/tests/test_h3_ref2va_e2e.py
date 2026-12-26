@@ -164,6 +164,7 @@ def env(tmp_path: Path):
         prompt_spec=copy.deepcopy(b2.SPEC),
         unit_shots=[{"camera_moves": ["slow push in"]}, {"camera_moves": [], "reverse_shot": True}],
         ref2va_runner=ref2va_runner,
+        upscale_probe=lambda p: (1920, 1080),
         upscale_stage=SeedVR2UpscaleStage(idx, runner=up_runner),
         post_runner=post_runner,
         qc_probe=lambda p: b2._report(),

@@ -74,6 +74,7 @@ def env(tmp_path: Path):
     kw = dict(
         shots=_shots(), tts_provider="indextts2", src_video=src, dst=out / "final.mp4",
         src_width=960, src_height=540, src_fps=16,
+        upscale_probe=lambda p: (1920, 1080),
         upscale_stage=SeedVR2UpscaleStage(idx, runner=up_runner),
         rife_index_path=idx, rife_runner=rife_runner, post_runner=post_runner,
         qc_probe=lambda p: _qc(), target_total_sec=120,

@@ -7,7 +7,7 @@
     -> evaluate_aesthetic_qc -> 原子落檔
 
 設計：
-* 所有重活（超分 / 補幀 / FFmpeg / 量測）皆為注入的 runner，本模組不碰 GPU、不啟動行程。
+* Media stages use injected runners. The default upscale probe runs CPU-only ffprobe.
 * 成片先寫到暫存目錄，僅在審美 QC 判 ``PASS`` 後才以 ``os.replace`` 落到 ``dst``；
   因此交付位置上絕不會出現降級或未驗收的成片。
 * ``dst`` 已存在即拒絕（不覆蓋）。
@@ -28,6 +28,7 @@ from app.services.cinema_post_pipeline import (
     SeedVR2UpscaleStage,  # noqa: F401 — 向後相容再匯出（管線已不再 isinstance 綁定）
     build_cinema_post_argv,
 )
+from app.services.ffmpeg_compose import probe_video_dimensions
 from app.services.pacing_policy import PacingError, validate_motion_plan, validate_pacing
 from app.services.rife_interp_stage import RifeError, interpolate
 from app.services.upscale_stage_protocol import UpscaleStage, is_upscale_stage
@@ -35,6 +36,7 @@ from app.services.tts_production_gate import TtsGateError, assert_production_tts
 
 PostRunner = Callable[[list[str]], Any]
 QcProbe = Callable[[Path], Mapping[str, Any]]
+DimensionProbe = Callable[[Path], tuple[int, int] | None]
 
 
 class H3PipelineError(ValueError):
@@ -50,14 +52,39 @@ def _guard(stage: str, exc: Exception) -> H3PipelineError:
     return H3PipelineError(stage, str(getattr(exc, "code", type(exc).__name__)), str(exc)[:300])
 
 
-def _require_output(path: Any) -> None:
-    """超分階段（可為任意實作）必須真的產出非空檔，否則 fail-closed。"""
+def _run_upscale(
+    stage: UpscaleStage, source: Path, target: Path, *, width: int, height: int,
+    spec: DeliverySpec, fps: int, probe: DimensionProbe,
+) -> Path:
+    # Snapshot the designated path before a custom runner can create it.
+    expected = target.resolve()
     try:
-        ok = Path(path).is_file() and Path(path).stat().st_size > 0
-    except (TypeError, ValueError, OSError):
-        ok = False
-    if not ok:
-        raise H3PipelineError("upscale", "UPSCALE_OUTPUT_MISSING", "upscale stage produced no output file")
+        produced = stage.run(
+            source, target, source_width=width, source_height=height,
+            target_width=spec.width, target_height=spec.height, fps=fps,
+        )
+    except CinemaPostError as exc:
+        raise _guard("upscale", exc) from exc
+    except Exception as exc:
+        raise H3PipelineError("upscale", "UPSCALE_RUNNER_FAILED", type(exc).__name__) from exc
+    try:
+        valid = (Path(produced).resolve(strict=True) == expected
+                 and target.resolve(strict=True) == expected and not target.is_symlink()
+                 and target.is_file() and target.stat().st_size > 0
+                 and not target.samefile(source))
+    except (TypeError, ValueError, OSError, RuntimeError):
+        valid = False
+    if not valid:
+        raise H3PipelineError("upscale", "UPSCALE_OUTPUT_MISSING", "expected a new nonempty video at the designated output")
+    try:
+        actual_width, actual_height = probe(target) or (0, 0)
+        valid_dimensions = (type(actual_width) is int and type(actual_height) is int
+                            and actual_width >= spec.width and actual_height >= spec.height)
+    except Exception as exc:
+        raise H3PipelineError("upscale", "UPSCALE_OUTPUT_INVALID", "could not probe output resolution") from exc
+    if not valid_dimensions:
+        raise H3PipelineError("upscale", "UPSCALE_OUTPUT_INVALID", "output resolution is missing or below target")
+    return target
 
 
 def run_h3_delivery(
@@ -83,6 +110,7 @@ def run_h3_delivery(
     lut_cube_path: str | Path | None = None,
     ass_subtitle_path: str | Path | None = None,
     ffmpeg_bin: str = "ffmpeg",
+    upscale_probe: DimensionProbe = probe_video_dimensions,
 ) -> dict[str, Any]:
     """執行正式 H3 交付；成功回傳報告，任何閘門不過即 fail-closed 拋 :class:`H3PipelineError`。"""
     dst_p = Path(dst)
@@ -117,6 +145,7 @@ def run_h3_delivery(
         assert_production_tts_allowed(tts_provider, voice=tts_voice, argv=tts_argv)
     except TtsGateError as exc:
         raise _guard("tts", exc) from exc
+    allowed_tts = frozenset({tts_provider.strip().lower()})
     report["stages"].append("tts")
 
     spec = delivery or DeliverySpec()
@@ -127,16 +156,10 @@ def run_h3_delivery(
     tmp = Path(tempfile.mkdtemp(prefix=".h3tmp-", dir=str(dst_p.parent)))
     try:
         # 4) SeedVR2 超分
-        up = tmp / "upscaled.mp4"
-        try:
-            upscale_stage.run(
-                src_p, up,
-                source_width=src_width, source_height=src_height,
-                target_width=spec.width, target_height=spec.height, fps=fps,
-            )
-        except CinemaPostError as exc:
-            raise _guard("upscale", exc) from exc
-        _require_output(up)
+        up = _run_upscale(
+            upscale_stage, src_p, tmp / "upscaled.mp4",
+            width=src_width, height=src_height, spec=spec, fps=fps, probe=upscale_probe,
+        )
         report["stages"].append("upscale")
 
         # 5) RIFE 補幀（16fps -> 24fps；已是 24fps 則不需補幀，但仍需確認檔案可用）
@@ -173,7 +196,7 @@ def run_h3_delivery(
             qc_report = qc_probe(out_tmp)
         except Exception as exc:
             raise H3PipelineError("qc", "QC_PROBE_FAILED", f"{type(exc).__name__}: {str(exc)[:200]}") from exc
-        verdict = evaluate_aesthetic_qc(qc_report)
+        verdict = evaluate_aesthetic_qc(qc_report, allowed_tts_engines=allowed_tts)
         if verdict.status != "PASS":
             raise H3PipelineError("qc", "QC_FAILED", ",".join(verdict.reasons) or "FAIL")
         audio = qc_report.get("audio") if isinstance(qc_report, Mapping) else None
@@ -245,6 +268,7 @@ def run_h3_ref2va_delivery(
     preset_name: str = "realistic_cinema",
     delivery: DeliverySpec | None = None,
     ffmpeg_bin: str = "ffmpeg",
+    upscale_probe: DimensionProbe = probe_video_dimensions,
 ) -> dict[str, Any]:
     """單一 Ref2VA 文戲單元的正式交付；任何閘門不過即 fail-closed 拋 :class:`H3PipelineError`。"""
     dst_p = Path(dst)
@@ -266,6 +290,7 @@ def run_h3_ref2va_delivery(
         assert_production_tts_allowed(tts_provider)
     except TtsGateError as exc:
         raise _guard("tts", exc) from exc
+    allowed_tts = frozenset({tts_provider.strip().lower()})
 
     # 1) 劇本 -> 單元（本出口只交付恰好 1 個單元；多單元請逐單元呼叫）
     try:
@@ -335,12 +360,10 @@ def run_h3_ref2va_delivery(
         report["stages"].append("ref2va")
 
         # 7) SeedVR2 只放大畫面
-        try:
-            up = upscale_stage.run(raw, tmp / "upscaled.mp4", source_width=width, source_height=height,
-                                   target_width=spec.width, target_height=spec.height, fps=spec.fps)
-        except CinemaPostError as exc:
-            raise _guard("upscale", exc) from exc
-        _require_output(up)
+        up = _run_upscale(
+            upscale_stage, raw, tmp / "upscaled.mp4",
+            width=width, height=height, spec=spec, fps=spec.fps, probe=upscale_probe,
+        )
         report["stages"].append("upscale")
 
         # 8) 電影後期：0 黑邊 scale+crop、原音軌 copy、實測時間戳 ASS
@@ -363,7 +386,7 @@ def run_h3_ref2va_delivery(
             qc_report = qc_probe(out_tmp)
         except Exception as exc:
             raise H3PipelineError("qc", "QC_PROBE_FAILED", f"{type(exc).__name__}: {str(exc)[:200]}") from exc
-        verdict = evaluate_aesthetic_qc(qc_report)
+        verdict = evaluate_aesthetic_qc(qc_report, allowed_tts_engines=allowed_tts)
         if verdict.status != "PASS":
             raise H3PipelineError("qc", "QC_FAILED", ",".join(verdict.reasons) or "FAIL")
         shots_qc = qc_report.get("shots") if isinstance(qc_report, Mapping) else None

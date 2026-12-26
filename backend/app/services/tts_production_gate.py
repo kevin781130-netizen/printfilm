@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,10 @@ _SAPI_RE = re.compile(
     r"sapi|pyttsx3|system\.speech|speechsynthesizer|spvoice|"
     r"microsoft[\s_\-]*(hanhan|huihui|yaoyao|kangkang|zira|david)|"
     r"hanhan|huihui|yaoyao|kangkang",  # 無 Microsoft 前綴（Hanhan Desktop、zh-TW-HanHanRUS）
+    re.IGNORECASE,
+)
+_SYSTEM_ENGINE_RE = re.compile(
+    r"zira|narrator|edge[\s_.\-]*tts|espeak|sam[\s_.\-]*tts",
     re.IGNORECASE,
 )
 _B64_RE = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
@@ -102,6 +107,13 @@ def assert_no_sapi(*values: Any) -> None:
     for v in values:
         if _walk(v, 0, budget):
             raise TtsGateError("SAPI_FORBIDDEN_IN_PRODUCTION", "Windows SAPI voices are forbidden in production output")
+
+
+def assert_no_system_voice(*identifiers: str) -> None:
+    """Reject SAPI and fallback aliases in production engine identity fields."""
+    assert_no_sapi(*identifiers)
+    if any(_SYSTEM_ENGINE_RE.search(unicodedata.normalize("NFKC", item)) for item in identifiers):
+        raise TtsGateError("SAPI_FORBIDDEN_IN_PRODUCTION", "system engines are forbidden in production")
 
 
 def assert_production_tts_allowed(

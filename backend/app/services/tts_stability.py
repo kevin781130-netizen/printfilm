@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,6 +51,7 @@ def split_sentences(text: Any, max_chars: int = 30) -> list[str]:
                 piece = piece[max_chars:].strip()
             if piece:
                 out.append(piece)
+    out = [sentence for sentence in out if _norm(sentence)]
     if not out:
         raise TtsStabilityError("TTS_TEXT_EMPTY", "no speakable sentence")
     if len(out) > MAX_SENTENCES:
@@ -116,7 +119,7 @@ def synthesize_verified(
         raise TtsStabilityError("TTS_OUT_DIR_MISSING", "out_dir must be an existing directory")
 
     results: list[SentenceResult] = []
-    produced: list[Path] = []
+    sentence_dir = Path(tempfile.mkdtemp(prefix=".tts-sentences-", dir=out_p))
     try:
         for idx, sentence in enumerate(sentences):
             attempts = 0
@@ -125,13 +128,12 @@ def synthesize_verified(
             for eid in engines:
                 for _ in range(max_retries + 1):
                     attempts += 1
-                    wav = out_p / f"s{idx:03d}.wav"
+                    wav = sentence_dir / f"s{idx:03d}.wav"
                     wav.unlink(missing_ok=True)
                     try:
                         synth(eid, sentence, wav)
                         if not wav.is_file() or wav.stat().st_size == 0:
                             raise OSError("empty output")
-                        produced.append(wav)
                         heard = asr(wav)
                         cer = char_error_rate(sentence, heard if isinstance(heard, str) else "")
                     except Exception:  # noqa: BLE001 — 任何 runner 失敗都算一次失敗嘗試
@@ -151,7 +153,6 @@ def synthesize_verified(
                     f"sentence {idx} failed on all engines (best CER {best_cer:.2f}, {attempts} attempts)",
                 )
     except BaseException:
-        for p in produced:
-            p.unlink(missing_ok=True)
+        shutil.rmtree(sentence_dir, ignore_errors=True)
         raise
     return results

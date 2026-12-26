@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.services.tts_engine_registry import enabled_engine_ids
+from app.services.tts_production_gate import PRODUCTION_PROVIDERS, TtsGateError, assert_no_system_voice
 
 MAX_STILL_RATIO = 0.10
 MIN_VLM_AESTHETIC_SCORE = 7.0
@@ -75,7 +75,9 @@ class AestheticQcVerdict:
         }
 
 
-def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
+def evaluate_aesthetic_qc(
+    report: Any, *, allowed_tts_engines: frozenset[str] = PRODUCTION_PROVIDERS,
+) -> AestheticQcVerdict:
     """以 fail-closed 語意對短劇成片與分鏡指標做審美 QC 判決。"""
     if not isinstance(report, Mapping):
         return AestheticQcVerdict("FAIL", ("INVALID_REPORT",))
@@ -181,7 +183,11 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
     else:
         raw_engine = audio.get("tts_engine")
         tts_engine = raw_engine.strip().lower() if type(raw_engine) is str else ""
-        if tts_engine not in enabled_engine_ids():
+        try:
+            assert_no_system_voice(tts_engine)
+        except TtsGateError:
+            tts_engine = ""
+        if not tts_engine or tts_engine not in allowed_tts_engines:
             reasons.append("FORBIDDEN_TTS_ENGINE")
         nat = _finite_float(audio.get("voice_naturalness"))
         if nat is None or nat < MIN_VOICE_NATURALNESS:

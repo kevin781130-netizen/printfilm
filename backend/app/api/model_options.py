@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,16 +44,20 @@ async def get_owned_project_id(
 class ModelSelectionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     selection: dict[str, str] = Field(min_length=1, max_length=6, description="能力 → 選項 id")
-    expected_revision: int | None = Field(default=None, ge=0)
+    revision: int = Field(ge=0, strict=True, validation_alias=AliasChoices("revision", "expected_revision"))
 
 
 def _http(exc: ModelOptionsError) -> HTTPException:
-    status = 409 if exc.code == "REVISION_CONFLICT" else 500 if exc.code == "SELECTION_FILE_CORRUPT" else 422
+    status = {
+        "REVISION_CONFLICT": 409,
+        "SELECTION_STORAGE_UNAVAILABLE": 503,
+        "SELECTION_FILE_CORRUPT": 500,
+    }.get(exc.code, 422)
     return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
 
 
 @router.get("/{project_id}/model-options", summary="列出六大能力的可用模型與目前選擇")
-async def list_model_options(project_id: int = Depends(get_owned_project_id), store: SelectionStore = Depends(get_store)) -> dict[str, Any]:
+def list_model_options(project_id: int = Depends(get_owned_project_id), store: SelectionStore = Depends(get_store)) -> dict[str, Any]:
     try:
         return store.overview(project_id)
     except ModelOptionsError as exc:
@@ -61,9 +65,9 @@ async def list_model_options(project_id: int = Depends(get_owned_project_id), st
 
 
 @router.put("/{project_id}/model-selection", summary="切換專案的模型選擇（寫入前逐項驗證，SAPI 永遠拒絕）")
-async def set_model_selection(body: ModelSelectionBody, project_id: int = Depends(get_owned_project_id), store: SelectionStore = Depends(get_store)) -> dict[str, Any]:
+def set_model_selection(body: ModelSelectionBody, project_id: int = Depends(get_owned_project_id), store: SelectionStore = Depends(get_store)) -> dict[str, Any]:
     try:
-        store.set(project_id, body.selection, expected_revision=body.expected_revision)
-        return store.overview(project_id)
+        state = store.set(project_id, body.selection, expected_revision=body.revision)
+        return store.overview(project_id, state=state)
     except ModelOptionsError as exc:
         raise _http(exc) from exc

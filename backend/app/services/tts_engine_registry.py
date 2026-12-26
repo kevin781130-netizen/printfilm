@@ -38,17 +38,21 @@ class TtsEngineSpec:
 
 
 def _validate_id(engine_id: Any) -> str:
-    if type(engine_id) is not str or not _ID_RE.match(engine_id):
+    if type(engine_id) is not str or not _ID_RE.fullmatch(engine_id):
         raise TtsRegistryError("TTS_ENGINE_ID_INVALID", "engine id must match ^[a-z][a-z0-9_]{1,31}$")
-    if any(tok in engine_id for tok in _BANNED_ID_TOKENS):
-        raise TtsRegistryError("SAPI_FORBIDDEN_IN_PRODUCTION", "SAPI-family ids can never be registered")
-    from app.services.tts_production_gate import TtsGateError, assert_no_sapi  # 延後匯入避免循環
-
-    try:
-        assert_no_sapi(engine_id)
-    except TtsGateError as exc:
-        raise TtsRegistryError("SAPI_FORBIDDEN_IN_PRODUCTION", "SAPI-family ids can never be registered") from exc
+    _reject_system_voice(engine_id)
     return engine_id
+
+
+def _reject_system_voice(identifier: str, display_name: str = "") -> None:
+    from app.services.tts_production_gate import TtsGateError, assert_no_system_voice  # ??????
+
+    if any(tok in identifier for tok in _BANNED_ID_TOKENS):
+        raise TtsRegistryError("SAPI_FORBIDDEN_IN_PRODUCTION", "system voices can never be registered")
+    try:
+        assert_no_system_voice(identifier, display_name)
+    except TtsGateError as exc:
+        raise TtsRegistryError("SAPI_FORBIDDEN_IN_PRODUCTION", "system voices can never be registered") from exc
 
 
 _BUILTIN: tuple[TtsEngineSpec, ...] = (
@@ -76,8 +80,9 @@ class TtsEngineRegistry:
         if not isinstance(spec, TtsEngineSpec):
             raise TtsRegistryError("TTS_SPEC_INVALID", "spec must be TtsEngineSpec")
         _validate_id(spec.engine_id)
-        if type(spec.family) is not str or not _ID_RE.match(spec.family):
+        if type(spec.family) is not str or not _ID_RE.fullmatch(spec.family):
             raise TtsRegistryError("TTS_FAMILY_INVALID", "family must match ^[a-z][a-z0-9_]{1,31}$")
+        _reject_system_voice(spec.family, spec.display_name)
         with self._lock:
             if spec.engine_id in self._specs and not replace:
                 raise TtsRegistryError("TTS_ENGINE_EXISTS", f"{spec.engine_id} already registered")

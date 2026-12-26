@@ -12,6 +12,9 @@ import os
 import re
 import tempfile
 import threading
+import time
+from contextlib import contextmanager
+from weakref import WeakValueDictionary
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,6 +27,10 @@ CAPABILITIES = ("llm", "image", "video", "tts", "upscale", "music")
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
 _PROJECT_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 _MAX_FILE_BYTES = 16 * 1024
+_LOCKS_GUARD = threading.Lock()
+_PROJECT_LOCKS: WeakValueDictionary[str, Any] = WeakValueDictionary()
+_LOCK_TIMEOUT = 2.0
+_RETRY_INTERVAL = 0.025
 
 
 class ModelOptionsError(ValueError):
@@ -107,17 +114,65 @@ class ModelCatalog:
         raise ModelOptionsError("OPTION_UNKNOWN", f"{option_id!r} is not an option for {cap}")
 
 
+@contextmanager
+def _project_write_lock(path: Path):
+    key = os.path.normcase(str(path.resolve()))
+    with _LOCKS_GUARD:
+        local_lock = _PROJECT_LOCKS.get(key)
+        if local_lock is None:
+            local_lock = threading.Lock()
+            _PROJECT_LOCKS[key] = local_lock
+    with local_lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Keep the sidecar inode stable across replacements and process exits.
+        with path.with_suffix(".lock").open("a+b") as sidecar:
+            if os.name == "nt":
+                import msvcrt
+
+                def acquire():
+                    sidecar.seek(0)
+                    msvcrt.locking(sidecar.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                def acquire():
+                    fcntl.flock(sidecar, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            deadline = time.monotonic() + _LOCK_TIMEOUT
+            while True:
+                try:
+                    acquire()
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(_RETRY_INTERVAL)
+            # Closing the sidecar releases its OS lock, including on failure.
+            yield
+
+
+def _replace_selection(tmp: str, destination: Path) -> None:
+    deadline = time.monotonic() + _LOCK_TIMEOUT
+    while True:
+        try:
+            os.replace(tmp, destination)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(_RETRY_INTERVAL)
+
+
 class SelectionStore:
     """每專案一個 JSON；project_id 嚴格字元白名單，路徑絕不逃逸 root。"""
 
     def __init__(self, root: str | Path, catalog: ModelCatalog) -> None:
-        self._root = Path(root)
+        self._root = Path(root).resolve()
         self._catalog = catalog
-        self._lock = threading.RLock()
 
     def _path(self, project_id: Any) -> Path:
         pid = str(project_id) if type(project_id) is int else project_id
-        if type(pid) is not str or not _PROJECT_RE.match(pid):
+        if type(pid) is not str or not _PROJECT_RE.fullmatch(pid):
             raise ModelOptionsError("PROJECT_ID_INVALID", "project id invalid")
         return self._root / f"{pid}.model_selection.json"
 
@@ -142,24 +197,25 @@ class SelectionStore:
             raise ModelOptionsError("SELECTION_EMPTY", "updates must be a non-empty object")
         clean = {_check_cap(k): self._catalog.validate_choice(k, v) for k, v in updates.items()}  # 全數驗證後才寫
         p = self._path(project_id)
-        with self._lock:
-            cur = self.get(project_id)
-            if expected_revision is not None and expected_revision != cur["revision"]:
-                raise ModelOptionsError("REVISION_CONFLICT", f"expected {expected_revision}, current {cur['revision']}")
-            new = {"revision": cur["revision"] + 1, "selection": {**cur["selection"], **clean}}
-            self._root.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self._root, suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-                    json.dump(new, fh, ensure_ascii=False)
-                os.replace(tmp, p)
-            except BaseException:
-                Path(tmp).unlink(missing_ok=True)
-                raise
+        try:
+            with _project_write_lock(p):
+                cur = self.get(project_id)
+                if expected_revision is not None and expected_revision != cur["revision"]:
+                    raise ModelOptionsError("REVISION_CONFLICT", f"expected {expected_revision}, current {cur['revision']}")
+                new = {"revision": cur["revision"] + 1, "selection": {**cur["selection"], **clean}}
+                fd, tmp = tempfile.mkstemp(dir=self._root, suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                        json.dump(new, fh, ensure_ascii=False)
+                    _replace_selection(tmp, p)
+                finally:
+                    Path(tmp).unlink(missing_ok=True)
+        except OSError as exc:
+            raise ModelOptionsError("SELECTION_STORAGE_UNAVAILABLE", "selection could not be persisted") from exc
         return new
 
-    def overview(self, project_id: Any) -> dict[str, Any]:
-        cur = self.get(project_id)
+    def overview(self, project_id: Any, *, state: dict[str, Any] | None = None) -> dict[str, Any]:
+        cur = self.get(project_id) if state is None else state
         return {
             "revision": cur["revision"],
             "capabilities": [
