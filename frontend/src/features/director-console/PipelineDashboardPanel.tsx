@@ -58,7 +58,7 @@ export default function PipelineDashboardPanel({ projectId }: Props) {
     setMessage(null)
     const outcome: PipelineDashboardOutcome = await runPipelineDashboard(
       {
-        isOwner: () => true,
+        isOwner: () => isOwner,
         status: () => fetchPipelineStatus(projectId),
         watch,
         shouldStop: () => stopRef.current,

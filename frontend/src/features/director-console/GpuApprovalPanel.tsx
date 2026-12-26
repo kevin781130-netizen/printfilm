@@ -57,7 +57,7 @@ export default function GpuApprovalPanel({ projectId, batchPlan, videoModelId }:
     setMessage(null)
     const outcome: GpuLoopOutcome = await runGpuLoop(
       {
-        isOwner: () => true,
+        isOwner: () => isOwner,
         fetchView: () => productionApi.view(projectId),
         dispatch: (shotId, params) => productionApi.dispatch(projectId, shotId, params),
         task: (shotId) => productionApi.task(projectId, shotId),

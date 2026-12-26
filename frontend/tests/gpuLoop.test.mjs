@@ -158,3 +158,12 @@ test('runGpuLoop: shouldStop cancels and calls cancel once', async () => {
   assert.deepStrictEqual(out.phase, 'cancelled')
   assert.deepStrictEqual(cancelCalls, 1)
 })
+
+// ── 源級守衛：owner gate 不得被常數旁路（tsx 無法被 node 載入，改掃原始碼）──
+
+test('panel passes the real owner state to runGpuLoop (no constant-true bypass)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(new URL('../src/features/director-console/GpuApprovalPanel.tsx', import.meta.url), 'utf8')
+  assert.ok(!source.includes('isOwner: () => true'), 'constant-true owner bypass must not exist')
+  assert.match(source, /isOwner:\s*\(\)\s*=>\s*isOwner\b/, 'runGpuLoop call site must pass the real owner state variable')
+})

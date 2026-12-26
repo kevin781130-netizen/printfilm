@@ -53,7 +53,7 @@ export default function OutputLayerPanel({ projectId, batchPlan }: Props) {
     setMessage(null)
     const outcome: OutputLayerOutcome = await runOutputLayer(
       {
-        isOwner: () => true,
+        isOwner: () => isOwner,
         trigger: () => triggerOutputLayer(projectId, batchPlan.batchJobId),
         status: () => fetchOutputLayerStatus(projectId, batchPlan.batchJobId),
         shouldStop: () => stopRef.current,
