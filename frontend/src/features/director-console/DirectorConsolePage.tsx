@@ -47,6 +47,7 @@ import ConfirmationCardPanel from './ConfirmationCardPanel'
 import GateStatusPanel from './GateStatusPanel'
 import WhiteboxPreviewPanel from './WhiteboxPreviewPanel'
 import BatchGeneratePanel from './BatchGeneratePanel'
+import GpuApprovalPanel from './GpuApprovalPanel'
 import DirectorSplit from './DirectorSplit'
 import Step1SummaryPanel from './Step1SummaryPanel'
 import ShotAssessmentPanel from './ShotAssessmentPanel'
@@ -458,6 +459,11 @@ export default function DirectorConsolePage() {
                     done={batchPlan !== null}
                     message={batchMessage}
                     onStart={onStartBatch}
+                  />
+                  <GpuApprovalPanel
+                    projectId={projectId}
+                    batchPlan={batchPlan}
+                    videoModelId={models.capabilities.find((c) => c.capability === 'video')?.selected ?? null}
                   />
                 </>
               }
