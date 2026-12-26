@@ -7,14 +7,19 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from app.services.blocking import runner as runner_mod
 from app.services.blocking.runner import (
     BlockingRenderError,
     MIN_MEAN_LUMINANCE,
+    probe_video,
     resolve_blender_bin,
+    resolve_ffmpeg_bin,
     run_blocking_preview,
 )
 from app.services.blocking.schema import (
@@ -220,19 +225,39 @@ _REAL_SMOKE = bool(BLENDER_BIN) and Path(BLENDER_BIN).is_file()
 def test_real_blender_two_character_reverse_smoke(tmp_path):
     out_dir = tmp_path / "blocking_out"
     result = run_blocking_preview(_spec(), out_dir, blender_bin=BLENDER_BIN, timeout=300)
-    assert result["frame_count"] == 24
+    assert result["frame_count"] == 24 and result["video_frames"] == 24
     assert result["duration_sec"] == 1.0
     manifest = result["manifest"]
     assert manifest["fps"] == 24
     assert len(manifest["per_frame_mean_luminance"]) == 24
-    assert all(mean >= MIN_MEAN_LUMINANCE for mean in manifest["per_frame_mean_luminance"])
+    assert all(10.0 <= mean <= 250.0 for mean in manifest["per_frame_mean_luminance"])  # 非黑屏也非全白
+    video = Path(result["video_path"])
+    assert video.is_file() and video.stat().st_size > 0
+    assert result["min_frame_variance"] > 1.0
+    render = Path(result["frames_dir"])
     for index in range(24):
-        png = out_dir / f"frame_{index + 1:04d}.png"
+        png = render / f"frame_{index + 1:04d}.png"
         assert png.is_file() and png.stat().st_size > 0
-    assert (out_dir / "blocking.blend").is_file()
+    assert (render / "blocking.blend").is_file()
     assert (out_dir / "blocking_spec.json").is_file()
-    # 非黑屏也非全白（Workbench 浅灰场景应有中间调）。
-    assert all(10.0 <= mean <= 250.0 for mean in manifest["per_frame_mean_luminance"])
+    # 兩個角色色標都在畫面中：中間幀左右半邊各有足夠的「有色」像素（灰白場景 chroma≈0）。
+    ffmpeg = resolve_ffmpeg_bin()
+    w, h = 256, 144
+    raw = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", str(video), "-vf", f"scale={w}:{h}:flags=area,format=rgb24", "-f", "rawvideo", "-"],
+        capture_output=True, check=True, timeout=120,
+    ).stdout
+    frame = raw[12 * w * h * 3:13 * w * h * 3]
+    left = right = 0
+    for y in range(h):
+        for x in range(w):
+            r, g, b = frame[(y * w + x) * 3:(y * w + x) * 3 + 3]
+            if max(r, g, b) - min(r, g, b) >= 8:
+                if x < w // 2:
+                    left += 1
+                else:
+                    right += 1
+    assert left > 100 and right > 100, (left, right)
 
 
 @pytest.mark.skipif(not _REAL_SMOKE, reason="BLENDER_BIN not set (real-machine smoke skipped)")
@@ -241,3 +266,154 @@ def test_real_blender_rejects_invalid_spec_before_render(tmp_path):
     bad["fps"] = 30
     with pytest.raises(BlockingSpecError):
         run_blocking_preview(bad, tmp_path / "out2", blender_bin=BLENDER_BIN, timeout=60)
+
+# ============================ runner 驗證邏輯（假 Blender／真 ffmpeg；不需 Blender） ============================
+
+_HAS_FFMPEG = shutil.which("ffmpeg") is not None
+needs_ffmpeg = pytest.mark.skipif(not _HAS_FFMPEG, reason="ffmpeg not on PATH")
+
+
+def _fake_blender(tmp_path):
+    f = tmp_path / "blender-fake"
+    f.write_text("x", encoding="utf-8")
+    return str(f)
+
+
+def _make_png_sequence(render_dir: Path, frames: int, *, blank: bool = False) -> None:
+    render_dir.mkdir(parents=True, exist_ok=True)
+    src = "color=c=black:s=128x72" if blank else "testsrc=s=128x72"
+    subprocess.run(
+        [resolve_ffmpeg_bin(), "-v", "error", "-y", "-f", "lavfi", "-i", src, "-frames:v", str(frames),
+         str(render_dir / "frame_%04d.png")],
+        check=True, timeout=60,
+    )
+
+
+def _install_fake_run(monkeypatch, *, frames=24, blank=False, manifest_over=None, returncode=0, skip_manifest=False, drop_png=None):
+    """攔截 Blender 呼叫（argv 含 --background）；ffmpeg 呼叫照常真跑。"""
+    real_run = subprocess.run
+
+    def fake_run(cmd, *a, **kw):
+        if "--background" not in cmd:
+            return real_run(cmd, *a, **kw)
+        render_dir = Path(cmd[-1])
+        if returncode == 0:
+            _make_png_sequence(render_dir, frames, blank=blank)
+            if drop_png:
+                (render_dir / f"frame_{drop_png:04d}.png").unlink()
+            if not skip_manifest:
+                manifest = {"frame_count": frames, "fps": 24, "duration_sec": frames / 24.0,
+                            "per_frame_mean_luminance": [100.0] * frames}
+                manifest.update(manifest_over or {})
+                (render_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, returncode, stdout="", stderr="boom")
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
+
+
+@needs_ffmpeg
+def test_runner_happy_path_with_fake_blender(tmp_path, monkeypatch):
+    _install_fake_run(monkeypatch)
+    result = run_blocking_preview(_spec(), tmp_path / "o", blender_bin=_fake_blender(tmp_path))
+    assert result["video_frames"] == 24 and Path(result["video_path"]).is_file()
+    assert result["min_frame_variance"] > 1.0
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "kwargs,code",
+    [
+        ({"returncode": 1}, "BLENDER_FAILED"),
+        ({"skip_manifest": True}, "MISSING_MANIFEST"),
+        ({"manifest_over": {"frame_count": 23}}, "FRAME_COUNT_MISMATCH"),
+        ({"manifest_over": {"fps": 30}}, "FPS_MISMATCH"),
+        ({"manifest_over": {"duration_sec": 2.0}}, "DURATION_MISMATCH"),
+        ({"manifest_over": {"per_frame_mean_luminance": [100.0] * 23}}, "BAD_MEANS"),
+        ({"manifest_over": {"per_frame_mean_luminance": [0.0] * 24}}, "BLACK_FRAME"),
+        ({"manifest_over": {"per_frame_mean_luminance": [float("nan")] * 24}}, "BLACK_FRAME"),
+        ({"drop_png": 5}, "MISSING_FRAME"),
+        ({"blank": True}, "BLANK_FRAME"),  # manifest 謊報有亮度，但解碼後實為全黑 → 獨立驗證擋下
+    ],
+)
+def test_runner_fail_closed_on_bad_blender_output(tmp_path, monkeypatch, kwargs, code):
+    _install_fake_run(monkeypatch, **kwargs)
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), tmp_path / "o", blender_bin=_fake_blender(tmp_path))
+    assert ei.value.code == code, str(ei.value)
+
+
+def test_runner_timeout_maps_to_stable_code(tmp_path, monkeypatch):
+    def fake_run(cmd, *a, **kw):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), tmp_path / "o", blender_bin=_fake_blender(tmp_path))
+    assert ei.value.code == "BLENDER_TIMEOUT"
+
+
+def test_runner_refuses_non_empty_out_dir_so_stale_frames_cannot_pass(tmp_path):
+    out = tmp_path / "o"
+    out.mkdir()
+    (out / "stale.png").write_bytes(b"x")
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), out, blender_bin=_fake_blender(tmp_path))
+    assert ei.value.code == "OUT_DIR_NOT_EMPTY"
+    f = tmp_path / "file"
+    f.write_text("x", encoding="utf-8")
+    with pytest.raises(BlockingRenderError):
+        run_blocking_preview(_spec(), f, blender_bin=_fake_blender(tmp_path))
+
+
+def test_ffmpeg_resolution_is_env_or_path_and_fail_closed(tmp_path, monkeypatch):
+    monkeypatch.delenv("FFMPEG_BIN", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(BlockingRenderError) as ei:
+        resolve_ffmpeg_bin()
+    assert ei.value.code == "FFMPEG_NOT_FOUND"
+    monkeypatch.setenv("FFMPEG_BIN", str(tmp_path / "nope"))
+    with pytest.raises(BlockingRenderError):
+        resolve_ffmpeg_bin()
+
+
+@needs_ffmpeg
+def test_probe_video_distinguishes_blank_from_content(tmp_path):
+    ff = resolve_ffmpeg_bin()
+    for name, src, expect_content in (("black", "color=c=black:s=128x72", False), ("test", "testsrc=s=128x72", True)):
+        out = tmp_path / f"{name}.mp4"
+        subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", src, "-frames:v", "5", "-pix_fmt", "yuv420p", str(out)], check=True, timeout=60)
+        n, variances = probe_video(ff, out)
+        assert n == 5
+        assert (min(variances) > 1.0) is expect_content
+    garbage = tmp_path / "g.mp4"
+    garbage.write_bytes(b"not a video")
+    with pytest.raises(BlockingRenderError) as ei:
+        probe_video(ff, garbage)
+    assert ei.value.code == "VIDEO_DECODE_FAILED"
+
+
+@needs_ffmpeg
+def test_video_frame_count_is_checked_independently_of_manifest(tmp_path, monkeypatch):
+    _install_fake_run(monkeypatch)
+    real_encode = runner_mod._encode_mp4
+
+    def short_encode(ffmpeg, frames_dir, video):  # 只封裝 10 幀：manifest／PNG 皆謊稱 24
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-framerate", "24", "-i", str(frames_dir / "frame_%04d.png"),
+                        "-frames:v", "10", "-pix_fmt", "yuv420p", str(video)], check=True, timeout=60)
+
+    monkeypatch.setattr(runner_mod, "_encode_mp4", short_encode)
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), tmp_path / "o", blender_bin=_fake_blender(tmp_path))
+    assert ei.value.code == "VIDEO_FRAME_COUNT_MISMATCH"
+    assert real_encode is not short_encode
+
+
+def test_probe_video_rejects_misaligned_or_empty_stream(tmp_path, monkeypatch):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    for payload in (b"", b"\x01" * (64 * 36 * 3 + 5)):
+        monkeypatch.setattr(runner_mod.subprocess, "run",
+                            lambda cmd, *a, _p=payload, **kw: subprocess.CompletedProcess(cmd, 0, stdout=_p, stderr=b""))
+        with pytest.raises(BlockingRenderError) as ei:
+            probe_video("ffmpeg", video)
+        assert ei.value.code == "VIDEO_DECODE_FAILED"

@@ -3,6 +3,7 @@
 - **不寫死任何個人本機路徑**：Blender 執行檔只能來自显式參數或 ``BLENDER_BIN`` 環境變數；
   缺漏即 ``BLENDER_BIN_MISSING``（fail-closed，不猜測安裝位置）。
 - 呼叫形態：``blender --background --python blender_blocking_script.py -- spec.json out_dir``。
+- 輸出目錄必須全新或為空；PNG 序列放 ``render/``，ffmpeg 封裝 ``blocking_preview.mp4``，再獨立解碼驗證幀數與 RGB 變異數。
 - 驗證：manifest.json 幀數＝round(duration_sec×24)、逐幀 PNG 存在且非零、
   逐幀平均亮度 > 門檻（非黑屏）、時長一致。任何一項不過即 ``BlockingRenderError``。
 - 純 stdlib（subprocess/json/os）；本模組不在 Blender 內执行，可被一般 Python import。
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,10 @@ from .schema import FPS, BlockingSpecError, load_spec_file, total_frames_for, va
 
 DEFAULT_TIMEOUT_SEC = 600
 MIN_MEAN_LUMINANCE = 5.0  # 0..255 平均亮度下限；Workbench 浅灰场景远高于此，黑屏≈0
+MIN_FRAME_VARIANCE = 1.0  # 解碼後每幀 RGB 變異數下限；全黑／純色空幀 ≈ 0
+ENCODE_TIMEOUT_SEC = 300
+_PROBE_W, _PROBE_H = 64, 36
+VIDEO_NAME = "blocking_preview.mp4"
 
 
 class BlockingRenderError(ValueError):
@@ -43,6 +49,48 @@ def resolve_blender_bin(explicit: str | None = None) -> str:
     return str(path)
 
 
+def resolve_ffmpeg_bin(explicit: str | None = None) -> str:
+    """解析 ffmpeg：显式參數 > ``FFMPEG_BIN`` > PATH 上的 ffmpeg；找不到即 fail-closed。"""
+    candidate = (explicit or os.environ.get("FFMPEG_BIN", "")).strip() or (shutil.which("ffmpeg") or "")
+    if not candidate or not Path(candidate).is_file():
+        raise BlockingRenderError("FFMPEG_NOT_FOUND", "set FFMPEG_BIN or put ffmpeg on PATH")
+    return candidate
+
+
+def _encode_mp4(ffmpeg: str, frames_dir: Path, video: Path) -> None:
+    cmd = [ffmpeg, "-v", "error", "-y", "-framerate", str(FPS), "-i", str(frames_dir / "frame_%04d.png"),
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", "-r", str(FPS), "-an", str(video)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=ENCODE_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        raise BlockingRenderError("FFMPEG_TIMEOUT", "mp4 encode timed out") from None
+    except OSError as exc:
+        raise BlockingRenderError("FFMPEG_SPAWN_FAILED", type(exc).__name__) from None
+    if proc.returncode != 0 or not video.is_file() or video.stat().st_size == 0:
+        tail = proc.stderr.decode("utf-8", "replace").strip().splitlines()[-2:]
+        raise BlockingRenderError("FFMPEG_FAILED", f"exit {proc.returncode}: {' | '.join(tail)[:300]}")
+
+
+def probe_video(ffmpeg: str, video: Path) -> tuple[int, list[float]]:
+    """獨立解碼 MP4（縮成 64x36 RGB）→ (幀數, 每幀 RGB 變異數)；不信任 Blender 自報數字。"""
+    cmd = [ffmpeg, "-v", "error", "-i", str(video), "-vf", f"scale={_PROBE_W}:{_PROBE_H}:flags=area,format=rgb24",
+           "-f", "rawvideo", "-"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=ENCODE_TIMEOUT_SEC)
+    except (subprocess.TimeoutExpired, OSError):
+        raise BlockingRenderError("VIDEO_DECODE_FAILED", "cannot decode output mp4") from None
+    size = _PROBE_W * _PROBE_H * 3
+    data = proc.stdout
+    if proc.returncode != 0 or not data or len(data) % size != 0:
+        raise BlockingRenderError("VIDEO_DECODE_FAILED", "decoded stream is empty or misaligned")
+    variances: list[float] = []
+    for offset in range(0, len(data), size):
+        frame = data[offset:offset + size]
+        mean = sum(frame) / size
+        variances.append(sum((b - mean) ** 2 for b in frame) / size)
+    return len(data) // size, variances
+
+
 def script_path() -> Path:
     return Path(__file__).with_name("blender_blocking_script.py")
 
@@ -52,6 +100,7 @@ def run_blocking_preview(
     out_dir: str | Path,
     *,
     blender_bin: str | None = None,
+    ffmpeg_bin: str | None = None,
     timeout: float = DEFAULT_TIMEOUT_SEC,
 ) -> dict[str, Any]:
     """驗證契約→呼叫 Blender→驗證輸出；回傳 {output_dir, frame_count, duration_sec, manifest}。
@@ -63,8 +112,13 @@ def run_blocking_preview(
     except BlockingSpecError:
         raise
     blender = resolve_blender_bin(blender_bin)
+    ffmpeg = resolve_ffmpeg_bin(ffmpeg_bin)
     destination = Path(out_dir)
+    if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+        # 舊檔（殘留的幀／manifest）可能讓驗證誤放行；一律要求全新或空目錄。
+        raise BlockingRenderError("OUT_DIR_NOT_EMPTY", "out_dir must not exist or must be an empty directory")
     destination.mkdir(parents=True, exist_ok=True)
+    render_dir = destination / "render"
     spec_file = destination / "blocking_spec.json"
     spec_file.write_text(json.dumps(validated, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -75,7 +129,7 @@ def run_blocking_preview(
         str(script_path()),
         "--",
         str(spec_file),
-        str(destination),
+        str(render_dir),
     ]
     try:
         proc = subprocess.run(
@@ -97,7 +151,7 @@ def run_blocking_preview(
             f"exit {proc.returncode}: {' | '.join(tail)[:400] or 'no output'}",
         )
 
-    manifest_file = destination / "manifest.json"
+    manifest_file = render_dir / "manifest.json"
     if not manifest_file.is_file():
         raise BlockingRenderError("MISSING_MANIFEST", "Blender finished but manifest.json is absent")
     try:
@@ -128,13 +182,26 @@ def run_blocking_preview(
             )
 
     for index in range(expected_frames):
-        png = destination / f"frame_{index + 1:04d}.png"
+        png = render_dir / f"frame_{index + 1:04d}.png"
         if not png.is_file() or png.stat().st_size == 0:
             raise BlockingRenderError("MISSING_FRAME", f"frame file absent or empty: {png.name}")
 
+    video = destination / VIDEO_NAME
+    _encode_mp4(ffmpeg, render_dir, video)
+    decoded_frames, variances = probe_video(ffmpeg, video)
+    if decoded_frames != expected_frames:
+        raise BlockingRenderError("VIDEO_FRAME_COUNT_MISMATCH", f"mp4 has {decoded_frames} frames, expected {expected_frames}")
+    for index, var in enumerate(variances):
+        if not var > MIN_FRAME_VARIANCE:  # 也擋 NaN
+            raise BlockingRenderError("BLANK_FRAME", f"decoded frame {index + 1} RGB variance {var:.3f} <= {MIN_FRAME_VARIANCE}")
+
     return {
         "output_dir": str(destination),
+        "video_path": str(video),
+        "frames_dir": str(render_dir),
         "frame_count": expected_frames,
+        "video_frames": decoded_frames,
         "duration_sec": expected_frames / FPS,
+        "min_frame_variance": min(variances),
         "manifest": manifest,
     }
