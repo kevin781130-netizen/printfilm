@@ -406,6 +406,7 @@ def test_extra_options_can_be_registered_but_not_for_managed_caps(catalog, tmp_p
 # ---------------------------------------------------------------- HTTP API
 @pytest.fixture
 def client(tmp_path):
+    pytest.importorskip("jose", reason="app.deps needs python-jose (present in filmprint venv, absent in py3.11)")
     from app.api import model_options as mo
 
     app = FastAPI()
