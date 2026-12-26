@@ -15,8 +15,22 @@ import {
 export type BlockingLevel = 'recommended' | 'ambiguous' | 'skippable'
 export type BlockingDecision = 'use' | 'skip'
 
+/** 導演判定三態（與後端 director-blocking-judge 純函式同詞彙）。 */
+export type BlockingVerdict = 'WHITEBOX' | 'REVIEW' | 'SKIP'
+
+export const VERDICT_BY_LEVEL: Record<BlockingLevel, BlockingVerdict> = {
+  recommended: 'WHITEBOX',
+  ambiguous: 'REVIEW',
+  skippable: 'SKIP',
+}
+
+export function verdictFor(level: BlockingLevel): BlockingVerdict {
+  return VERDICT_BY_LEVEL[level]
+}
+
 export interface ShotAssessment {
   level: BlockingLevel
+  verdict: BlockingVerdict
   reasons: string[]
 }
 
@@ -42,10 +56,10 @@ function hits(text: string, zh: string[], enRe: RegExp): string[] {
 export function assessShotBlocking(shot: Pick<DirectorShot, 'narration' | 'visual'>): ShotAssessment {
   const text = `${shot.narration ?? ''} ${shot.visual ?? ''}`
   const motion = hits(text, MOTION_ZH, MOTION_EN_RE)
-  if (motion.length > 0) return { level: 'recommended', reasons: [...new Set(motion)] }
+  if (motion.length > 0) return { level: 'recommended', verdict: 'WHITEBOX', reasons: [...new Set(motion)] }
   const stat = hits(text, STATIC_ZH, STATIC_EN_RE)
-  if (stat.length > 0) return { level: 'skippable', reasons: [...new Set(stat)] }
-  return { level: 'ambiguous', reasons: [] }
+  if (stat.length > 0) return { level: 'skippable', verdict: 'SKIP', reasons: [...new Set(stat)] }
+  return { level: 'ambiguous', verdict: 'REVIEW', reasons: [] }
 }
 
 /** 自動評估對應的預設決定：只有明確靜態才預設跳過。 */

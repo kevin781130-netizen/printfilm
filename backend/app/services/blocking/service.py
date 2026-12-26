@@ -18,8 +18,8 @@ from typing import Any, Callable
 from .runner import BlockingRenderError, run_blocking_preview, VIDEO_NAME
 from .schema import validate_spec
 
-_JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-_PROJECT_RE = re.compile(r"^[0-9]{1,18}$")
+_JOB_RE = re.compile(r"^[0-9a-f]{32}\Z")
+_PROJECT_RE = re.compile(r"^[0-9]{1,18}\Z")
 _MAX_LATEST_BYTES = 256 * 1024
 
 Runner = Callable[..., dict[str, Any]]

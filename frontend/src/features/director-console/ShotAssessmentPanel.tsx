@@ -7,7 +7,7 @@ type Props = {
   onDecide: (shotId: string, decision: BlockingDecision) => void
 }
 
-const LEVEL_TEXT = { recommended: '建議白模（強運鏡／大走位）', ambiguous: '不確定（預設使用白模）', skippable: '可跳過（靜態／特寫對話）' } as const
+const LEVEL_TEXT = { recommended: 'WHITEBOX｜建議白模（強運鏡／大走位）', ambiguous: 'REVIEW｜不確定（預設使用白模，可交人複核）', skippable: 'SKIP｜可跳過（靜態／特寫對話）' } as const
 
 /** Step 2 左側：逐鏡白模按需評估；使用者可逐鏡覆寫，不強迫每鏡都跑白模。 */
 export default function ShotAssessmentPanel({ shots, decisions, onDecide }: Props) {

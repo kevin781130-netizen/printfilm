@@ -39,14 +39,14 @@ def test_plan_burned_default_atomic_and_never_started(tmp_path):
     assert [p.name for p in (tmp_path / "1").iterdir()] == [plan["batch_job_id"]]  # 無暫存殘留
 
 
-def test_plan_clean_feed_writes_cutpilot_handoff(tmp_path):
+def test_plan_clean_feed_defers_cutpilot_handoff_to_output_layer(tmp_path):
     plan = _create(BatchPlanService(tmp_path), burn_subtitles=False)
-    assert plan["subtitle_mode"] == "clean_feed" and plan["cutpilot_handoff"] == "cutpilot_handoff.json"
+    assert plan["subtitle_mode"] == "clean_feed"
+    assert plan["cutpilot_handoff"] == "deferred_to_output_layer"
     d = tmp_path / "1" / plan["batch_job_id"]
-    h = json.loads((d / "cutpilot_handoff.json").read_text(encoding="utf-8"))
-    assert h["schema"] == "filmprint.cutpilot_handoff/v1" and h["clean_feed"] is True and h["subtitles_burned"] is False
-    assert [s["cues_file"] for s in h["shots"]] == ["s1.cues.json", "s2.cues.json"]
-    assert str(tmp_path) not in json.dumps(h) and str(tmp_path) not in json.dumps(plan)
+    # CutPilot 契約需要真實母帶 sha256——計畫期不落地，改由無字幕輸出層產出。
+    assert not (d / "cutpilot_handoff.json").exists()
+    assert str(tmp_path) not in json.dumps(plan)
 
 
 @pytest.mark.parametrize("bad", [None, "false", 0, 1, "no"])
@@ -114,10 +114,54 @@ def test_shot_list_validation(tmp_path, shots):
 
 def test_write_failure_leaves_no_partial_dir(tmp_path, monkeypatch):
     svc = BatchPlanService(tmp_path)
-    monkeypatch.setattr(BatchPlanService, "_handoff", staticmethod(lambda plan: (_ for _ in ()).throw(OSError("disk"))))
+
+    def boom(path, data):
+        raise OSError("disk")
+
+    monkeypatch.setattr(BatchPlanService, "_write_json", staticmethod(boom))
     with pytest.raises(OSError):
         _create(svc, burn_subtitles=False)
     assert list((tmp_path / "1").iterdir()) == []
+
+
+def test_shot_id_rejects_trailing_newline(tmp_path):
+    # `$` 在 Python re 會匹配結尾換行前——帳本/檔名等 ID 一律 \Z 明確拒收。
+    svc = BatchPlanService(tmp_path)
+    with pytest.raises(BatchPlanError) as e:
+        _create(svc, shots=[{"shot_id": "a\n", "duration_sec": 1, "blocking": "skip"}])
+    assert e.value.code == "SHOTS_INVALID"
+
+
+def test_idempotent_replay_returns_same_plan(tmp_path):
+    svc = BatchPlanService(tmp_path)
+    first = _create(svc, burn_subtitles=False, idempotency_key="client-key-1")
+    second = _create(svc, burn_subtitles=False, idempotency_key="client-key-1")
+    assert second["batch_job_id"] == first["batch_job_id"]
+    assert second.get("idempotent_replay") is True
+    assert len(list((tmp_path / "1").iterdir())) == 1  # 沒有第二份計畫
+
+
+def test_idempotency_different_payload_creates_new_plan(tmp_path):
+    svc = BatchPlanService(tmp_path)
+    first = _create(svc, idempotency_key="client-key-1")
+    second = _create(svc, idempotency_key="client-key-1", shots=_shots("use"),
+                     step2={"mode": "approved", "blocking_job_id": "a" * 32},
+                     latest_blocking_job_id="a" * 32)
+    assert second["batch_job_id"] != first["batch_job_id"]
+    assert second.get("idempotent_replay") is None
+
+
+def test_idempotency_no_key_always_creates(tmp_path):
+    svc = BatchPlanService(tmp_path)
+    a = _create(svc, burn_subtitles=False)
+    b = _create(svc, burn_subtitles=False)
+    assert a["batch_job_id"] != b["batch_job_id"]
+
+
+def test_idempotency_key_validation(tmp_path):
+    with pytest.raises(BatchPlanError) as e:
+        _create(BatchPlanService(tmp_path), idempotency_key="")
+    assert e.value.code == "IDEMPOTENCY_KEY_INVALID"
 
 
 def test_project_id_validation(tmp_path):
@@ -191,11 +235,24 @@ def test_api_happy_path_default_burn_true_and_never_leaks_paths(api):
     assert j["model_selection"] == {}  # 未選擇時為空，不臆測
 
 
-def test_api_clean_feed_has_handoff(api):
+def test_api_clean_feed_defers_handoff(api):
     client, tmp, _ = api
     j = client.post("/api/projects/1/batch-generate", json=_body(burn_subtitles=False)).json()
     assert j["subtitle_mode"] == "clean_feed"
-    assert (tmp / "batches" / "1" / j["batch_job_id"] / "cutpilot_handoff.json").is_file()
+    assert j["cutpilot_handoff"] == "deferred_to_output_layer"
+    assert not (tmp / "batches" / "1" / j["batch_job_id"] / "cutpilot_handoff.json").exists()
+
+
+def test_api_idempotent_replay_returns_existing_plan(api):
+    client, tmp, _ = api
+    body = _body(burn_subtitles=False, idempotency_key="k-1")
+    first = client.post("/api/projects/1/batch-generate", json=body)
+    assert first.status_code == 200
+    second = client.post("/api/projects/1/batch-generate", json=body)
+    assert second.status_code == 200
+    assert second.json()["batch_job_id"] == first.json()["batch_job_id"]
+    assert second.json().get("idempotent_replay") is True
+    assert len(list((tmp / "batches" / "1").iterdir())) == 1
 
 
 def test_api_non_owner_404_and_nothing_written(api):

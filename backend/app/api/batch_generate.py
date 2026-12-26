@@ -53,6 +53,7 @@ class BatchGenerateBody(BaseModel):
     step2: Step2Gate
     shots: list[ShotPlan] = Field(min_length=1, max_length=200)
     burn_subtitles: StrictBool = True
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 @router.post("/{project_id}/batch-generate", summary="建立批量生成任務（只落盤計畫，不動 GPU）")
@@ -78,6 +79,7 @@ async def create_batch_generate(
                 shots=[s.model_dump() for s in body.shots], burn_subtitles=body.burn_subtitles,
                 model_selection=dict(selection["selection"]),
                 latest_blocking_job_id=latest["job_id"] if latest else None,
+                idempotency_key=body.idempotency_key,
             )
         )
     except BatchPlanError as exc:

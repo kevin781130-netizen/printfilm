@@ -1,10 +1,12 @@
 """Step 3 批量生成計畫：驗證 Step 1/2 確認閘門後，把核准的計畫原子落盤（純 stdlib，**絕不啟動任何生成／GPU**）。
 
-目錄：``<root>/<project_id>/<batch_job_id>/plan.json``（clean feed 時另有 ``cutpilot_handoff.json``）。
+目錄：``<root>/<project_id>/<batch_job_id>/plan.json``（clean feed 的 ``cutpilot_handoff.json``
+延後至無字幕輸出層、母帶串接取得實際 sha256 後才落地——見 ``services/cutpilot_handoff.py``）。
 ``batch_job_id`` 由伺服器產生；輸出不含任何本機路徑。計畫狀態固定 ``queued_awaiting_gpu_approval``。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -18,9 +20,10 @@ from typing import Any
 STATUS = "queued_awaiting_gpu_approval"
 PLAN_NAME = "plan.json"
 HANDOFF_NAME = "cutpilot_handoff.json"
+HANDOFF_DEFERRED = "deferred_to_output_layer"
 MAX_SHOTS = 200
-_SHOT_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_PROJECT_RE = re.compile(r"^[0-9]{1,18}$")
+_SHOT_ID = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
+_PROJECT_RE = re.compile(r"\A[0-9]{1,18}\Z")
 
 
 class BatchPlanError(ValueError):
@@ -74,14 +77,50 @@ class BatchPlanService:
             raise BatchPlanError("PROJECT_ID_INVALID", "project id must be a positive int")
         return self._root / str(project_id)
 
+    @staticmethod
+    def _payload_digest(project_id: Any, step1: Any, step2: Any, shots: Any,
+                        burn_subtitles: Any, model_selection: Any) -> str:
+        """Canonical idempotency digest over the semantic plan payload."""
+        payload = json.dumps(
+            {"project_id": project_id, "step1": step1, "step2": step2,
+             "shots": shots, "burn_subtitles": burn_subtitles,
+             "model_selection": model_selection},
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    def _find_existing(self, proj: Path, digest: str) -> dict[str, Any] | None:
+        if not proj.is_dir():
+            return None
+        for child in sorted(proj.iterdir()):
+            plan_file = child / PLAN_NAME
+            if not child.is_dir() or not plan_file.is_file():
+                continue
+            try:
+                plan = json.loads(plan_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(plan, dict) and plan.get("payload_sha256") == digest:
+                return plan
+        return None
+
     def create(
         self, project_id: Any, *, step1: Any, step2: Any, shots: Any, burn_subtitles: Any,
         model_selection: dict[str, Any], latest_blocking_job_id: str | None,
+        idempotency_key: Any = None,
     ) -> dict[str, Any]:
         if type(burn_subtitles) is not bool:
             raise BatchPlanError("BURN_SUBTITLES_INVALID", "burn_subtitles must be a bool")
         proj = self.project_root(project_id)
         norm = validate_gates(step1, step2, shots, latest_blocking_job_id=latest_blocking_job_id)
+        digest = self._payload_digest(project_id, step1, step2, norm, burn_subtitles, model_selection)
+        if idempotency_key is not None:
+            if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 128:
+                raise BatchPlanError("IDEMPOTENCY_KEY_INVALID",
+                                     "idempotency_key must be a string of 1..128 chars")
+            existing = self._find_existing(proj, digest)
+            if existing is not None:
+                return {**existing, "idempotent_replay": True}
         batch_id = uuid.uuid4().hex
         plan: dict[str, Any] = {
             "batch_job_id": batch_id,
@@ -99,33 +138,21 @@ class BatchPlanService:
                 for s in norm
             ],
             "total_duration_sec": round(sum(s["duration_sec"] for s in norm), 3),
+            "payload_sha256": digest,
         }
         if not burn_subtitles:
-            plan["cutpilot_handoff"] = HANDOFF_NAME
+            # CutPilot handoff 在無字幕輸出層（母帶串接＋sha256 後）才落地；
+            # 計畫期只留指標，避免寫出不符 CutPilot load_handoff 契約的佔位檔。
+            plan["cutpilot_handoff"] = HANDOFF_DEFERRED
         proj.mkdir(parents=True, exist_ok=True)
         tmp = Path(tempfile.mkdtemp(prefix=".batch-", dir=proj))
         try:
             self._write_json(tmp / PLAN_NAME, plan)
-            if not burn_subtitles:
-                self._write_json(tmp / HANDOFF_NAME, self._handoff(plan))
             os.replace(tmp, proj / batch_id)  # 目錄原子落位；失敗即整包刪除
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
         return plan
-
-    @staticmethod
-    def _handoff(plan: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "schema": "filmprint.cutpilot_handoff/v1",
-            "batch_job_id": plan["batch_job_id"],
-            "project_id": plan["project_id"],
-            "clean_feed": True,
-            "subtitles_burned": False,
-            "note": "CutPilot 負責字卡；本層成片不含硬燒字幕，時間戳於各鏡 cues_file（生成後產出）。",
-            "shots": [{"shot_id": s["shot_id"], "video_file": s["video_file"], "cues_file": s["cues_file"],
-                       "duration_sec": s["duration_sec"]} for s in plan["shots"]],
-        }
 
     @staticmethod
     def _write_json(path: Path, data: dict[str, Any]) -> None:
