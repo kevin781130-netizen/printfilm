@@ -244,6 +244,21 @@ def validate_spec(data: Any) -> dict[str, Any]:
     }
 
 
+def spec_has_motion(spec: dict[str, Any]) -> bool:
+    """標準化契約中是否存在任何位移／朝向／運鏡變化（任一路徑的關鍵影格之間數值不同）。"""
+    def _moves(path: list[dict[str, Any]]) -> bool:
+        if len(path) < 2:
+            return False
+        first = path[0]
+        return any(
+            kf["position"] != first["position"] or kf["yaw_deg"] != first["yaw_deg"]
+            or kf.get("pitch_deg") != first.get("pitch_deg")
+            for kf in path[1:]
+        )
+
+    return any(_moves(c["path"]) for c in spec["characters"]) or _moves(spec["camera"]["path"])
+
+
 def load_spec_file(path: str | Path) -> dict[str, Any]:
     """讀檔→解析→驗證；讀檔/解析錯誤一律 fail-closed 穩定碼。"""
     p = Path(path)

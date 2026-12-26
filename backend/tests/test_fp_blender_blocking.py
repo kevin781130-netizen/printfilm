@@ -17,6 +17,7 @@ from app.services.blocking import runner as runner_mod
 from app.services.blocking.runner import (
     BlockingRenderError,
     MIN_MEAN_LUMINANCE,
+    decode_probe,
     probe_video,
     resolve_blender_bin,
     resolve_ffmpeg_bin,
@@ -27,6 +28,7 @@ from app.services.blocking.schema import (
     BlockingSpecError,
     hex_to_rgb01,
     load_spec_file,
+    spec_has_motion,
     total_frames_for,
     validate_spec,
 )
@@ -234,6 +236,7 @@ def test_real_blender_two_character_reverse_smoke(tmp_path):
     video = Path(result["video_path"])
     assert video.is_file() and video.stat().st_size > 0
     assert result["min_frame_variance"] > 1.0
+    assert result["max_adjacent_diff"] > 0.02  # 走位／運鏡確實反映在畫面上
     render = Path(result["frames_dir"])
     for index in range(24):
         png = render / f"frame_{index + 1:04d}.png"
@@ -279,17 +282,21 @@ def _fake_blender(tmp_path):
     return str(f)
 
 
-def _make_png_sequence(render_dir: Path, frames: int, *, blank: bool = False) -> None:
+def _make_png_sequence(render_dir: Path, frames: int, *, blank: bool = False, color: str | None = None, frozen: bool = False) -> None:
     render_dir.mkdir(parents=True, exist_ok=True)
-    src = "color=c=black:s=128x72" if blank else "testsrc=s=128x72"
-    subprocess.run(
-        [resolve_ffmpeg_bin(), "-v", "error", "-y", "-f", "lavfi", "-i", src, "-frames:v", str(frames),
-         str(render_dir / "frame_%04d.png")],
-        check=True, timeout=60,
-    )
+    src = f"color=c={color}:s=128x72" if color else ("color=c=black:s=128x72" if blank else "testsrc=s=128x72")
+    ff = resolve_ffmpeg_bin()
+    if frozen:  # 同一張圖複製成整個序列（凍結畫面）
+        subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", src, "-frames:v", "1", str(render_dir / "frame_0001.png")],
+                       check=True, timeout=60)
+        for index in range(2, frames + 1):
+            shutil.copyfile(render_dir / "frame_0001.png", render_dir / f"frame_{index:04d}.png")
+        return
+    subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", src, "-frames:v", str(frames),
+                    str(render_dir / "frame_%04d.png")], check=True, timeout=60)
 
 
-def _install_fake_run(monkeypatch, *, frames=24, blank=False, manifest_over=None, returncode=0, skip_manifest=False, drop_png=None):
+def _install_fake_run(monkeypatch, *, frames=24, blank=False, color=None, frozen=False, captured=None, manifest_over=None, returncode=0, skip_manifest=False, drop_png=None):
     """攔截 Blender 呼叫（argv 含 --background）；ffmpeg 呼叫照常真跑。"""
     real_run = subprocess.run
 
@@ -297,8 +304,10 @@ def _install_fake_run(monkeypatch, *, frames=24, blank=False, manifest_over=None
         if "--background" not in cmd:
             return real_run(cmd, *a, **kw)
         render_dir = Path(cmd[-1])
+        if captured is not None:
+            captured.append(list(cmd))
         if returncode == 0:
-            _make_png_sequence(render_dir, frames, blank=blank)
+            _make_png_sequence(render_dir, frames, blank=blank, color=color, frozen=frozen)
             if drop_png:
                 (render_dir / f"frame_{drop_png:04d}.png").unlink()
             if not skip_manifest:
@@ -417,3 +426,138 @@ def test_probe_video_rejects_misaligned_or_empty_stream(tmp_path, monkeypatch):
         with pytest.raises(BlockingRenderError) as ei:
             probe_video("ffmpeg", video)
         assert ei.value.code == "VIDEO_DECODE_FAILED"
+
+
+# ============================ FIX1：P1 純色（非灰階）、P2-1 根目錄、P2-2 凍結、P2-3 啟動旗標 ============================
+
+@needs_ffmpeg
+@pytest.mark.parametrize("color", ["red", "green", "blue", "white", "black", "0x808080", "yellow", "cyan"])
+def test_any_solid_color_frame_sequence_is_rejected_not_only_gray(tmp_path, monkeypatch, color):
+    _install_fake_run(monkeypatch, color=color)
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), tmp_path / "o", blender_bin=_fake_blender(tmp_path))
+    assert ei.value.code == "BLANK_FRAME", color
+
+
+@needs_ffmpeg
+def test_probe_variance_is_per_channel_spatial(tmp_path):
+    ff = resolve_ffmpeg_bin()
+    cases = {}
+    for name, src in (("red", "color=c=red:s=128x72"), ("test", "testsrc=s=128x72")):
+        out = tmp_path / f"{name}.mp4"
+        subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", src, "-frames:v", "3", "-pix_fmt", "yuv420p", str(out)], check=True, timeout=60)
+        cases[name] = probe_video(ff, out)[1]
+    assert max(cases["red"]) < 1.0  # 舊算法（三通道交錯混算）會得到約 14000
+    assert min(cases["test"]) > 1.0
+
+
+def test_dotdot_segments_are_always_rejected(tmp_path):
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), tmp_path / "a" / ".." / "escaped", blender_bin=_fake_blender(tmp_path))
+    assert ei.value.code == "OUT_DIR_TRAVERSAL"
+    assert not (tmp_path / "escaped").exists()
+
+
+@needs_ffmpeg
+def test_allowed_root_confines_out_dir(tmp_path, monkeypatch):
+    _install_fake_run(monkeypatch)
+    root = tmp_path / "root"
+    root.mkdir()
+    fake = _fake_blender(tmp_path)
+    inside = run_blocking_preview(_spec(), root / "job1", blender_bin=fake, allowed_root=root)
+    assert Path(inside["video_path"]).is_file()
+    for bad in (tmp_path / "other", tmp_path, root, tmp_path / "rootx" / "job"):
+        with pytest.raises(BlockingRenderError) as ei:
+            run_blocking_preview(_spec(), bad, blender_bin=fake, allowed_root=root)
+        assert ei.value.code == "OUT_DIR_OUTSIDE_ROOT", bad
+    assert not (tmp_path / "other").exists() and not (tmp_path / "rootx").exists()
+
+
+def test_allowed_root_from_env_and_symlink_escape(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setenv("BLOCKING_OUTPUT_ROOT", str(root))
+    fake = _fake_blender(tmp_path)
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), outside / "job", blender_bin=fake)
+    assert ei.value.code == "OUT_DIR_OUTSIDE_ROOT"
+    link = root / "link"
+    try:
+        os.symlink(outside, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        proc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True) if os.name == "nt" else None
+        if proc is None or proc.returncode != 0:
+            pytest.skip("cannot create symlink/junction here")
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), link / "job", blender_bin=fake)
+    assert ei.value.code == "OUT_DIR_OUTSIDE_ROOT"
+    assert not (outside / "job").exists()
+
+
+def test_spec_has_motion():
+    assert spec_has_motion(validate_spec(_spec())) is True
+    static = _spec()
+    for c in static["characters"]:
+        c["path"] = c["path"][:1]
+    static["camera"]["path"] = static["camera"]["path"][:1]
+    assert spec_has_motion(validate_spec(static)) is False
+    yaw_only = _spec()
+    yaw_only["characters"][0]["path"][1]["position"] = list(yaw_only["characters"][0]["path"][0]["position"])
+    yaw_only["characters"][1]["path"] = yaw_only["characters"][1]["path"][:1]
+    yaw_only["camera"]["path"] = yaw_only["camera"]["path"][:1]
+    assert spec_has_motion(validate_spec(yaw_only)) is True  # 只有轉向也算動作
+    cam_only = _spec()
+    cam_only["characters"][0]["path"] = cam_only["characters"][0]["path"][:1]
+    cam_only["characters"][1]["path"] = cam_only["characters"][1]["path"][:1]
+    assert spec_has_motion(validate_spec(cam_only)) is True
+
+
+@needs_ffmpeg
+def test_frozen_preview_rejected_when_spec_has_motion_but_allowed_when_static(tmp_path, monkeypatch):
+    _install_fake_run(monkeypatch, frozen=True)
+    fake = _fake_blender(tmp_path)
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), tmp_path / "o1", blender_bin=fake)
+    assert ei.value.code == "FROZEN_PREVIEW"
+    static = _spec()
+    for c in static["characters"]:
+        c["path"] = c["path"][:1]
+    static["camera"]["path"] = static["camera"]["path"][:1]
+    ok = run_blocking_preview(static, tmp_path / "o2", blender_bin=fake)  # 沒有動作的 spec，靜止畫面是正確的
+    assert ok["video_frames"] == 24
+
+
+@needs_ffmpeg
+def test_moving_frames_pass_motion_check_and_report_diff(tmp_path, monkeypatch):
+    _install_fake_run(monkeypatch)
+    result = run_blocking_preview(_spec(), tmp_path / "o", blender_bin=_fake_blender(tmp_path))
+    assert result["max_adjacent_diff"] > 0.02
+
+
+@needs_ffmpeg
+def test_blender_is_launched_with_factory_startup_and_disable_autoexec(tmp_path, monkeypatch):
+    captured: list = []
+    _install_fake_run(monkeypatch, captured=captured)
+    run_blocking_preview(_spec(), tmp_path / "o", blender_bin=_fake_blender(tmp_path))
+    cmd = captured[0]
+    assert "--factory-startup" in cmd and "--disable-autoexec" in cmd
+    assert cmd.index("--factory-startup") < cmd.index("--python") and cmd.index("--disable-autoexec") < cmd.index("--python")
+    assert cmd.index("--background") < cmd.index("--python")
+
+
+def test_out_dir_creation_is_atomic_and_maps_concurrent_creation(tmp_path, monkeypatch):
+    seen = {}
+    real_mkdir = Path.mkdir
+
+    def spy_mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        if self.name == "job":
+            seen["exist_ok"] = exist_ok
+            raise FileExistsError  # 模擬競態：檢查之後、建立之前被別人建走
+        return real_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", spy_mkdir)
+    with pytest.raises(BlockingRenderError) as ei:
+        run_blocking_preview(_spec(), tmp_path / "job", blender_bin=_fake_blender(tmp_path))
+    assert ei.value.code == "OUT_DIR_NOT_EMPTY" and seen["exist_ok"] is False

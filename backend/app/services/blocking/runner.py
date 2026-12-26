@@ -17,11 +17,13 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .schema import FPS, BlockingSpecError, load_spec_file, total_frames_for, validate_spec
+from .schema import FPS, BlockingSpecError, load_spec_file, spec_has_motion, total_frames_for, validate_spec
 
 DEFAULT_TIMEOUT_SEC = 600
 MIN_MEAN_LUMINANCE = 5.0  # 0..255 平均亮度下限；Workbench 浅灰场景远高于此，黑屏≈0
-MIN_FRAME_VARIANCE = 1.0  # 解碼後每幀 RGB 變異數下限；全黑／純色空幀 ≈ 0
+MIN_FRAME_VARIANCE = 1.0  # 解碼後每幀「單一通道的空間變異數」下限（取 R/G/B 最大者）；任何純色幀（含純紅／綠／藍）= 0
+MIN_MOTION_MEAN_ABS_DIFF = 0.02  # 相鄰幀（64x36 RGB）平均絕對差下限；spec 有動作卻完全凍結時 < 此值
+OUT_ROOT_ENV = "BLOCKING_OUTPUT_ROOT"
 ENCODE_TIMEOUT_SEC = 300
 _PROBE_W, _PROBE_H = 64, 36
 VIDEO_NAME = "blocking_preview.mp4"
@@ -72,7 +74,17 @@ def _encode_mp4(ffmpeg: str, frames_dir: Path, video: Path) -> None:
 
 
 def probe_video(ffmpeg: str, video: Path) -> tuple[int, list[float]]:
-    """獨立解碼 MP4（縮成 64x36 RGB）→ (幀數, 每幀 RGB 變異數)；不信任 Blender 自報數字。"""
+    """獨立解碼 MP4 → (幀數, 每幀最大單通道空間變異數)；不信任 Blender 自報數字。"""
+    count, variances, _ = decode_probe(ffmpeg, video)
+    return count, variances
+
+
+def decode_probe(ffmpeg: str, video: Path) -> tuple[int, list[float], list[float]]:
+    """解碼成 64x36 RGB → (幀數, 每幀 max(var_R, var_G, var_B), 相鄰幀平均絕對差)。
+
+    每個通道各自計算「空間」變異數：純紅 (255,0,0) 的 R／G／B 各自皆為常數，變異數全為 0，會被擋下
+    （把三通道交錯混算會因通道間差異而誤判為有內容）。
+    """
     cmd = [ffmpeg, "-v", "error", "-i", str(video), "-vf", f"scale={_PROBE_W}:{_PROBE_H}:flags=area,format=rgb24",
            "-f", "rawvideo", "-"]
     try:
@@ -83,12 +95,41 @@ def probe_video(ffmpeg: str, video: Path) -> tuple[int, list[float]]:
     data = proc.stdout
     if proc.returncode != 0 or not data or len(data) % size != 0:
         raise BlockingRenderError("VIDEO_DECODE_FAILED", "decoded stream is empty or misaligned")
+    pixels = _PROBE_W * _PROBE_H
     variances: list[float] = []
+    prev: bytes | None = None
+    motions: list[float] = []
     for offset in range(0, len(data), size):
         frame = data[offset:offset + size]
-        mean = sum(frame) / size
-        variances.append(sum((b - mean) ** 2 for b in frame) / size)
-    return len(data) // size, variances
+        worst = 0.0
+        for channel in range(3):
+            plane = frame[channel::3]
+            mean = sum(plane) / pixels
+            worst = max(worst, sum((b - mean) ** 2 for b in plane) / pixels)
+        variances.append(worst)
+        if prev is not None:
+            motions.append(sum(abs(a - b) for a, b in zip(frame, prev)) / size)
+        prev = frame
+    return len(data) // size, variances, motions
+
+
+def _checked_out_dir(out_dir: str | Path, allowed_root: str | Path | None) -> Path:
+    """拒絕 ``..`` 穿越；有 allowed_root（參數或環境變數 BLOCKING_OUTPUT_ROOT）時，解析後必須落在其下。"""
+    raw = Path(out_dir)
+    if ".." in raw.parts:
+        raise BlockingRenderError("OUT_DIR_TRAVERSAL", "out_dir must not contain '..' segments")
+    root_value = allowed_root if allowed_root is not None else (os.environ.get(OUT_ROOT_ENV, "").strip() or None)
+    if root_value is None:
+        return raw
+    try:
+        root = Path(root_value).resolve()
+        resolved = raw.resolve()  # 會跟隨 symlink／junction：指向根目錄外的連結解析後即落在外部
+        resolved.relative_to(root)
+    except (OSError, ValueError):
+        raise BlockingRenderError("OUT_DIR_OUTSIDE_ROOT", "out_dir must resolve inside the allowed root") from None
+    if resolved == root:
+        raise BlockingRenderError("OUT_DIR_OUTSIDE_ROOT", "out_dir must be a sub-directory of the allowed root")
+    return resolved
 
 
 def script_path() -> Path:
@@ -101,6 +142,7 @@ def run_blocking_preview(
     *,
     blender_bin: str | None = None,
     ffmpeg_bin: str | None = None,
+    allowed_root: str | Path | None = None,
     timeout: float = DEFAULT_TIMEOUT_SEC,
 ) -> dict[str, Any]:
     """驗證契約→呼叫 Blender→驗證輸出；回傳 {output_dir, frame_count, duration_sec, manifest}。
@@ -113,11 +155,16 @@ def run_blocking_preview(
         raise
     blender = resolve_blender_bin(blender_bin)
     ffmpeg = resolve_ffmpeg_bin(ffmpeg_bin)
-    destination = Path(out_dir)
-    if destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
+    destination = _checked_out_dir(out_dir, allowed_root)
+    if destination.exists():
         # 舊檔（殘留的幀／manifest）可能讓驗證誤放行；一律要求全新或空目錄。
-        raise BlockingRenderError("OUT_DIR_NOT_EMPTY", "out_dir must not exist or must be an empty directory")
-    destination.mkdir(parents=True, exist_ok=True)
+        if not destination.is_dir() or any(destination.iterdir()):
+            raise BlockingRenderError("OUT_DIR_NOT_EMPTY", "out_dir must not exist or must be an empty directory")
+    else:
+        try:
+            destination.mkdir(parents=True, exist_ok=False)  # 原子建立：與他人同時建立時不會誤用既有目錄
+        except FileExistsError:
+            raise BlockingRenderError("OUT_DIR_NOT_EMPTY", "out_dir appeared concurrently") from None
     render_dir = destination / "render"
     spec_file = destination / "blocking_spec.json"
     spec_file.write_text(json.dumps(validated, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -125,6 +172,8 @@ def run_blocking_preview(
     command = [
         blender,
         "--background",
+        "--factory-startup",   # 不載入使用者的 startup 設定／附加元件，維持可重現
+        "--disable-autoexec",  # 不自動執行 .blend 內嵌腳本
         "--python",
         str(script_path()),
         "--",
@@ -188,15 +237,22 @@ def run_blocking_preview(
 
     video = destination / VIDEO_NAME
     _encode_mp4(ffmpeg, render_dir, video)
-    decoded_frames, variances = probe_video(ffmpeg, video)
+    decoded_frames, variances, motions = decode_probe(ffmpeg, video)
     if decoded_frames != expected_frames:
         raise BlockingRenderError("VIDEO_FRAME_COUNT_MISMATCH", f"mp4 has {decoded_frames} frames, expected {expected_frames}")
     for index, var in enumerate(variances):
         if not var > MIN_FRAME_VARIANCE:  # 也擋 NaN
             raise BlockingRenderError("BLANK_FRAME", f"decoded frame {index + 1} RGB variance {var:.3f} <= {MIN_FRAME_VARIANCE}")
 
+    if spec_has_motion(validated) and decoded_frames > 1 and not max(motions) > MIN_MOTION_MEAN_ABS_DIFF:
+        raise BlockingRenderError(
+            "FROZEN_PREVIEW",
+            f"spec has movement but decoded frames are static (max adjacent diff {max(motions):.4f})",
+        )
+
     return {
         "output_dir": str(destination),
+        "max_adjacent_diff": max(motions) if motions else 0.0,
         "video_path": str(video),
         "frames_dir": str(render_dir),
         "frame_count": expected_frames,
