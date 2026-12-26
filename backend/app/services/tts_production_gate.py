@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from pathlib import Path
 from typing import Any
@@ -23,11 +25,45 @@ from app.services.models_index_resolver import (
 PRODUCTION_PROVIDERS = frozenset({"indextts2"})
 _SAPI_RE = re.compile(
     r"sapi|pyttsx3|system\.speech|speechsynthesizer|spvoice|"
-    r"microsoft[\s_\-]*(hanhan|huihui|yaoyao|kangkang|zira|david)",
+    r"microsoft[\s_\-]*(hanhan|huihui|yaoyao|kangkang|zira|david)|"
+    r"hanhan|huihui|yaoyao|kangkang",  # 無 Microsoft 前綴（Hanhan Desktop、zh-TW-HanHanRUS）
     re.IGNORECASE,
 )
+_B64_RE = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
 _MAX_DEPTH = 6
 _MAX_ITEMS = 10_000
+_MAX_BYTES = 4_000_000
+
+
+def _text_views(data: bytes) -> list[str]:
+    """同一 bytes 的多重解碼視角：UTF-8、UTF-16 LE/BE（含奇偶位移）、去 NUL。"""
+    views = [data.decode("utf-8", "ignore"), data.replace(b"\x00", b"").decode("utf-8", "ignore")]
+    for off in (0, 1):
+        chunk = data[off:]
+        views.append(chunk.decode("utf-16-le", "ignore"))
+        views.append(chunk.decode("utf-16-be", "ignore"))
+    return views
+
+
+def _scan_text(text: str, depth: int = 0) -> bool:
+    """掃描字串；並解碼其中的 base64 片段（powershell -EncodedCommand 為 UTF-16LE base64）。"""
+    if _SAPI_RE.search(text) or _SAPI_RE.search(text.replace("\x00", "")):
+        return True
+    if depth >= 2:
+        return False
+    for m in _B64_RE.finditer(text):
+        token = m.group(0)
+        pad = "=" * (-len(token.rstrip("=")) % 4)
+        try:
+            raw = base64.b64decode(token.rstrip("=").replace("-", "+").replace("_", "/") + pad, validate=False)
+        except (binascii.Error, ValueError):
+            continue
+        if not raw:
+            continue
+        for view in _text_views(raw):
+            if _scan_text(view, depth + 1):
+                return True
+    return False
 
 
 class TtsGateError(ValueError):
@@ -41,14 +77,20 @@ def _walk(value: Any, depth: int, budget: list[int]) -> bool:
     if budget[0] < 0 or depth > _MAX_DEPTH:
         raise TtsGateError("TTS_INPUT_TOO_COMPLEX", "refusing to scan oversized/deep input")
     if isinstance(value, (str, bytes, bytearray)):
-        text = value.decode("utf-8", "ignore") if not isinstance(value, str) else value
-        return bool(_SAPI_RE.search(text))
+        if isinstance(value, str):
+            if len(value) > _MAX_BYTES:
+                raise TtsGateError("TTS_INPUT_TOO_COMPLEX", "refusing to scan oversized string")
+            return _scan_text(value)
+        data = bytes(value)
+        if len(data) > _MAX_BYTES:
+            raise TtsGateError("TTS_INPUT_TOO_COMPLEX", "refusing to scan oversized bytes")
+        return any(_scan_text(v) for v in _text_views(data))
     if isinstance(value, dict):
         return any(_walk(k, depth + 1, budget) or _walk(v, depth + 1, budget) for k, v in value.items())
     if isinstance(value, (list, tuple, set, frozenset)):
         return any(_walk(v, depth + 1, budget) for v in value)
     if isinstance(value, Path):
-        return bool(_SAPI_RE.search(str(value)))
+        return _scan_text(str(value))
     return False
 
 
