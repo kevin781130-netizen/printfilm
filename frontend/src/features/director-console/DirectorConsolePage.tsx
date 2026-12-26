@@ -9,6 +9,7 @@ import {
   DIRECTOR_STEPS,
   canProceed,
   canStartBatch,
+  createScopedRequestGuard,
   parseDirectorScript,
   selectedShots,
   shotsFingerprint,
@@ -17,6 +18,8 @@ import {
   step2Blockers,
   stepIndex,
   whiteboxConfirmed,
+  withTurnaroundLock,
+  withoutTurnaroundLock,
   type DirectorShot,
   type DirectorStepKey,
   type GateState,
@@ -55,7 +58,12 @@ export default function DirectorConsolePage() {
   // dirtyRef：fetch 回填時的同步守衛，避免 closure 讀到舊 dirty 而覆蓋使用者編輯。
   const dirtyRef = useRef(false)
   // 三步確認閘門：全部由使用者明確動作設定；鏡頭一變動，指紋不符即自動失效。
-  const [backendLockHash, setBackendLockHash] = useState<string | null>(null)
+  const [turnaroundIds, setTurnaroundIds] = useState<string[]>([])
+  const [turnaroundLocks, setTurnaroundLocks] = useState<Record<string, string>>({})
+  // 目前專案 id 的同步參照＋模型儲存請求守衛：專案切換後，舊專案的在途回應一律丟棄。
+  const projectIdRef = useRef<number | null>(projectId)
+  projectIdRef.current = projectId
+  const modelGuard = useRef(createScopedRequestGuard())
   const [shotsConfirmedFp, setShotsConfirmedFp] = useState<string | null>(null)
   const [whiteboxConfirmation, setWhiteboxConfirmation] = useState<WhiteboxConfirmation | null>(null)
   const [whiteboxRevision, setWhiteboxRevision] = useState(0)
@@ -78,7 +86,9 @@ export default function DirectorConsolePage() {
 
   // 切換專案時，三步確認閘門與模型面板同步重置（新專案不得沿用舊專案的確認狀態）。
   useEffect(() => {
-    setBackendLockHash(null)
+    modelGuard.current.invalidate(projectId)
+    setTurnaroundIds([])
+    setTurnaroundLocks({})
     setShotsConfirmedFp(null)
     setWhiteboxConfirmation(null)
     setWhiteboxRevision(0)
@@ -122,12 +132,16 @@ export default function DirectorConsolePage() {
       return
     }
     setModelStatus('saving')
+    const token = modelGuard.current.begin(projectId)
+    const stale = () => !modelGuard.current.isCurrent(token, projectIdRef.current)
     void saveModelSelection(projectId, capability, optionId, models.revision)
       .then((overview) => {
+        if (stale()) return // 專案已切換或已有更新的請求：丟棄舊回應
         setModels(overview)
         setModelStatus('ready')
       })
       .catch(() => {
+        if (stale()) return
         setModelError('儲存失敗，已保留原選擇')
         setModelStatus('ready')
       })
@@ -165,13 +179,14 @@ export default function DirectorConsolePage() {
   const gate: GateState = useMemo(
     () => ({
       shots,
-      turnaroundLocked: backendLockHash !== null,
+      turnaroundCharacterIds: turnaroundIds,
+      turnaroundLocks,
       shotsConfirmedFingerprint: shotsConfirmedFp,
       whiteboxConfirmation,
       whiteboxRevision,
       whiteboxHasPreview: false, // 後端尚無白模走位 API；有預覽網址後由此處接入
     }),
-    [shots, backendLockHash, shotsConfirmedFp, whiteboxConfirmation, whiteboxRevision],
+    [shots, turnaroundIds, turnaroundLocks, shotsConfirmedFp, whiteboxConfirmation, whiteboxRevision],
   )
   const blocked = useMemo(() => !canProceed(step, gate), [step, gate])
   const batchEnabled = canStartBatch(gate, batchRunning)
@@ -228,7 +243,16 @@ export default function DirectorConsolePage() {
                 projectId={projectId}
                 locked={locked}
                 onToggleLock={() => setLocked((value) => !value)}
-                onBackendLocked={(hash) => setBackendLockHash(hash)}
+                lockedAssetIds={Object.keys(turnaroundLocks)}
+                onCharactersLoaded={(pid, ids) => {
+                  if (pid === projectIdRef.current) setTurnaroundIds(ids)
+                }}
+                onBackendLocked={(pid, assetId, hash) => {
+                  if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withTurnaroundLock(cur, assetId, hash))
+                }}
+                onTurnaroundInvalidated={(pid, assetId) => {
+                  if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
+                }}
               />
               <GateStatusPanel
                 title="第一步確認"

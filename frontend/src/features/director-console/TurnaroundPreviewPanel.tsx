@@ -34,8 +34,14 @@ type Props = {
   projectId: number | null
   locked: boolean
   onToggleLock: () => void
-  /** 後端 approve-and-lock 成功後回報 lock_hash（三步確認閘門以此為「已鎖定」證據）。 */
-  onBackendLocked?: (lockHash: string) => void
+  /** 後端 approve-and-lock 成功後回報該角色的 lock_hash（三步確認閘門以此為「已鎖定」證據）。 */
+  onBackendLocked?: (projectId: number, assetId: string, lockHash: string) => void
+  /** 重生（或換圖）開始時立刻通知父層清除該角色的鎖；新三視圖須重新審核鎖定。 */
+  onTurnaroundInvalidated?: (projectId: number, assetId: string) => void
+  /** 載入完成後回報專案內全部角色資產 id（多角色須全部鎖定才放行）。 */
+  onCharactersLoaded?: (projectId: number, assetIds: string[]) => void
+  /** 父層已知的已鎖定角色（顯示用）。 */
+  lockedAssetIds?: readonly string[]
 }
 
 const LOAD_TIMEOUT_MS = 15_000
@@ -55,7 +61,7 @@ function reasonText(slot: { reason: string | null }): string {
   return slot.reason ?? '後端未提供此視圖'
 }
 
-export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock, onBackendLocked }: Props) {
+export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock, onBackendLocked, onTurnaroundInvalidated, onCharactersLoaded, lockedAssetIds }: Props) {
   const [result, setResult] = useState<TurnaroundLoadResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -81,6 +87,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
         setSelectedAssetId(next.characters[0]?.assetId ?? null)
       }
       setResult(next)
+      onCharactersLoaded?.(id, next.characters.map((character) => character.assetId))
     } catch (cause) {
       if (!loadGuard.current.isCurrent(token)) return
       setError(cause instanceof Error ? cause.message : '三視圖讀取失敗')
@@ -142,6 +149,10 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
 
   const onRegenerate = async () => {
     if (!projectId || !active || busy) return
+    // 先清鎖再做任何非同步工作：新三視圖未重新審核鎖定前，閘門不得放行。
+    onTurnaroundInvalidated?.(projectId, active.assetId)
+    setLock(idleLock())
+    setLockConfirmed(false)
     setWireConfirmed(false)
     // FP-1 保留：圖像重生後端估價不支援（誠實缺口顯示）；確認卡流程照常進行。
     const estimate = await estimateRegeneration({ kind: 'image', modelId: REGEN_MODEL_ID, durationSec: REGEN_DURATION_SEC })
@@ -177,6 +188,8 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
     if (!projectId || !active || !wireConfirmed || !wire.cardId) return
     const built = buildTurnaroundRequestInput(active)
     if (!built.ok) return
+    onTurnaroundInvalidated?.(projectId, active.assetId)
+    setLock(idleLock())
     dispatchWire({ type: 'SUBMIT_START' })
     try {
       const token = await approveTurnaroundCard(projectId, wire.cardId)
@@ -212,7 +225,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
         approved_images: [entry.entry],
       })
       dispatchLock({ type: 'LOCKED', lockHash: result.lock_hash })
-      onBackendLocked?.(result.lock_hash)
+      onBackendLocked?.(projectId, active.assetId, result.lock_hash)
       setLockConfirmed(false)
     } catch (cause) {
       const err = wireErrorFrom(cause)
@@ -302,7 +315,11 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
                       type="button"
                       aria-pressed={active.assetId === character.assetId}
                       className={active.assetId === character.assetId ? 'is-active' : undefined}
-                      onClick={() => setSelectedAssetId(character.assetId)}
+                      onClick={() => {
+                        setSelectedAssetId(character.assetId)
+                        setLock(idleLock()) // 鎖定流程狀態是「每角色」的，切換角色不得沿用上一個角色的狀態
+                        setLockConfirmed(false)
+                      }}
                     >
                       {character.name}
                     </button>
@@ -372,7 +389,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
                   <h4>核准卡</h4>
                   <p>
                     {active.name} · 版本 {active.costumeVersion ?? 'v1'}
-                    {lock.phase === 'locked' && <span className="dc-approved"> · 已通過並鎖定</span>}
+                    {(lock.phase === 'locked' || lockedAssetIds?.includes(active.assetId)) && <span className="dc-approved"> · 已通過並鎖定</span>}
                   </p>
 
                   {regenEstimateGap && (

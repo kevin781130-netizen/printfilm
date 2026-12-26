@@ -81,8 +81,10 @@ export interface WhiteboxConfirmation {
 
 export interface GateState {
   shots: DirectorShot[]
-  /** 三視圖已通過並鎖定（後端 approve-and-lock 成功後由面板回報）。 */
-  turnaroundLocked: boolean
+  /** 專案內全部角色資產 id（由三視圖面板載入後回報）；空 = 尚未得知，一律視為未鎖定（fail-closed）。 */
+  turnaroundCharacterIds: readonly string[]
+  /** 角色資產 id → 後端 approve-and-lock 的 lock_hash；重生會移除該角色的鎖。 */
+  turnaroundLocks: Readonly<Record<string, string>>
   /** 使用者按下「確認腳本與分鏡」時的鏡頭指紋；null = 未確認。 */
   shotsConfirmedFingerprint: string | null
   whiteboxConfirmation: WhiteboxConfirmation | null
@@ -110,11 +112,57 @@ export function shotsFingerprint(shots: readonly DirectorShot[]): string {
 export function initialGateState(shots: DirectorShot[] = []): GateState {
   return {
     shots,
-    turnaroundLocked: false,
+    turnaroundCharacterIds: [],
+    turnaroundLocks: {},
     shotsConfirmedFingerprint: null,
     whiteboxConfirmation: null,
     whiteboxRevision: 0,
     whiteboxHasPreview: false,
+  }
+}
+
+/** 每個已知角色都有非空 lock_hash 才算三視圖已鎖定；單一角色鎖定不足以放行多角色專案。 */
+export function turnaroundAllLocked(state: Pick<GateState, 'turnaroundCharacterIds' | 'turnaroundLocks'>): boolean {
+  const ids = state.turnaroundCharacterIds
+  if (!Array.isArray(ids) || ids.length === 0) return false
+  return ids.every((id) => {
+    const hash = Object.prototype.hasOwnProperty.call(state.turnaroundLocks, id) ? state.turnaroundLocks[id] : undefined
+    return typeof id === 'string' && id !== '' && typeof hash === 'string' && hash !== ''
+  })
+}
+
+/** 記錄某角色鎖定（不可變）；無效 id／空 hash 不改動。 */
+export function withTurnaroundLock(locks: Readonly<Record<string, string>>, assetId: string, lockHash: string): Record<string, string> {
+  if (typeof assetId !== 'string' || assetId === '' || typeof lockHash !== 'string' || lockHash === '') return { ...locks }
+  return { ...locks, [assetId]: lockHash }
+}
+
+/** 移除某角色的鎖（重生、換圖時呼叫）；其餘角色不受影響。 */
+export function withoutTurnaroundLock(locks: Readonly<Record<string, string>>, assetId: string): Record<string, string> {
+  const next = { ...locks }
+  delete next[assetId]
+  return next
+}
+
+/** 以「專案 id＋序號」識別在途請求；專案切換或後發請求後，舊回應一律丟棄。 */
+export function createScopedRequestGuard() {
+  let seq = 0
+  let scope: number | null = null
+  return {
+    /** 開始新請求並回傳 token；同時使任何舊請求失效。 */
+    begin(projectId: number | null) {
+      seq += 1
+      scope = projectId
+      return { seq, projectId }
+    },
+    /** 專案切換等情境：使所有在途請求失效。 */
+    invalidate(projectId: number | null) {
+      seq += 1
+      scope = projectId
+    },
+    isCurrent(token: { seq: number; projectId: number | null }, currentProjectId: number | null) {
+      return token.seq === seq && token.projectId === scope && token.projectId === currentProjectId
+    },
   }
 }
 
@@ -128,7 +176,7 @@ export function step1Blockers(state: GateState): GateBlocker[] {
     out.push('INVALID_DURATION')
   }
   if (state.shotsConfirmedFingerprint !== shotsFingerprint(state.shots)) out.push('SHOTS_UNCONFIRMED')
-  if (state.turnaroundLocked !== true) out.push('TURNAROUND_UNLOCKED')
+  if (!turnaroundAllLocked(state)) out.push('TURNAROUND_UNLOCKED')
   return out
 }
 
