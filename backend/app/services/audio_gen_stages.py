@@ -18,6 +18,8 @@ from app.services.audio_post_engine import Track, apply_auto_ducking
 
 ALLOWED_AUDIO_CAPABILITIES = frozenset({"music", "foley"})
 TARGET_LOUDNESS_LUFS = -14.0
+MIN_TARGET_LUFS = -30.0
+MAX_TARGET_LUFS = 0.0
 
 
 class AudioGenError(ValueError):
@@ -27,6 +29,21 @@ class AudioGenError(ValueError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+
+
+def _require_expected_output(produced: Path, expected: Path, source: Path | None, err: type, code: str) -> None:
+    """runner 回傳路徑必須解析後等於預期 output_path、不得為輸入原片，且為非空檔（防回傳原片冒充完成）。"""
+    try:
+        got = produced.resolve()
+        want = Path(expected).resolve()
+    except OSError as exc:
+        raise err(code, f"cannot resolve runner output: {exc}") from exc
+    if source is not None and got == Path(source).resolve():
+        raise err(code, f"runner returned the input source instead of a new output: {produced}")
+    if got != want:
+        raise err(code, f"runner output {produced} does not match expected output_path {expected}")
+    if not got.is_file() or got.stat().st_size <= 0:
+        raise err(code, f"empty/missing output: {produced}")
 
 
 @dataclass(frozen=True)
@@ -193,8 +210,7 @@ class BgmStage:
             raise
         except Exception as exc:
             raise AudioGenError("BGM_EXECUTION_FAILED", f"ACE-Step runner failed: {exc}") from exc
-        if not produced.is_file() or produced.stat().st_size <= 0:
-            raise AudioGenError("BGM_EXECUTION_FAILED", f"empty/missing BGM output: {produced}")
+        _require_expected_output(produced, req.output_path, None, AudioGenError, "BGM_EXECUTION_FAILED")
         return GeneratedAudioAsset(
             track_id=req.track_id,
             kind="music",
@@ -239,8 +255,7 @@ class FoleyStage:
                 raise
             except Exception as exc:
                 raise AudioGenError("FOLEY_EXECUTION_FAILED", f"MMAudio runner failed for {cue.shot_id}: {exc}") from exc
-            if not produced.is_file() or produced.stat().st_size <= 0:
-                raise AudioGenError("FOLEY_EXECUTION_FAILED", f"empty/missing Foley output: {produced}")
+            _require_expected_output(produced, cue.output_path, None, AudioGenError, "FOLEY_EXECUTION_FAILED")
             assets.append(
                 GeneratedAudioAsset(
                     track_id=f"sfx_{cue.shot_id}_{idx:02d}",
@@ -262,6 +277,16 @@ def build_audio_post_mix_plan(
     target_lufs: float = TARGET_LOUDNESS_LUFS,
 ) -> dict[str, Any]:
     """將生成之 BGM／Foley 資產組裝成相容 ``audio_post_engine.py``（-14 LUFS＋auto-ducking）的混音軌清單。"""
+    if (
+        isinstance(target_lufs, bool)
+        or not isinstance(target_lufs, (int, float))
+        or not math.isfinite(target_lufs)
+        or not (MIN_TARGET_LUFS <= target_lufs <= MAX_TARGET_LUFS)
+    ):
+        raise AudioGenError(
+            "INVALID_TARGET_LUFS",
+            f"target_lufs must be finite in [{MIN_TARGET_LUFS}, {MAX_TARGET_LUFS}], got {target_lufs!r}",
+        )
     tracks: list[Track] = [Track(id="dialogue_main", kind="dialogue", volume_db=0.0)]
     for bgm in bgm_assets:
         tracks.append(Track(id=bgm.track_id, kind="music", volume_db=-8.0, bpm=bgm.bpm))

@@ -287,3 +287,123 @@ def test_aesthetic_qc_gate_fail_closed_on_malformed_inputs():
     v = evaluate_aesthetic_qc(rep)
     assert v.status == "FAIL"
     assert "HAND_YOLO_ANOMALY" in v.failed_shots[0]["reasons"]
+
+
+# ---------------------------------------------------------------------------
+# R2 negative regressions (W2723 P1-1..P1-3, P2-1..P2-4)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("render", ["static", "slideshow", "image", "zoompan", "KenBurns", "", None, 1])
+def test_r2_unknown_render_fails_closed(render):
+    report = _good_qc_report()
+    for shot in report["shots"]:
+        shot["render"] = render
+    verdict = evaluate_aesthetic_qc(report)
+    assert verdict.status == "FAIL"
+    assert "STILL_RATIO_EXCEEDED" in verdict.reasons
+    assert all("UNKNOWN_RENDER" in s["reasons"] for s in verdict.failed_shots)
+
+
+@pytest.mark.parametrize("flag", ["__missing__", "yes", 1, 0, None])
+def test_r2_has_dialogue_must_be_bool(flag):
+    report = _good_qc_report()
+    shot = report["shots"][0]
+    if flag == "__missing__":
+        shot.pop("has_dialogue", None)
+    else:
+        shot["has_dialogue"] = flag
+    shot["lipsync_error_ms"] = 500.0
+    verdict = evaluate_aesthetic_qc(report)
+    assert verdict.status == "FAIL"
+    assert "INVALID_HAS_DIALOGUE" in verdict.failed_shots[0]["reasons"]
+
+
+@pytest.mark.parametrize("engine", ["Microsoft Hanhan Desktop", "System.Speech", "edge_tts", "windows narrator", "cosyvoice2", "", None, 2])
+def test_r2_tts_engine_whitelist_only_indextts2(engine):
+    report = _good_qc_report()
+    report["audio"]["tts_engine"] = engine
+    verdict = evaluate_aesthetic_qc(report)
+    assert verdict.status == "FAIL" and "FORBIDDEN_TTS_ENGINE" in verdict.reasons
+
+
+def test_r2_tts_engine_indextts2_case_insensitive_passes():
+    report = _good_qc_report()
+    report["audio"]["tts_engine"] = " IndexTTS2 "
+    assert evaluate_aesthetic_qc(report).status == "PASS"
+
+
+@pytest.mark.parametrize("w,h,ok", [(1920, 1080, True), (1080, 1920, True), (1080, 1080, False), (1280, 720, False), (720, 1280, False), (1920, 1079, False)])
+def test_r2_resolution_landscape_and_portrait(w, h, ok):
+    report = _good_qc_report()
+    report["delivery"]["width"], report["delivery"]["height"] = w, h
+    verdict = evaluate_aesthetic_qc(report)
+    assert (verdict.status == "PASS") is ok
+    assert ("RESOLUTION_BELOW_1080P" in verdict.reasons) is (not ok)
+
+
+@pytest.mark.parametrize("interval,code", [
+    ({"end_ms": 1000}, "INVALID_SCHEDULE"),
+    ({"start_ms": 0}, "INVALID_SCHEDULE"),
+    ({"start_ms": True, "end_ms": 1000}, "INVALID_SCHEDULE"),
+    ({"start_ms": "0", "end_ms": 1000}, "INVALID_SCHEDULE"),
+    ({"start_ms": float("nan"), "end_ms": 1000}, "INVALID_SCHEDULE"),
+    ({"start_ms": 0, "end_ms": float("inf")}, "INVALID_SCHEDULE"),
+    ({"start_ms": 500, "end_ms": 500}, "INVALID_SCHEDULE"),
+    ({"start_ms": -1, "end_ms": 500}, "INVALID_SCHEDULE"),
+])
+def test_r2_lipsync_interval_strict(tmp_path: Path, interval, code):
+    idx = _make_av_index(tmp_path)
+    vid = tmp_path / "s01.mp4"
+    vid.write_bytes(b"v")
+    item = {"shot_id": "S01", "speaker_id": "lin", "audio_track_id": "t1", **interval}
+    model = resolve_lipsync_model(idx)
+    with pytest.raises(LipsyncStageError) as exc:
+        build_lipsync_jobs_from_schedule({"intervals": [item]}, video_path_map={"S01": vid}, output_dir=tmp_path / "o", model=model)
+    assert exc.value.code == code
+
+
+def test_r2_lipsync_job_rejects_nan_directly(tmp_path: Path):
+    model = resolve_lipsync_model(_make_av_index(tmp_path))
+    with pytest.raises(LipsyncStageError) as exc:
+        LipsyncJob("S01", "lin", float("nan"), 100.0, "t1", tmp_path / "v.mp4", tmp_path / "o.mp4", model)
+    assert exc.value.code == "INVALID_LIPSYNC_JOB"
+
+
+def test_r2_lipsync_runner_returning_source_or_other_file_fails(tmp_path: Path):
+    idx = _make_av_index(tmp_path)
+    vid = tmp_path / "s01.mp4"
+    vid.write_bytes(b"raw-video")
+    other = tmp_path / "other.mp4"
+    other.write_bytes(b"x")
+    schedule = {"intervals": [{"shot_id": "S01", "speaker_id": "lin", "start_ms": 0, "end_ms": 1000, "audio_track_id": "t1"}]}
+    for fake in (lambda j: j.video_path, lambda j: other):
+        stage = LipsyncStage(idx, runner=fake)
+        with pytest.raises(LipsyncStageError) as exc:
+            stage.run_schedule(schedule, video_path_map={"S01": vid}, output_dir=tmp_path / "out")
+        assert exc.value.code == "LIPSYNC_EXECUTION_FAILED"
+
+
+def test_r2_bgm_and_foley_runner_must_return_expected_output(tmp_path: Path):
+    idx = _make_av_index(tmp_path)
+    decoy = tmp_path / "decoy.wav"
+    decoy.write_bytes(b"old")
+    bgm = BgmStage(idx, runner=lambda req, _m: decoy)
+    with pytest.raises(AudioGenError) as e1:
+        bgm.generate(BgmRequest("b", "p", 10.0, tmp_path / "bgm.wav"))
+    assert e1.value.code == "BGM_EXECUTION_FAILED"
+    foley = FoleyStage(idx, runner=lambda cue, _m: decoy)
+    with pytest.raises(AudioGenError) as e2:
+        foley.generate_batch([FoleyCue("S01", 0.0, 1.0, "rain", tmp_path / "s.wav")])
+    assert e2.value.code == "FOLEY_EXECUTION_FAILED"
+
+
+@pytest.mark.parametrize("lufs", [float("nan"), float("inf"), True, "-14", -31.0, 0.5])
+def test_r2_mix_plan_target_lufs_validated(lufs):
+    with pytest.raises(AudioGenError) as exc:
+        build_audio_post_mix_plan(bgm_assets=[], foley_assets=[], target_lufs=lufs)
+    assert exc.value.code == "INVALID_TARGET_LUFS"
+
+
+def test_r2_mix_plan_target_lufs_bounds_accepted():
+    for lufs in (-30.0, -14, 0.0):
+        assert build_audio_post_mix_plan(bgm_assets=[], foley_assets=[], target_lufs=lufs)["target_lufs"] == float(lufs)

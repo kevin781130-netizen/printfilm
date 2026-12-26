@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,21 @@ class LipsyncModelSpec:
     relative_path: str
     resolved_path: Path
     sha256: str
+
+
+def _require_expected_output(produced: Path, expected: Path, source: Path | None, err: type, code: str) -> None:
+    """runner 回傳路徑必須解析後等於預期 output_path、不得為輸入原片，且為非空檔（防回傳原片冒充完成）。"""
+    try:
+        got = produced.resolve()
+        want = Path(expected).resolve()
+    except OSError as exc:
+        raise err(code, f"cannot resolve runner output: {exc}") from exc
+    if source is not None and got == Path(source).resolve():
+        raise err(code, f"runner returned the input source instead of a new output: {produced}")
+    if got != want:
+        raise err(code, f"runner output {produced} does not match expected output_path {expected}")
+    if not got.is_file() or got.stat().st_size <= 0:
+        raise err(code, f"empty/missing output: {produced}")
 
 
 def _resolve_safe_model_file(models_root: Path, rel_path: Any, *, verify_exists: bool) -> Path:
@@ -135,8 +151,9 @@ class LipsyncJob:
             raise LipsyncStageError("INVALID_LIPSYNC_JOB", "shot_id must be non-empty str")
         if type(self.speaker_id) is not str or not self.speaker_id.strip():
             raise LipsyncStageError("INVALID_LIPSYNC_JOB", "speaker_id must be non-empty str")
-        if isinstance(self.start_ms, bool) or isinstance(self.end_ms, bool):
-            raise LipsyncStageError("INVALID_LIPSYNC_JOB", "start_ms/end_ms cannot be bool")
+        for label, val in (("start_ms", self.start_ms), ("end_ms", self.end_ms)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise LipsyncStageError("INVALID_LIPSYNC_JOB", f"{label} must be a finite number, got {val!r}")
         if self.start_ms < 0 or self.end_ms <= self.start_ms:
             raise LipsyncStageError("INVALID_LIPSYNC_JOB", f"invalid interval {self.start_ms}..{self.end_ms}")
         if self.region_mode not in ALLOWED_REGION_MODES:
@@ -174,8 +191,16 @@ def build_lipsync_jobs_from_schedule(
         if not vid_path.is_file():
             raise LipsyncStageError("SHOT_VIDEO_MISSING", f"shot video not found: {vid_path}")
         speaker_id = str(item.get("speaker_id") or "")
+        for key in ("start_ms", "end_ms"):
+            if key not in item:
+                raise LipsyncStageError("INVALID_SCHEDULE", f"intervals[{idx}] missing {key}")
+            v = item[key]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                raise LipsyncStageError("INVALID_SCHEDULE", f"intervals[{idx}].{key} must be a finite number, got {v!r}")
         start_ms = float(item["start_ms"])
         end_ms = float(item["end_ms"])
+        if not (0 <= start_ms < end_ms):
+            raise LipsyncStageError("INVALID_SCHEDULE", f"intervals[{idx}] invalid interval {start_ms}..{end_ms}")
         audio_track_id = str(item.get("audio_track_id") or "")
         if not audio_track_id:
             raise LipsyncStageError("INVALID_SCHEDULE", f"intervals[{idx}] missing audio_track_id")
@@ -239,7 +264,6 @@ class LipsyncStage:
                 raise
             except Exception as exc:
                 raise LipsyncStageError("LIPSYNC_EXECUTION_FAILED", f"lipsync failed for {job.shot_id}: {exc}") from exc
-            if not produced.is_file() or produced.stat().st_size <= 0:
-                raise LipsyncStageError("LIPSYNC_EXECUTION_FAILED", f"empty/missing lipsync output: {produced}")
+            _require_expected_output(produced, job.output_path, job.video_path, LipsyncStageError, "LIPSYNC_EXECUTION_FAILED")
             outputs.append(produced)
         return outputs

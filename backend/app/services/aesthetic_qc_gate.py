@@ -33,7 +33,10 @@ MIN_HEIGHT = 1080
 MIN_FPS = 24.0
 MIN_BITRATE_KBPS = 8000.0
 
-FORBIDDEN_TTS_ENGINES = frozenset({"sapi", "windows_sapi", "pyttsx3", "microsoft_hanhan"})
+# 嚴格白名單（與 H3-P0-B tts_production_gate.PRODUCTION_PROVIDERS 對齊）；其餘一律 FAIL。
+ALLOWED_TTS_ENGINES = frozenset({"indextts2"})
+VIDEO_RENDERS = frozenset({"i2v", "fl2va", "ref2va"})
+STILL_RENDERS = frozenset({"ken_burns"})
 
 
 def _finite_float(val: Any) -> float | None:
@@ -94,7 +97,11 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
             total_sec += dur
             if dur > MAX_SINGLE_SHOT_SEC:
                 shot_reasons.append("SHOT_TOO_LONG")
-            if shot.get("render") == "ken_burns":
+            render = shot.get("render")
+            if type(render) is not str or render not in VIDEO_RENDERS | STILL_RENDERS:
+                shot_reasons.append("UNKNOWN_RENDER")
+                still_sec += dur  # fail-closed: unknown render counts as still
+            elif render in STILL_RENDERS:
                 still_sec += dur
 
         vlm = _finite_float(shot.get("vlm_aesthetic_score"))
@@ -110,7 +117,10 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
             if face_sim is None or face_sim < MIN_FACE_SIMILARITY:
                 shot_reasons.append("LOW_FACE_SIMILARITY")
 
-        if shot.get("has_dialogue") is True:
+        has_dialogue = shot.get("has_dialogue")
+        if type(has_dialogue) is not bool:
+            shot_reasons.append("INVALID_HAS_DIALOGUE")
+        elif has_dialogue:
             lip_err = _finite_float(shot.get("lipsync_error_ms"))
             if lip_err is None or lip_err < 0 or lip_err > MAX_LIPSYNC_ERROR_MS:
                 shot_reasons.append("LIPSYNC_ERROR_EXCEEDED")
@@ -134,8 +144,9 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
     if not isinstance(audio, Mapping):
         reasons.append("AUDIO_METRICS_MISSING")
     else:
-        tts_engine = str(audio.get("tts_engine") or "").strip().lower()
-        if not tts_engine or tts_engine in FORBIDDEN_TTS_ENGINES or "sapi" in tts_engine:
+        raw_engine = audio.get("tts_engine")
+        tts_engine = raw_engine.strip().lower() if type(raw_engine) is str else ""
+        if tts_engine not in ALLOWED_TTS_ENGINES:
             reasons.append("FORBIDDEN_TTS_ENGINE")
         nat = _finite_float(audio.get("voice_naturalness"))
         if nat is None or nat < MIN_VOICE_NATURALNESS:
@@ -153,7 +164,8 @@ def evaluate_aesthetic_qc(report: Any) -> AestheticQcVerdict:
         h = _plain_int(delivery.get("height"))
         fps = _finite_float(delivery.get("fps"))
         br = _finite_float(delivery.get("bitrate_kbps"))
-        if w is None or h is None or w < MIN_WIDTH or h < MIN_HEIGHT:
+        # 橫式 1920x1080 與直式 1080x1920 皆可：短邊 >= 1080 且長邊 >= 1920。
+        if w is None or h is None or min(w, h) < MIN_HEIGHT or max(w, h) < MIN_WIDTH:
             reasons.append("RESOLUTION_BELOW_1080P")
         if fps is None or fps < MIN_FPS:
             reasons.append("FPS_BELOW_24")
