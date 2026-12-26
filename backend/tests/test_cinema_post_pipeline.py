@@ -316,3 +316,55 @@ def test_cinema_post_pipeline_fails_closed_if_ffmpeg_runner_missing(tmp_path: Pa
     with pytest.raises(CinemaPostError) as exc:
         pipeline.run(src, tmp_path / "out.mp4", source_width=832, source_height=480, work_dir=tmp_path / "w")
     assert exc.value.code == "FFMPEG_RUNNER_UNCONFIGURED"
+
+
+# ---------------------------------------------------------------------------
+# 5. R2 security regressions (Opus P2-1 filter injection & P2-2 path escape)
+# ---------------------------------------------------------------------------
+
+def test_ffmpeg_filter_path_rejects_single_quote_and_semicolon_injection(tmp_path: Path):
+    in_vid = tmp_path / "up.mp4"
+    in_vid.write_bytes(b"video")
+
+    evil_lut = tmp_path / "bad'lut.cube"
+    evil_lut.write_text("LUT_3D_SIZE 2\n", encoding="utf-8")
+    with pytest.raises(CinemaPostError) as exc_lut:
+        build_cinema_post_argv(in_vid, tmp_path / "out.mp4", lut_cube_path=evil_lut)
+    assert exc_lut.value.code == "INVALID_FILTER_PATH"
+
+    evil_ass = write_ass_subtitles([SubtitleCue(0, 1000, "test")], tmp_path / "bad;sub.ass")
+    with pytest.raises(CinemaPostError) as exc_ass:
+        build_cinema_post_argv(in_vid, tmp_path / "out.mp4", ass_subtitle_path=evil_ass)
+    assert exc_ass.value.code == "INVALID_FILTER_PATH"
+
+
+def test_resolve_upscale_model_blocks_absolute_and_traversal_paths(tmp_path: Path):
+    outside = tmp_path.parent / "outside_seedvr2.safetensors"
+    outside.write_bytes(b"outside")
+    try:
+        for bad_rel in (str(outside), "C:/Windows/win.ini", "../outside_seedvr2.safetensors"):
+            idx = tmp_path / "bad_index.json"
+            idx.write_text(
+                json.dumps(
+                    {
+                        "collected": [
+                            {
+                                "relative_path": bad_rel,
+                                "sha256": "a" * 64,
+                                "category": "upscale",
+                                "capability": ["upscale"],
+                                "family": "seedvr2",
+                                "precision": "fp8_e4m3fn",
+                                "slot_id": "upscale-seedvr2",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with pytest.raises(CinemaPostError) as exc:
+                resolve_upscale_model(idx, verify_file_exists=False)
+            assert exc.value.code == "UPSCALE_MODEL_PATH_FORBIDDEN"
+    finally:
+        outside.unlink(missing_ok=True)
+

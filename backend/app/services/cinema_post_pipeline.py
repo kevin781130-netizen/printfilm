@@ -40,13 +40,18 @@ def _validate_path_str(raw: str | Path, label: str) -> Path:
     return Path(text)
 
 
+_FORBIDDEN_FILTER_CHARS = frozenset({"'", ";", "\n", "\r", "\x00", "[", "]", ","})
+
+
 def _escape_ffmpeg_filter_path(path: Path) -> str:
-    """嚴格跳脫 FFmpeg filtergraph 參數路徑（Windows 磁碟機冒號、反斜線、單引號與特殊符號）。"""
-    posix = path.as_posix()
-    out = posix.replace("\\", "/")
-    for ch in ("\\", ":", "'", "[", "]", ",", ";"):
-        out = out.replace(ch, f"\\{ch}")
-    return out
+    """驗證並跳脫 FFmpeg filtergraph 參數路徑；含單引號/分號/控制字元一律 fail-closed。"""
+    posix = path.as_posix().replace("\\", "/")
+    if any(ch in _FORBIDDEN_FILTER_CHARS or ord(ch) < 32 or ch == "\x7f" for ch in posix):
+        raise CinemaPostError(
+            "INVALID_FILTER_PATH",
+            f"filter path contains forbidden metacharacters: {posix!r}",
+        )
+    return posix.replace(":", "\\:")
 
 
 # ---------------------------------------------------------------------------
@@ -106,10 +111,23 @@ def resolve_upscale_model(
         )
 
     rel_path = matched.get("relative_path")
-    if type(rel_path) is not str or not rel_path.strip() or ".." in Path(rel_path).parts:
+    if type(rel_path) is not str or not rel_path.strip() or "\x00" in rel_path:
         raise CinemaPostError("UPSCALE_MODEL_MALFORMED", f"invalid relative_path: {rel_path!r}")
 
-    resolved = (index_path.parent / rel_path).resolve()
+    rel_p = Path(rel_path)
+    if rel_p.is_absolute() or rel_p.drive or ".." in rel_p.parts:
+        raise CinemaPostError("UPSCALE_MODEL_PATH_FORBIDDEN", f"forbidden model path: {rel_path!r}")
+
+    models_root = index_path.parent.resolve()
+    candidate = models_root / rel_p
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(models_root)
+    except ValueError as exc:
+        raise CinemaPostError(
+            "UPSCALE_MODEL_PATH_FORBIDDEN",
+            f"resolved model path escapes models root: {rel_path!r}",
+        ) from exc
     if verify_file_exists and not resolved.is_file():
         raise CinemaPostError(
             "UPSCALE_MODEL_FILE_MISSING",
