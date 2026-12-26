@@ -1,0 +1,110 @@
+/** 模型自選：六大能力的純資料層（解析後端回應、離線預設清單、選擇驗證）。不依賴網路。 */
+
+export const MODEL_CAPABILITIES = [
+  { key: 'llm', label: '腳本 LLM' },
+  { key: 'image', label: '影像（三視圖）' },
+  { key: 'video', label: '影片' },
+  { key: 'tts', label: '語音 TTS' },
+  { key: 'upscale', label: '超分' },
+  { key: 'music', label: '配樂' },
+] as const
+
+export type CapabilityKey = (typeof MODEL_CAPABILITIES)[number]['key']
+
+export interface ModelOptionItem {
+  id: string
+  name: string
+  available: boolean
+  note: string
+}
+
+export interface ModelCapability {
+  capability: CapabilityKey
+  selected: string | null
+  options: ModelOptionItem[]
+}
+
+export interface ModelOverview {
+  revision: number
+  capabilities: ModelCapability[]
+}
+
+const KEYS = new Set<string>(MODEL_CAPABILITIES.map((item) => item.key))
+
+/** 後端尚未回傳時的離線預設（與後端內建清單一致；TTS 僅 indextts2 預設可用）。 */
+export const DEFAULT_MODEL_OVERVIEW: ModelOverview = {
+  revision: 0,
+  capabilities: [
+    { capability: 'llm', selected: null, options: [{ id: 'openai-compatible-router', name: 'OpenAI 相容（邏輯模型路由）', available: true, note: '' }] },
+    { capability: 'image', selected: null, options: [{ id: 'minimax-h3-image', name: 'MiniMax-H3 Image（三視圖預設）', available: true, note: '' }] },
+    {
+      capability: 'video',
+      selected: null,
+      options: [
+        { id: 'minimax-h3-ref2va', name: 'MiniMax-H3 Ref2VA', available: true, note: '' },
+        { id: 'minimax-h3-fl2va', name: 'MiniMax-H3 FL2VA', available: true, note: '' },
+      ],
+    },
+    {
+      capability: 'tts',
+      selected: null,
+      options: [
+        { id: 'indextts2', name: 'IndexTTS-2', available: true, note: '' },
+        { id: 'qwen3_tts', name: 'Qwen3-TTS', available: false, note: '尚未啟用' },
+        { id: 'cosyvoice3', name: 'CosyVoice 3', available: false, note: '尚未啟用' },
+        { id: 'voxcpm2', name: 'VoxCPM2', available: false, note: '尚未啟用' },
+        { id: 'gpt_sovits', name: 'GPT-SoVITS', available: false, note: '尚未啟用' },
+      ],
+    },
+    { capability: 'upscale', selected: null, options: [{ id: 'seedvr2', name: 'SeedVR2', available: true, note: '' }] },
+    { capability: 'music', selected: null, options: [{ id: 'ace-step', name: 'ACE-Step', available: true, note: '' }] },
+  ],
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 嚴格解析後端 overview；形狀不符回傳 null（呼叫端改用離線預設，不崩潰）。 */
+export function parseModelOverview(raw: unknown): ModelOverview | null {
+  if (!isRecord(raw) || !Number.isInteger(raw.revision) || !Array.isArray(raw.capabilities)) return null
+  const seen = new Set<string>()
+  const capabilities: ModelCapability[] = []
+  for (const item of raw.capabilities) {
+    if (!isRecord(item) || typeof item.capability !== 'string' || !KEYS.has(item.capability) || seen.has(item.capability)) return null
+    if (!Array.isArray(item.options) || (item.selected !== null && typeof item.selected !== 'string')) return null
+    const options: ModelOptionItem[] = []
+    for (const opt of item.options) {
+      if (!isRecord(opt) || typeof opt.id !== 'string' || typeof opt.name !== 'string' || typeof opt.available !== 'boolean') return null
+      options.push({ id: opt.id, name: opt.name, available: opt.available, note: typeof opt.note === 'string' ? opt.note : '' })
+    }
+    seen.add(item.capability)
+    capabilities.push({ capability: item.capability as CapabilityKey, selected: item.selected as string | null, options })
+  }
+  return seen.size === MODEL_CAPABILITIES.length ? { revision: raw.revision as number, capabilities } : null
+}
+
+export type SelectResult = { ok: true; overview: ModelOverview } | { ok: false; code: 'UNKNOWN_CAPABILITY' | 'UNKNOWN_OPTION' | 'OPTION_UNAVAILABLE' }
+
+/** 本機切換選擇：只接受該能力存在且可用的選項；失敗不改動原資料。 */
+export function selectModel(overview: ModelOverview, capability: string, optionId: string): SelectResult {
+  const cap = overview.capabilities.find((item) => item.capability === capability)
+  if (!cap) return { ok: false, code: 'UNKNOWN_CAPABILITY' }
+  const opt = cap.options.find((item) => item.id === optionId)
+  if (!opt) return { ok: false, code: 'UNKNOWN_OPTION' }
+  if (!opt.available) return { ok: false, code: 'OPTION_UNAVAILABLE' }
+  return {
+    ok: true,
+    overview: {
+      ...overview,
+      capabilities: overview.capabilities.map((item) => (item === cap ? { ...item, selected: optionId } : item)),
+    },
+  }
+}
+
+/** 顯示用：目前選擇；未選時回傳第一個可用選項（標示為預設）。 */
+export function effectiveSelection(cap: ModelCapability): { id: string | null; isDefault: boolean } {
+  if (cap.selected) return { id: cap.selected, isDefault: false }
+  const first = cap.options.find((item) => item.available)
+  return { id: first?.id ?? null, isDefault: true }
+}

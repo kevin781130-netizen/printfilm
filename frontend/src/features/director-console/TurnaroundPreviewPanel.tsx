@@ -34,6 +34,8 @@ type Props = {
   projectId: number | null
   locked: boolean
   onToggleLock: () => void
+  /** 後端 approve-and-lock 成功後回報 lock_hash（三步確認閘門以此為「已鎖定」證據）。 */
+  onBackendLocked?: (lockHash: string) => void
 }
 
 const LOAD_TIMEOUT_MS = 15_000
@@ -53,7 +55,7 @@ function reasonText(slot: { reason: string | null }): string {
   return slot.reason ?? '後端未提供此視圖'
 }
 
-export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock }: Props) {
+export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock, onBackendLocked }: Props) {
   const [result, setResult] = useState<TurnaroundLoadResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -210,6 +212,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
         approved_images: [entry.entry],
       })
       dispatchLock({ type: 'LOCKED', lockHash: result.lock_hash })
+      onBackendLocked?.(result.lock_hash)
       setLockConfirmed(false)
     } catch (cause) {
       const err = wireErrorFrom(cause)
