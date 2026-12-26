@@ -36,32 +36,32 @@ function statusOf(shotStatus, taskStatus = shotStatus) {
 const noSleep = async () => {}
 
 test('hasDispatchBinding: revision mismatch / stale / active task / skip are not dispatchable', () => {
-  assert.equal(hasDispatchBinding(makeShot()), true)
-  assert.equal(hasDispatchBinding(makeShot({ previs: { ...makeShot().previs, storyboard_revision: 1 } })), false)
-  assert.equal(hasDispatchBinding(makeShot({ previs: null })), false)
-  assert.equal(hasDispatchBinding(makeShot({ previs: { ...makeShot().previs, stale: true } })), false)
-  assert.equal(hasDispatchBinding(makeShot({ execution_mode: 'skip' })), false)
-  assert.equal(hasDispatchBinding(makeShot({ video_task: { task_id: 't', shot_id: 's1', status: 'generating', previs_sha256: sha('a'), storyboard_revision: 2 } })), false)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot()), true)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot({ previs: { ...makeShot().previs, storyboard_revision: 1 } })), false)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot({ previs: null })), false)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot({ previs: { ...makeShot().previs, stale: true } })), false)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot({ execution_mode: 'skip' })), false)
+  assert.deepStrictEqual(hasDispatchBinding(makeShot({ video_task: { task_id: 't', shot_id: 's1', status: 'generating', previs_sha256: sha('a'), storyboard_revision: 2 } })), false)
 })
 
 test('dispatchableShots: uses previs binding only, no invented sha; no model -> empty', () => {
   const view = viewOf([makeShot(), makeShot({ shot_id: 's2', order: 2, previs: null })])
   assert.deepEqual(dispatchableShots(view, null), [])
   const out = dispatchableShots(view, 'minimax-h3-ref2va')
-  assert.equal(out.length, 1)
-  assert.equal(out[0].params.expected_previs_sha256, sha('a'))
-  assert.equal(out[0].params.expected_storyboard_revision, 2)
-  assert.equal(out[0].params.model_id, 'minimax-h3-ref2va')
+  assert.deepStrictEqual(out.length, 1)
+  assert.deepStrictEqual(out[0].params.expected_previs_sha256, sha('a'))
+  assert.deepStrictEqual(out[0].params.expected_storyboard_revision, 2)
+  assert.deepStrictEqual(out[0].params.model_id, 'minimax-h3-ref2va')
 })
 
 test('classifyTaskStatus: polling / terminal mapping', () => {
-  assert.equal(classifyTaskStatus(null), 'idle')
-  assert.equal(classifyTaskStatus(statusOf('pending')), 'polling')
-  assert.equal(classifyTaskStatus(statusOf('generating')), 'polling')
-  assert.equal(classifyTaskStatus(statusOf('completed')), 'completed')
-  assert.equal(classifyTaskStatus(statusOf('failed')), 'failed')
-  assert.equal(classifyTaskStatus(statusOf('cancelled')), 'cancelled')
-  assert.equal(classifyTaskStatus(statusOf('qc_failed')), 'failed')
+  assert.deepStrictEqual(classifyTaskStatus(null), 'idle')
+  assert.deepStrictEqual(classifyTaskStatus(statusOf('pending')), 'polling')
+  assert.deepStrictEqual(classifyTaskStatus(statusOf('generating')), 'polling')
+  assert.deepStrictEqual(classifyTaskStatus(statusOf('completed')), 'completed')
+  assert.deepStrictEqual(classifyTaskStatus(statusOf('failed')), 'failed')
+  assert.deepStrictEqual(classifyTaskStatus(statusOf('cancelled')), 'cancelled')
+  assert.deepStrictEqual(classifyTaskStatus(statusOf('qc_failed')), 'failed')
 })
 
 test('runGpuLoop: non-owner is denied and no API is called', async () => {
@@ -73,7 +73,7 @@ test('runGpuLoop: non-owner is denied and no API is called', async () => {
     task: async () => { calls += 1; throw new Error('must not poll') },
   }, 'model-x')
   assert.deepEqual(out, { phase: 'denied', reason: 'NOT_OWNER' })
-  assert.equal(calls, 0)
+  assert.deepStrictEqual(calls, 0)
 })
 
 test('runGpuLoop: unknown ownership is denied fail-closed', async () => {
@@ -95,7 +95,7 @@ test('runGpuLoop: no dispatchable shots -> unverified, dispatch never called', a
     task: async () => { throw new Error('must not poll') },
   }, 'model-x')
   assert.deepEqual(out, { phase: 'unverified', reason: 'NO_DISPATCHABLE_SHOTS' })
-  assert.equal(dispatched, 0)
+  assert.deepStrictEqual(dispatched, 0)
 })
 
 test('runGpuLoop: dispatch then poll to completion', async () => {
@@ -113,9 +113,9 @@ test('runGpuLoop: dispatch then poll to completion', async () => {
     sleep: noSleep,
     onPhase: (p) => phases.push(p),
   }, 'model-x')
-  assert.equal(out.phase, 'completed')
+  assert.deepStrictEqual(out.phase, 'completed')
   assert.deepEqual(out.dispatched, ['s1'])
-  assert.equal(out.polled.s1, 'completed')
+  assert.deepStrictEqual(out.polled.s1, 'completed')
   assert.deepEqual(phases, ['dispatching', 'polling', 'completed'])
 })
 
@@ -127,7 +127,7 @@ test('runGpuLoop: poll failure -> failed', async () => {
     task: async () => statusOf('failed'),
     sleep: noSleep,
   }, 'model-x')
-  assert.equal(out.phase, 'failed')
+  assert.deepStrictEqual(out.phase, 'failed')
 })
 
 test('runGpuLoop: poll timeout -> timeout, never claims completion', async () => {
@@ -139,7 +139,7 @@ test('runGpuLoop: poll timeout -> timeout, never claims completion', async () =>
     sleep: noSleep,
     maxPolls: 3,
   }, 'model-x')
-  assert.equal(out.phase, 'timeout')
+  assert.deepStrictEqual(out.phase, 'timeout')
   assert.deepEqual(out.pending, ['s1'])
 })
 
@@ -155,6 +155,6 @@ test('runGpuLoop: shouldStop cancels and calls cancel once', async () => {
     shouldStop: () => polls >= 1,
     sleep: noSleep,
   }, 'model-x')
-  assert.equal(out.phase, 'cancelled')
-  assert.equal(cancelCalls, 1)
+  assert.deepStrictEqual(out.phase, 'cancelled')
+  assert.deepStrictEqual(cancelCalls, 1)
 })
