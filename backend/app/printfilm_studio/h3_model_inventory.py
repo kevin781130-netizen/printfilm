@@ -2,7 +2,8 @@
 
 ``h3_model_inventory.json`` records the files found by the H3 S1 scan (name, size,
 sha256). The loader is fail-closed: any deviation from the schema raises
-``InventoryError``. The public view omits every filesystem path.
+``InventoryError``. The public view omits every filesystem path. The allowed kinds and their
+directories are data (``h3_model_kinds.json``), so adding a kind needs no code change.
 """
 from __future__ import annotations
 
@@ -20,17 +21,10 @@ _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _ID = re.compile(r"h3s1-\d{3}\Z")
 _SOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 
-_MODEL_ROOTS = (("ComfyUI", "models"), ("app", "comfyui", "ComfyUI", "models"))
-_MODEL_KINDS = frozenset({
-    "checkpoints", "clip", "clip_vision", "depthanything3", "diffusion_models",
-    "embeddings", "grounding-dino", "IndexTTS-2", "latent_upscale_models", "LLM",
-    "loras", "RMBG", "sam2", "SEEDVR2", "style_models", "text_encoders", "unet",
-    "upscale_models", "vae", "vae_approx", "vosr2",
-})
-_SPECIAL_KIND_ROOTS = {
-    "local_llm": ("app", "models", "local_llm"),
-    "models-root": ("ComfyUI", "custom_nodes", "ComfyUI-QwenImage21-LatentUpscale", "models"),
-}
+DEFAULT_KINDS_PATH = Path(__file__).with_name("h3_model_kinds.json")
+_KINDS_KEYS = {"schema_version", "model_roots", "kinds", "special_kind_roots"}
+_KIND_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 
 
 class InventoryError(ValueError):
@@ -51,17 +45,52 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _kind_matches_path(kind: str, parts: tuple[str, ...]) -> bool:
-    special = _SPECIAL_KIND_ROOTS.get(kind)
+def _segments(value: Any, what: str) -> tuple[str, ...]:
+    _require(
+        isinstance(value, list) and value and all(type(p) is str and _SEGMENT.match(p) and p not in (".", "..") for p in value),
+        f"kind table {what} must be a non-empty list of clean path segments",
+    )
+    return tuple(value)
+
+
+def load_kind_table(path: Path | str | None = None) -> dict[str, Any]:
+    """Load the allowed-kind policy (model roots, kind directories, special kind roots) from data; fail closed."""
+    target = Path(path) if path is not None else DEFAULT_KINDS_PATH
+    try:
+        doc = json.loads(target.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+    except InventoryError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise InventoryError("kind table unreadable or not valid JSON") from exc
+    _require(isinstance(doc, dict) and set(doc) == _KINDS_KEYS, "kind table root has wrong shape")
+    _require(type(doc["schema_version"]) is int and doc["schema_version"] == SCHEMA_VERSION, "unsupported kind table schema_version")
+    roots_raw = doc["model_roots"]
+    _require(isinstance(roots_raw, list) and roots_raw, "kind table model_roots must be a non-empty list")
+    roots = tuple(_segments(r, "model root") for r in roots_raw)
+    kinds_raw = doc["kinds"]
+    _require(isinstance(kinds_raw, list) and kinds_raw, "kind table kinds must be a non-empty list")
+    _require(all(type(k) is str and _KIND_NAME.match(k) and k not in (".", "..") for k in kinds_raw), "kind table has an invalid kind name")
+    _require(len(set(kinds_raw)) == len(kinds_raw), "kind table has a duplicate kind")
+    special_raw = doc["special_kind_roots"]
+    _require(isinstance(special_raw, dict), "kind table special_kind_roots must be an object")
+    special: dict[str, tuple[str, ...]] = {}
+    for name, root in special_raw.items():
+        _require(_KIND_NAME.match(name) is not None and name not in kinds_raw, f"kind table special kind {name!r} is invalid or collides")
+        special[name] = _segments(root, "special kind root")
+    return {"model_roots": roots, "kinds": frozenset(kinds_raw), "special_kind_roots": special}
+
+
+def _kind_matches_path(kind: str, parts: tuple[str, ...], table: dict[str, Any]) -> bool:
+    special = table["special_kind_roots"].get(kind)
     if special is not None:
         return len(parts) > len(special) and parts[:len(special)] == special
-    return kind in _MODEL_KINDS and any(
+    return kind in table["kinds"] and any(
         len(parts) > len(root) + 1 and parts[:len(root) + 1] == (*root, kind)
-        for root in _MODEL_ROOTS
+        for root in table["model_roots"]
     )
 
 
-def _validate_entry(entry: Any, index: int) -> None:
+def _validate_entry(entry: Any, index: int, table: dict[str, Any]) -> None:
     _require(isinstance(entry, dict), f"entry {index} is not an object")
     _require(set(entry) == _ENTRY_KEYS, f"entry {index} has wrong keys")
     for key in ("id", "source", "rel_path", "name", "kind", "sha256"):
@@ -79,13 +108,14 @@ def _validate_entry(entry: Any, index: int) -> None:
         f"entry {index} rel_path must be a clean relative posix path",
     )
     _require(entry["name"] == parts[-1], f"entry {index} name does not match rel_path")
-    _require(_kind_matches_path(entry["kind"], parts), f"entry {index} kind does not match rel_path")
+    _require(_kind_matches_path(entry["kind"], parts, table), f"entry {index} kind does not match rel_path")
     dup = entry["duplicate_of"]
     _require(dup is None or (type(dup) is str and _ID.match(dup) is not None), f"entry {index} bad duplicate_of")
 
 
-def load_h3_inventory(path: Path | str | None = None) -> dict[str, Any]:
+def load_h3_inventory(path: Path | str | None = None, *, kinds_path: Path | str | None = None) -> dict[str, Any]:
     """Load and fully validate the inventory; raise ``InventoryError`` on any problem."""
+    table = load_kind_table(kinds_path)
     target = Path(path) if path is not None else DEFAULT_PATH
     try:
         doc = json.loads(target.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
@@ -98,7 +128,7 @@ def load_h3_inventory(path: Path | str | None = None) -> dict[str, Any]:
     entries = doc["entries"]
     _require(isinstance(entries, list) and entries, "entries must be a non-empty list")
     for index, entry in enumerate(entries):
-        _validate_entry(entry, index)
+        _validate_entry(entry, index, table)
     ids = [e["id"] for e in entries]
     _require(len(set(ids)) == len(ids), "duplicate entry id")
     _require(
@@ -121,9 +151,9 @@ def load_h3_inventory(path: Path | str | None = None) -> dict[str, Any]:
     return doc
 
 
-def public_h3_inventory(path: Path | str | None = None) -> dict[str, Any]:
+def public_h3_inventory(path: Path | str | None = None, *, kinds_path: Path | str | None = None) -> dict[str, Any]:
     """Path-free projection of the validated inventory (no ``rel_path``)."""
-    doc = load_h3_inventory(path)
+    doc = load_h3_inventory(path, kinds_path=kinds_path)
     return {
         "schema_version": doc["schema_version"],
         "entry_count": doc["entry_count"],

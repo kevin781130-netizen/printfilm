@@ -1,0 +1,17 @@
+{
+ "schema_version": 1,
+ "model_roots": [
+  ["ComfyUI", "models"],
+  ["app", "comfyui", "ComfyUI", "models"]
+ ],
+ "kinds": [
+  "checkpoints", "clip", "clip_vision", "depthanything3", "diffusion_models",
+  "embeddings", "grounding-dino", "IndexTTS-2", "latent_upscale_models", "LLM",
+  "loras", "RMBG", "sam2", "SEEDVR2", "style_models", "text_encoders", "unet",
+  "upscale_models", "vae", "vae_approx", "vosr2"
+ ],
+ "special_kind_roots": {
+  "local_llm": ["app", "models", "local_llm"],
+  "models-root": ["ComfyUI", "custom_nodes", "ComfyUI-QwenImage21-LatentUpscale", "models"]
+ }
+}

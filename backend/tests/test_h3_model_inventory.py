@@ -159,3 +159,137 @@ def test_loader_requires_catalog_kind_directory(tmp_path, doc, kind, directory):
     entry["rel_path"] = f"{directory}/{entry['name']}"
     with pytest.raises(inv.InventoryError, match="kind does not match rel_path"):
         inv.load_h3_inventory(_write(tmp_path, doc))
+
+
+# ---------------------------------------------------------------- kind table is data, not code (T6/T7 P3)
+KINDS_FILE = Path(inv.__file__).with_name("h3_model_kinds.json")
+DEFAULT_KINDS = {
+    "checkpoints", "clip", "clip_vision", "depthanything3", "diffusion_models", "embeddings", "grounding-dino",
+    "IndexTTS-2", "latent_upscale_models", "LLM", "loras", "RMBG", "sam2", "SEEDVR2", "style_models",
+    "text_encoders", "unet", "upscale_models", "vae", "vae_approx", "vosr2",
+}
+
+
+def _kinds_doc():
+    return json.loads(KINDS_FILE.read_text(encoding="utf-8"))
+
+
+def _kinds_write(tmp_path, doc, name="kinds.json"):
+    p = tmp_path / name
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    return p
+
+
+def test_default_kind_table_matches_the_previous_hardcoded_policy():
+    table = inv.load_kind_table()
+    assert set(table["kinds"]) == DEFAULT_KINDS
+    assert table["model_roots"] == (("ComfyUI", "models"), ("app", "comfyui", "ComfyUI", "models"))
+    assert dict(table["special_kind_roots"]) == {
+        "local_llm": ("app", "models", "local_llm"),
+        "models-root": ("ComfyUI", "custom_nodes", "ComfyUI-QwenImage21-LatentUpscale", "models"),
+    }
+
+
+def test_module_no_longer_hardcodes_kind_names():
+    src = Path(inv.__file__).read_text(encoding="utf-8")
+    for name in ("loras", "vae_approx", "diffusion_models", "local_llm", "models-root", "IndexTTS-2"):
+        assert name not in src, name
+
+
+def _with_new_kind(doc, kind, directory="ComfyUI/models"):
+    entry = doc["entries"][0]
+    entry["kind"] = kind
+    entry["rel_path"] = f"{directory}/{kind}/{entry['name']}"
+    return doc
+
+
+def test_new_kind_loads_when_listed_in_the_kind_table_without_code_changes(tmp_path, doc):
+    kinds = _kinds_doc()
+    kinds["kinds"].append("controlnet")
+    kp = _kinds_write(tmp_path, kinds)
+    path = _write(tmp_path, _with_new_kind(doc, "controlnet"))
+    loaded = inv.load_h3_inventory(path, kinds_path=kp)
+    assert loaded["entries"][0]["kind"] == "controlnet"
+    assert inv.public_h3_inventory(path, kinds_path=kp)["entries"][0]["kind"] == "controlnet"
+
+
+def test_same_new_kind_is_rejected_with_the_default_table(tmp_path, doc):
+    path = _write(tmp_path, _with_new_kind(doc, "controlnet"))
+    with pytest.raises(inv.InventoryError, match="kind does not match rel_path"):
+        inv.load_h3_inventory(path)
+
+
+def test_unknown_kind_is_still_rejected_with_a_custom_table(tmp_path, doc):
+    kinds = _kinds_doc()
+    kinds["kinds"].append("controlnet")
+    kp = _kinds_write(tmp_path, kinds)
+    path = _write(tmp_path, _with_new_kind(doc, "ipadapter"))
+    with pytest.raises(inv.InventoryError, match="kind does not match rel_path"):
+        inv.load_h3_inventory(path, kinds_path=kp)
+
+
+def test_new_special_kind_and_new_model_root_are_data_driven(tmp_path, doc):
+    kinds = _kinds_doc()
+    kinds["special_kind_roots"]["extra_llm"] = ["app", "models", "extra_llm"]
+    kinds["model_roots"].append(["extra", "models"])
+    kinds["kinds"].append("controlnet")
+    kp = _kinds_write(tmp_path, kinds)
+    d1 = doc
+    d1["entries"][0]["kind"] = "extra_llm"
+    d1["entries"][0]["rel_path"] = f"app/models/extra_llm/{d1['entries'][0]['name']}"
+    assert inv.load_h3_inventory(_write(tmp_path, d1), kinds_path=kp)
+    d2 = _with_new_kind(json.loads(DATA.read_text(encoding="utf-8")), "controlnet", directory="extra/models")
+    assert inv.load_h3_inventory(_write(tmp_path, d2), kinds_path=kp)
+    with pytest.raises(inv.InventoryError):            # ...but not under the default table
+        inv.load_h3_inventory(_write(tmp_path, d2))
+
+
+def test_removing_a_kind_from_the_table_rejects_existing_entries(tmp_path):
+    kinds = _kinds_doc()
+    kinds["kinds"].remove("loras")
+    with pytest.raises(inv.InventoryError, match="kind does not match rel_path"):
+        inv.load_h3_inventory(kinds_path=_kinds_write(tmp_path, kinds))
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda d: d.pop("kinds"),
+    lambda d: d.__setitem__("extra", 1),
+    lambda d: d.__setitem__("schema_version", 2),
+    lambda d: d.__setitem__("kinds", []),
+    lambda d: d.__setitem__("kinds", "loras"),
+    lambda d: d["kinds"].append("loras"),
+    lambda d: d["kinds"].append("a/b"),
+    lambda d: d["kinds"].append(".."),
+    lambda d: d["kinds"].append(""),
+    lambda d: d["kinds"].append(5),
+    lambda d: d["kinds"].append("local_llm"),
+    lambda d: d.__setitem__("model_roots", []),
+    lambda d: d["model_roots"].append(["a", ".."]),
+    lambda d: d["model_roots"].append("ComfyUI/models"),
+    lambda d: d["model_roots"].append([]),
+    lambda d: d["special_kind_roots"].__setitem__("bad", []),
+    lambda d: d["special_kind_roots"].__setitem__("bad/x", ["a"]),
+    lambda d: d["special_kind_roots"].__setitem__("loras", ["a"]),
+], ids=["no-kinds", "extra-key", "schema2", "empty", "str-kinds", "dup-kind", "slash", "dotdot", "empty-name",
+        "int-kind", "kind-in-special", "no-roots", "root-dotdot", "root-str", "root-empty", "special-empty",
+        "special-slash", "special-collides"])
+def test_kind_table_fails_closed_on_tampering(tmp_path, mutate):
+    kinds = _kinds_doc()
+    mutate(kinds)
+    with pytest.raises(inv.InventoryError):
+        inv.load_kind_table(_kinds_write(tmp_path, kinds))
+
+
+def test_kind_table_rejects_bad_files(tmp_path):
+    for text in ("[1,2", "[]", '{"schema_version": 1, "schema_version": 1}'):
+        p = tmp_path / "bad.json"
+        p.write_text(text, encoding="utf-8")
+        with pytest.raises(inv.InventoryError):
+            inv.load_kind_table(p)
+    with pytest.raises(inv.InventoryError):
+        inv.load_kind_table(tmp_path / "missing.json")
+
+
+def test_kind_table_file_is_pure_lf_without_bom():
+    raw = KINDS_FILE.read_bytes()
+    assert b"\r" not in raw and not raw.startswith(b"\xef\xbb\xbf")
