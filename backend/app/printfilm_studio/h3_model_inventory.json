@@ -1,0 +1,947 @@
+{
+ "schema_version": 1,
+ "entry_count": 94,
+ "unique_sha256_count": 93,
+ "entries": [
+  {
+   "id": "h3s1-001",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/checkpoints/sam3.1_multiplex_w4a4_convrot_selective_fp16clip_fp32source.safetensors",
+   "name": "sam3.1_multiplex_w4a4_convrot_selective_fp16clip_fp32source.safetensors",
+   "kind": "checkpoints",
+   "size_bytes": 1048158672,
+   "sha256": "a75d0559f508c30fc418fd060a5e3f330f1b7085ed2636f5fd67e3384a2ebbbd",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-002",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/clip/clip_l.safetensors",
+   "name": "clip_l.safetensors",
+   "kind": "clip",
+   "size_bytes": 246144152,
+   "sha256": "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-003",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/clip_vision/dino_v3_vit_h.safetensors",
+   "name": "dino_v3_vit_h.safetensors",
+   "kind": "clip_vision",
+   "size_bytes": 1681247696,
+   "sha256": "a29ef35101a16966972a0d50732a6f3a608ff7cfffb2afa9bbe9007cb842cc53",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-004",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/depthanything3/da3_base.safetensors",
+   "name": "da3_base.safetensors",
+   "kind": "depthanything3",
+   "size_bytes": 541518028,
+   "sha256": "e01067dc1659613083d9145a9a2547ccdbe6ccbbf83c4fe7b3e8a4e2bdae78b5",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-005",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/grounding-dino/groundingdino_swint_ogc.safetensors",
+   "name": "groundingdino_swint_ogc.safetensors",
+   "kind": "grounding-dino",
+   "size_bytes": 699587568,
+   "sha256": "6d050e9c5e75f4fc3bf6363274a9e119f0a74f91b9f428bd171b75237480d40d",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-006",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/LLM/GGUF/Qwen/Qwen3-VL-4B-Instruct-GGUF/mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+   "name": "mmproj-Qwen3VL-4B-Instruct-F16.gguf",
+   "kind": "LLM",
+   "size_bytes": 1159030368,
+   "sha256": "bea5977bb7ec52fcb2039ec0e2bf73455b1d117723e914c79c0c796119590eab",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-007",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/LLM/GGUF/Qwen/Qwen3-VL-4B-Instruct-GGUF/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+   "name": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+   "kind": "LLM",
+   "size_bytes": 5027785440,
+   "sha256": "592ecab0e0953ec2b1ccf5f3e7abf0c30bc46363633d84c39b0086675f97173c",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-008",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/loras/h3_character_swap_v1.5.safetensors",
+   "name": "h3_character_swap_v1.5.safetensors",
+   "kind": "loras",
+   "size_bytes": 155110792,
+   "sha256": "8f2c3c3eba161df8d0c6099598b4730f641f5ce01e04cd16d2427cff8a35218f",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-009",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/loras/minimax_h3_pdmd_2nfe_comfyui.safetensors",
+   "name": "minimax_h3_pdmd_2nfe_comfyui.safetensors",
+   "kind": "loras",
+   "size_bytes": 1956194168,
+   "sha256": "5feaeef13df31f98f36364a95e7ce9e8ff0afd71570d1c53d7c3be599e3a0f22",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-010",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/RMBG/RMBG-2.0/model.safetensors",
+   "name": "model.safetensors",
+   "kind": "RMBG",
+   "size_bytes": 884878856,
+   "sha256": "566ed80c3d95f87ada6864d4cbe2290a1c5eb1c7bb0b123e984f60f76b02c3a7",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-011",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/sam2/sam2.1_hiera_tiny-fp16.safetensors",
+   "name": "sam2.1_hiera_tiny-fp16.safetensors",
+   "kind": "sam2",
+   "size_bytes": 77980668,
+   "sha256": "d1d2ce29ab41b11621df259292b4dac23036ad2e726f3efcbcfcdf3f95ddeb85",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-012",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/text_encoders/p-h3-image_text_encoder_w4a8.safetensors",
+   "name": "p-h3-image_text_encoder_w4a8.safetensors",
+   "kind": "text_encoders",
+   "size_bytes": 3575536021,
+   "sha256": "d4ae62d48e1de846dd55fc975623434e9326df3449601c4e15bea8b3ccd67293",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-013",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/unet/minimax_h3_image_pruned_w4a8.safetensors",
+   "name": "minimax_h3_image_pruned_w4a8.safetensors",
+   "kind": "unet",
+   "size_bytes": 12549794530,
+   "sha256": "517cc19b85348386f4df7c806dce80d839d0899e7cdaa3e1dbb09de964381dbb",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-014",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/upscale_models/4x-ClearRealityV1_Soft.safetensors",
+   "name": "4x-ClearRealityV1_Soft.safetensors",
+   "kind": "upscale_models",
+   "size_bytes": 4492232,
+   "sha256": "e5c1fff3a5ed01f0661f562abe1df43f41dbbf02b98ccacb98d6f31169f898c0",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-015",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/models/vae/minimax_h3_image_vae_fp16.safetensors",
+   "name": "minimax_h3_image_vae_fp16.safetensors",
+   "kind": "vae",
+   "size_bytes": 1168505312,
+   "sha256": "d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-016",
+   "source": "Minimax-H3-Image",
+   "rel_path": "ComfyUI/custom_nodes/ComfyUI-QwenImage21-LatentUpscale/models/qwen21-latent-2x-v1.safetensors",
+   "name": "qwen21-latent-2x-v1.safetensors",
+   "kind": "models-root",
+   "size_bytes": 12839112,
+   "sha256": "d203006d0bbfd60304a155613cc476460f94051270d1c566e2bd40ccffd90009",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-017",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/checkpoints/sam3.1_multiplex_fp16.safetensors",
+   "name": "sam3.1_multiplex_fp16.safetensors",
+   "kind": "checkpoints",
+   "size_bytes": 1745546848,
+   "sha256": "9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-018",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/clip/clip_l.safetensors",
+   "name": "clip_l.safetensors",
+   "kind": "clip",
+   "size_bytes": 246144152,
+   "sha256": "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd",
+   "duplicate_of": "h3s1-002"
+  },
+  {
+   "id": "h3s1-019",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/clip_vision/clip_vision_h.safetensors",
+   "name": "clip_vision_h.safetensors",
+   "kind": "clip_vision",
+   "size_bytes": 1264219396,
+   "sha256": "64a7ef761bfccbadbaa3da77366aac4185a6c58fa5de5f589b42a65bcc21f161",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-020",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/clip_vision/clip_vision_h_fp8_e4m3fn.safetensors",
+   "name": "clip_vision_h_fp8_e4m3fn.safetensors",
+   "kind": "clip_vision",
+   "size_bytes": 632142537,
+   "sha256": "644857118a5e8f5f8bb13e56c860eca7bdc1a32dd12ffdc97ed9cd9460254945",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-021",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/clip_vision/sigclip_vision_patch14_384.safetensors",
+   "name": "sigclip_vision_patch14_384.safetensors",
+   "kind": "clip_vision",
+   "size_bytes": 856505640,
+   "sha256": "1fee501deabac72f0ed17610307d7131e3e9d1e838d0363aa3c2b97a6e03fb33",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-022",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/diffusion_models/moss_image_base_int8_convrot.safetensors",
+   "name": "moss_image_base_int8_convrot.safetensors",
+   "kind": "diffusion_models",
+   "size_bytes": 5413698958,
+   "sha256": "f601c1e1161915fb3fea003da0c1782e374dd960fbb3978bc0e4e3fa1f2d8e6f",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-023",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/diffusion_models/moss_image_sft_int8_convrot.safetensors",
+   "name": "moss_image_sft_int8_convrot.safetensors",
+   "kind": "diffusion_models",
+   "size_bytes": 5413698958,
+   "sha256": "b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-024",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/diffusion_models/qwen_image_2.1_int8_convrot.safetensors",
+   "name": "qwen_image_2.1_int8_convrot.safetensors",
+   "kind": "diffusion_models",
+   "size_bytes": 7256783064,
+   "sha256": "cb74113cb03faecd79611b01fd7fd642f0aa60d6f0b95086abee214d75eaa57d",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-025",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/diffusion_models/minimax/minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+   "name": "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+   "kind": "diffusion_models",
+   "size_bytes": 20970379632,
+   "sha256": "a629cfea8d89a071b140c6e1935dc9a23e72de6badc18975a2bb9e6d1423d76d",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-026",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/EasyNegative.safetensors",
+   "name": "EasyNegative.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 24655,
+   "sha256": "c74b4e810b030f6b75fde959e2db678c268d07115b85356d3c0138ba5eb42340",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-027",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/EasyNegativeV2.safetensors",
+   "name": "EasyNegativeV2.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 49232,
+   "sha256": "339cc9210f70ef842b716588373d95b52351d7e6d111b858e133e3b1e3bd8088",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-028",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/lazydn.safetensors",
+   "name": "lazydn.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 90264,
+   "sha256": "36c19a142afc846fe380a41497036f1f8ebf08d30af83058be0de66428c0acf9",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-029",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/lazyneg.safetensors",
+   "name": "lazyneg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 245912,
+   "sha256": "e56abc0d9ed131ee50dfe50b3cb4cccde7406b2bd11c104573265c35e303aa6f",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-030",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/lazypos.safetensors",
+   "name": "lazypos.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 295064,
+   "sha256": "5060dec74f88123ca6dd6d521f0847fbd5cb7b7b77df0d5ed5a943427da8b5ad",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-031",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/lazyup.safetensors",
+   "name": "lazyup.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 270488,
+   "sha256": "2d56e88bd26f8ad58974accb31b297575a9000f7231f32407e489d8da74cf2b0",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-032",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/lazyup6.safetensors",
+   "name": "lazyup6.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 172184,
+   "sha256": "91d7a2a86eebe62b16ecffc736928a53680562d9434ec5a7f439c91f557f2faf",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-033",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/lazyup7.safetensors",
+   "name": "lazyup7.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 123032,
+   "sha256": "5df8f77f0bf489ee34c875ce64e521b0ee64d49b67edec9e3fe76650bcb9ec33",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-034",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/Realisian-Neg.safetensors",
+   "name": "Realisian-Neg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 230488,
+   "sha256": "8b59668102e45141529bc0f52041d50abe3c11cf6225b10a6c59e8b85ff55db6",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-035",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/SimpleNegativeV3.safetensors",
+   "name": "SimpleNegativeV3.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 12744,
+   "sha256": "3dc1192fe70cf4aeb63c314f52f0c2f3c2fb4c4e65e8ba3c5457bb7d81ac3fde",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-036",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Negatives/CyberRealistic_Negative_PONY_V1-neg.safetensors",
+   "name": "CyberRealistic_Negative_PONY_V1-neg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 557208,
+   "sha256": "5c6e0ba4ddec726268c347f0d18b0831da635f182c1748e0ab5fb7d8ab6f4e1d",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-037",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Negatives/CyberRealistic_Negative_PONY_V2-neg.safetensors",
+   "name": "CyberRealistic_Negative_PONY_V2-neg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 581784,
+   "sha256": "c6a6288ad02f3b342cebe98101d2549459565405aeefa0311387fe1f65ee8eba",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-038",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Negatives/CyberRealistic_Negative_SDXL_V1-neg.safetensors",
+   "name": "CyberRealistic_Negative_SDXL_V1-neg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 319640,
+   "sha256": "46d71b282f035d9f0891a10512c471cfb02e3d4336d94acd8264b4821b9b32c3",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-039",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Negatives/CyberRealistic_Negative_SDXL_V2-neg.safetensors",
+   "name": "CyberRealistic_Negative_SDXL_V2-neg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 360600,
+   "sha256": "b61708208326b26fc804e8540930819b47841a17524c12748edd4adab8acddb8",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-040",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Negatives/IllusN3g.safetensors",
+   "name": "IllusN3g.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 163992,
+   "sha256": "dbecff3f6065a838a18d14ed982e975afce5a3ae1b17db944b9e58333b747694",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-041",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Negatives/lazyneg.safetensors",
+   "name": "lazyneg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 303256,
+   "sha256": "4fa59e6d9a41b82580857ad41238de15408980f778acfc9b308cbaecdb405d5f",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-042",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Negatives/Stable_Yogis_Illustrious_Negatives-neg.safetensors",
+   "name": "Stable_Yogis_Illustrious_Negatives-neg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 549016,
+   "sha256": "3ee9d7895e3f57d0d3d4f5fb68dadf825d9f1b18d28b7fd57a3ff25511171636",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-043",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Negatives/Stable_Yogis_PDXL_Negatives-neg.safetensors",
+   "name": "Stable_Yogis_PDXL_Negatives-neg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 598168,
+   "sha256": "29b22709a6a595ce2842554b256cbeb3d116bf6c241d823211cf4efa452049a3",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-044",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Negatives/Stable_Yogis_PDXL_Negatives2-neg.safetensors",
+   "name": "Stable_Yogis_PDXL_Negatives2-neg.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 581784,
+   "sha256": "7cfbc7ee07b6c64ccbe7bd331f031141ec45c0a7e9abe35698d9788fa43a540e",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-045",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Positive/CyberRealisticPony_POSV1.safetensors",
+   "name": "CyberRealisticPony_POSV1.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 467096,
+   "sha256": "18f989c6661aa51da864244e13bf1629be583ce42cc332afb681b0c69112dbf6",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-046",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Positive/lazypos.safetensors",
+   "name": "lazypos.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 180376,
+   "sha256": "30866692653cb0063484dec240bc7971adc5767753b0cbbe072e2ddd7ff16b81",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-047",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Positive/Stable_Yogis_Illustrious_Positives.safetensors",
+   "name": "Stable_Yogis_Illustrious_Positives.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 360600,
+   "sha256": "77ac153a007e8ed13bd75fd41355018b9f51f26c6d18da9620e4cb9bdf798abb",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-048",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Positive/Stable_Yogis_PDXL_Positives.safetensors",
+   "name": "Stable_Yogis_PDXL_Positives.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 393368,
+   "sha256": "1454a43d6ca287fc355e169e291bf59c8281646fb70a4b49e4ae3338fb7764af",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-049",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/embeddings/XL-Positive/Stable_Yogis_PDXL_Positives2.safetensors",
+   "name": "Stable_Yogis_PDXL_Positives2.safetensors",
+   "kind": "embeddings",
+   "size_bytes": 606360,
+   "sha256": "926b806f83d8d12e535e29b69434db3f1f89b40f4adbf72cc5ef8fde1c6aa8be",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-050",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/IndexTTS-2/campplus_cn_common.bin",
+   "name": "campplus_cn_common.bin",
+   "kind": "IndexTTS-2",
+   "size_bytes": 28036335,
+   "sha256": "3388cf5fd3493c9ac9c69851d8e7a8badcfb4f3dc631020c4961371646d5ada8",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-051",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/IndexTTS-2/qwen0.6bemo4-merge/model.safetensors",
+   "name": "model.safetensors",
+   "kind": "IndexTTS-2",
+   "size_bytes": 1192135096,
+   "sha256": "11293257a8df593c154a8ecd5fc039f3076de35411e35f06d41b471e136f6641",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-052",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/IndexTTS-2/semantic_codec/model.safetensors",
+   "name": "model.safetensors",
+   "kind": "IndexTTS-2",
+   "size_bytes": 177183712,
+   "sha256": "ec947271175d8cad75ec37e83aa487e27c97a0f72a303393772da5ffa84bddf2",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-053",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/IndexTTS-2/w2v-bert-2.0/model.safetensors",
+   "name": "model.safetensors",
+   "kind": "IndexTTS-2",
+   "size_bytes": 2322063736,
+   "sha256": "eb890c9660ed6e3414b6812e27257b8ce5454365d5490d3ad581ea60b93be043",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-054",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/latent_upscale_models/h3_upscaler_lms_v0.1.safetensors",
+   "name": "h3_upscaler_lms_v0.1.safetensors",
+   "kind": "latent_upscale_models",
+   "size_bytes": 690593048,
+   "sha256": "40d4228227146245ef2b65480b647c50222465ca125de5880f192e3259e40d59",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-055",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/latent_upscale_models/ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
+   "name": "ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
+   "kind": "latent_upscale_models",
+   "size_bytes": 995743560,
+   "sha256": "5f416311fa8172b65af67530758964708d29a317b830d689a51143b7f91913ed",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-056",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/LLM/Florence-2-base-ft/model.safetensors",
+   "name": "model.safetensors",
+   "kind": "LLM",
+   "size_bytes": 463221266,
+   "sha256": "58757d657ff44051314c8030b68e04cb1bb618ca9a4885418f111f6fb708185a",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-057",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/H3/FeiHou_H3_Remix_Enhancer_v1.safetensors",
+   "name": "FeiHou_H3_Remix_Enhancer_v1.safetensors",
+   "kind": "loras",
+   "size_bytes": 470297192,
+   "sha256": "fd5f15c163ffd4c31fffa71643c7f87aaec3959fefef2407ff7db8bc0ea3e1ad",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-058",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/H3/H3_Combat_V2.safetensors",
+   "name": "H3_Combat_V2.safetensors",
+   "kind": "loras",
+   "size_bytes": 155110280,
+   "sha256": "5b3edb09e9d6029439badf9bc9db4ba4a355ae679b0810888de82c4793c0bac8",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-059",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/H3/H3_Fight_Flow_V1.safetensors",
+   "name": "H3_Fight_Flow_V1.safetensors",
+   "kind": "loras",
+   "size_bytes": 155110296,
+   "sha256": "579e8eca67b6d70f4db94b2db67cd938751d576ee3d72aba875dae3d911f7398",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-060",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/H3/minimax_h3_dmad_full_dareties_v4_step600_comfy_fro.safetensors",
+   "name": "minimax_h3_dmad_full_dareties_v4_step600_comfy_fro.safetensors",
+   "kind": "loras",
+   "size_bytes": 956743688,
+   "sha256": "4d4ea608992d72303e4971f78728f587f43ecb72490f365a042ed82e37a907ce",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-061",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/H3/Motion_Repair_V2.safetensors",
+   "name": "Motion_Repair_V2.safetensors",
+   "kind": "loras",
+   "size_bytes": 155110272,
+   "sha256": "edfa0e2858caeba7be9108883f61da8525d3c58af998c94ac7a449d9603d7574",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-062",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/H3/motion_speed_slider_mmh3_v1.1.safetensors",
+   "name": "motion_speed_slider_mmh3_v1.1.safetensors",
+   "kind": "loras",
+   "size_bytes": 187384,
+   "sha256": "e5970e97f8a5aa69e3ddc8d2ec4018e6c493cf8c7d0f1f1aa5c17d16e01270b1",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-063",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/H3/MysticXXX_MMH3-V1.safetensors",
+   "name": "MysticXXX_MMH3-V1.safetensors",
+   "kind": "loras",
+   "size_bytes": 596451528,
+   "sha256": "7dd837f4c5420d4ec59f3ff1757b3f9d264a6c0f120d65d9c4f59c77584dd0be",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-064",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/H3/viggle_remake_swap_comfyui_rank128.safetensors",
+   "name": "viggle_remake_swap_comfyui_rank128.safetensors",
+   "kind": "loras",
+   "size_bytes": 1886558256,
+   "sha256": "0da22de386d09e6818f617b4cf64d64bf5bfdeafca3b232e8d5773b4ea0d8723",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-065",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/moss/feverdream-epoch-07.safetensors",
+   "name": "feverdream-epoch-07.safetensors",
+   "kind": "loras",
+   "size_bytes": 129017224,
+   "sha256": "9a133e9b1db7a135516b8747ea4cf4e95c70d5fdec0e4e89bb5765504b8eb9dc",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-066",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/moss/moss_image_color_depth_control.safetensors",
+   "name": "moss_image_color_depth_control.safetensors",
+   "kind": "loras",
+   "size_bytes": 313063368,
+   "sha256": "e5c0c3efd05e4269207a39de6005798f14c90c6687c89c54eaffe4b76c43a763",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-067",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/loras/moss/TJFilmMoss_V1.safetensors",
+   "name": "TJFilmMoss_V1.safetensors",
+   "kind": "loras",
+   "size_bytes": 145157296,
+   "sha256": "1c08050f20869c0be01102118caeeaf9b3d405bd1ec529f67d80495924cbe51d",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-068",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/SEEDVR2/ema_vae_fp16.safetensors",
+   "name": "ema_vae_fp16.safetensors",
+   "kind": "SEEDVR2",
+   "size_bytes": 501324814,
+   "sha256": "20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-069",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/SEEDVR2/seedvr2_ema_3b_fp8_e4m3fn.safetensors",
+   "name": "seedvr2_ema_3b_fp8_e4m3fn.safetensors",
+   "kind": "SEEDVR2",
+   "size_bytes": 3391544696,
+   "sha256": "3bf1e43ebedd570e7e7a0b1b60d6a02e105978f505c8128a241cde99a8240cff",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-070",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/style_models/flux1-redux-dev.safetensors",
+   "name": "flux1-redux-dev.safetensors",
+   "kind": "style_models",
+   "size_bytes": 129063232,
+   "sha256": "a1b3bdcb4bdc58ce04874b9ca776d61fc3e914bb6beab41efb63e4e2694dca45",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-071",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/text_encoders/qwen3.5_9b_int8_convrot.safetensors",
+   "name": "qwen3.5_9b_int8_convrot.safetensors",
+   "kind": "text_encoders",
+   "size_bytes": 9748121532,
+   "sha256": "32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-072",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+   "name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+   "kind": "text_encoders",
+   "size_bytes": 15687142551,
+   "sha256": "35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-073",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/text_encoders/qwen3vl_8b_w4a8_heretic.safetensors",
+   "name": "qwen3vl_8b_w4a8_heretic.safetensors",
+   "kind": "text_encoders",
+   "size_bytes": 6312117504,
+   "sha256": "f560a1c8c26469350ea31cd630bc4bea6f22fc81c73ed16e49a7bcc9ac0f8ed5",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-074",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/upscale_models/4x-UltraSharpV2.safetensors",
+   "name": "4x-UltraSharpV2.safetensors",
+   "kind": "upscale_models",
+   "size_bytes": 139792588,
+   "sha256": "2b5db674aa8f3864a696dccd1d07d7cc0500fbf220f35044cd30eee9a7f971a7",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-075",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/upscale_models/OmniSR_X2_DIV2K.safetensors",
+   "name": "OmniSR_X2_DIV2K.safetensors",
+   "kind": "upscale_models",
+   "size_bytes": 1655992,
+   "sha256": "79408fc23203bf161faa957c4a602cc40521ed2235a72d976bd9d375e6644611",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-076",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/upscale_models/OmniSR_X3_DIV2K.safetensors",
+   "name": "OmniSR_X3_DIV2K.safetensors",
+   "kind": "upscale_models",
+   "size_bytes": 1673302,
+   "sha256": "4fb0b68fc314f798d2ddcf1f3d2253045ba3d959d8b9ae270c5a99b9f862ee12",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-077",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/upscale_models/OmniSR_X4_DIV2K.safetensors",
+   "name": "OmniSR_X4_DIV2K.safetensors",
+   "kind": "upscale_models",
+   "size_bytes": 1697536,
+   "sha256": "dff25e4ed392cb5cbe534d920e292063a0555df9281c54c5ec321490a2a59832",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-078",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae/flux2-vae.safetensors",
+   "name": "flux2-vae.safetensors",
+   "kind": "vae",
+   "size_bytes": 336213556,
+   "sha256": "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-079",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae/minimax_h3_audio_vae_fp32.safetensors",
+   "name": "minimax_h3_audio_vae_fp32.safetensors",
+   "kind": "vae",
+   "size_bytes": 605254808,
+   "sha256": "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-080",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae/minimax_h3_video_vae_int8_convrot.safetensors",
+   "name": "minimax_h3_video_vae_int8_convrot.safetensors",
+   "kind": "vae",
+   "size_bytes": 3171670912,
+   "sha256": "9bb2d96f218c76babd85e0611b85ca8fb330a90546c01a0005e8a58a59593410",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-081",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae/qwen_image_2.1_vae_bf16.safetensors",
+   "name": "qwen_image_2.1_vae_bf16.safetensors",
+   "kind": "vae",
+   "size_bytes": 675509688,
+   "sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-082",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae_approx/taef1_decoder.safetensors",
+   "name": "taef1_decoder.safetensors",
+   "kind": "vae_approx",
+   "size_bytes": 2464414,
+   "sha256": "bb41500b646d5b8b592b7f3ca5d20d888c3075e209d178d99af609cd7e02a1d4",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-083",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae_approx/taef1_encoder.safetensors",
+   "name": "taef1_encoder.safetensors",
+   "kind": "vae_approx",
+   "size_bytes": 2464424,
+   "sha256": "19f5a854ce575fd0a1c0a52938410cf5fb4dc4b8ae71c8887533646d8fe47030",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-084",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae_approx/taesd3_decoder.safetensors",
+   "name": "taesd3_decoder.safetensors",
+   "kind": "vae_approx",
+   "size_bytes": 2464414,
+   "sha256": "e940e227e2a41919f0735ec423129724666f8b949c8bbce7a04b78ecfb4667de",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-085",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae_approx/taesd3_encoder.safetensors",
+   "name": "taesd3_encoder.safetensors",
+   "kind": "vae_approx",
+   "size_bytes": 2464424,
+   "sha256": "e5c96f3476bd26fe73e96d701a694f40d7ab48a290494cbbf70a3697d09cab4a",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-086",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae_approx/taesdxl_decoder.safetensors",
+   "name": "taesdxl_decoder.safetensors",
+   "kind": "vae_approx",
+   "size_bytes": 2450590,
+   "sha256": "ae5256b046b01d577279ed93a55bbb1fb2689e55aa14cfc0f7f841e0160202a5",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-087",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae_approx/taesdxl_encoder.safetensors",
+   "name": "taesdxl_encoder.safetensors",
+   "kind": "vae_approx",
+   "size_bytes": 2450568,
+   "sha256": "3d78013286676a1a51074831230f90972e573698fe4b11416d6f28e0cd5bbe7e",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-088",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae_approx/taesd_decoder.safetensors",
+   "name": "taesd_decoder.safetensors",
+   "kind": "vae_approx",
+   "size_bytes": 2450590,
+   "sha256": "d903e7cc3ae58f21d985a3498a841fa8b230edccff7ac5d27607b0c557945c6f",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-089",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vae_approx/taesd_encoder.safetensors",
+   "name": "taesd_encoder.safetensors",
+   "kind": "vae_approx",
+   "size_bytes": 2450568,
+   "sha256": "a6b8c0fda4aad50784e543389e0239c72c5e31e9775c9e612ea8333bf3a77dcb",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-090",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vosr2/VOSR2/dinov2_vitl14.safetensors",
+   "name": "dinov2_vitl14.safetensors",
+   "kind": "vosr2",
+   "size_bytes": 1217506936,
+   "sha256": "e6229a9534958a9e38e75ee330f172f19aaa42e2426b3d6ced8d12e7da8c4f5e",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-091",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vosr2/VOSR2/checkpoints/ema_model.safetensors",
+   "name": "ema_model.safetensors",
+   "kind": "vosr2",
+   "size_bytes": 5576385424,
+   "sha256": "bdcaa81e4c675b6074de643e27daafe73eb8125d4d0264d1bf30a004e9644b71",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-092",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/comfyui/ComfyUI/models/vosr2/VOSR2/Qwen-Image-vae-2d/diffusion_pytorch_model.safetensors",
+   "name": "diffusion_pytorch_model.safetensors",
+   "kind": "vosr2",
+   "size_bytes": 178418892,
+   "sha256": "1dd2c67f3f29734d48709513ed181d4f351966d76ba95f77a5cff8e1daf547fa",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-093",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/models/local_llm/mmproj-ref2va-9b-Q8_0.gguf",
+   "name": "mmproj-ref2va-9b-Q8_0.gguf",
+   "kind": "local_llm",
+   "size_bytes": 620690592,
+   "sha256": "f61c20f926aca42fa13940073c54e6f28541a9c5407460621d84942276362470",
+   "duplicate_of": null
+  },
+  {
+   "id": "h3s1-094",
+   "source": "ShuZhidaoyan",
+   "rel_path": "app/models/local_llm/ref2va-9b-Q4_K_M.gguf",
+   "name": "ref2va-9b-Q4_K_M.gguf",
+   "kind": "local_llm",
+   "size_bytes": 5780090752,
+   "sha256": "26ac63e91930cb508b63d04dc9d0274990a2dff552e083493fb526da22367f01",
+   "duplicate_of": null
+  }
+ ]
+}
