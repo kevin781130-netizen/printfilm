@@ -22,7 +22,7 @@ from app.services.comfyui.dispatch import ALLOWED_CONTENT_RATINGS, RATING_DECISI
 
 CONFIRMER = "user"
 DEFAULT_RATING_SOURCE = "operator_review"
-_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$")
+_UTC_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _LOCK = threading.Lock()
 
@@ -38,7 +38,7 @@ def _nonempty(value: Any) -> bool:
 
 
 def _valid_utc(value: Any) -> bool:
-    if not isinstance(value, str) or not _UTC_RE.match(value):
+    if not isinstance(value, str) or _UTC_RE.fullmatch(value) is None:
         return False
     try:
         datetime.strptime(value[:-1].split(".")[0], "%Y-%m-%dT%H:%M:%S")
