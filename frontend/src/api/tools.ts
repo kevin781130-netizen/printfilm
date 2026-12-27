@@ -131,6 +131,9 @@ export type ToolRunPayload = {
   /** 读取角色绑定的来源节点；结果写入新节点时与 nodeId 不同 */
   identityNodeId?: string
   loraSelections?: { id: string; weight: number }[]
+  /** H3 restricted LoRA：分級確認卡 confirm 的結果；只在明確 true 且有 ack ids 時送出，後端仍會驗決策檔與 sha。 */
+  allowRestricted?: boolean
+  restrictedAckIds?: string[]
 }
 
 /** 上传仅提交文件索引，资产仅提交 ID；媒体地址由服务端校验归属后读取。 */
@@ -202,6 +205,10 @@ export async function runStudioTool(payload: ToolRunPayload): Promise<ToolRunRes
   if (payload.references) body.append('references', JSON.stringify(payload.references))
   if (payload.priceVersion !== undefined) body.append('price_version', String(payload.priceVersion))
   if (payload.loraSelections !== undefined) body.append('lora_selections', JSON.stringify(payload.loraSelections))
+  if (payload.allowRestricted === true && payload.restrictedAckIds?.length) {
+    body.append('allow_restricted', 'true')
+    body.append('restricted_ack_ids', JSON.stringify(payload.restrictedAckIds))
+  }
   for (const file of payload.files || []) {
     body.append('files', file)
   }

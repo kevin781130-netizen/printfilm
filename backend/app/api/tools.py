@@ -19,6 +19,7 @@ from app.models_drama import DramaAsset, DramaProject
 from app.schemas_tools import MAX_GENERATION_PROMPT_CHARS, ToolEstimateRequest, ToolReferenceAssetOut, ToolRunListOut, ToolRunOut, ToolRunRecordOut, ToolTaskOut, ToolTaskQueryOut, ToolTaskQueryRequest
 from app.services.billing import settle_deferred_video_poll
 from app.services.billing.http import http_exception_for_value_error
+from app.services.h3_lora_grant import parse_lora_grant
 from app.services.studio_generation import enqueue_generation, sync_generation_record, validate_generation
 from app.services.studio_tools import get_tool_run, poll_image_tool_task, poll_video_task, save_upload, update_tool_run_task
 from app.services.studio_references import (
@@ -153,6 +154,8 @@ async def run_tool(
     steps: str = Form("", max_length=4, description="本机 Workflow 的取样步数；留空使用模板默认值"),
     auto_binding: str = Form("", max_length=64),
     workflow_id: str = Form("", max_length=96, description="本机 Workflow Template ID；留空依模型与参考图自动选择"),
+    allow_restricted: str = Form("", max_length=8, description="H3 restricted LoRA：确认卡返回的授权旗标，仅接受 true/false"),
+    restricted_ack_ids: str = Form("", max_length=2400, description="H3 restricted LoRA：确认卡返回的 id JSON 数组"),
     files: list[UploadFile] | None = File(default=None, description="参考图片、视频或音频文件；单个文件最大 40 MB，格式由工具及素材角色决定"),
     db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
 ) -> ToolRunOut:
@@ -164,6 +167,10 @@ async def run_tool(
         params["lora_selections"] = json.loads(lora_selections or "[]")
     except (TypeError, ValueError, json.JSONDecodeError):
         raise HTTPException(422, "lora_selections 必须是 JSON 数组") from None
+    try:
+        params.update(parse_lora_grant(allow_restricted, restricted_ack_ids))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     if node_id.strip():
         params["node_id"] = node_id.strip()
     if isinstance(identity_node_id, str) and identity_node_id.strip():
