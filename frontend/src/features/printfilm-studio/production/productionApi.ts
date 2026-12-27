@@ -33,6 +33,7 @@ export type ShotDirectorFields = {
   camera_angle?: string
   camera_movement?: string
   beat_id?: string
+  six_section?: Record<string, string>
 }
 export type UpdateShotDirectorResult = {
   shot_id: string; shot: ProductionShot; document_version: number

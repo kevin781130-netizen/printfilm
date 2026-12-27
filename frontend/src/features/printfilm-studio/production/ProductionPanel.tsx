@@ -15,6 +15,8 @@ import { LongstoryAndGatePanel } from '../canvas/LongstoryAndGatePanel'
 /** 產線面板：四階段狀態 + 單鏡影片（派發／狀態／QC／預覽／取消／重試／恢復）。資料一律來自後端持久化結果。 */
 import { CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, asCameraAngle, asCameraMovement, asShotSize, parseBeatTable, type BeatTable } from '../../../lib/shotGrammar'
 
+import { SIX_SECTION_KEYS, SIX_SECTION_LABELS, EMPTY_SIX_DRAFT, checkSixSectionDraft, draftFromView, parseSixSection, type SixSectionDraft, type SixSectionKey } from '../../../lib/sixSection'
+
 type GrammarEdit = { shot_size: string; camera_angle: string; camera_movement: string; beat_id: string }
 const EMPTY_GRAMMAR: GrammarEdit = { shot_size: '', camera_angle: '', camera_movement: '', beat_id: '' }
 
@@ -54,6 +56,8 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
   const [editApproval, setEditApproval] = useState<'draft' | 'approved' | 'retake_requested' | null>(null)
   // H3-1：鏡位三維＋節拍（空字串＝不變更）；保存走 PATCH …/director，後端驗證並回 422/409。
   const [editGrammar, setEditGrammar] = useState<GrammarEdit>(EMPTY_GRAMMAR)
+  const [editSix, setEditSix] = useState<SixSectionDraft>(EMPTY_SIX_DRAFT)
+  const [sixError, setSixError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [assembling, setAssembling] = useState(false)
   const [assembleResult, setAssembleResult] = useState<{ rendered: boolean; output_mp4?: string; missing_assets?: string[] } | null>(null)
@@ -63,6 +67,8 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     setEditMode(shotExecutionMode(shot))
     setEditDuration(shotTargetDurationSec(shot))
     setEditApproval(shotApprovalStatus(shot))
+    setEditSix(draftFromView(parseSixSection(shot.six_section)))
+    setSixError(null)
     setEditGrammar({ shot_size: asShotSize(shot.shot_size) ?? '', camera_angle: asCameraAngle(shot.camera_angle) ?? '', camera_movement: asCameraMovement(shot.camera_movement) ?? '', beat_id: shot.beat_id ?? '' })
   }
 
@@ -76,6 +82,14 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     if (editGrammar.camera_angle) fields.camera_angle = editGrammar.camera_angle
     if (editGrammar.camera_movement) fields.camera_movement = editGrammar.camera_movement
     if (editGrammar.beat_id) fields.beat_id = editGrammar.beat_id
+    // H3-2：六段只在六段皆合法時送出；半填一律擋下（不送半成品、不靜默補空）。
+    const six = checkSixSectionDraft(editSix)
+    if (six.kind === 'incomplete') {
+      setSixError(`六段必須全部填寫：${six.bad.map((k) => SIX_SECTION_LABELS[k]).join('、')} 缺漏或不合法`)
+      return
+    }
+    setSixError(null)
+    if (six.kind === 'ok') fields.six_section = six.value
     setSaving(true)
     try {
       await productionApi.updateShotDirector(projectId, shot.shot_id, fields)
@@ -152,6 +166,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
               onModeChange={setEditMode} onDurationChange={setEditDuration} onApprovalChange={setEditApproval}
               grammar={editGrammar} onGrammarChange={(patch) => setEditGrammar((cur) => ({ ...cur, ...patch }))}
               beats={parseBeatTable(view?.beats)}
+              six={editSix} sixError={sixError} onSixChange={(key, value) => setEditSix((cur) => ({ ...cur, [key]: value }))}
               onInit={initEdit} onSave={saveShotDirector} saving={saving} />
             <VideoSection shot={shot} />
             <div className="pf-production-controls">
@@ -247,12 +262,13 @@ function ShotInfo({ shot, view, shotAssets, assetsError }: { shot: ProductionSho
 }
 
 function DirectorFields({
-  grammar, onGrammarChange, beats, shot, canEdit, mode, duration, approval, onModeChange, onDurationChange, onApprovalChange, onSave, saving,
+  grammar, onGrammarChange, beats, six, sixError, onSixChange, shot, canEdit, mode, duration, approval, onModeChange, onDurationChange, onApprovalChange, onSave, saving,
 }: {
   shot: ProductionShot; canEdit: boolean
   mode: 'image' | 'video' | 'skip' | null; duration: number | null; approval: 'draft' | 'approved' | 'retake_requested' | null
   onModeChange: (v: 'image' | 'video' | 'skip' | null) => void; onDurationChange: (v: number | null) => void; onApprovalChange: (v: 'draft' | 'approved' | 'retake_requested' | null) => void
   grammar: GrammarEdit; onGrammarChange: (patch: Partial<GrammarEdit>) => void; beats: BeatTable
+  six: SixSectionDraft; sixError: string | null; onSixChange: (key: SixSectionKey, value: string) => void
   onInit: () => void; onSave: () => void; saving: boolean
 }) {
   const durationOptions = [4, 6, 8]
@@ -301,6 +317,15 @@ function DirectorFields({
           {beats.status === 'ready' && beats.beats.map((b) => <option key={b.beat_id} value={b.beat_id}>{b.sequence}. {b.summary}</option>)}
         </select>
       </label>
+      <fieldset className="pf-production-six-section">
+        <legend>H3 六段 Prompt（須六段全填；未建時不會產出 prompt）</legend>
+        {SIX_SECTION_KEYS.map((key) => (
+          <label key={key}>{SIX_SECTION_LABELS[key]}（{key}）
+            <textarea rows={2} maxLength={2000} value={six[key]} onChange={(e) => onSixChange(key, e.target.value)} disabled={!canEdit || saving} />
+          </label>
+        ))}
+        {sixError && <p role="alert" className="pf-error">{sixError}</p>}
+      </fieldset>
       <button type="button" className="pf-primary" disabled={!canEdit || saving} onClick={onSave}>{saving ? '保存中…' : '保存导演字段'}</button>
     </div>
     <p className="pf-production-director-hint">

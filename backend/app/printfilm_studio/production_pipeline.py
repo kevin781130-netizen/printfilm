@@ -39,6 +39,7 @@ from app.printfilm_studio.shot_grammar import (  # noqa: E402  H3-1
     coerce_shot_size,
     normalize_beat_table,
 )
+from app.printfilm_studio.six_section import SixSectionError, coerce_six_section, render_h3_prompt  # noqa: E402  H3-2
 
 
 class ProductionPipelineError(ValueError):
@@ -462,6 +463,7 @@ def update_shot_director_fields(
     camera_angle: str | None = None,
     camera_movement: str | None = None,
     beat_id: str | None = None,
+    six_section: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """更新單鏡的導演審批／派發欄位（完全向下相容，未傳入者不動）。
 
@@ -487,7 +489,10 @@ def update_shot_director_fields(
             if bid not in {b["beat_id"] for b in view["beats"]}:
                 raise ProductionPipelineError("BEAT_NOT_FOUND", f"beat {bid!r} is not in the beat table")
             grammar["beat_id"] = bid
-    except ShotGrammarError as exc:
+        if six_section is not None:
+            # H3-2：六段整組替換（恰六鍵、非空），非法則整體不動。
+            grammar["six_section"] = coerce_six_section(six_section)
+    except (ShotGrammarError, SixSectionError) as exc:
         raise ProductionPipelineError(exc.code, exc.message) from None
     # 全部驗證通過後才寫入（任一欄位非法則整體不動）。
     if execution_mode is not None:
@@ -499,6 +504,19 @@ def update_shot_director_fields(
     shot.update(grammar)
     shot["updated_at"] = time.time()
     return encode_canvas_document(doc), deepcopy(shot)
+
+
+def build_shot_h3_prompt(document: dict[str, Any], *, project_id: int, shot_id: str) -> str:
+    """H3-2：唯讀渲染單鏡六段純文字 prompt；六段未齊（SIX_SECTION_NOT_BUILT）或鏡頭不可回溯（SHOT_NOT_TRACEABLE）一律拒絕。"""
+    sid = validate_shot_id(shot_id)
+    doc = _ensure_production_state(deepcopy(document), project_id)
+    shot = _get_shot(doc, sid)
+    view = beat_table_view(doc["production"])
+    beat_ids = {b["beat_id"] for b in view["beats"]} if view["status"] == "ready" else set()
+    try:
+        return render_h3_prompt(shot, beat_ids)
+    except SixSectionError as exc:
+        raise ProductionPipelineError(exc.code, exc.message) from None
 
 
 def set_beat_table(document: dict[str, Any], *, project_id: int, beats: Any) -> tuple[dict[str, Any], dict[str, Any]]:

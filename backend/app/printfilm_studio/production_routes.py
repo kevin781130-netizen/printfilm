@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
@@ -28,6 +28,7 @@ from app.printfilm_studio.production_pipeline import (
     update_shot_director_fields,
 )
 from app.printfilm_studio.shot_grammar import beat_table_view, shot_traceable
+from app.printfilm_studio.six_section import six_section_view
 from app.printfilm_studio.story_source_tracking import (
     apply_script_revision,
     rebind_shot_source,
@@ -103,6 +104,8 @@ class UpdateShotDirectorFieldsRequest(BaseModel):
     camera_angle: str | None = Field(default=None, max_length=16)
     camera_movement: str | None = Field(default=None, max_length=16)
     beat_id: str | None = Field(default=None, max_length=32)
+    # H3-2：六段 prompt 整組替換（恰六鍵；內容由 six_section.coerce_six_section 驗證，非法 422）。
+    six_section: dict[str, Any] | None = None
 
 
 class SetBeatTableRequest(BaseModel):
@@ -211,6 +214,7 @@ async def update_shot_director_fields_route(
             camera_angle=body.camera_angle,
             camera_movement=body.camera_movement,
             beat_id=body.beat_id,
+            six_section=body.six_section,
         )
     except ProductionPipelineError as exc:
         # 既有缺陷修正：ProductionPipelineError 無 .status，舊寫法 _http(exc) 會 AttributeError → 500。
@@ -283,6 +287,31 @@ async def put_beats_route(
         raise _http(ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409))
     await db.commit()
     return {**view, "document_version": version + 1}
+
+
+@router.get("/projects/{project_id}/production/shots/{shot_id}/h3-prompt")
+async def get_h3_prompt_route(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """H3-2：唯讀輸出單鏡六段純文字 prompt；六段未齊／鏡頭不可回溯 → 409（不輸出半成品）。"""
+    from app.printfilm_studio.production_pipeline import build_shot_h3_prompt
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    try:
+        prompt = build_shot_h3_prompt(dict(row.document or {}), project_id=project.id, shot_id=shot_id)
+    except ProductionPipelineError as exc:
+        raise _http(_from_pipeline(exc)) from None
+    return {"shot_id": shot_id, "prompt": prompt, "document_version": int(row.document_version)}
 
 
 @router.post("/projects/{project_id}/production/shots/{shot_id}/retry", status_code=202)
@@ -901,6 +930,7 @@ def production_view(doc: dict, document_version: int) -> dict:
                                          "execution_mode", "target_duration_sec", "approval_status",
                                          "revision", "stale", "stale_reason", "asset_ids", "asset_revisions",
                                          "shot_size", "camera_angle", "camera_movement", "beat_id")},
+            "six_section": six_section_view(shot),
             "traceable": shot_traceable(shot, beat_ids),
             "previs": _public_previs(shot.get("previs")),
             "first_frame": _public_first_frame(shot.get("first_frame")),

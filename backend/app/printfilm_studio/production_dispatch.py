@@ -66,6 +66,9 @@ _STATUS_BY_CODE = {
     # H3-1：節拍表（未建表／節拍仍被鏡頭引用）
     "BEATS_NOT_BUILT": 409,
     "BEAT_IN_USE": 409,
+    # H3-2：六段 prompt（未建／鏡頭不可回溯）
+    "SIX_SECTION_NOT_BUILT": 409,
+    "SHOT_NOT_TRACEABLE": 409,
     "INCOMPLETE_BINDING": 422,
     "INVALID_SCRIPT_SHA": 422,
     "SCRIPT_NOT_FOUND": 422,

@@ -45,6 +45,8 @@ export type ProductionShot = {
   camera_movement?: string | null
   beat_id?: string | null
   traceable?: boolean
+  /** H3-2：六段 prompt（缺失＝舊資料／未建）。 */
+  six_section?: { status: string; sections: Record<string, string> | null } | null
 }
 export type ProductionSummary = {
   in_flight_shots: string[]; qc_failed_shots: string[]; failed_shots: string[]; unconfirmed_assets: string[]; stale_shots: string[]
