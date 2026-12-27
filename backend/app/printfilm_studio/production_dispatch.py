@@ -69,6 +69,10 @@ _STATUS_BY_CODE = {
     # H3-2：六段 prompt（未建／鏡頭不可回溯）
     "SIX_SECTION_NOT_BUILT": 409,
     "SHOT_NOT_TRACEABLE": 409,
+    # H3-3：對白須掛在已綁節拍的鏡頭；連戲目標失效／已存對白損壞（皆不輸出 prompt）
+    "SHOT_BEAT_REQUIRED": 409,
+    "CONTINUITY_BROKEN": 409,
+    "DIALOGUE_INVALID_STORED": 409,
     "INCOMPLETE_BINDING": 422,
     "INVALID_SCRIPT_SHA": 422,
     "SCRIPT_NOT_FOUND": 422,

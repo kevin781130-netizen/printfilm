@@ -34,6 +34,9 @@ export type ShotDirectorFields = {
   camera_movement?: string
   beat_id?: string
   six_section?: Record<string, string>
+  /** H3-3：`[]` 清空對白；`{}` 清空連戲。 */
+  dialogue?: Array<{ speaker: string; text: string; start_sec?: number; end_sec?: number }>
+  continuity?: { follows_shot_id: string; scenetrans: string } | Record<string, never>
 }
 export type UpdateShotDirectorResult = {
   shot_id: string; shot: ProductionShot; document_version: number

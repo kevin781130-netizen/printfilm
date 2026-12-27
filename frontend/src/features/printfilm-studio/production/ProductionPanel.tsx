@@ -16,6 +16,7 @@ import { LongstoryAndGatePanel } from '../canvas/LongstoryAndGatePanel'
 import { CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, asCameraAngle, asCameraMovement, asShotSize, parseBeatTable, type BeatTable } from '../../../lib/shotGrammar'
 
 import { SIX_SECTION_KEYS, SIX_SECTION_LABELS, EMPTY_SIX_DRAFT, checkSixSectionDraft, draftFromView, parseSixSection, type SixSectionDraft, type SixSectionKey } from '../../../lib/sixSection'
+import { MAX_SCENETRANS_CHARS, checkContinuityDraft, checkDialogueDraft, draftFromDialogue, parseContinuity, parseDialogue } from '../../../lib/dialogue'
 
 type GrammarEdit = { shot_size: string; camera_angle: string; camera_movement: string; beat_id: string }
 const EMPTY_GRAMMAR: GrammarEdit = { shot_size: '', camera_angle: '', camera_movement: '', beat_id: '' }
@@ -58,6 +59,11 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
   const [editGrammar, setEditGrammar] = useState<GrammarEdit>(EMPTY_GRAMMAR)
   const [editSix, setEditSix] = useState<SixSectionDraft>(EMPTY_SIX_DRAFT)
   const [sixError, setSixError] = useState<string | null>(null)
+  // H3-3：對白（每行 `S1: 台詞` 或 `S1@0-2.5: 台詞`）與跨切連戲（前一鏡＋scenetrans）。
+  const [editDialogue, setEditDialogue] = useState('')
+  const [editFollows, setEditFollows] = useState('')
+  const [editScenetrans, setEditScenetrans] = useState('')
+  const [dialogueError, setDialogueError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [assembling, setAssembling] = useState(false)
   const [assembleResult, setAssembleResult] = useState<{ rendered: boolean; output_mp4?: string; missing_assets?: string[] } | null>(null)
@@ -69,6 +75,11 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     setEditApproval(shotApprovalStatus(shot))
     setEditSix(draftFromView(parseSixSection(shot.six_section)))
     setSixError(null)
+    const cont = parseContinuity(shot.continuity)
+    setEditDialogue(draftFromDialogue(parseDialogue(shot.dialogue)))
+    setEditFollows(cont.status === 'ready' ? cont.follows_shot_id : '')
+    setEditScenetrans(cont.status === 'ready' ? cont.scenetrans : '')
+    setDialogueError(null)
     setEditGrammar({ shot_size: asShotSize(shot.shot_size) ?? '', camera_angle: asCameraAngle(shot.camera_angle) ?? '', camera_movement: asCameraMovement(shot.camera_movement) ?? '', beat_id: shot.beat_id ?? '' })
   }
 
@@ -90,6 +101,20 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     }
     setSixError(null)
     if (six.kind === 'ok') fields.six_section = six.value
+    // H3-3：對白／連戲經檢查後才送；非法行或半填連戲一律擋下（後端仍 fail-closed 驗證）。
+    const dlg = checkDialogueDraft(editDialogue, parseDialogue(shot.dialogue).status !== 'not_built')
+    if (dlg.kind === 'error') {
+      setDialogueError(`對白第 ${dlg.lines.join('、')} 行格式或內容不合法（格式：S1: 台詞 或 S1@0-2.5: 台詞，不可含 < >）`)
+      return
+    }
+    const cont = checkContinuityDraft(editFollows, editScenetrans, parseContinuity(shot.continuity).status !== 'not_built')
+    if (cont.kind === 'error') {
+      setDialogueError(cont.message)
+      return
+    }
+    setDialogueError(null)
+    if (dlg.kind === 'ok') fields.dialogue = dlg.value
+    if (cont.kind === 'ok') fields.continuity = cont.value
     setSaving(true)
     try {
       await productionApi.updateShotDirector(projectId, shot.shot_id, fields)
@@ -167,6 +192,10 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
               grammar={editGrammar} onGrammarChange={(patch) => setEditGrammar((cur) => ({ ...cur, ...patch }))}
               beats={parseBeatTable(view?.beats)}
               six={editSix} sixError={sixError} onSixChange={(key, value) => setEditSix((cur) => ({ ...cur, [key]: value }))}
+              dialogue={editDialogue} onDialogueChange={setEditDialogue}
+              follows={editFollows} onFollowsChange={setEditFollows}
+              scenetrans={editScenetrans} onScenetransChange={setEditScenetrans}
+              earlierShots={shots.filter((s) => s.order < shot.order).map((s) => s.shot_id)} dialogueError={dialogueError}
               onInit={initEdit} onSave={saveShotDirector} saving={saving} />
             <VideoSection shot={shot} />
             <div className="pf-production-controls">
@@ -262,13 +291,17 @@ function ShotInfo({ shot, view, shotAssets, assetsError }: { shot: ProductionSho
 }
 
 function DirectorFields({
-  grammar, onGrammarChange, beats, six, sixError, onSixChange, shot, canEdit, mode, duration, approval, onModeChange, onDurationChange, onApprovalChange, onSave, saving,
+  grammar, onGrammarChange, beats, six, sixError, onSixChange,
+  dialogue, onDialogueChange, follows, onFollowsChange, scenetrans, onScenetransChange, earlierShots, dialogueError, shot, canEdit, mode, duration, approval, onModeChange, onDurationChange, onApprovalChange, onSave, saving,
 }: {
   shot: ProductionShot; canEdit: boolean
   mode: 'image' | 'video' | 'skip' | null; duration: number | null; approval: 'draft' | 'approved' | 'retake_requested' | null
   onModeChange: (v: 'image' | 'video' | 'skip' | null) => void; onDurationChange: (v: number | null) => void; onApprovalChange: (v: 'draft' | 'approved' | 'retake_requested' | null) => void
   grammar: GrammarEdit; onGrammarChange: (patch: Partial<GrammarEdit>) => void; beats: BeatTable
   six: SixSectionDraft; sixError: string | null; onSixChange: (key: SixSectionKey, value: string) => void
+  dialogue: string; onDialogueChange: (v: string) => void
+  follows: string; onFollowsChange: (v: string) => void; scenetrans: string; onScenetransChange: (v: string) => void
+  earlierShots: string[]; dialogueError: string | null
   onInit: () => void; onSave: () => void; saving: boolean
 }) {
   const durationOptions = [4, 6, 8]
@@ -325,6 +358,22 @@ function DirectorFields({
           </label>
         ))}
         {sixError && <p role="alert" className="pf-error">{sixError}</p>}
+      </fieldset>
+      <fieldset className="pf-production-dialogue">
+        <legend>H3 對白與連戲（對白須先綁節拍；連戲只能接順序在前的鏡頭）</legend>
+        <label>對白（每行 S1: 台詞，或 S1@0-2.5: 台詞；清空＝移除）
+          <textarea rows={3} value={dialogue} onChange={(e) => onDialogueChange(e.target.value)} disabled={!canEdit || saving} />
+        </label>
+        <label>連戲：接續前一鏡
+          <select value={follows} onChange={(e) => onFollowsChange(e.target.value)} disabled={!canEdit || saving}>
+            <option value="">（無）</option>
+            {earlierShots.map((id) => <option key={id} value={id}>{id}</option>)}
+          </select>
+        </label>
+        <label>scenetrans（同場／同光／同服裝等連續性描述）
+          <textarea rows={2} maxLength={MAX_SCENETRANS_CHARS} value={scenetrans} onChange={(e) => onScenetransChange(e.target.value)} disabled={!canEdit || saving} />
+        </label>
+        {dialogueError && <p role="alert" className="pf-error">{dialogueError}</p>}
       </fieldset>
       <button type="button" className="pf-primary" disabled={!canEdit || saving} onClick={onSave}>{saving ? '保存中…' : '保存导演字段'}</button>
     </div>

@@ -40,6 +40,8 @@ from app.printfilm_studio.shot_grammar import (  # noqa: E402  H3-1
     normalize_beat_table,
 )
 from app.printfilm_studio.six_section import SixSectionError, coerce_six_section, render_h3_prompt  # noqa: E402  H3-2
+from app.printfilm_studio.dialogue import (  # noqa: E402  H3-3
+    DialogueError, coerce_continuity, coerce_dialogue, render_dialogue_block)
 
 
 class ProductionPipelineError(ValueError):
@@ -464,6 +466,8 @@ def update_shot_director_fields(
     camera_movement: str | None = None,
     beat_id: str | None = None,
     six_section: Any = None,
+    dialogue: Any = None,
+    continuity: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """更新單鏡的導演審批／派發欄位（完全向下相容，未傳入者不動）。
 
@@ -492,7 +496,31 @@ def update_shot_director_fields(
         if six_section is not None:
             # H3-2：六段整組替換（恰六鍵、非空），非法則整體不動。
             grammar["six_section"] = coerce_six_section(six_section)
-    except (ShotGrammarError, SixSectionError) as exc:
+        clear: list[str] = []
+        if dialogue is not None:
+            # H3-3：對白掛在已綁節拍的鏡頭上（含本次同時綁定）；時序以本次新時長（若有）為準。`[]` 為清空。
+            lines = coerce_dialogue(dialogue, _coerce_target_duration_sec(target_duration_sec)
+                                    if target_duration_sec is not None else shot.get("target_duration_sec"))
+            if lines:
+                view = beat_table_view(doc["production"])
+                if view["status"] != "ready":
+                    raise ProductionPipelineError("BEATS_NOT_BUILT", "beat table is not built; dialogue hangs on a beat")
+                bound = grammar.get("beat_id", shot.get("beat_id"))
+                if bound is None:
+                    raise ProductionPipelineError("SHOT_BEAT_REQUIRED", "bind the shot to a beat before adding dialogue")
+                if bound not in {b["beat_id"] for b in view["beats"]}:
+                    raise ProductionPipelineError("BEAT_NOT_FOUND", f"beat {bound!r} is not in the beat table")
+                grammar["dialogue"] = lines
+            else:
+                clear.append("dialogue")
+        if continuity is not None:
+            # H3-3：跨切連戲 <scenetrans>；follows_shot_id 須為存在且順序在前的鏡頭。`{}` 為清空。
+            value = coerce_continuity(continuity, doc["production"].get("shots") or {}, sid)
+            if value is None:
+                clear.append("continuity")
+            else:
+                grammar["continuity"] = value
+    except (ShotGrammarError, SixSectionError, DialogueError) as exc:
         raise ProductionPipelineError(exc.code, exc.message) from None
     # 全部驗證通過後才寫入（任一欄位非法則整體不動）。
     if execution_mode is not None:
@@ -502,6 +530,8 @@ def update_shot_director_fields(
     if approval_status is not None:
         shot["approval_status"] = _coerce_approval_status(approval_status)
     shot.update(grammar)
+    for key in clear:
+        shot.pop(key, None)
     shot["updated_at"] = time.time()
     return encode_canvas_document(doc), deepcopy(shot)
 
@@ -514,8 +544,9 @@ def build_shot_h3_prompt(document: dict[str, Any], *, project_id: int, shot_id: 
     view = beat_table_view(doc["production"])
     beat_ids = {b["beat_id"] for b in view["beats"]} if view["status"] == "ready" else set()
     try:
-        return render_h3_prompt(shot, beat_ids)
-    except SixSectionError as exc:
+        # H3-3：對白 <d>／(S1) 與連戲 <scenetrans> 附在六段之後；兩者皆無時輸出與 H3-2 相同。
+        return render_h3_prompt(shot, beat_ids) + render_dialogue_block(shot, doc["production"].get("shots") or {}, sid)
+    except (SixSectionError, DialogueError) as exc:
         raise ProductionPipelineError(exc.code, exc.message) from None
 
 

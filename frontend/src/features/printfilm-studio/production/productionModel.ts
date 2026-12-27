@@ -47,6 +47,9 @@ export type ProductionShot = {
   traceable?: boolean
   /** H3-2：六段 prompt（缺失＝舊資料／未建）。 */
   six_section?: { status: string; sections: Record<string, string> | null } | null
+  /** H3-3：對白／跨切連戲（缺失＝舊資料／未建）。 */
+  dialogue?: { status: string; lines: unknown[] } | null
+  continuity?: { status: string; follows_shot_id: string | null; scenetrans: string | null } | null
 }
 export type ProductionSummary = {
   in_flight_shots: string[]; qc_failed_shots: string[]; failed_shots: string[]; unconfirmed_assets: string[]; stale_shots: string[]

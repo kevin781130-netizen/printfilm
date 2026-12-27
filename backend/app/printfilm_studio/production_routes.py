@@ -29,6 +29,7 @@ from app.printfilm_studio.production_pipeline import (
 )
 from app.printfilm_studio.shot_grammar import beat_table_view, shot_traceable
 from app.printfilm_studio.six_section import six_section_view
+from app.printfilm_studio.dialogue import continuity_view, dialogue_view
 from app.printfilm_studio.story_source_tracking import (
     apply_script_revision,
     rebind_shot_source,
@@ -106,6 +107,9 @@ class UpdateShotDirectorFieldsRequest(BaseModel):
     beat_id: str | None = Field(default=None, max_length=32)
     # H3-2：六段 prompt 整組替換（恰六鍵；內容由 six_section.coerce_six_section 驗證，非法 422）。
     six_section: dict[str, Any] | None = None
+    # H3-3：對白列（`[]` 清空）與跨切連戲（`{}` 清空）；內容由 dialogue.py 驗證，非法 422、未綁節拍 409。
+    dialogue: list[Any] | None = None
+    continuity: dict[str, Any] | None = None
 
 
 class SetBeatTableRequest(BaseModel):
@@ -215,6 +219,8 @@ async def update_shot_director_fields_route(
             camera_movement=body.camera_movement,
             beat_id=body.beat_id,
             six_section=body.six_section,
+            dialogue=body.dialogue,
+            continuity=body.continuity,
         )
     except ProductionPipelineError as exc:
         # 既有缺陷修正：ProductionPipelineError 無 .status，舊寫法 _http(exc) 會 AttributeError → 500。
@@ -931,6 +937,8 @@ def production_view(doc: dict, document_version: int) -> dict:
                                          "revision", "stale", "stale_reason", "asset_ids", "asset_revisions",
                                          "shot_size", "camera_angle", "camera_movement", "beat_id")},
             "six_section": six_section_view(shot),
+            "dialogue": dialogue_view(shot),
+            "continuity": continuity_view(shot, prod.get("shots") or {}, sid),
             "traceable": shot_traceable(shot, beat_ids),
             "previs": _public_previs(shot.get("previs")),
             "first_frame": _public_first_frame(shot.get("first_frame")),
