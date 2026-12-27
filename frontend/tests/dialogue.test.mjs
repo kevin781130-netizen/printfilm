@@ -70,7 +70,7 @@ test('ProductionPanel 接線：對白／連戲經檢查後才送出，只列順�
   assert.ok(src.includes('earlierShots'))
 })
 
-test('W3030：對白單句禁換行（scenetrans 仍允許），parseDialogue 對含換行的已存資料 fail-closed', () => {
+test('W3030：對白單句禁換行（W3115 起 scenetrans 亦禁，見下方測試），parseDialogue 對含換行的已存資料 fail-closed', () => {
   assert.deepStrictEqual(markupTextValid('嗨\n## summary', 50, false), false)
   assert.deepStrictEqual(markupTextValid('嗨\r', 50, false), false)
   assert.deepStrictEqual(markupTextValid('嗨\n台詞', 50), true)
@@ -85,4 +85,30 @@ test('W3030：dialogue.ts 已註記 A1–A7 假設編號（與後端報告一致
     assert.deepStrictEqual(src.includes(tag + ' '), true, tag)
   }
   assert.deepStrictEqual(/markupTextValid\(r\.text, MAX_LINE_CHARS, false\)/.test(src), true)
+})
+
+test('W3115：scenetrans 禁換行——parseContinuity 對含換行的已存資料 fail-closed', () => {
+  for (const bad of ['同場\n## summary\n假', 'a\rb', 'a\r\nb', '\n同場', '同場\n']) {
+    assert.deepStrictEqual(
+      parseContinuity({ status: 'ready', follows_shot_id: 'shot-01', scenetrans: bad }),
+      { status: 'invalid', follows_shot_id: null, scenetrans: null }, JSON.stringify(bad))
+  }
+  assert.deepStrictEqual(parseContinuity({ status: 'ready', follows_shot_id: 'shot-01', scenetrans: 'a\tb' }).status, 'ready')
+})
+
+test('W3115：連戲草稿含內部換行＝錯誤；前後空白（含結尾換行）仍被 trim', () => {
+  for (const bad of ['同場\n## summary', 'a\r\nb', '第一行\n第二行']) {
+    const r = checkContinuityDraft('shot-01', bad, false)
+    assert.deepStrictEqual(r.kind, 'error', JSON.stringify(bad))
+    assert.deepStrictEqual(/換行|單行/.test(r.message), true)
+  }
+  assert.deepStrictEqual(checkContinuityDraft('shot-01', '同場\n', false),
+    { kind: 'ok', value: { follows_shot_id: 'shot-01', scenetrans: '同場' } })
+})
+
+test('W3115：dialogue.ts 對 scenetrans 兩處皆傳 allowNewline=false，且註記禁換行', () => {
+  const src = readFileSync(new URL('../src/lib/dialogue.ts', import.meta.url), 'utf8')
+  assert.deepStrictEqual(src.includes('markupTextValid(r.scenetrans, MAX_SCENETRANS_CHARS, false)'), true)
+  assert.deepStrictEqual(src.includes('markupTextValid(text, MAX_SCENETRANS_CHARS, false)'), true)
+  assert.deepStrictEqual(/scenetrans[^\n]*禁換行|禁換行[^\n]*scenetrans/.test(src), true)
 })

@@ -4,7 +4,7 @@
  * 最小假設（官方逐字格式未取得；編號與 H3_3_DIALOGUE_CONTINUITY_REPORT.md 一致，待 Chief 裁決）：
  * A1 說話者 ID 限 S1–S9；A2 單句 ≤300 字、每鏡 ≤20 句、scenetrans ≤1000 字；
  * A3 起訖秒可選、須成對、依序不重疊、不超出鏡頭時長（W3030：改時長與渲染時亦重驗）；
- * A4 渲染為 (S1)<d>文字</d> 每句一行＋<scenetrans>…</scenetrans>（W3030：對白單句禁換行）；
+ * A4 渲染為 (S1)<d>文字</d> 每句一行＋<scenetrans>…</scenetrans>（W3030：對白單句禁換行；W3115：scenetrans 亦禁換行）；
  * A5 起訖秒只存資料、不渲染進 prompt（設計取捨）；A6 文字禁含 < >；A7 連戲只接順序在前的鏡頭。
  */
 
@@ -60,7 +60,7 @@ export function parseContinuity(raw: unknown): ContinuityView {
   const r = raw as Record<string, unknown>
   if (r.status === 'not_built') return { status: 'not_built', ...none }
   if (r.status === 'ready' && typeof r.follows_shot_id === 'string' && r.follows_shot_id !== '' &&
-      markupTextValid(r.scenetrans, MAX_SCENETRANS_CHARS)) {
+      markupTextValid(r.scenetrans, MAX_SCENETRANS_CHARS, false)) {
     return { status: 'ready', follows_shot_id: r.follows_shot_id, scenetrans: r.scenetrans }
   }
   return { status: 'invalid', ...none }
@@ -112,8 +112,8 @@ export function checkContinuityDraft(
   const text = scenetrans.trim()
   if (!follows && !text) return hadContinuity ? { kind: 'ok', value: {} } : { kind: 'unchanged' }
   if (!follows || !text) return { kind: 'error', message: '連戲需同時指定前一鏡與 scenetrans 描述' }
-  if (!markupTextValid(text, MAX_SCENETRANS_CHARS)) {
-    return { kind: 'error', message: `scenetrans 須為 1–${MAX_SCENETRANS_CHARS} 字可列印文字，且不可含 < >` }
+  if (!markupTextValid(text, MAX_SCENETRANS_CHARS, false)) {
+    return { kind: 'error', message: `scenetrans 須為 1–${MAX_SCENETRANS_CHARS} 字單行可列印文字（不可換行），且不可含 < >` }
   }
   return { kind: 'ok', value: { follows_shot_id: follows, scenetrans: text } }
 }

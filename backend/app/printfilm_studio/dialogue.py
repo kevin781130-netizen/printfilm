@@ -19,6 +19,9 @@ _SPEAKER_RE = re.compile(r"^S[1-9]$")
 _LINE_KEYS = {"speaker", "text"}
 _TIMING_KEYS = {"start_sec", "end_sec"}
 _CONTINUITY_KEYS = {"follows_shot_id", "scenetrans"}
+# W3115：scenetrans 禁換行（與對白單句同理，換行可偽造 `## summary` 等標頭）。
+SCENETRANS_LINE_INVALID = "SCENETRANS_LINE_INVALID"      # 寫入／重驗：422
+CONTINUITY_INVALID_STORED = "CONTINUITY_INVALID_STORED"  # 渲染層：已存連戲文字損壞／含換行 → 409（對稱 DIALOGUE_INVALID_STORED）
 
 
 class DialogueError(ValueError):
@@ -90,7 +93,11 @@ def coerce_continuity(value: Any, shots: dict[str, Any], shot_id: str) -> dict[s
         return None
     if set(value) != _CONTINUITY_KEYS or type(value["follows_shot_id"]) is not str:
         raise DialogueError("CONTINUITY_INVALID", "continuity requires exactly follows_shot_id and scenetrans")
-    text = _clean_text(value["scenetrans"], MAX_SCENETRANS_CHARS)
+    raw_text = value["scenetrans"]
+    if type(raw_text) is str and ("\n" in raw_text or "\r" in raw_text):
+        raise DialogueError(
+            SCENETRANS_LINE_INVALID, f"scenetrans must be a single line (no line breaks), 1–{MAX_SCENETRANS_CHARS} characters")
+    text = _clean_text(raw_text, MAX_SCENETRANS_CHARS, allow_newline=False)
     if text is None:
         raise DialogueError(
             "CONTINUITY_INVALID", f"scenetrans must be 1–{MAX_SCENETRANS_CHARS} printable characters without < or >")
@@ -148,7 +155,12 @@ def render_dialogue_block(shot: dict[str, Any], shots: dict[str, Any], shot_id: 
     if shot.get("continuity") is not None:
         try:
             value = coerce_continuity(shot["continuity"], shots, shot_id)
-        except DialogueError:
+        except DialogueError as exc:
+            if exc.code in (SCENETRANS_LINE_INVALID, "CONTINUITY_INVALID"):
+                # W3115：已存連戲文字損壞或含換行（可偽造標頭）→ 不輸出半成品。
+                raise DialogueError(
+                    CONTINUITY_INVALID_STORED,
+                    "stored continuity text is corrupted or contains line breaks; re-save or clear it") from None
             raise DialogueError(
                 "CONTINUITY_BROKEN", "continuity target is missing or no longer earlier; re-link it") from None
         if value is not None:
