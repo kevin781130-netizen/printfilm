@@ -208,4 +208,5 @@ def test_decided_at_requires_a_full_match(tmp_path, monkeypatch, bad):
 def test_decided_at_valid_forms_still_pass(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV, str(tmp_path / "d.jsonl"))
     for ok, lid in (("2026-12-28T05:00:00Z", SWAP_ID), ("2026-12-28T05:00:00.123456Z", COMBAT_ID)):
-        w.record_rating_decision(lora_id=lid, sha256=_sha(lid), content_rating="nsfw", rating_decision_id="d", decided_at=ok)
+        out = w.record_rating_decision(lora_id=lid, sha256=_sha(lid), content_rating="nsfw", rating_decision_id="d", decided_at=ok)
+        assert out["decided_at"] == ok
