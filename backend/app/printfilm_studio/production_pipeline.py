@@ -42,6 +42,8 @@ from app.printfilm_studio.shot_grammar import (  # noqa: E402  H3-1
 from app.printfilm_studio.six_section import SixSectionError, coerce_six_section, render_h3_prompt  # noqa: E402  H3-2
 from app.printfilm_studio.dialogue import (  # noqa: E402  H3-3
     DialogueError, coerce_continuity, coerce_dialogue, render_dialogue_block)
+from app.printfilm_studio.slot_allocator import (  # noqa: E402  H3-4
+    SlotError, allocate_slots, coerce_reference_bundle, revalidate_stored, slot_view)
 
 
 class ProductionPipelineError(ValueError):
@@ -561,6 +563,39 @@ def build_shot_h3_prompt(document: dict[str, Any], *, project_id: int, shot_id: 
         return render_h3_prompt(shot, beat_ids) + render_dialogue_block(shot, doc["production"].get("shots") or {}, sid)
     except (SixSectionError, DialogueError) as exc:
         raise ProductionPipelineError(exc.code, exc.message) from None
+
+
+def set_shot_reference_bundle(
+    document: dict[str, Any], *, project_id: int, shot_id: str, items: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """H3-4：整組替換單鏡 reference_bundle（`[]` 清空）。非法／缺必備項／受保護項超槽 → 422，不寫入任何欄位。"""
+    sid = validate_shot_id(shot_id)
+    doc = _ensure_production_state(document, project_id)
+    shot = _get_shot(doc, sid)
+    try:
+        bundle = coerce_reference_bundle(items)
+        if bundle:
+            allocate_slots(bundle)
+    except SlotError as exc:
+        raise ProductionPipelineError(exc.code, exc.message) from None
+    if bundle:
+        shot["reference_bundle"] = bundle
+    else:
+        shot.pop("reference_bundle", None)
+    shot["updated_at"] = time.time()
+    return encode_canvas_document(doc), {"shot_id": sid, **slot_view(shot)}
+
+
+def build_shot_slot_allocation(document: dict[str, Any], *, project_id: int, shot_id: str) -> dict[str, Any]:
+    """H3-4：唯讀輸出單鏡 9/3/3 分配結果；已存 bundle 損壞（SLOT_INVALID_STORED）一律拒絕，未建誠實回 not_built。"""
+    sid = validate_shot_id(shot_id)
+    doc = _ensure_production_state(deepcopy(document), project_id)
+    shot = _get_shot(doc, sid)
+    try:
+        alloc = revalidate_stored(shot)
+    except SlotError as exc:
+        raise ProductionPipelineError(exc.code, exc.message) from None
+    return {"shot_id": sid, "status": "not_built" if alloc is None else alloc["status"], "allocation": alloc}
 
 
 def set_beat_table(document: dict[str, Any], *, project_id: int, beats: Any) -> tuple[dict[str, Any], dict[str, Any]]:

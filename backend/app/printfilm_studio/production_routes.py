@@ -30,6 +30,7 @@ from app.printfilm_studio.production_pipeline import (
 from app.printfilm_studio.shot_grammar import beat_table_view, shot_traceable
 from app.printfilm_studio.six_section import six_section_view
 from app.printfilm_studio.dialogue import continuity_view, dialogue_view
+from app.printfilm_studio.slot_allocator import slot_view
 from app.printfilm_studio.story_source_tracking import (
     apply_script_revision,
     rebind_shot_source,
@@ -118,6 +119,15 @@ class SetBeatTableRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     beats: list[dict] = Field(max_length=200)
+
+
+class SetReferenceBundleRequest(BaseModel):
+    """H3-4：整組替換單鏡參考槽位；items 內容由 slot_allocator 驗證（非法 422）；可選 expected_document_version 做 CAS。"""
+
+    model_config = {"extra": "forbid"}
+
+    items: list[Any] = Field(max_length=200)
+    expected_document_version: int | None = Field(default=None, ge=0)
 
 
 def _http(exc: ProductionDispatchError) -> HTTPException:
@@ -290,6 +300,70 @@ async def put_beats_route(
     if saved is None:
         # P2-409（Solar QA W2991）：CAS 0 rows 必須包成 HTTP 409（沿用 _http 慣用法）；
         # 直接丟 ProductionDispatchError 會洩 500（無全域 handler）。僅改本分支，不动其他錯誤路徑。
+        raise _http(ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409))
+    await db.commit()
+    return {**view, "document_version": version + 1}
+
+
+@router.get("/projects/{project_id}/production/shots/{shot_id}/slots")
+async def get_shot_slots_route(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """H3-4：唯讀輸出單鏡 9/3/3 分配結果（含 decision_log）；已存 bundle 損壞 → 409 SLOT_INVALID_STORED。"""
+    from app.printfilm_studio.production_pipeline import build_shot_slot_allocation
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    try:
+        view = build_shot_slot_allocation(dict(row.document or {}), project_id=project.id, shot_id=shot_id)
+    except ProductionPipelineError as exc:
+        raise _http(_from_pipeline(exc)) from None
+    return {**view, "document_version": int(row.document_version)}
+
+
+@router.put("/projects/{project_id}/production/shots/{shot_id}/reference-bundle")
+async def put_shot_reference_bundle_route(
+    project_id: Annotated[int, Path(gt=0)],
+    shot_id: str,
+    body: SetReferenceBundleRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """H3-4：整組替換單鏡參考槽位（CAS；`[]` 清空；非法／缺必備項／受保護項超槽 422、版本衝突 409）。"""
+    from app.printfilm_studio.production_pipeline import set_shot_reference_bundle
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    document, version = dict(row.document or {}), int(row.document_version)
+    if body.expected_document_version is not None and body.expected_document_version != version:
+        raise _http(ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed since you loaded it; reload and retry", 409))
+    try:
+        new_doc, view = set_shot_reference_bundle(document, project_id=project.id, shot_id=shot_id, items=body.items)
+    except ProductionPipelineError as exc:
+        raise _http(_from_pipeline(exc)) from None
+    saved = await db.scalar(
+        update(PrintfilmStudioCanvasDocument)
+        .where(PrintfilmStudioCanvasDocument.id == row.id, PrintfilmStudioCanvasDocument.document_version == version)
+        .values(document=new_doc, document_version=version + 1, updated_by=user.id)
+        .returning(PrintfilmStudioCanvasDocument.id)
+        .execution_options(synchronize_session=False)
+    )
+    if saved is None:
         raise _http(ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409))
     await db.commit()
     return {**view, "document_version": version + 1}
@@ -938,6 +1012,7 @@ def production_view(doc: dict, document_version: int) -> dict:
                                          "shot_size", "camera_angle", "camera_movement", "beat_id")},
             "six_section": six_section_view(shot),
             "dialogue": dialogue_view(shot),
+            "reference_slots": slot_view(shot),
             "continuity": continuity_view(shot, prod.get("shots") or {}, sid),
             "traceable": shot_traceable(shot, beat_ids),
             "previs": _public_previs(shot.get("previs")),

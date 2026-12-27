@@ -49,6 +49,8 @@ export type ProductionShot = {
   six_section?: { status: string; sections: Record<string, string> | null } | null
   /** H3-3：對白／跨切連戲（缺失＝舊資料／未建）。 */
   dialogue?: { status: string; lines: unknown[] } | null
+  /** H3-4：9/3/3 參考槽位分配（後端 slot_view；前端以 parseSlotView 重驗）。 */
+  reference_slots?: unknown
   continuity?: { status: string; follows_shot_id: string | null; scenetrans: string | null } | null
 }
 export type ProductionSummary = {

@@ -16,6 +16,7 @@ import { LongstoryAndGatePanel } from '../canvas/LongstoryAndGatePanel'
 import { CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, asCameraAngle, asCameraMovement, asShotSize, parseBeatTable, type BeatTable } from '../../../lib/shotGrammar'
 
 import { SIX_SECTION_KEYS, SIX_SECTION_LABELS, EMPTY_SIX_DRAFT, checkSixSectionDraft, draftFromView, parseSixSection, type SixSectionDraft, type SixSectionKey } from '../../../lib/sixSection'
+import { SlotAllocationPanel } from './SlotAllocationPanel'
 import { MAX_SCENETRANS_CHARS, checkContinuityDraft, checkDialogueDraft, draftFromDialogue, parseContinuity, parseDialogue } from '../../../lib/dialogue'
 
 type GrammarEdit = { shot_size: string; camera_angle: string; camera_movement: string; beat_id: string }
@@ -197,6 +198,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
               scenetrans={editScenetrans} onScenetransChange={setEditScenetrans}
               earlierShots={shots.filter((s) => s.order < shot.order).map((s) => s.shot_id)} dialogueError={dialogueError}
               onInit={initEdit} onSave={saveShotDirector} saving={saving} />
+            <SlotAllocationPanel raw={shot.reference_slots} />
             <VideoSection shot={shot} />
             <div className="pf-production-controls">
               <label>视频模型<select value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={state.busy}>{models.map((m) => <option key={m.id} value={m.id} disabled={m.disabled} title={m.hint}>{m.label}{m.disabled ? `（${m.hint}）` : ''}</option>)}</select>{libraryError && <small role="alert"> {libraryError}</small>}</label>
