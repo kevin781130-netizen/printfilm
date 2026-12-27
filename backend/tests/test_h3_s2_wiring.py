@@ -13,6 +13,16 @@ PDMD_SHA = "5feaeef13df31f98f36364a95e7ce9e8ff0afd71570d1c53d7c3be599e3a0f22"
 SWAP_SHA = "8f2c3c3eba161df8d0c6099598b4730f641f5ce01e04cd16d2427cff8a35218f"
 
 
+@pytest.fixture(autouse=True)
+def _loaded_files_match_inventory(monkeypatch):
+    """P3-1b: these tests exercise the other gates; simulate files whose on-disk sha256 equals the S1 inventory."""
+    from app.printfilm_studio import h3_model_inventory as inventory
+    from app.services.comfyui import dispatch as _dispatch
+
+    by_id = {e["id"]: e["sha256"] for e in inventory.load_h3_inventory()["entries"]}
+    monkeypatch.setattr(_dispatch, "resolve_loaded_lora_sha256", lambda ids: {i: by_id.get(i) for i in ids})
+
+
 class _Route:
     def __init__(self, protocol="comfyui", upstream="minimax-h3-image"):
         self.protocol, self.upstream_model = protocol, upstream

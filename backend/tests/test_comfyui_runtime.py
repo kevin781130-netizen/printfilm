@@ -49,6 +49,17 @@ PDMD = "minimax_h3_pdmd_2nfe_comfyui.safetensors"
 SWAP = "h3_character_swap_v1.5.safetensors"
 
 
+
+@pytest.fixture(autouse=True)
+def _loaded_files_match_inventory(monkeypatch):
+    """P3-1b: these tests exercise the other gates; simulate files whose on-disk sha256 equals the S1 inventory."""
+    from app.printfilm_studio import h3_model_inventory as inventory
+    from app.services.comfyui import dispatch as _dispatch
+
+    by_id = {e["id"]: e["sha256"] for e in inventory.load_h3_inventory()["entries"]}
+    monkeypatch.setattr(_dispatch, "resolve_loaded_lora_sha256", lambda ids: {i: by_id.get(i) for i in ids})
+
+
 def _safetensors(path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     header = json.dumps({"__metadata__": {}}).encode("utf-8")

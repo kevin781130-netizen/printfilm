@@ -11,6 +11,9 @@
 """
 from __future__ import annotations
 
+import hashlib
+import os
+from pathlib import Path
 from typing import Any
 
 from app.services.workflow_readiness import visible_state
@@ -96,7 +99,71 @@ def h3_lora_gate(names: list[str], *, allow_restricted: Any = False) -> str | No
         if len(found) > 1:
             return f"LORA_AMBIGUOUS: {name} 在 H3 S1 清單中對應多個項目"
         ids.append(found[0])
-    return h3_lora_blocker(ids, allow_restricted=allow_restricted)
+    blocker = h3_lora_blocker(ids, allow_restricted=allow_restricted)
+    if blocker:
+        return blocker
+    return h3_lora_sha_blocker(ids)
+
+
+LORA_ROOT_ENV = "FILMPRINT_H3_LORA_ROOT"
+_HASH_CHUNK = 1024 * 1024
+
+
+def _sha256_of_file(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(_HASH_CHUNK), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def resolve_loaded_lora_sha256(ids: list[str]) -> dict[str, str | None]:
+    """H3 S2 P3-1b：實際讀取磁碟上的 LoRA 檔並計算 sha256（root 取自 FILMPRINT_H3_LORA_ROOT + 清單 rel_path）。
+
+    無 root、id 不在清單、路徑逃出 root、非一般檔案、讀取失敗 → 該 id 為 None（呼叫端視為 UNKNOWN，fail-closed）。
+    """
+    from app.printfilm_studio import h3_model_inventory as inventory
+
+    out: dict[str, str | None] = {i: None for i in ids}
+    raw_root = os.environ.get(LORA_ROOT_ENV)
+    if not raw_root:
+        return out
+    try:
+        root = Path(raw_root).resolve(strict=True)
+        entries = {e["id"]: e for e in inventory.load_h3_inventory()["entries"] if e["kind"] == "loras"}
+    except (OSError, inventory.InventoryError):
+        return out
+    for lora_id in ids:
+        entry = entries.get(lora_id)
+        if entry is None:
+            continue
+        try:
+            path = (root / entry["rel_path"]).resolve(strict=True)
+            path.relative_to(root)
+        except (OSError, ValueError):
+            continue
+        if path.is_file():
+            out[lora_id] = _sha256_of_file(path)
+    return out
+
+
+def h3_lora_sha_blocker(ids: list[str]) -> str | None:
+    """以實際載入檔 sha256 綁定 S1 清單；MISMATCH／UNKNOWN 整批拒。"""
+    from app.printfilm_studio import h3_model_inventory as inventory
+    from app.printfilm_studio.model_library_catalog import h3_lora_sha_binding
+
+    try:
+        by_id = {e["id"]: e["sha256"] for e in inventory.load_h3_inventory()["entries"] if e["kind"] == "loras"}
+    except inventory.InventoryError as exc:
+        return f"LORA_INVENTORY_INVALID: {exc}"
+    loaded = resolve_loaded_lora_sha256(ids)
+    result = h3_lora_sha_binding([{"id": i, "sha256": by_id.get(i)} for i in ids], loaded if isinstance(loaded, dict) else None)
+    if result["blocker"]:
+        return f"{result['blocker']}: 載入檔 sha256 與 H3 S1 清單不符或無法確認（{', '.join(ids)}）"
+    return None
 
 
 def pin_workflow_version(kind: str, model_id: str | None, *, has_reference: bool, workflow_id: str | None = None) -> str | None:
