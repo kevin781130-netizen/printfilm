@@ -37,9 +37,23 @@ def test_unrestricted_h3_lora_dispatches():
     assert gate([{"lora": f"comfyui-lora:{PDMD}", "strength_model": 0.5}]) is None
 
 
-def test_restricted_h3_lora_rejected_by_default_and_needs_real_bool():
+def _authorise(tmp_path, monkeypatch, lora_id="h3s1-008"):
+    """P3-2: a restricted LoRA needs an operator decision record; write one for this test."""
+    import json
+    from app.printfilm_studio import h3_model_inventory as _inv
+    sha = next(e["sha256"] for e in _inv.load_h3_inventory()["entries"] if e["id"] == lora_id)
+    f = tmp_path / "decisions.jsonl"
+    f.write_text(json.dumps({"id": lora_id, "sha256": sha, "content_rating": "restricted",
+                             "decided_at": "2026-12-28T05:00:00+08:00", "confirmer": "user"}) + "\n", encoding="utf-8")
+    monkeypatch.setenv("FILMPRINT_H3_RATING_DECISIONS", str(f))
+    return [lora_id]
+
+
+def test_restricted_h3_lora_rejected_by_default_and_needs_real_bool(tmp_path, monkeypatch):
+    ack = _authorise(tmp_path, monkeypatch)
     assert gate([{"lora": SWAP}]).startswith("LORA_RESTRICTED")
-    assert gate([{"lora": SWAP}], allow_restricted=True) is None
+    assert gate([{"lora": SWAP}], allow_restricted=True).startswith("LORA_ACK_MISSING")  # P3-2: flag alone is not enough
+    assert gate([{"lora": SWAP}], allow_restricted=True, restricted_ack_ids=ack) is None
     for flag in (1, "true", None, [True]):
         assert gate([{"lora": SWAP}], allow_restricted=flag).startswith("LORA_INVALID_FLAG")
 

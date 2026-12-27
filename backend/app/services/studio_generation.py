@@ -44,7 +44,9 @@ def validate_generation(tool_id: str, prompt: str, params: dict, file_count: int
         from app.services.comfyui.dispatch import lora_dispatch_blocker
         blocker = lora_dispatch_blocker(kind, params.get("model_id"), lora_selections,
                                         has_reference=bool(file_count) or tool_id in {"i2i", "i2p", "v2v"},
-                                        workflow_id=params.get("workflow_id"))
+                                        workflow_id=params.get("workflow_id"),
+                                        allow_restricted=params.get("allow_restricted", False),
+                                        restricted_ack_ids=params.get("restricted_ack_ids"))
         if blocker:
             raise ValueError(blocker)
     video_mode = params.get("video_mode") if kind == "video" else None

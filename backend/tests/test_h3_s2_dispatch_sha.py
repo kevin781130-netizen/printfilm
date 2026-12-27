@@ -63,27 +63,42 @@ def test_resolver_returning_none_or_garbage_is_unknown(monkeypatch):
         assert gate([{"lora": PDMD}]).startswith("LORA_SHA_UNKNOWN")
 
 
-def test_allow_restricted_behaviour_is_unchanged(monkeypatch):
+def _authorise(tmp_path, monkeypatch, lora_id="h3s1-008"):
+    """P3-2: a restricted LoRA needs an operator decision record; write one for this test."""
+    import json
+    from app.printfilm_studio import h3_model_inventory as _inv
+    sha = next(e["sha256"] for e in _inv.load_h3_inventory()["entries"] if e["id"] == lora_id)
+    f = tmp_path / "decisions.jsonl"
+    f.write_text(json.dumps({"id": lora_id, "sha256": sha, "content_rating": "restricted",
+                             "decided_at": "2026-12-28T05:00:00+08:00", "confirmer": "user"}) + "\n", encoding="utf-8")
+    monkeypatch.setenv("FILMPRINT_H3_RATING_DECISIONS", str(f))
+    return [lora_id]
+
+
+def test_allow_restricted_behaviour_is_unchanged(tmp_path, monkeypatch):
+    ack = _authorise(tmp_path, monkeypatch)
     monkeypatch.setattr(dispatch, "resolve_loaded_lora_sha256", lambda ids: _inventory_sha(ids))
     assert gate([{"lora": SWAP}]).startswith("LORA_RESTRICTED")
-    assert gate([{"lora": SWAP}], allow_restricted=True) is None
+    assert gate([{"lora": SWAP}], allow_restricted=True, restricted_ack_ids=ack) is None
     for flag in (1, "true", None):
         assert gate([{"lora": SWAP}], allow_restricted=flag).startswith("LORA_INVALID_FLAG")
 
 
-def test_restricted_allowed_but_swapped_file_still_rejected(monkeypatch):
+def test_restricted_allowed_but_swapped_file_still_rejected(tmp_path, monkeypatch):
+    ack = _authorise(tmp_path, monkeypatch)
     monkeypatch.setattr(dispatch, "resolve_loaded_lora_sha256", lambda ids: {i: "ab" * 32 for i in ids})
-    assert gate([{"lora": SWAP}], allow_restricted=True).startswith("LORA_SHA_MISMATCH")
+    assert gate([{"lora": SWAP}], allow_restricted=True, restricted_ack_ids=ack).startswith("LORA_SHA_MISMATCH")
 
 
-def test_one_swapped_file_rejects_whole_batch(monkeypatch):
+def test_one_swapped_file_rejects_whole_batch(tmp_path, monkeypatch):
+    ack = _authorise(tmp_path, monkeypatch)
     def loaded(ids):
         out = _inventory_sha(ids)
         out[SWAP_ID] = "cd" * 32
         return out
 
     monkeypatch.setattr(dispatch, "resolve_loaded_lora_sha256", loaded)
-    assert gate([{"lora": PDMD}, {"lora": SWAP}], allow_restricted=True).startswith("LORA_SHA_MISMATCH")
+    assert gate([{"lora": PDMD}, {"lora": SWAP}], allow_restricted=True, restricted_ack_ids=ack).startswith("LORA_SHA_MISMATCH")
 
 
 def test_resolver_hashes_real_file_content(tmp_path, monkeypatch):

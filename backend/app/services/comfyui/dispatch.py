@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,7 @@ def resolve_media_route(kind: str, model_id: str | None):
 
 def lora_dispatch_blocker(kind: str, model_id: str | None, raw_selections: Any, *, has_reference: bool = False,
                           workflow_id: str | None = None, route: Any = None,
-                          allow_restricted: bool = False) -> str | None:
+                          allow_restricted: bool = False, restricted_ack_ids: Any = None) -> str | None:
     """回傳阻擋原因（錯誤碼: 說明），可派發時回傳 None。"""
     if not raw_selections or (isinstance(raw_selections, list)
                               and all(isinstance(i, dict) and i.get("enabled") is False for i in raw_selections)):
@@ -72,12 +73,16 @@ def lora_dispatch_blocker(kind: str, model_id: str | None, raw_selections: Any, 
         if unknown:
             return "LORA_COMPATIBILITY_UNVERIFIED: " + "、".join(unknown) + f" 未列入 {template.key} 的相容清單"
     if str(template.data.get("model_family") or "").startswith(H3_FAMILY_PREFIX):
-        return h3_lora_gate([item.name for item in selections], allow_restricted=allow_restricted)
+        return h3_lora_gate([item.name for item in selections], allow_restricted=allow_restricted,
+                            restricted_ack_ids=restricted_ack_ids)
     return None
 
 
-def h3_lora_gate(names: list[str], *, allow_restricted: Any = False) -> str | None:
-    """H3 S2：以檔名對應 H3 S1 清單的 LoRA，再交 h3_lora_adapter 整批驗證；回傳阻擋原因或 None。"""
+def h3_lora_gate(names: list[str], *, allow_restricted: Any = False, restricted_ack_ids: Any = None) -> str | None:
+    """H3 S2：以檔名對應 H3 S1 清單的 LoRA，再交 h3_lora_adapter 整批驗證；回傳阻擋原因或 None。
+
+    P3-2 操作員授權：restricted LoRA 除 allow_restricted 為真 bool 外，還須 restricted_ack_ids（list[str]）涵蓋每個
+    restricted id，且決策檔有與清單 sha256 一致、由 user 確認的紀錄；否則整批 LORA_ACK_MISSING。之後仍走 sha 綁定。"""
     from app.printfilm_studio import h3_model_inventory as inventory
     from app.services.h3_lora_adapter import h3_lora_blocker
 
@@ -102,7 +107,62 @@ def h3_lora_gate(names: list[str], *, allow_restricted: Any = False) -> str | No
     blocker = h3_lora_blocker(ids, allow_restricted=allow_restricted)
     if blocker:
         return blocker
+    blocker = h3_lora_ack_blocker(ids, restricted_ack_ids)
+    if blocker:
+        return blocker
     return h3_lora_sha_blocker(ids)
+
+
+RATING_DECISIONS_ENV = "FILMPRINT_H3_RATING_DECISIONS"
+DEFAULT_RATING_DECISIONS_PATH = Path(r"D:\AI\tmp\h3_lora_rating_decisions.jsonl")
+_DECISION_KEYS = ("id", "sha256", "content_rating", "decided_at", "confirmer")
+
+
+def _nonempty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _confirmed_decisions() -> dict[str, str]:
+    """決策檔（JSONL）中有效的使用者確認紀錄：{id: sha256}。檔案缺失／不可讀 → 空（fail-closed）；壞行略過。"""
+    raw = os.environ.get(RATING_DECISIONS_ENV)
+    path = Path(raw) if raw else DEFAULT_RATING_DECISIONS_PATH
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {}
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(rec, dict) and all(k in rec for k in _DECISION_KEYS) and rec["confirmer"] == "user"
+                and _nonempty_str(rec["id"]) and _nonempty_str(rec["content_rating"]) and _nonempty_str(rec["decided_at"])
+                and isinstance(rec["sha256"], str)):
+            out[rec["id"]] = rec["sha256"]
+    return out
+
+
+def h3_lora_ack_blocker(ids: list[str], restricted_ack_ids: Any) -> str | None:
+    """restricted 的 LoRA 必須被明確 ack 且有決策檔紀錄（sha256 與清單一致）；無 restricted 則不需要。"""
+    from app.printfilm_studio import h3_model_inventory as inventory
+    from app.services.h3_lora_adapter import resolve_h3_lora
+
+    restricted = [i for i in ids if resolve_h3_lora(i, allow_restricted=True)["restricted"]]
+    if not restricted:
+        return None
+    missing = "LORA_ACK_MISSING: restricted LoRA 需要操作員授權（restricted_ack_ids 與決策檔紀錄）"
+    if not isinstance(restricted_ack_ids, list) or not all(isinstance(i, str) for i in restricted_ack_ids):
+        return missing
+    try:
+        sha_by_id = {e["id"]: e["sha256"] for e in inventory.load_h3_inventory()["entries"]}
+    except inventory.InventoryError as exc:
+        return f"LORA_INVENTORY_INVALID: {exc}"
+    decisions = _confirmed_decisions()
+    for lora_id in restricted:
+        if lora_id not in restricted_ack_ids or decisions.get(lora_id) != sha_by_id.get(lora_id):
+            return missing
+    return None
 
 
 LORA_ROOT_ENV = "FILMPRINT_H3_LORA_ROOT"
