@@ -5,6 +5,7 @@ pack being discovered does not mean its runtime or LoRA support is verified.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -27,6 +28,48 @@ def _h3_gate_for_sha(sha: Any) -> str | None:
     except LoraAdapterError as exc:
         return exc.code
     return "PASS"
+
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _valid_sha(value: Any) -> bool:
+    return isinstance(value, str) and _SHA256_RE.match(value) is not None
+
+
+def h3_lora_sha_binding(lora_refs: Any, loaded_file_sha256: Any) -> dict[str, Any]:
+    """H3 S2 P3-1：派發時把「實際載入檔 sha256」綁到 S1 清單的 sha256（fail-closed、整批拒）。
+
+    lora_refs: [{"id", "sha256"}, ...]；loaded_file_sha256: {id: 載入檔實際 sha256}。
+    回傳 {"blocker": None|LORA_SHA_MISMATCH|LORA_SHA_UNKNOWN, "lora_refs": [{id, sha256, loaded_file_sha256, sha_match}]}。
+    任一項 sha 與清單不符 → MISMATCH（優先）；缺 sha／不在清單／格式不合／清單載入失敗 → UNKNOWN。
+    """
+    from app.printfilm_studio import h3_model_inventory as inventory
+
+    unknown = {"blocker": "LORA_SHA_UNKNOWN", "lora_refs": []}
+    if not isinstance(lora_refs, list) or not lora_refs or not isinstance(loaded_file_sha256, dict):
+        return unknown
+    try:
+        by_id = {e["id"]: e["sha256"] for e in inventory.load_h3_inventory()["entries"] if e["kind"] == "loras"}
+    except inventory.InventoryError:
+        return unknown
+    rows: list[dict[str, Any]] = []
+    mismatch = missing = False
+    for ref in lora_refs:
+        ref_id = ref.get("id") if isinstance(ref, dict) else None
+        claimed = ref.get("sha256") if isinstance(ref, dict) else None
+        loaded = loaded_file_sha256.get(ref_id) if isinstance(ref_id, str) else None
+        expected = by_id.get(ref_id) if isinstance(ref_id, str) else None
+        row = {"id": ref_id, "sha256": claimed, "loaded_file_sha256": loaded, "sha_match": False}
+        rows.append(row)
+        if expected is None or not _valid_sha(claimed) or not _valid_sha(loaded):
+            missing = True
+        elif claimed != expected or loaded != expected:
+            mismatch = True
+        else:
+            row["sha_match"] = True
+    blocker = "LORA_SHA_MISMATCH" if mismatch else ("LORA_SHA_UNKNOWN" if missing else None)
+    return {"blocker": blocker, "lora_refs": rows}
 
 
 def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: bool) -> dict[str, Any]:
@@ -74,8 +117,12 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
             components.append(public_component)
             if kind == "lora" and component_id:
                 h3_gate = _h3_gate_for_sha(component.get("sha256"))
+                file_sha = component.get("sha256")
+                sha_match = h3_gate is not None and _valid_sha(file_sha)
                 lora_ok = h3_gate == "PASS" and dispatchable and status == "PRESENT"
-                if h3_gate is None:
+                if not _valid_sha(file_sha):
+                    lora_blocker = "LORA_SHA_UNKNOWN"
+                elif h3_gate is None:
                     lora_blocker = "LORA_ENGINE_NO_INJECTION"
                 elif h3_gate != "PASS":
                     lora_blocker = h3_gate
@@ -101,6 +148,8 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
                     ),
                     "dispatchable": lora_ok,
                     "dispatch_blocker": lora_blocker,
+                    "loaded_file_sha256": file_sha,
+                    "sha_match": sha_match,
                     **({"h3_gate": h3_gate} if h3_gate is not None else {}),
                 })
 
