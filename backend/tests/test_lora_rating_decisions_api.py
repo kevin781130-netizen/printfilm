@@ -257,6 +257,19 @@ async def test_local_origin_is_accepted(path, origin):
     assert (await raw({**JSON_HDR, "origin": origin})).status_code == 200
 
 
+@pytest.mark.parametrize("origin", ["http://evillocalhost", "http://a127.0.0.1", "http://xlocalhost:8000", "http://evillocalhost:8000",
+                                    "http://a127.0.0.1:8000", "http://x[::1]", "http://localhostx", "http://127.0.0.1x:8000"])
+async def test_origin_host_is_an_exact_match_not_a_suffix_or_prefix_match(path, origin):
+    r = await raw({**JSON_HDR, "origin": origin})
+    assert r.status_code == 403 and r.json()["code"] == "LORA_LOCAL_ONLY"
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000"])
+async def test_exact_local_origins_with_port_still_pass(path, origin):
+    assert (await raw({**JSON_HDR, "origin": origin})).status_code == 200
+
+
 async def test_absent_origin_is_decided_by_the_other_checks(path):
     assert (await raw(JSON_HDR)).status_code == 200
 
