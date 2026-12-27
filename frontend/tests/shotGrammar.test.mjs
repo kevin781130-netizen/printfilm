@@ -18,23 +18,23 @@ test('列舉值域與後端一致（鍵與中文標籤）', () => {
 })
 
 test('as* 只放行精確列舉值', () => {
-  assert.strictEqual(asShotSize('wide'), 'wide')
+  assert.deepStrictEqual(asShotSize('wide'), 'wide')
   for (const bad of ['', 'WIDE', ' wide', 'toString', '__proto__', 'constructor', null, 3, undefined]) {
-    assert.strictEqual(asShotSize(bad), undefined, String(bad))
-    assert.strictEqual(asCameraAngle(bad), undefined, String(bad))
-    assert.strictEqual(asCameraMovement(bad), undefined, String(bad))
+    assert.deepStrictEqual(asShotSize(bad), undefined, String(bad))
+    assert.deepStrictEqual(asCameraAngle(bad), undefined, String(bad))
+    assert.deepStrictEqual(asCameraMovement(bad), undefined, String(bad))
   }
 })
 
 test('parseBeatTable：缺失/空表/損壞一律 fail-closed，不當成 ready', () => {
   assert.deepStrictEqual(parseBeatTable(undefined), { status: 'not_built', revision: 0, beats: [] })
   assert.deepStrictEqual(parseBeatTable({ status: 'not_built', revision: 0, beats: [] }), { status: 'not_built', revision: 0, beats: [] })
-  assert.strictEqual(parseBeatTable({ status: 'ready', revision: 1, beats: [] }).status, 'invalid')
-  assert.strictEqual(parseBeatTable({ status: 'ready', revision: 1, beats: [beat(1, { function: 'x' })] }).status, 'invalid')
-  assert.strictEqual(parseBeatTable({ status: 'ready', revision: 1, beats: [beat(1), beat(2, { beat_id: 'b1' })] }).status, 'invalid')
+  assert.deepStrictEqual(parseBeatTable({ status: 'ready', revision: 1, beats: [] }).status, 'invalid')
+  assert.deepStrictEqual(parseBeatTable({ status: 'ready', revision: 1, beats: [beat(1, { function: 'x' })] }).status, 'invalid')
+  assert.deepStrictEqual(parseBeatTable({ status: 'ready', revision: 1, beats: [beat(1), beat(2, { beat_id: 'b1' })] }).status, 'invalid')
   const ok = parseBeatTable({ status: 'ready', revision: 2, beats: [beat(1)] })
-  assert.strictEqual(ok.status, 'ready')
-  assert.strictEqual(ok.revision, 2)
+  assert.deepStrictEqual(ok.status, 'ready')
+  assert.deepStrictEqual(ok.revision, 2)
 })
 
 test('beatTraceReport：三維齊全且綁到現行節拍才算可回溯', () => {
@@ -43,9 +43,9 @@ test('beatTraceReport：三維齊全且綁到現行節拍才算可回溯', () =>
   assert.deepStrictEqual(beatTraceReport([full], table), { total: 1, untraceable: [], allTraceable: true })
   assert.deepStrictEqual(beatTraceReport([{ ...full, cameraMovement: undefined }], table).untraceable, ['a'])
   assert.deepStrictEqual(beatTraceReport([{ ...full, beatId: 'zz' }], table).untraceable, ['a'])
-  assert.strictEqual(beatTraceReport([full], parseBeatTable(undefined)).allTraceable, false)
-  assert.strictEqual(beatTraceReport([], table).allTraceable, false)
-  assert.strictEqual(grammarComplete(full), true)
+  assert.deepStrictEqual(beatTraceReport([full], parseBeatTable(undefined)).allTraceable, false)
+  assert.deepStrictEqual(beatTraceReport([], table).allTraceable, false)
+  assert.deepStrictEqual(grammarComplete(full), true)
 })
 
 const backendShot = (extra = {}) => ({
@@ -57,17 +57,17 @@ test('後端鏡頭映射：合法值帶入、非法值丟棄、舊資料無新�
   const [legacy] = productionShotsToDirectorShots([backendShot()])
   assert.deepStrictEqual(Object.keys(legacy).sort(), ['durationSec', 'id', 'narration', 'selected', 'shot_no', 'visual'])
   const [mapped] = productionShotsToDirectorShots([backendShot({ shot_size: 'wide', camera_angle: 'bogus', camera_movement: 'pan', beat_id: 'b1' })])
-  assert.strictEqual(mapped.shotSize, 'wide')
-  assert.strictEqual(mapped.cameraAngle, undefined)
-  assert.strictEqual(mapped.cameraMovement, 'pan')
-  assert.strictEqual(mapped.beatId, 'b1')
+  assert.deepStrictEqual(mapped.shotSize, 'wide')
+  assert.deepStrictEqual(mapped.cameraAngle, undefined)
+  assert.deepStrictEqual(mapped.cameraMovement, 'pan')
+  assert.deepStrictEqual(mapped.beatId, 'b1')
 })
 
 test('指紋：舊資料不變；標註後變動會使確認失效', () => {
   const base = { id: 'a', shot_no: 1, narration: 'n', visual: 'v', durationSec: 5, selected: true }
-  assert.strictEqual(shotsFingerprint([base]), JSON.stringify([['a', 'n', 'v', 5]]))
-  assert.notStrictEqual(shotsFingerprint([{ ...base, shotSize: 'wide' }]), shotsFingerprint([base]))
-  assert.notStrictEqual(shotsFingerprint([{ ...base, beatId: 'b1' }]), shotsFingerprint([base]))
+  assert.deepStrictEqual(shotsFingerprint([base]), JSON.stringify([['a', 'n', 'v', 5]]))
+  assert.notDeepStrictEqual(shotsFingerprint([{ ...base, shotSize: 'wide' }]), shotsFingerprint([base]))
+  assert.notDeepStrictEqual(shotsFingerprint([{ ...base, beatId: 'b1' }]), shotsFingerprint([base]))
 })
 
 test('接線守衛：產線 API 用 PATCH 打 director；導演台不得有寫入呼叫；選單來自列舉', () => {
