@@ -131,3 +131,31 @@ def test_loader_rejects_non_object_and_bad_json(tmp_path):
         inv.load_h3_inventory(_write(tmp_path, [1]))
     with pytest.raises(inv.InventoryError):
         inv.load_h3_inventory(tmp_path / "missing.json")
+
+
+@pytest.mark.parametrize(("key", "shadow"), [
+    ("schema_version", "2"), ("entry_count", "94"), ("sha256", '"shadow"'),
+])
+def test_loader_rejects_duplicate_json_keys(tmp_path, key, shadow):
+    text = DATA.read_text(encoding="utf-8")
+    token = json.dumps(key) + ":"
+    path = tmp_path / "inventory.json"
+    path.write_text(text.replace(token, f"{token} {shadow}, {token}", 1), encoding="utf-8")
+    with pytest.raises(inv.InventoryError, match="duplicate inventory JSON key"):
+        inv.load_h3_inventory(path)
+
+
+@pytest.mark.parametrize(("kind", "directory"), [
+    ("loras", "ComfyUI/models/diffusion_models"),
+    ("text_encoders", "app/comfyui/ComfyUI/models/loras"),
+    ("loras", "other/models/loras"),
+    ("unlisted", "ComfyUI/models/unlisted"),
+    ("models-root", "ComfyUI/models/models-root"),
+    ("local_llm", "ComfyUI/models/local_llm"),
+])
+def test_loader_requires_catalog_kind_directory(tmp_path, doc, kind, directory):
+    entry = doc["entries"][0]
+    entry["kind"] = kind
+    entry["rel_path"] = f"{directory}/{entry['name']}"
+    with pytest.raises(inv.InventoryError, match="kind does not match rel_path"):
+        inv.load_h3_inventory(_write(tmp_path, doc))
