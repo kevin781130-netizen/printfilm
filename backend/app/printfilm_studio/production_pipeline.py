@@ -513,6 +513,19 @@ def update_shot_director_fields(
                 grammar["dialogue"] = lines
             else:
                 clear.append("dialogue")
+        elif target_duration_sec is not None and shot.get("dialogue"):
+            # W3030（P2 寫入路徑防禦）：只改時長、未重送對白時，已存對白必須仍在新時長內；否則拒收且不寫入任何欄位。
+            # 同一次呼叫重送（或以 [] 清空）對白者，走上方分支以新時長驗證。
+            try:
+                coerce_dialogue(shot["dialogue"], _coerce_target_duration_sec(target_duration_sec))
+            except DialogueError as exc:
+                if exc.code == "DIALOGUE_TIMING_INVALID":
+                    raise DialogueError(
+                        "DIALOGUE_TIMING_INVALID",
+                        f"stored dialogue no longer fits the new duration; re-save or clear dialogue first ({exc.message})",
+                    ) from None
+                raise DialogueError(
+                    "DIALOGUE_INVALID_STORED", "stored dialogue is corrupted; re-save or clear it before changing duration") from None
         if continuity is not None:
             # H3-3：跨切連戲 <scenetrans>；follows_shot_id 須為存在且順序在前的鏡頭。`{}` 為清空。
             value = coerce_continuity(continuity, doc["production"].get("shots") or {}, sid)

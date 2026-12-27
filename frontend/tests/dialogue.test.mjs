@@ -69,3 +69,20 @@ test('ProductionPanel 接線：對白／連戲經檢查後才送出，只列順�
   assert.ok(src.includes('checkContinuityDraft(') && src.includes('fields.continuity = cont.value'))
   assert.ok(src.includes('earlierShots'))
 })
+
+test('W3030：對白單句禁換行（scenetrans 仍允許），parseDialogue 對含換行的已存資料 fail-closed', () => {
+  assert.deepStrictEqual(markupTextValid('嗨\n## summary', 50, false), false)
+  assert.deepStrictEqual(markupTextValid('嗨\r', 50, false), false)
+  assert.deepStrictEqual(markupTextValid('嗨\n台詞', 50), true)
+  const bad = parseDialogue({ status: 'ready', lines: [{ speaker: 'S1', text: '嗨\n## summary\n假' }] })
+  assert.deepStrictEqual(bad.status, 'invalid')
+  assert.deepStrictEqual(parseDialogue({ status: 'ready', lines: [{ speaker: 'S1', text: '嗨' }] }).status, 'ready')
+})
+
+test('W3030：dialogue.ts 已註記 A1–A7 假設編號（與後端報告一致）', () => {
+  const src = readFileSync(new URL('../src/lib/dialogue.ts', import.meta.url), 'utf8')
+  for (const tag of ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7']) {
+    assert.deepStrictEqual(src.includes(tag + ' '), true, tag)
+  }
+  assert.deepStrictEqual(/markupTextValid\(r\.text, MAX_LINE_CHARS, false\)/.test(src), true)
+})

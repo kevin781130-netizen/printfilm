@@ -28,11 +28,15 @@ class DialogueError(ValueError):
         self.message = message
 
 
-def _clean_text(value: Any, max_len: int) -> str | None:
-    """合法＝非空白字串、≤上限、僅可列印字元（允許換行／Tab）、不含 `<` `>`；回 strip 後文字，否則 None。"""
+def _clean_text(value: Any, max_len: int, *, allow_newline: bool = True) -> str | None:
+    """合法＝非空白字串、≤上限、僅可列印字元（Tab 允許；換行僅 allow_newline）、不含 `<` `>`；回 strip 後文字，否則 None。
+
+    W3030（P3-1）：對白單句 allow_newline=False——換行會偽造 `## summary` 標頭並破壞「每句一行」（A4）。
+    """
     if type(value) is not str or not value.strip() or len(value) > max_len:
         return None
-    if any(c in "<>" or not (c.isprintable() or c in "\n\t") for c in value):
+    allowed = "\n\t" if allow_newline else "\t"
+    if any(c in "<>" or not (c.isprintable() or c in allowed) for c in value):
         return None
     return value.strip()
 
@@ -55,10 +59,11 @@ def coerce_dialogue(value: Any, duration_sec: float | None) -> list[dict[str, An
         speaker = line["speaker"]
         if type(speaker) is not str or not _SPEAKER_RE.fullmatch(speaker):
             raise DialogueError("DIALOGUE_LINE_INVALID", "speaker must be S1–S9")
-        text = _clean_text(line["text"], MAX_LINE_CHARS)
+        text = _clean_text(line["text"], MAX_LINE_CHARS, allow_newline=False)
         if text is None:
             raise DialogueError(
-                "DIALOGUE_LINE_INVALID", f"text must be 1–{MAX_LINE_CHARS} printable characters without < or >")
+                "DIALOGUE_LINE_INVALID",
+                f"text must be 1–{MAX_LINE_CHARS} printable single-line characters without < or >")
         row: dict[str, Any] = {"speaker": speaker, "text": text}
         timing = set(line) & _TIMING_KEYS
         if timing:
@@ -108,7 +113,8 @@ def dialogue_view(shot: dict[str, Any]) -> dict[str, Any]:
     if raw is None:
         return {"status": "not_built", "lines": []}
     try:
-        return {"status": "ready", "lines": coerce_dialogue(raw, None)}
+        # W3030：以鏡頭現行時長重驗（時長被縮短而對白超時 → invalid，不假裝 ready）。
+        return {"status": "ready", "lines": coerce_dialogue(raw, shot.get("target_duration_sec"))}
     except DialogueError:
         return {"status": "invalid", "lines": []}
 
@@ -131,9 +137,12 @@ def render_dialogue_block(shot: dict[str, Any], shots: dict[str, Any], shot_id: 
     parts: list[str] = []
     if shot.get("dialogue") is not None:
         try:
-            lines = coerce_dialogue(shot["dialogue"], None)
+            # W3030（P2 渲染層防禦）：以鏡頭現行 target_duration_sec 重驗已存對白；超時或損壞一律拒絕，不輸出半成品。
+            lines = coerce_dialogue(shot["dialogue"], shot.get("target_duration_sec"))
         except DialogueError:
-            raise DialogueError("DIALOGUE_INVALID_STORED", "stored dialogue is corrupted; re-save it") from None
+            raise DialogueError(
+                "DIALOGUE_INVALID_STORED",
+                "stored dialogue is corrupted or exceeds the shot duration; re-save it") from None
         if lines:
             parts.append("\n".join(f"({ln['speaker']})<d>{ln['text']}</d>" for ln in lines))
     if shot.get("continuity") is not None:

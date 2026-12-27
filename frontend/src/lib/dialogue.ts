@@ -1,4 +1,12 @@
-/** H3-3：對白（<d>／(S1)）與跨切連戲（<scenetrans>）的前端契約（須與 backend dialogue.py 一致）。 */
+/**
+ * H3-3：對白（<d>／(S1)）與跨切連戲（<scenetrans>）的前端契約（須與 backend dialogue.py 一致）。
+ *
+ * 最小假設（官方逐字格式未取得；編號與 H3_3_DIALOGUE_CONTINUITY_REPORT.md 一致，待 Chief 裁決）：
+ * A1 說話者 ID 限 S1–S9；A2 單句 ≤300 字、每鏡 ≤20 句、scenetrans ≤1000 字；
+ * A3 起訖秒可選、須成對、依序不重疊、不超出鏡頭時長（W3030：改時長與渲染時亦重驗）；
+ * A4 渲染為 (S1)<d>文字</d> 每句一行＋<scenetrans>…</scenetrans>（W3030：對白單句禁換行）；
+ * A5 起訖秒只存資料、不渲染進 prompt（設計取捨）；A6 文字禁含 < >；A7 連戲只接順序在前的鏡頭。
+ */
 
 export const MAX_LINES = 20
 export const MAX_LINE_CHARS = 300
@@ -13,11 +21,11 @@ export type ContinuityView =
   | ({ status: 'ready' } & Continuity)
 
 /** 合法＝非空白、≤上限、僅可列印字元（允許換行／Tab）、不含 < >（避免破壞 <d>／<scenetrans> 標記）。 */
-export function markupTextValid(text: unknown, max: number): text is string {
+export function markupTextValid(text: unknown, max: number, allowNewline = true): text is string {
   if (typeof text !== 'string' || text.trim() === '' || text.length > max) return false
   for (const ch of text) {
     if (ch === '<' || ch === '>') return false
-    if (ch === '\n' || ch === '\t') continue
+    if (ch === '\t' || (allowNewline && ch === '\n')) continue
     const code = ch.codePointAt(0) ?? 0
     if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return false
   }
@@ -30,7 +38,7 @@ function lineValid(l: unknown): l is DialogueLine {
   const keys = Object.keys(r)
   const timed = 'start_sec' in r || 'end_sec' in r
   if (!keys.every((k) => ['speaker', 'text', 'start_sec', 'end_sec'].includes(k))) return false
-  if (typeof r.speaker !== 'string' || !SPEAKER_RE.test(r.speaker) || !markupTextValid(r.text, MAX_LINE_CHARS)) return false
+  if (typeof r.speaker !== 'string' || !SPEAKER_RE.test(r.speaker) || !markupTextValid(r.text, MAX_LINE_CHARS, false)) return false
   if (!timed) return true
   return typeof r.start_sec === 'number' && typeof r.end_sec === 'number' && r.start_sec >= 0 && r.end_sec > r.start_sec
 }
@@ -81,7 +89,7 @@ export function checkDialogueDraft(
   let prevEnd: number | null = null
   rows.forEach((row, i) => {
     const m = DRAFT_LINE_RE.exec(row)
-    if (!m || !markupTextValid(m[4], MAX_LINE_CHARS)) { bad.push(i + 1); return }
+    if (!m || !markupTextValid(m[4], MAX_LINE_CHARS, false)) { bad.push(i + 1); return }
     const line: DialogueLine = { speaker: m[1], text: m[4].trim() }
     if (m[2] !== undefined) {
       const start = Number(m[2]), end = Number(m[3])

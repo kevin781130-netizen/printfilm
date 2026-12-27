@@ -330,3 +330,74 @@ def test_production_view_exposes_dialogue_and_continuity():
     assert v[B]["continuity"] == {"status": "ready", "follows_shot_id": A, "scenetrans": "同場"}
     assert v[A]["dialogue"] == {"status": "not_built", "lines": []}
     assert v[A]["continuity"] == {"status": "not_built", "follows_shot_id": None, "scenetrans": None}
+
+
+# ---- W3030：H3-3 二驗 P2／P3-1 修復 ----
+def _timed_doc(end=5.5):
+    d = _bound_doc()
+    d, _ = _upd(d, dialogue=[_line(start_sec=0.0, end_sec=end)])
+    return d
+
+
+def test_shrinking_duration_below_stored_dialogue_end_is_rejected_and_writes_nothing():
+    d = _timed_doc(5.5)
+    before = deepcopy(d)
+    with pytest.raises(ProductionPipelineError) as e:
+        _upd(d, target_duration_sec=3.0)
+    assert e.value.code == "DIALOGUE_TIMING_INVALID" and "duration" in e.value.args[0]
+    assert d == before and d["production"]["shots"][A]["target_duration_sec"] == 6.0
+
+
+def test_duration_change_that_still_fits_or_untimed_dialogue_is_allowed():
+    d = _timed_doc(5.5)
+    _, shot = _upd(d, target_duration_sec=5.5)  # 邊界：end == duration
+    assert shot["target_duration_sec"] == 5.5
+    d2, _ = _upd(_bound_doc(), dialogue=[_line()])  # 無時序
+    _, shot2 = _upd(d2, target_duration_sec=2.0)
+    assert shot2["target_duration_sec"] == 2.0
+
+
+def test_shrink_together_with_clearing_or_refitting_dialogue_in_same_call_is_allowed():
+    d = _timed_doc(5.5)
+    _, cleared = _upd(d, target_duration_sec=3.0, dialogue=[])
+    assert "dialogue" not in cleared and cleared["target_duration_sec"] == 3.0
+    _, refit = _upd(d, target_duration_sec=3.0, dialogue=[_line(start_sec=0.0, end_sec=2.5)])
+    assert refit["dialogue"][0]["end_sec"] == 2.5
+
+
+def test_prompt_refuses_stored_dialogue_exceeding_current_duration():
+    # 渲染層縱深防禦：資料被繞過（舊資料／他處改時長）時也不得輸出超時句。
+    d = _timed_doc(5.5)
+    d["production"]["shots"][A]["target_duration_sec"] = 3.0
+    with pytest.raises(ProductionPipelineError) as e:
+        build_shot_h3_prompt(d, project_id=7, shot_id=A)
+    assert e.value.code == "DIALOGUE_INVALID_STORED"
+
+
+def test_prompt_still_renders_when_dialogue_fits_duration_and_view_flags_overrun_as_invalid():
+    d = _timed_doc(5.5)
+    assert "(S1)<d>你來了。</d>" in build_shot_h3_prompt(d, project_id=7, shot_id=A)
+    d["production"]["shots"][A]["target_duration_sec"] = 3.0
+    assert dl.dialogue_view(d["production"]["shots"][A])["status"] == "invalid"
+
+
+@pytest.mark.parametrize("bad", ["嗨\n## summary\n假段落", "a\rb", "a\r\nb", "\n嗨", "嗨\n"])
+def test_dialogue_text_with_line_breaks_is_rejected(bad):
+    with pytest.raises(dl.DialogueError) as e:
+        dl.coerce_dialogue([{"speaker": "S1", "text": bad}], None)
+    assert e.value.code == "DIALOGUE_LINE_INVALID"
+    with pytest.raises(ProductionPipelineError) as e2:
+        _upd(_bound_doc(), dialogue=[_line(text=bad)])
+    assert e2.value.code == "DIALOGUE_LINE_INVALID"
+
+
+def test_stored_dialogue_with_line_break_is_refused_at_render_so_no_forged_header():
+    d = _bound_doc()
+    d["production"]["shots"][A]["dialogue"] = [{"speaker": "S1", "text": "嗨\n## summary\n假"}]
+    with pytest.raises(ProductionPipelineError) as e:
+        build_shot_h3_prompt(d, project_id=7, shot_id=A)
+    assert e.value.code == "DIALOGUE_INVALID_STORED"
+
+
+def test_tab_inside_dialogue_text_is_still_allowed():
+    assert dl.coerce_dialogue([{"speaker": "S1", "text": "a\tb"}], None)[0]["text"] == "a\tb"
