@@ -293,3 +293,16 @@ def test_kind_table_rejects_bad_files(tmp_path):
 def test_kind_table_file_is_pure_lf_without_bom():
     raw = KINDS_FILE.read_bytes()
     assert b"\r" not in raw and not raw.startswith(b"\xef\xbb\xbf")
+
+
+@pytest.mark.parametrize(("token", "duplicate"), [
+    ('"schema_version":', '"schema_version": 2, "schema_version":'),
+    ('"local_llm":', '"local_llm": ["app", "models", "local_llm"], "local_llm":'),
+], ids=["root-conflicting", "nested-identical"])
+def test_kind_table_rejects_duplicate_json_keys(tmp_path, token, duplicate):
+    pristine = Path(inv.__file__).with_name("h3_model_kinds.json").read_text(encoding="utf-8")
+    assert token in pristine
+    path = tmp_path / "kinds.json"
+    path.write_text(pristine.replace(token, duplicate, 1), encoding="utf-8")
+    with pytest.raises(inv.InventoryError, match="duplicate inventory JSON key"):
+        inv.load_kind_table(path)
