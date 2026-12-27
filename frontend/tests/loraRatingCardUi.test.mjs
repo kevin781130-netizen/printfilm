@@ -28,39 +28,39 @@ test('rating choices are exactly the three backend values', () => {
 
 test('fresh draft has nothing ticked and no rating, so it cannot be submitted', () => {
   const d = initDraft(card)
-  assert.equal(canConfirm(card, d), false)
-  assert.equal(buildAnswers(card, d), null)
+  assert.ok(canConfirm(card, d) === false)
+  assert.ok(buildAnswers(card, d) === null)
 })
 
 test('unticked item blocks submission even with a rating chosen', () => {
   let d = full()
   d = setChecked(d, 'h3s1-058', false)
-  assert.equal(canConfirm(card, d), false)
-  assert.equal(buildAnswers(card, d), null)
+  assert.ok(canConfirm(card, d) === false)
+  assert.ok(buildAnswers(card, d) === null)
 })
 
 test('ticked item without a rating blocks submission', () => {
   const d = setChecked(setRating(setChecked(initDraft(card), 'h3s1-008', true), 'h3s1-008', 'nsfw'), 'h3s1-058', true)
-  assert.equal(canConfirm(card, d), false)
-  assert.equal(buildAnswers(card, d), null)
+  assert.ok(canConfirm(card, d) === false)
+  assert.ok(buildAnswers(card, d) === null)
 })
 
 test('invalid or case-variant ratings are refused client-side', () => {
   for (const bad of ['NSFW', 'whatever', '', null, undefined, 1]) {
     const d = setRating(full(), 'h3s1-058', bad)
-    assert.equal(canConfirm(card, d), false, String(bad))
+    assert.ok(canConfirm(card, d) === false, String(bad))
   }
 })
 
 test('draft entry missing for a card item blocks submission', () => {
   const d = full()
   delete d['h3s1-058']
-  assert.equal(canConfirm(card, d), false)
+  assert.ok(canConfirm(card, d) === false)
 })
 
 test('empty card cannot be confirmed', () => {
-  assert.equal(canConfirm({ ...card, items: [] }, {}), false)
-  assert.equal(buildAnswers({ ...card, items: [] }, {}), null)
+  assert.ok(canConfirm({ ...card, items: [] }, {}) === false)
+  assert.ok(buildAnswers({ ...card, items: [] }, {}) === null)
 })
 
 test('complete draft builds answers in card order with explicit true and the chosen rating', () => {
@@ -73,8 +73,8 @@ test('complete draft builds answers in card order with explicit true and the cho
 test('state helpers do not mutate the previous draft', () => {
   const a = initDraft(card)
   const b = setChecked(a, 'h3s1-008', true)
-  assert.equal(a['h3s1-008'].checked, false)
-  assert.equal(b['h3s1-008'].checked, true)
+  assert.ok(a['h3s1-008'].checked === false)
+  assert.ok(b['h3s1-008'].checked === true)
 })
 
 const confirmed = (over = {}) => ({
@@ -89,16 +89,16 @@ test('confirm result becomes a generation grant only when it is strictly valid',
     confirmed({ status: 'pending' }), confirmed({ restricted_ack_ids: [] }), confirmed({ restricted_ack_ids: 'h3s1-008' }),
     confirmed({ restricted_ack_ids: [1] }), null, undefined, 'x',
   ]) {
-    assert.equal(grantFromConfirmed(bad), null)
+    assert.ok(grantFromConfirmed(bad) === null)
   }
 })
 
 test('a grant covers the restricted ids only if every one is acknowledged', () => {
   const g = grantFromConfirmed(confirmed())
-  assert.equal(grantCovers(g, ['h3s1-008']), true)
-  assert.equal(grantCovers(g, ['h3s1-008', 'h3s1-099']), false)
-  assert.equal(grantCovers(null, ['h3s1-008']), false)
-  assert.equal(grantCovers(g, []), true)
+  assert.ok(grantCovers(g, ['h3s1-008']) === true)
+  assert.ok(grantCovers(g, ['h3s1-008', 'h3s1-099']) === false)
+  assert.ok(grantCovers(null, ['h3s1-008']) === false)
+  assert.ok(grantCovers(g, []) === true)
 })
 
 test('runStudioTool sends the grant only for an explicit true and a non-empty id list', () => {
