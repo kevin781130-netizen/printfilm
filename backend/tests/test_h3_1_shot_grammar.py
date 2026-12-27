@@ -124,13 +124,17 @@ def test_legacy_view_without_beats_is_not_built():
 
 # ---- 路由 ----
 class FakeDB:
-    def __init__(self, document, version=4):
+    def __init__(self, document, version=4, cas_match=True):
         self.row = SimpleNamespace(id=11, project_id=7, document=document, document_version=version)
+        self.cas_match = cas_match  # False＝模擬 CAS 0 rows（document_version 條件不符，併發寫入）
+        self.commits = 0
 
     async def scalar(self, stmt):
         from sqlalchemy.sql.dml import Update as SAUpdate
 
         if isinstance(stmt, SAUpdate):
+            if not self.cas_match:
+                return None  # 0 rows：CAS 條件不符
             params = stmt.compile().params
             self.row.document = params["document"]
             self.row.document_version = params["document_version"]
@@ -138,7 +142,7 @@ class FakeDB:
         return self.row
 
     async def commit(self):
-        pass
+        self.commits += 1
 
     async def rollback(self):
         pass
@@ -198,3 +202,16 @@ def test_route_put_invalid_beats_and_in_use(client):
     c.patch(_url(f"shots/{SID}/director"), json={"beat_id": "b2"})
     r = c.put(_url("beats"), json={"beats": [_beat(1)]})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "BEAT_IN_USE"
+
+
+def test_route_put_beats_cas_conflict_is_409_not_500(client):
+    # P2-409（Solar QA W2991）：CAS 0 rows（document_version 條件不符）必須回
+    # 409 CANVAS_VERSION_CONFLICT（非 500 洩漏），且不寫入、不 commit。
+    c, db = client
+    before = deepcopy(db.row.document)
+    db.cas_match = False
+    r = c.put(_url("beats"), json={"beats": [_beat(1)]})
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "CANVAS_VERSION_CONFLICT"
+    assert db.row.document == before and db.row.document_version == 4
+    assert db.commits == 0

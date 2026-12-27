@@ -277,7 +277,9 @@ async def put_beats_route(
         .execution_options(synchronize_session=False)
     )
     if saved is None:
-        raise ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409)
+        # P2-409（Solar QA W2991）：CAS 0 rows 必須包成 HTTP 409（沿用 _http 慣用法）；
+        # 直接丟 ProductionDispatchError 會洩 500（無全域 handler）。僅改本分支，不动其他錯誤路徑。
+        raise _http(ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409))
     await db.commit()
     return {**view, "document_version": version + 1}
 
