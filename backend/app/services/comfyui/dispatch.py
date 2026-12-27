@@ -114,7 +114,7 @@ def h3_lora_gate(names: list[str], *, allow_restricted: Any = False, restricted_
 
 
 RATING_DECISIONS_ENV = "FILMPRINT_H3_RATING_DECISIONS"
-DEFAULT_RATING_DECISIONS_PATH = Path(r"D:\AI\tmp\h3_lora_rating_decisions.jsonl")
+ALLOWED_CONTENT_RATINGS = frozenset({"general", "sensitive", "nsfw"})
 _DECISION_KEYS = ("id", "sha256", "content_rating", "decided_at", "confirmer")
 
 
@@ -125,7 +125,9 @@ def _nonempty_str(value: Any) -> bool:
 def _confirmed_decisions() -> dict[str, str]:
     """決策檔（JSONL）中有效的使用者確認紀錄：{id: sha256}。檔案缺失／不可讀 → 空（fail-closed）；壞行略過。"""
     raw = os.environ.get(RATING_DECISIONS_ENV)
-    path = Path(raw) if raw else DEFAULT_RATING_DECISIONS_PATH
+    if not isinstance(raw, str) or not raw.strip():
+        return {}      # 沒有預設位置：未指定環境變數就不讀任何檔案（全部拒絕，fail-closed）
+    path = Path(raw)
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -137,7 +139,7 @@ def _confirmed_decisions() -> dict[str, str]:
         except ValueError:
             continue
         if (isinstance(rec, dict) and all(k in rec for k in _DECISION_KEYS) and rec["confirmer"] == "user"
-                and _nonempty_str(rec["id"]) and _nonempty_str(rec["content_rating"]) and _nonempty_str(rec["decided_at"])
+                and _nonempty_str(rec["id"]) and isinstance(rec["content_rating"], str) and rec["content_rating"] in ALLOWED_CONTENT_RATINGS and _nonempty_str(rec["decided_at"])
                 and isinstance(rec["sha256"], str)):
             out[rec["id"]] = rec["sha256"]
     return out

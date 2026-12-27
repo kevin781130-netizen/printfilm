@@ -69,7 +69,7 @@ def _authorise(tmp_path, monkeypatch, lora_id="h3s1-008"):
     from app.printfilm_studio import h3_model_inventory as _inv
     sha = next(e["sha256"] for e in _inv.load_h3_inventory()["entries"] if e["id"] == lora_id)
     f = tmp_path / "decisions.jsonl"
-    f.write_text(json.dumps({"id": lora_id, "sha256": sha, "content_rating": "restricted",
+    f.write_text(json.dumps({"id": lora_id, "sha256": sha, "content_rating": "nsfw",
                              "decided_at": "2026-12-28T05:00:00+08:00", "confirmer": "user"}) + "\n", encoding="utf-8")
     monkeypatch.setenv("FILMPRINT_H3_RATING_DECISIONS", str(f))
     return [lora_id]

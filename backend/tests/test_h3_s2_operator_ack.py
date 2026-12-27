@@ -20,7 +20,7 @@ def _sha(lora_id):
 
 
 def _rec(lora_id, **over):
-    r = {"id": lora_id, "sha256": _sha(lora_id), "content_rating": "restricted", "decided_at": "2026-12-28T05:00:00+08:00",
+    r = {"id": lora_id, "sha256": _sha(lora_id), "content_rating": "nsfw", "decided_at": "2026-12-28T05:00:00+08:00",
          "confirmer": "user"}
     r.update(over)
     return r
@@ -154,9 +154,10 @@ def test_entry_point_lora_dispatch_blocker_forwards_the_ack(decisions):
     assert lora_dispatch_blocker("image", "x", sel, restricted_ack_ids=[SWAP_ID], **kw) is None
 
 
-def test_default_decision_file_location_is_the_specified_one():
-    assert str(dispatch.DEFAULT_RATING_DECISIONS_PATH).replace("\\", "/").endswith("tmp/h3_lora_rating_decisions.jsonl")
+def test_env_name_constant_is_stable():
     assert dispatch.RATING_DECISIONS_ENV == ENV
+    assert not hasattr(dispatch, "DEFAULT_RATING_DECISIONS_PATH")      # P3 fix: no hard-coded default location
+
 
 
 def test_generation_entry_forwards_operator_authorisation_fields(monkeypatch):
@@ -177,3 +178,60 @@ def test_generation_entry_forwards_operator_authorisation_fields(monkeypatch):
     with pytest.raises(ValueError, match="STOP"):
         studio_generation.validate_generation("t2i", "p", {"lora_selections": [{"lora": SWAP}]}, 0)
     assert seen["allow_restricted"] is False and seen["restricted_ack_ids"] is None
+
+
+# ---------------------------------------------------------------- P3 fix: content_rating enumeration
+@pytest.mark.parametrize("rating", ["general", "sensitive", "nsfw"])
+def test_every_allowed_content_rating_authorises(decisions, rating):
+    decisions(_rec(SWAP_ID, content_rating=rating))
+    assert gate([SWAP], allow_restricted=True, restricted_ack_ids=[SWAP_ID]) is None
+
+
+@pytest.mark.parametrize("rating", ["whatever", "", " ", "  \t", None, 0, True, [], {}, "NSFW", "General", "Sensitive", " nsfw", "nsfw ",
+                                    "nsfw\n", "restricted", "adult", "nsfw,general"])
+def test_content_rating_outside_the_enumeration_is_refused(decisions, rating):
+    decisions(_rec(SWAP_ID, content_rating=rating))
+    assert gate([SWAP], allow_restricted=True, restricted_ack_ids=[SWAP_ID]).startswith("LORA_ACK_MISSING")
+
+
+def test_a_later_valid_record_still_wins_over_an_earlier_invalid_rating(decisions):
+    decisions(_rec(SWAP_ID, content_rating="whatever"), _rec(SWAP_ID, content_rating="nsfw"))
+    assert gate([SWAP], allow_restricted=True, restricted_ack_ids=[SWAP_ID]) is None
+
+
+def test_an_invalid_rating_record_after_a_valid_one_does_not_revoke_nor_replace_it(decisions):
+    decisions(_rec(SWAP_ID, content_rating="nsfw"), _rec(SWAP_ID, content_rating="whatever", sha256="ab" * 32))
+    assert gate([SWAP], allow_restricted=True, restricted_ack_ids=[SWAP_ID]) is None
+
+
+# ---------------------------------------------------------------- P3 fix: no default decision-file location
+def test_unset_env_reads_no_file_even_if_the_old_default_or_cwd_file_exists(tmp_path, monkeypatch):
+    monkeypatch.delenv(ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+    for name in ("h3_lora_rating_decisions.jsonl", "decisions.jsonl"):
+        (tmp_path / name).write_text(json.dumps(_rec(SWAP_ID)) + "\n", encoding="utf-8")
+    opened = []
+    real_read_text = dispatch.Path.read_text
+
+    def spy(self, *a, **k):
+        opened.append(str(self))
+        return real_read_text(self, *a, **k)
+
+    monkeypatch.setattr(dispatch.Path, "read_text", spy)
+    assert gate([SWAP], allow_restricted=True, restricted_ack_ids=[SWAP_ID]).startswith("LORA_ACK_MISSING")
+    assert [p for p in opened if p.endswith(".jsonl")] == []      # the inventory json may be read; no decisions file
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_env_is_treated_as_unset(tmp_path, monkeypatch, value):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "h3_lora_rating_decisions.jsonl").write_text(json.dumps(_rec(SWAP_ID)) + "\n", encoding="utf-8")
+    monkeypatch.setenv(ENV, value)
+    assert gate([SWAP], allow_restricted=True, restricted_ack_ids=[SWAP_ID]).startswith("LORA_ACK_MISSING")
+
+
+def test_env_specified_file_is_the_only_source(decisions, tmp_path, monkeypatch):
+    decisions(_rec(SWAP_ID))
+    assert gate([SWAP], allow_restricted=True, restricted_ack_ids=[SWAP_ID]) is None
+    monkeypatch.delenv(ENV)
+    assert gate([SWAP], allow_restricted=True, restricted_ack_ids=[SWAP_ID]).startswith("LORA_ACK_MISSING")
