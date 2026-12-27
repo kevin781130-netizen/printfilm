@@ -1,5 +1,6 @@
 /** 導演台工作流的本地型別與純函式（不依賴網路，先求可離線預覽）。 */
 import { cn } from './cn.ts'
+import type { CameraAngle, CameraMovement, ShotSize } from './shotGrammar.ts'
 
 /** 三步導演流程：確認（腳本＋分鏡＋三視圖）→ Blender 白模走位預演 → 視覺參考成片生成。 */
 export const DIRECTOR_STEPS = [
@@ -20,6 +21,11 @@ export interface DirectorShot {
   visual: string
   durationSec: number
   selected: boolean
+  /** H3-1：鏡位三維與節拍回溯（可選；舊資料缺失＝尚未標註）。 */
+  shotSize?: ShotSize
+  cameraAngle?: CameraAngle
+  cameraMovement?: CameraMovement
+  beatId?: string
 }
 
 export interface TurnaroundView {
@@ -107,7 +113,13 @@ export type GateBlocker =
 /** 已選鏡頭的確定性指紋（id／旁白／視覺／秒數）；不含 selected 之外的欄位。 */
 export function shotsFingerprint(shots: readonly DirectorShot[]): string {
   return JSON.stringify(
-    shots.filter((shot) => shot.selected).map((shot) => [shot.id, shot.narration, shot.visual, shot.durationSec]),
+    shots.filter((shot) => shot.selected).map((shot) => {
+      const base = [shot.id, shot.narration, shot.visual, shot.durationSec]
+      // 舊資料相容：未標註鏡位／節拍時指紋與 H3-1 之前完全一致；一旦標註則變動會使確認失效。
+      return shot.shotSize || shot.cameraAngle || shot.cameraMovement || shot.beatId
+        ? [...base, shot.shotSize ?? '', shot.cameraAngle ?? '', shot.cameraMovement ?? '', shot.beatId ?? '']
+        : base
+    }),
   )
 }
 

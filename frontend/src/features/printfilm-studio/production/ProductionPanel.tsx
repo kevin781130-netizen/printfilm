@@ -13,6 +13,11 @@ import { ProductionIdentity } from '../../character-identity/CharacterIdentitySt
 import { LongstoryAndGatePanel } from '../canvas/LongstoryAndGatePanel'
 
 /** 產線面板：四階段狀態 + 單鏡影片（派發／狀態／QC／預覽／取消／重試／恢復）。資料一律來自後端持久化結果。 */
+import { CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, asCameraAngle, asCameraMovement, asShotSize, parseBeatTable, type BeatTable } from '../../../lib/shotGrammar'
+
+type GrammarEdit = { shot_size: string; camera_angle: string; camera_movement: string; beat_id: string }
+const EMPTY_GRAMMAR: GrammarEdit = { shot_size: '', camera_angle: '', camera_movement: '', beat_id: '' }
+
 export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: number; canEdit: boolean; onClose: () => void }) {
   const controller = useMemo(() => new ProductionController({ api: productionApi }), [])
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
@@ -47,6 +52,8 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
   const [editMode, setEditMode] = useState<'image' | 'video' | 'skip' | null>(null)
   const [editDuration, setEditDuration] = useState<number | null>(null)
   const [editApproval, setEditApproval] = useState<'draft' | 'approved' | 'retake_requested' | null>(null)
+  // H3-1：鏡位三維＋節拍（空字串＝不變更）；保存走 PATCH …/director，後端驗證並回 422/409。
+  const [editGrammar, setEditGrammar] = useState<GrammarEdit>(EMPTY_GRAMMAR)
   const [saving, setSaving] = useState(false)
   const [assembling, setAssembling] = useState(false)
   const [assembleResult, setAssembleResult] = useState<{ rendered: boolean; output_mp4?: string; missing_assets?: string[] } | null>(null)
@@ -56,6 +63,7 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     setEditMode(shotExecutionMode(shot))
     setEditDuration(shotTargetDurationSec(shot))
     setEditApproval(shotApprovalStatus(shot))
+    setEditGrammar({ shot_size: asShotSize(shot.shot_size) ?? '', camera_angle: asCameraAngle(shot.camera_angle) ?? '', camera_movement: asCameraMovement(shot.camera_movement) ?? '', beat_id: shot.beat_id ?? '' })
   }
 
   const saveShotDirector = async () => {
@@ -64,6 +72,10 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
     if (editMode !== null) fields.execution_mode = editMode
     if (editDuration !== null) fields.target_duration_sec = editDuration
     if (editApproval !== null) fields.approval_status = editApproval
+    if (editGrammar.shot_size) fields.shot_size = editGrammar.shot_size
+    if (editGrammar.camera_angle) fields.camera_angle = editGrammar.camera_angle
+    if (editGrammar.camera_movement) fields.camera_movement = editGrammar.camera_movement
+    if (editGrammar.beat_id) fields.beat_id = editGrammar.beat_id
     setSaving(true)
     try {
       await productionApi.updateShotDirector(projectId, shot.shot_id, fields)
@@ -138,6 +150,8 @@ export function ProductionPanel({ projectId, canEdit, onClose }: { projectId: nu
               canEdit={canEdit}
               mode={editMode} duration={editDuration} approval={editApproval}
               onModeChange={setEditMode} onDurationChange={setEditDuration} onApprovalChange={setEditApproval}
+              grammar={editGrammar} onGrammarChange={(patch) => setEditGrammar((cur) => ({ ...cur, ...patch }))}
+              beats={parseBeatTable(view?.beats)}
               onInit={initEdit} onSave={saveShotDirector} saving={saving} />
             <VideoSection shot={shot} />
             <div className="pf-production-controls">
@@ -233,11 +247,12 @@ function ShotInfo({ shot, view, shotAssets, assetsError }: { shot: ProductionSho
 }
 
 function DirectorFields({
-  shot, canEdit, mode, duration, approval, onModeChange, onDurationChange, onApprovalChange, onSave, saving,
+  grammar, onGrammarChange, beats, shot, canEdit, mode, duration, approval, onModeChange, onDurationChange, onApprovalChange, onSave, saving,
 }: {
   shot: ProductionShot; canEdit: boolean
   mode: 'image' | 'video' | 'skip' | null; duration: number | null; approval: 'draft' | 'approved' | 'retake_requested' | null
   onModeChange: (v: 'image' | 'video' | 'skip' | null) => void; onDurationChange: (v: number | null) => void; onApprovalChange: (v: 'draft' | 'approved' | 'retake_requested' | null) => void
+  grammar: GrammarEdit; onGrammarChange: (patch: Partial<GrammarEdit>) => void; beats: BeatTable
   onInit: () => void; onSave: () => void; saving: boolean
 }) {
   const durationOptions = [4, 6, 8]
@@ -260,6 +275,30 @@ function DirectorFields({
           <option value="draft">草稿 draft</option>
           <option value="approved">✅ 核准 approved</option>
           <option value="retake_requested">🔄 重拍 retake_requested</option>
+        </select>
+      </label>
+      <label>镜头大小
+        <select value={grammar.shot_size} onChange={(e) => onGrammarChange({ shot_size: e.target.value })} disabled={!canEdit || saving}>
+          <option value="">未标注</option>
+          {Object.entries(SHOT_SIZES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </label>
+      <label>机位角度
+        <select value={grammar.camera_angle} onChange={(e) => onGrammarChange({ camera_angle: e.target.value })} disabled={!canEdit || saving}>
+          <option value="">未标注</option>
+          {Object.entries(CAMERA_ANGLES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </label>
+      <label>运镜
+        <select value={grammar.camera_movement} onChange={(e) => onGrammarChange({ camera_movement: e.target.value })} disabled={!canEdit || saving}>
+          <option value="">未标注</option>
+          {Object.entries(CAMERA_MOVEMENTS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </select>
+      </label>
+      <label>所属节拍
+        <select value={grammar.beat_id} onChange={(e) => onGrammarChange({ beat_id: e.target.value })} disabled={!canEdit || saving || beats.status !== 'ready'}>
+          <option value="">{beats.status === 'ready' ? '未绑定' : '尚未建立节拍表'}</option>
+          {beats.status === 'ready' && beats.beats.map((b) => <option key={b.beat_id} value={b.beat_id}>{b.sequence}. {b.summary}</option>)}
         </select>
       </label>
       <button type="button" className="pf-primary" disabled={!canEdit || saving} onClick={onSave}>{saving ? '保存中…' : '保存导演字段'}</button>

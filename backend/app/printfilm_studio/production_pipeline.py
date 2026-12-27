@@ -30,6 +30,17 @@ from app.services import storage
 from app.services.media_models import MediaValidationError, get_strategy
 
 
+from app.printfilm_studio.shot_grammar import (  # noqa: E402  H3-1
+    ShotGrammarError,
+    beat_table_view,
+    coerce_beat_id,
+    coerce_camera_angle,
+    coerce_camera_movement,
+    coerce_shot_size,
+    normalize_beat_table,
+)
+
+
 class ProductionPipelineError(ValueError):
     """Domain validation error for four-stage production workflow transitions."""
 
@@ -447,19 +458,67 @@ def update_shot_director_fields(
     execution_mode: str | None = None,
     target_duration_sec: float | None = None,
     approval_status: str | None = None,
+    shot_size: str | None = None,
+    camera_angle: str | None = None,
+    camera_movement: str | None = None,
+    beat_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """更新單鏡的導演審批／派發欄位（完全向下相容，未傳入者不動）。"""
+    """更新單鏡的導演審批／派發欄位（完全向下相容，未傳入者不動）。
+
+    H3-1：shot_size／camera_angle／camera_movement（鏡位三維）與 beat_id（回溯節拍）；非法值一律拒收，
+    beat_id 在尚未建表時 BEATS_NOT_BUILT、指向不存在的節拍時 BEAT_NOT_FOUND（皆不寫入任何欄位）。
+    """
     sid = validate_shot_id(shot_id)
     doc = _ensure_production_state(document, project_id)
     shot = _get_shot(doc, sid)
+    try:
+        grammar = {}
+        if shot_size is not None:
+            grammar["shot_size"] = coerce_shot_size(shot_size)
+        if camera_angle is not None:
+            grammar["camera_angle"] = coerce_camera_angle(camera_angle)
+        if camera_movement is not None:
+            grammar["camera_movement"] = coerce_camera_movement(camera_movement)
+        if beat_id is not None:
+            bid = coerce_beat_id(beat_id)
+            view = beat_table_view(doc["production"])
+            if view["status"] != "ready":
+                raise ProductionPipelineError("BEATS_NOT_BUILT", "beat table is not built; build it before binding a shot to a beat")
+            if bid not in {b["beat_id"] for b in view["beats"]}:
+                raise ProductionPipelineError("BEAT_NOT_FOUND", f"beat {bid!r} is not in the beat table")
+            grammar["beat_id"] = bid
+    except ShotGrammarError as exc:
+        raise ProductionPipelineError(exc.code, exc.message) from None
+    # 全部驗證通過後才寫入（任一欄位非法則整體不動）。
     if execution_mode is not None:
         shot["execution_mode"] = _coerce_execution_mode(execution_mode)
     if target_duration_sec is not None:
         shot["target_duration_sec"] = _coerce_target_duration_sec(target_duration_sec)
     if approval_status is not None:
         shot["approval_status"] = _coerce_approval_status(approval_status)
+    shot.update(grammar)
     shot["updated_at"] = time.time()
     return encode_canvas_document(doc), deepcopy(shot)
+
+
+def set_beat_table(document: dict[str, Any], *, project_id: int, beats: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """建立／替換節拍表。替換後若有鏡頭的 beat_id 不在新表 → BEAT_IN_USE（不寫入）。"""
+    try:
+        table = normalize_beat_table(beats)
+    except ShotGrammarError as exc:
+        raise ProductionPipelineError(exc.code, exc.message) from None
+    doc = _ensure_production_state(document, project_id)
+    prod = doc["production"]
+    ids = {b["beat_id"] for b in table}
+    orphaned = sorted(
+        sid for sid, shot in (prod.get("shots") or {}).items()
+        if isinstance(shot, dict) and shot.get("beat_id") is not None and shot.get("beat_id") not in ids
+    )
+    if orphaned:
+        raise ProductionPipelineError("BEAT_IN_USE", f"shots still reference beats missing from the new table: {orphaned[:10]}")
+    prod["beats"] = table
+    prod["beats_revision"] = int(prod.get("beats_revision") or 0) + 1
+    return encode_canvas_document(doc), beat_table_view(prod)
 
 
 def create_storyboard_shot(

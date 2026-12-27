@@ -39,6 +39,12 @@ export type ProductionShot = {
   previs: ProductionPrevis | null; video_task: ShotVideoTask | null; video: ShotVideo | null
   /** S-x2 W3：首幀綁定（ ProductionView  always serializes；舊 client 可選型以容錯誤值）。 */
   first_frame?: PublicFirstFrame | null
+  /** H3-1：鏡位三維＋節拍回溯（舊鏡頭缺失）；traceable＝三維齊全且 beat_id 在現行節拍表。 */
+  shot_size?: string | null
+  camera_angle?: string | null
+  camera_movement?: string | null
+  beat_id?: string | null
+  traceable?: boolean
 }
 export type ProductionSummary = {
   in_flight_shots: string[]; qc_failed_shots: string[]; failed_shots: string[]; unconfirmed_assets: string[]; stale_shots: string[]
@@ -46,7 +52,9 @@ export type ProductionSummary = {
   complete: boolean; qc_complete: boolean
 }
 /** GET …/production/status。 */
-export type ProductionView = { document_version: number; status: ProductionSummary; assets: Record<string, ProductionAsset>; shots: Record<string, ProductionShot> }
+export type ProductionView = { document_version: number; status: ProductionSummary; assets: Record<string, ProductionAsset>; shots: Record<string, ProductionShot>
+  /** H3-1：節拍表視圖（舊後端缺失＝尚未建表，請以 parseBeatTable 解析）。 */
+  beats?: unknown }
 
 export type RetryVerdict = { eligible: boolean; code: string; mode: 'redispatch' | 'recover_giveup' | null; message: string }
 export type FailureInfo = { category: string; retryable: boolean; auto_retry: boolean; error_type: string; error_message: string }

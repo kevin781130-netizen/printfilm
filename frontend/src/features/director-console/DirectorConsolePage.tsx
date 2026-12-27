@@ -37,7 +37,8 @@ import {
   type BlockingDecision,
 } from '../../lib/shotBlocking'
 import { fetchModelOptions, saveModelSelection } from '../../api/modelOptions'
-import { fetchDirectorShots } from './directorConsoleApi'
+import { fetchDirectorBeats, fetchDirectorShots } from './directorConsoleApi'
+import type { BeatTable } from '../../lib/shotGrammar'
 import { productionApi } from '../printfilm-studio/production/productionClient'
 import ScriptStagePanel from './ScriptStagePanel'
 import StoryboardStagePanel from './StoryboardStagePanel'
@@ -73,6 +74,7 @@ export default function DirectorConsolePage() {
   const [voice, setVoice] = useState(DEFAULT_DIRECTOR_VOICE)
   // FE-1：後端鏡頭載入狀態；本機編輯後 dirty=true 標「未存檔」（本版不新增存檔 API）。
   const [backendLoaded, setBackendLoaded] = useState(false)
+  const [beats, setBeats] = useState<BeatTable>({ status: 'not_built', revision: 0, beats: [] })
   const [backendError, setBackendError] = useState(false)
   const [dirty, setDirty] = useState(false)
   // dirtyRef：fetch 回填時的同步守衛，避免 closure 讀到舊 dirty 而覆蓋使用者編輯。
@@ -258,6 +260,19 @@ export default function DirectorConsolePage() {
     return () => controller.abort()
   }, [projectId])
 
+  // H3-1：節拍表唯讀載入；失敗時 fail-closed 為「尚未建立」，並隨專案切換重置。
+  useEffect(() => {
+    setBeats({ status: 'not_built', revision: 0, beats: [] })
+    if (!projectId) return
+    const controller = new AbortController()
+    void fetchDirectorBeats(projectId, (pid, signal) => productionApi.view(pid, signal), controller.signal)
+      .then((table) => {
+        if (!controller.signal.aborted) setBeats(table)
+      })
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [projectId])
+
   const editScript = (raw: string) => {
     dirtyRef.current = true
     setDirty(true)
@@ -367,6 +382,8 @@ export default function DirectorConsolePage() {
                     dirty={dirty}
                     onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
                     onDuration={(id, durationSec) => editShots(shots.map((row) => (row.id === id ? { ...row, durationSec } : row)))}
+                    beats={beats}
+                    onGrammar={(id, patch) => editShots(shots.map((row) => (row.id === id ? { ...row, ...patch } : row)))}
                   />
                 </>
               }

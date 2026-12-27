@@ -63,6 +63,9 @@ _STATUS_BY_CODE = {
     # K02-S2：劇本版本→分鏡來源閘門（S1 於 story_source_tracking 擲出；此處僅補狀態碼映射）
     "STALE_STORYBOARD": 409,
     "SHOT_NEEDS_UPDATE": 409,
+    # H3-1：節拍表（未建表／節拍仍被鏡頭引用）
+    "BEATS_NOT_BUILT": 409,
+    "BEAT_IN_USE": 409,
     "INCOMPLETE_BINDING": 422,
     "INVALID_SCRIPT_SHA": 422,
     "SCRIPT_NOT_FOUND": 422,

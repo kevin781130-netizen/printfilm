@@ -19,13 +19,15 @@ from app.deps import get_current_user
 from app.models import User
 from app.models_printfilm_studio import PrintfilmStudioCanvasDocument
 from app.printfilm_studio import ensure_enabled
-from app.printfilm_studio.production_dispatch import ProductionDispatchError, dispatch_production_video
+from app.printfilm_studio.production_dispatch import ProductionDispatchError, _from_pipeline, dispatch_production_video
 from app.printfilm_studio.production_pipeline import (
     ProductionPipelineError,
     get_dispatchable_shots,
     resume_production,
+    set_beat_table,
     update_shot_director_fields,
 )
+from app.printfilm_studio.shot_grammar import beat_table_view, shot_traceable
 from app.printfilm_studio.story_source_tracking import (
     apply_script_revision,
     rebind_shot_source,
@@ -96,6 +98,19 @@ class UpdateShotDirectorFieldsRequest(BaseModel):
     execution_mode: str | None = Field(default=None, max_length=16)
     target_duration_sec: float | None = Field(default=None, ge=2.0, le=15.0)
     approval_status: str | None = Field(default=None, max_length=32)
+    # H3-1：鏡位三維＋節拍回溯。值域由 shot_grammar 精確比對（非法值 422）。
+    shot_size: str | None = Field(default=None, max_length=16)
+    camera_angle: str | None = Field(default=None, max_length=16)
+    camera_movement: str | None = Field(default=None, max_length=16)
+    beat_id: str | None = Field(default=None, max_length=32)
+
+
+class SetBeatTableRequest(BaseModel):
+    """H3-1：整表替換節拍表；每筆須恰為 beat_id/sequence/scene/summary/duration_sec/function/emotion。"""
+
+    model_config = {"extra": "forbid"}
+
+    beats: list[dict] = Field(max_length=200)
 
 
 def _http(exc: ProductionDispatchError) -> HTTPException:
@@ -192,9 +207,14 @@ async def update_shot_director_fields_route(
             execution_mode=body.execution_mode,
             target_duration_sec=body.target_duration_sec,
             approval_status=body.approval_status,
+            shot_size=body.shot_size,
+            camera_angle=body.camera_angle,
+            camera_movement=body.camera_movement,
+            beat_id=body.beat_id,
         )
     except ProductionPipelineError as exc:
-        raise _http(exc) from None
+        # 既有缺陷修正：ProductionPipelineError 無 .status，舊寫法 _http(exc) 會 AttributeError → 500。
+        raise _http(_from_pipeline(exc)) from None
     saved = await db.scalar(
         update(PrintfilmStudioCanvasDocument)
         .where(PrintfilmStudioCanvasDocument.id == row.id)
@@ -206,6 +226,60 @@ async def update_shot_director_fields_route(
         raise ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409)
     await db.commit()
     return {"shot_id": shot_id, "shot": shot, "document_version": version + 1}
+
+
+@router.get("/projects/{project_id}/production/beats")
+async def get_beats_route(
+    project_id: Annotated[int, Path(gt=0)],
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """H3-1：讀節拍表；未建表誠實回 status=not_built（不假裝空表已完成）。"""
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    return {**beat_table_view((dict(row.document or {})).get("production") or {}), "document_version": int(row.document_version)}
+
+
+@router.put("/projects/{project_id}/production/beats")
+async def put_beats_route(
+    project_id: Annotated[int, Path(gt=0)],
+    body: SetBeatTableRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """H3-1：建立／替換節拍表（CAS；被鏡頭引用的節拍不可被移除 → 409 BEAT_IN_USE）。"""
+    from app.printfilm_studio.sharing import project_for
+
+    ensure_enabled()
+    project = await project_for(db, project_id, user)
+    row = await db.scalar(
+        select(PrintfilmStudioCanvasDocument).where(PrintfilmStudioCanvasDocument.project_id == project.id)
+    )
+    if row is None:
+        raise HTTPException(404, {"code": "CANVAS_NOT_FOUND", "message": "project has no production canvas"})
+    document, version = dict(row.document or {}), int(row.document_version)
+    try:
+        new_doc, view = set_beat_table(document, project_id=project.id, beats=body.beats)
+    except ProductionPipelineError as exc:
+        raise _http(_from_pipeline(exc)) from None
+    saved = await db.scalar(
+        update(PrintfilmStudioCanvasDocument)
+        .where(PrintfilmStudioCanvasDocument.id == row.id, PrintfilmStudioCanvasDocument.document_version == version)
+        .values(document=new_doc, document_version=version + 1, updated_by=user.id)
+        .returning(PrintfilmStudioCanvasDocument.id)
+        .execution_options(synchronize_session=False)
+    )
+    if saved is None:
+        raise ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409)
+    await db.commit()
+    return {**view, "document_version": version + 1}
 
 
 @router.post("/projects/{project_id}/production/shots/{shot_id}/retry", status_code=202)
@@ -813,6 +887,8 @@ def production_view(doc: dict, document_version: int) -> dict:
         aid: {k: a.get(k) for k in ("asset_id", "kind", "name", "media_url", "revision", "status", "updated_at")}
         for aid, a in (prod.get("assets") or {}).items() if isinstance(a, dict)
     }
+    beats = beat_table_view(prod)
+    beat_ids = {b["beat_id"] for b in beats["beats"]} if beats["status"] == "ready" else set()
     shots = {}
     for sid, shot in (prod.get("shots") or {}).items():
         if not isinstance(shot, dict):
@@ -820,7 +896,9 @@ def production_view(doc: dict, document_version: int) -> dict:
         shots[sid] = {
             **{k: shot.get(k) for k in ("shot_id", "order", "title", "prompt", "duration", "camera",
                                          "execution_mode", "target_duration_sec", "approval_status",
-                                         "revision", "stale", "stale_reason", "asset_ids", "asset_revisions")},
+                                         "revision", "stale", "stale_reason", "asset_ids", "asset_revisions",
+                                         "shot_size", "camera_angle", "camera_movement", "beat_id")},
+            "traceable": shot_traceable(shot, beat_ids),
             "previs": _public_previs(shot.get("previs")),
             "first_frame": _public_first_frame(shot.get("first_frame")),
             "video_task": shot.get("video_task"),
@@ -831,6 +909,7 @@ def production_view(doc: dict, document_version: int) -> dict:
         "status": resume_production(doc),
         "assets": assets,
         "shots": shots,
+        "beats": beats,
     }
 
 

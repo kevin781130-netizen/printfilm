@@ -29,6 +29,10 @@ export type ShotDirectorFields = {
   execution_mode?: 'image' | 'video' | 'skip'
   target_duration_sec?: number
   approval_status?: 'draft' | 'approved' | 'retake_requested'
+  shot_size?: string
+  camera_angle?: string
+  camera_movement?: string
+  beat_id?: string
 }
 export type UpdateShotDirectorResult = {
   shot_id: string; shot: ProductionShot; document_version: number
@@ -74,6 +78,7 @@ export function createProductionApi(request: Request) {
   const base = (projectId: number) => `/api/printfilm-studio/projects/${projectId}/production`
   const shot = (projectId: number, shotId: string) => `${base(projectId)}/shots/${encodeURIComponent(shotId)}`
   const post = <T>(path: string, body: unknown, signal?: AbortSignal) => request<T>(path, { method: 'POST', body: JSON.stringify(body), signal }).catch((cause) => { throw toProductionError(cause) })
+  const send = <T>(method: 'PATCH' | 'PUT', path: string, body: unknown) => request<T>(path, { method, body: JSON.stringify(body) }).catch((cause) => { throw toProductionError(cause) })
   const get = <T>(path: string, signal?: AbortSignal) => request<T>(path, { signal }).catch((cause) => { throw toProductionError(cause) })
   return {
     /** 專案產線視圖（資產／分鏡／Previs／影片任務），重開專案時以此還原。 */
@@ -91,7 +96,11 @@ export function createProductionApi(request: Request) {
     cancel: (projectId: number, shotId: string, taskId?: string) => post<CancelResult>(`${shot(projectId, shotId)}/cancel`, taskId ? { task_id: taskId } : {}),
     /** 更新單鏡導演欄位（execution_mode / target_duration_sec / approval_status）。 */
     updateShotDirector: (projectId: number, shotId: string, fields: ShotDirectorFields) =>
-      post<UpdateShotDirectorResult>(`${shot(projectId, shotId)}/director`, fields),
+      send<UpdateShotDirectorResult>('PATCH', `${shot(projectId, shotId)}/director`, fields),
+    /** H3-1：讀節拍表（未建表回 status=not_built）。 */
+    beats: (projectId: number, signal?: AbortSignal) => get<unknown>(`${base(projectId)}/beats`, signal),
+    /** H3-1：整表替換節拍表；被鏡頭引用的節拍不可移除（409 BEAT_IN_USE）。 */
+    putBeats: (projectId: number, beats: unknown[]) => send<unknown>('PUT', `${base(projectId)}/beats`, { beats }),
     /** 一鍵合成成片 MP4（W296 缺口 3）：收集可派發鏡頭、建立時間軸 pin、組裝 plan，可選真實 FFmpeg 渲染。 */
     assembleEpisode: (projectId: number, options: AssembleEpisodeOptions) =>
       post<AssembleEpisodeResult>(`${base(projectId)}/assemble-episode`, options),
