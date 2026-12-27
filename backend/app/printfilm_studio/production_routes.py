@@ -223,7 +223,8 @@ async def update_shot_director_fields_route(
         .execution_options(synchronize_session=False)
     )
     if saved is None:
-        raise ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409)
+        # P3-1（W2999）：比照 P2-409，包成 HTTP 409；僅此一處。
+        raise _http(ProductionDispatchError("CANVAS_VERSION_CONFLICT", "canvas changed concurrently; retry", 409))
     await db.commit()
     return {"shot_id": shot_id, "shot": shot, "document_version": version + 1}
 

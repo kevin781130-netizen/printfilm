@@ -215,3 +215,16 @@ def test_route_put_beats_cas_conflict_is_409_not_500(client):
     assert r.json()["detail"]["code"] == "CANVAS_VERSION_CONFLICT"
     assert db.row.document == before and db.row.document_version == 4
     assert db.commits == 0
+
+
+def test_route_director_patch_cas_conflict_is_409_not_500(client):
+    # P3-1（W2999）：director PATCH 的 CAS 0 rows 必須回 409 CANVAS_VERSION_CONFLICT，
+    # 不可直接丟 ProductionDispatchError 洩成 500；且不寫入、不 commit。
+    c, db = client
+    before = deepcopy(db.row.document)
+    db.cas_match = False
+    r = c.patch(_url(f"shots/{SID}/director"), json={"shot_size": "wide"})
+    assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "CANVAS_VERSION_CONFLICT"
+    assert db.row.document == before and db.row.document_version == 4
+    assert db.commits == 0
