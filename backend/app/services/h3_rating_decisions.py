@@ -116,3 +116,13 @@ def record_rating_decision(*, lora_id: Any, sha256: Any, content_rating: Any, ra
         except OSError as exc:
             raise RatingDecisionError("LORA_DECISIONS_WRITE_FAILED", "decisions file cannot be written") from exc
     return record
+
+
+def precheck_ids(lora_ids: list[str]) -> None:
+    """寫入前的唯讀預檢（不寫檔）：環境變數已設、檔案可讀、這些 id 都還沒有決策。任一不符即拋 RatingDecisionError。"""
+    path = _decisions_path()
+    with _LOCK:
+        text = _existing_text(path)
+    for lora_id in lora_ids:
+        if _already_decided(text, lora_id):
+            raise RatingDecisionError("LORA_DUPLICATE_ID", "a decision for this LoRA already exists (first write wins)")

@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+from app.services.h3_rating_cards import CardError, cancel_card, confirm_card, open_card
 from app.services.h3_rating_decisions import RatingDecisionError, record_rating_decision
 
 router = APIRouter(prefix="/lora", tags=["lora-rating-decisions"])
@@ -31,6 +32,7 @@ _STATUS = {
     "LORA_LOCAL_ONLY": 403, "LORA_CONTENT_TYPE_INVALID": 415, "LORA_INVALID_FLAG": 400, "LORA_FIELD_INVALID": 422, "LORA_RATING_INVALID": 422,
     "LORA_SHA_MISMATCH": 422, "LORA_NOT_REGISTERED": 404, "LORA_DUPLICATE_ID": 409, "LORA_DECISIONS_PATH_UNSET": 503,
     "LORA_DECISIONS_WRITE_FAILED": 500, "LORA_INVENTORY_INVALID": 500,
+    "LORA_ACK_MISSING": 422, "LORA_CARD_NOT_FOUND": 404, "LORA_CARD_CLOSED": 409, "LORA_TOO_MANY_CARDS": 429,
 }
 _MESSAGES = {
     "LORA_LOCAL_ONLY": "only local requests are accepted",
@@ -44,6 +46,10 @@ _MESSAGES = {
     "LORA_DECISIONS_PATH_UNSET": "the decisions file is not configured",
     "LORA_DECISIONS_WRITE_FAILED": "the decision could not be recorded",
     "LORA_INVENTORY_INVALID": "the H3 inventory is invalid",
+    "LORA_ACK_MISSING": "every item must be ticked with an explicit content_rating",
+    "LORA_CARD_NOT_FOUND": "the confirmation card does not exist",
+    "LORA_CARD_CLOSED": "the confirmation card is already closed",
+    "LORA_TOO_MANY_CARDS": "too many open confirmation cards",
 }
 
 
@@ -105,14 +111,32 @@ def _error(code: str) -> JSONResponse:
     return JSONResponse(status_code=_STATUS.get(code, 500), content={"code": code, "message": _MESSAGES.get(code, "request failed")})
 
 
-@router.post("/rating-decisions", summary="記錄操作員對 restricted H3 LoRA 的分級決策（僅本機）")
-async def create_rating_decision(request: Request, host: str | None = Depends(get_client_host)) -> Any:
+def _guard(request: Request, host: str | None) -> JSONResponse | None:
+    """所有寫入型路由共用的 P2 防護：本機對端／無 proxy 標頭 → Host／Origin／Sec-Fetch-Site → Content-Type。"""
     if host not in LOCAL_HOSTS or any(h in request.headers for h in _PROXY_HEADERS):
         return _error("LORA_LOCAL_ONLY")
     if _browser_guard_refuses(request):
         return _error("LORA_LOCAL_ONLY")
     if not _is_json_content_type(request):
         return _error("LORA_CONTENT_TYPE_INVALID")
+    return None
+
+
+async def _json_object(request: Request, allowed: set[str], required: set[str]) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(await request.body())
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict) or set(payload) - allowed or required - set(payload):
+        return None
+    return payload
+
+
+@router.post("/rating-decisions", summary="記錄操作員對 restricted H3 LoRA 的分級決策（僅本機）")
+async def create_rating_decision(request: Request, host: str | None = Depends(get_client_host)) -> Any:
+    refused = _guard(request, host)
+    if refused is not None:
+        return refused
     try:
         payload = json.loads(await request.body())
     except (ValueError, UnicodeDecodeError):
@@ -129,3 +153,45 @@ async def create_rating_decision(request: Request, host: str | None = Depends(ge
     except RatingDecisionError as exc:
         return _error(exc.code)
     return {"status": "recorded", "id": record["id"], "sha256": record["sha256"], "content_rating": record["content_rating"]}
+
+
+_CARD_PATH = "/rating-cards"
+
+
+async def _card_call(fn: Any, *args: Any) -> Any:
+    try:
+        return await run_in_threadpool(fn, *args)
+    except CardError as exc:
+        return _error(exc.code)
+
+
+@router.post(_CARD_PATH, summary="開啟 restricted LoRA 的分級確認卡（僅本機；不寫檔）")
+async def open_rating_card(request: Request, host: str | None = Depends(get_client_host)) -> Any:
+    refused = _guard(request, host)
+    if refused is not None:
+        return refused
+    payload = await _json_object(request, {"ids"}, {"ids"})
+    if payload is None:
+        return _error("LORA_FIELD_INVALID")
+    return await _card_call(open_card, payload["ids"])
+
+
+@router.post(_CARD_PATH + "/{card_id}/confirm", summary="確認卡：逐項勾選＋明確分級後才寫決策檔（僅本機）")
+async def confirm_rating_card(card_id: str, request: Request, host: str | None = Depends(get_client_host)) -> Any:
+    refused = _guard(request, host)
+    if refused is not None:
+        return refused
+    payload = await _json_object(request, {"items"}, {"items"})
+    if payload is None:
+        return _error("LORA_FIELD_INVALID")
+    return await _card_call(confirm_card, card_id, payload["items"])
+
+
+@router.post(_CARD_PATH + "/{card_id}/cancel", summary="取消確認卡：不寫任何決策（僅本機）")
+async def cancel_rating_card(card_id: str, request: Request, host: str | None = Depends(get_client_host)) -> Any:
+    refused = _guard(request, host)
+    if refused is not None:
+        return refused
+    if await _json_object(request, set(), set()) is None:
+        return _error("LORA_FIELD_INVALID")
+    return await _card_call(cancel_card, card_id)
