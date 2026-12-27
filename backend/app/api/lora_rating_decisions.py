@@ -2,6 +2,9 @@
 
 - 本機綁定：僅信任 ASGI 直接對端位址（request.client.host）；任何 proxy 標頭（X-Forwarded-*、X-Real-IP、Forwarded）
   代表前面還有代理、來源可能非本機，一律當作非本機拒絕（fail-closed）。不依賴部署設定；來源由 ``get_client_host`` 依賴提供，測試可覆寫。
+- 瀏覽器跨站防護（P2）：本機對端檢查之後、解析 body 之前依序檢查 Host 白名單（缺失即拒）、Origin（有則 host 必須是本機）、
+  Sec-Fetch-Site（存在則只允許 same-origin／none；same-site 也拒）、Content-Type 必須是 application/json（可帶參數）。
+  text/plain 之類的「簡單請求」不會觸發預檢，故不能只靠 CORS。
 - 沒有登入／認證：這是規格明定的本機單人自用前提；無簽章、無外部使用者情境。
 - 成功 {status:"recorded", id, sha256, content_rating}；失敗 {code, message}（message 為固定通用文字，不含路徑）。
 - decided_at 一律由伺服器產生（客戶端不得提供）；confirmer 必須是 "user"。
@@ -10,6 +13,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
@@ -24,12 +28,13 @@ _PROXY_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x
 _FIELDS = ("id", "sha256", "content_rating", "confirmer", "rating_source", "rating_decision_id")
 
 _STATUS = {
-    "LORA_LOCAL_ONLY": 403, "LORA_INVALID_FLAG": 400, "LORA_FIELD_INVALID": 422, "LORA_RATING_INVALID": 422,
+    "LORA_LOCAL_ONLY": 403, "LORA_CONTENT_TYPE_INVALID": 415, "LORA_INVALID_FLAG": 400, "LORA_FIELD_INVALID": 422, "LORA_RATING_INVALID": 422,
     "LORA_SHA_MISMATCH": 422, "LORA_NOT_REGISTERED": 404, "LORA_DUPLICATE_ID": 409, "LORA_DECISIONS_PATH_UNSET": 503,
     "LORA_DECISIONS_WRITE_FAILED": 500, "LORA_INVENTORY_INVALID": 500,
 }
 _MESSAGES = {
     "LORA_LOCAL_ONLY": "only local requests are accepted",
+    "LORA_CONTENT_TYPE_INVALID": "content-type must be application/json",
     "LORA_INVALID_FLAG": "confirmer must be \"user\"",
     "LORA_FIELD_INVALID": "request body is missing a field, has an unknown field, or a field is malformed",
     "LORA_RATING_INVALID": "content_rating must be one of general/sensitive/nsfw",
@@ -40,6 +45,56 @@ _MESSAGES = {
     "LORA_DECISIONS_WRITE_FAILED": "the decision could not be recorded",
     "LORA_INVENTORY_INVALID": "the H3 inventory is invalid",
 }
+
+
+def _valid_port(text: str) -> bool:
+    return text.isascii() and text.isdigit() and 1 <= len(text) <= 5 and int(text) <= 65535
+
+
+def _host_header_is_local(value: str | None) -> bool:
+    """Host 白名單：127.0.0.1／localhost／[::1]，可帶 :port；缺失或其他一律否。"""
+    if value is None:
+        return False
+    value = value.strip().lower()
+    if value.startswith("["):
+        end = value.find("]")
+        if end == -1 or value[: end + 1] != "[::1]":
+            return False
+        rest = value[end + 1:]
+        return rest == "" or (rest.startswith(":") and _valid_port(rest[1:]))
+    name, sep, port = value.partition(":")
+    if name not in {"127.0.0.1", "localhost"}:
+        return False
+    return not sep or _valid_port(port)
+
+
+def _origin_is_local(value: str) -> bool:
+    if value.strip().lower() == "null":
+        return False                      # 沙箱 iframe／跨站表單常見的不透明來源
+    try:
+        parts = urlsplit(value.strip())
+        _ = parts.port                    # 非法 port 會丟 ValueError
+    except ValueError:
+        return False
+    return (parts.scheme in {"http", "https"} and "@" not in parts.netloc
+            and parts.hostname in {"127.0.0.1", "localhost", "::1"})
+
+
+def _browser_guard_refuses(request: Request) -> bool:
+    if not _host_header_is_local(request.headers.get("host")):
+        return True
+    origins = request.headers.getlist("origin")
+    if len(origins) > 1 or (origins and not _origin_is_local(origins[0])):
+        return True
+    sites = request.headers.getlist("sec-fetch-site")
+    if len(sites) > 1 or (sites and sites[0].strip().lower() not in {"same-origin", "none"}):
+        return True
+    return False
+
+
+def _is_json_content_type(request: Request) -> bool:
+    values = request.headers.getlist("content-type")
+    return len(values) == 1 and values[0].split(";")[0].strip().lower() == "application/json"
 
 
 def get_client_host(request: Request) -> str | None:
@@ -54,6 +109,10 @@ def _error(code: str) -> JSONResponse:
 async def create_rating_decision(request: Request, host: str | None = Depends(get_client_host)) -> Any:
     if host not in LOCAL_HOSTS or any(h in request.headers for h in _PROXY_HEADERS):
         return _error("LORA_LOCAL_ONLY")
+    if _browser_guard_refuses(request):
+        return _error("LORA_LOCAL_ONLY")
+    if not _is_json_content_type(request):
+        return _error("LORA_CONTENT_TYPE_INVALID")
     try:
         payload = json.loads(await request.body())
     except (ValueError, UnicodeDecodeError):

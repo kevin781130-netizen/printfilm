@@ -42,7 +42,7 @@ def make_app():
 
 def client(host="127.0.0.1", app=None):
     transport = httpx.ASGITransport(app=app or make_app(), client=(host, 50000))
-    return httpx.AsyncClient(transport=transport, base_url="http://test")
+    return httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000")
 
 
 def lines(p):
@@ -210,3 +210,128 @@ def test_decided_at_valid_forms_still_pass(tmp_path, monkeypatch):
     for ok, lid in (("2026-12-28T05:00:00Z", SWAP_ID), ("2026-12-28T05:00:00.123456Z", COMBAT_ID)):
         out = w.record_rating_decision(lora_id=lid, sha256=_sha(lid), content_rating="nsfw", rating_decision_id="d", decided_at=ok)
         assert out["decided_at"] == ok
+
+
+# ---------------------------------------------------------------- P2: browser cross-site request forgery guards
+JSON_HDR = {"content-type": "application/json"}
+
+
+async def raw(headers, payload=None, host="127.0.0.1"):
+    data = json.dumps(payload if payload is not None else body())
+    async with client(host) as c:
+        return await c.post(URL, content=data, headers=headers)
+
+
+@pytest.mark.parametrize("ctype", ["text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded",
+                                   "multipart/form-data; boundary=x", "application/jsonx", "application/json-seq", "text/json",
+                                   "application/problem+json", "", "json"])
+async def test_non_json_content_type_is_refused_and_nothing_is_written(path, ctype):
+    r = await raw({"content-type": ctype} if ctype else {})
+    assert r.status_code == 415 and r.json()["code"] == "LORA_CONTENT_TYPE_INVALID"
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("ctype", ["application/json", "application/json; charset=utf-8", "Application/JSON", "application/json;charset=UTF-8"])
+async def test_json_content_type_with_parameters_is_accepted(path, ctype):
+    assert (await raw({"content-type": ctype})).status_code == 200
+
+
+async def test_the_classic_csrf_shape_text_plain_with_evil_origin_is_refused(path):
+    r = await raw({"content-type": "text/plain", "origin": "https://evil.example"})
+    assert r.status_code == 403 and r.json()["code"] == "LORA_LOCAL_ONLY"
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "http://attacker.example:8000", "null", "http://127.0.0.1.evil.com",
+                                    "http://localhost.evil.com", "http://evil.com/127.0.0.1", "ftp://127.0.0.1", "file://", "127.0.0.1",
+                                    "http://user@evil.com", "http://evil@127.0.0.1", "http://a:b@localhost:80", "http://[::2]", "", "http://"])
+async def test_non_local_origin_is_refused(path, origin):
+    r = await raw({**JSON_HDR, "origin": origin})
+    assert r.status_code == 403 and r.json()["code"] == "LORA_LOCAL_ONLY"
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1", "http://127.0.0.1:3000", "https://localhost", "http://localhost:5173",
+                                    "http://[::1]", "http://[::1]:8000", "HTTP://LOCALHOST:80"])
+async def test_local_origin_is_accepted(path, origin):
+    assert (await raw({**JSON_HDR, "origin": origin})).status_code == 200
+
+
+async def test_absent_origin_is_decided_by_the_other_checks(path):
+    assert (await raw(JSON_HDR)).status_code == 200
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site", "Cross-Site", "", "weird", "same-origin, cross-site"])
+async def test_sec_fetch_site_other_than_same_origin_or_none_is_refused(path, site):
+    r = await raw({**JSON_HDR, "sec-fetch-site": site})
+    assert r.status_code == 403 and r.json()["code"] == "LORA_LOCAL_ONLY"
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("site", ["same-origin", "none", "SAME-ORIGIN"])
+async def test_sec_fetch_site_same_origin_or_none_passes(path, site):
+    assert (await raw({**JSON_HDR, "sec-fetch-site": site})).status_code == 200
+
+
+@pytest.mark.parametrize("host", ["attacker.example", "evil", "evil.com:8000", "127.0.0.1.evil.com", "localhost.evil.com", "127.0.0.2",
+                                  "0.0.0.0", "localhost:abc", "localhost:", "127.0.0.1:99999999", "::1", "[::2]", "[::1", "a:b:c", " ",
+                                  "localhost evil", "127.0.0.1,evil.com", "user@127.0.0.1"])
+async def test_host_outside_the_allowlist_is_refused(path, host):
+    r = await raw({**JSON_HDR, "host": host})
+    assert r.status_code == 403 and r.json()["code"] == "LORA_LOCAL_ONLY", host
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.1:8000", "localhost", "localhost:5173", "LOCALHOST:80", "[::1]", "[::1]:8000"])
+async def test_allowlisted_hosts_pass(path, host):
+    assert (await raw({**JSON_HDR, "host": host})).status_code == 200, host
+
+
+async def test_missing_host_header_is_refused():
+    app = make_app()
+    scope_calls = {}
+
+    async def call():
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": json.dumps(body()).encode(), "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http", "path": URL,
+                 "raw_path": URL.encode(), "query_string": b"", "headers": [(b"content-type", b"application/json")],
+                 "client": ("127.0.0.1", 5000), "server": ("127.0.0.1", 8000)}
+        await app(scope, receive, send)
+        return sent
+
+    sent = await call()
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    payload = json.loads(b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body"))
+    assert start["status"] == 403 and payload["code"] == "LORA_LOCAL_ONLY"
+
+
+async def test_check_order_peer_then_browser_guards_then_content_type_then_body(path):
+    r = await raw({"content-type": "text/plain", "origin": "https://evil.example"}, host="8.8.8.8")
+    assert r.json()["code"] == "LORA_LOCAL_ONLY" and r.status_code == 403            # peer first
+    r = await raw({"content-type": "text/plain", "host": "attacker.example"})
+    assert r.json()["code"] == "LORA_LOCAL_ONLY"                                      # browser guards before content-type
+    r = await raw({"content-type": "text/plain"})
+    assert r.json()["code"] == "LORA_CONTENT_TYPE_INVALID"                            # content-type before body parsing
+    async with client() as c:
+        r = await c.post(URL, content=b"not json", headers=JSON_HDR)
+    assert r.json()["code"] == "LORA_FIELD_INVALID"
+
+
+async def test_other_methods_are_not_affected_by_the_guards():
+    async with client() as c:
+        for method in ("GET", "PUT", "DELETE", "PATCH"):
+            r = await c.request(method, URL, headers={"origin": "https://evil.example", "host": "attacker.example"})
+            assert r.status_code == 405, method
+
+
+async def test_legitimate_same_origin_json_post_still_records(path):
+    r = await raw({**JSON_HDR, "origin": "http://127.0.0.1:8000", "sec-fetch-site": "same-origin", "host": "127.0.0.1:8000"})
+    assert r.status_code == 200 and r.json()["status"] == "recorded"
+    assert len(lines(path)) == 1
