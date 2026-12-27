@@ -79,7 +79,8 @@ def test_confirmed_card_authorises_generation_through_the_form_fields():
     card = cards.open_card([SWAP_ID])
     out = cards.confirm_card(card["card_id"], [{"id": SWAP_ID, "checked": True, "content_rating": "nsfw"}])
     form = _form(out)
-    _validate(_grant()(form["allow_restricted"], form["restricted_ack_ids"]))          # no exception == gate passed
+    result = _validate(_grant()(form["allow_restricted"], form["restricted_ack_ids"]))   # raising ValueError would mean the gate refused
+    assert isinstance(result, str) and not result.startswith("LORA_")
 
 
 def test_without_a_grant_generation_is_refused():
