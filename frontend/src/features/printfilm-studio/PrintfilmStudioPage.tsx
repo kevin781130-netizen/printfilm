@@ -1928,7 +1928,7 @@ function PrintfilmStudioWorkspace() {
   /* LoRA 派發閘門：依目前模型的實際引擎能力（catalog 的 dispatchable），後端仍會再驗證一次 */
   const blockedLora = firstIncompatible(loraSelections, loraOptions)
   const loraValidation = blockedLora
-    ? `LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED：第 ${blockedLora.index + 1} 個 LoRA「${blockedLora.name}」目前無法派發（${blockedLora.reason}）。設定已保存，可停用該 LoRA 後再生成。`
+    ? `LORA_DISPATCH_BLOCKED：第 ${blockedLora.index + 1} 個 LoRA「${blockedLora.name}」目前無法派發（${blockedLora.reason}）。設定已保存，可停用該 LoRA 後再生成。`
     : undefined
   useEffect(() => {
     if (isVideoComposer || !mediaCatalog || !genModel) return

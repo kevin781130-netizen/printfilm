@@ -40,7 +40,7 @@ def validate_generation(tool_id: str, prompt: str, params: dict, file_count: int
         raise ValueError("未知生成类型")
     kind = "image" if tool_id in IMAGE_TOOLS else "video" if tool_id in VIDEO_TOOLS else "audio"
     if lora_selections:
-        # 依實際路由的 Engine 能力與 Workflow 錨點決定；不支援的引擎仍維持 LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED
+        # 依實際路由的 Engine 能力與 Workflow 錨點決定；不支援的引擎回 LORA_ENGINE_NO_INJECTION；H3 Template 另經 H3 LoRA 適配器閘門
         from app.services.comfyui.dispatch import lora_dispatch_blocker
         blocker = lora_dispatch_blocker(kind, params.get("model_id"), lora_selections,
                                         has_reference=bool(file_count) or tool_id in {"i2i", "i2p", "v2v"},

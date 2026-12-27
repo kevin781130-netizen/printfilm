@@ -53,7 +53,7 @@ def test_unverified_models_and_loras_are_not_advertised_as_selectable():
     # 基礎模型尚無 Adapter 是更根本的阻擋原因；LoRA 本身另外維持「Runtime 尚無 LoRA 注入實作」的派發阻擋
     assert result["loras"][0]["selection_blocker"] == "ADAPTER_REQUIRED"
     assert result["loras"][0]["dispatchable"] is False
-    assert result["loras"][0]["dispatch_blocker"] == "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED"
+    assert result["loras"][0]["dispatch_blocker"] == "LORA_ENGINE_NO_INJECTION"
 
 
 def test_public_catalog_never_leaks_model_or_root_paths():
@@ -102,4 +102,4 @@ def test_registered_adapter_is_configurable_but_dispatch_waits_for_runtime_verif
     assert lora["selectable"] is False
     assert lora["configurable"] is True
     assert lora["dispatchable"] is False
-    assert lora["dispatch_blocker"] == "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED"
+    assert lora["dispatch_blocker"] == "LORA_ENGINE_NO_INJECTION"

@@ -7,7 +7,7 @@ from app.services.studio_generation import validate_generation
 
 
 def test_lora_selection_is_rejected_before_any_media_strategy_or_task_admission():
-    with pytest.raises(ValueError, match="LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED"):
+    with pytest.raises(ValueError, match="LORA_ENGINE_NO_INJECTION"):
         validate_generation(
             "t2i",
             "a cinematic portrait",

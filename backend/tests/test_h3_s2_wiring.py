@@ -1,0 +1,116 @@
+"""H3 S2 wiring: the H3 LoRA adapter gate runs inside comfyui.dispatch before any H3 dispatch."""
+from __future__ import annotations
+
+import pytest
+
+from app.printfilm_studio.model_library_catalog import public_model_library_catalog
+from app.services.comfyui import dispatch
+from app.services.comfyui.dispatch import lora_dispatch_blocker
+
+PDMD = "minimax_h3_pdmd_2nfe_comfyui.safetensors"       # h3s1-009 unrestricted
+SWAP = "h3_character_swap_v1.5.safetensors"              # h3s1-008 restricted
+PDMD_SHA = "5feaeef13df31f98f36364a95e7ce9e8ff0afd71570d1c53d7c3be599e3a0f22"
+SWAP_SHA = "8f2c3c3eba161df8d0c6099598b4730f641f5ce01e04cd16d2427cff8a35218f"
+
+
+class _Route:
+    def __init__(self, protocol="comfyui", upstream="minimax-h3-image"):
+        self.protocol, self.upstream_model = protocol, upstream
+
+
+def gate(sel, **kw):
+    return lora_dispatch_blocker("image", "x", sel, route=_Route(), **kw)
+
+
+def test_unrestricted_h3_lora_dispatches():
+    assert gate([{"lora": PDMD}]) is None
+    assert gate([{"lora": f"comfyui-lora:{PDMD}", "strength_model": 0.5}]) is None
+
+
+def test_restricted_h3_lora_rejected_by_default_and_needs_real_bool():
+    assert gate([{"lora": SWAP}]).startswith("LORA_RESTRICTED")
+    assert gate([{"lora": SWAP}], allow_restricted=True) is None
+    for flag in (1, "true", None, [True]):
+        assert gate([{"lora": SWAP}], allow_restricted=flag).startswith("LORA_INVALID_FLAG")
+
+
+def test_whole_batch_rejected_when_any_h3_lora_fails():
+    assert gate([{"lora": PDMD}, {"lora": SWAP}]).startswith("LORA_RESTRICTED")
+    assert gate([{"lora": SWAP}, {"lora": PDMD}]).startswith("LORA_RESTRICTED")
+
+
+def test_disabled_restricted_lora_is_not_gated():
+    assert gate([{"lora": PDMD}, {"lora": SWAP, "enabled": False}]) is None
+
+
+def test_h3_template_lora_must_be_in_inventory(monkeypatch):
+    from app.services.comfyui import workflow_registry
+
+    real = workflow_registry.get_workflow_registry().select
+
+    class _Tpl:
+        def __init__(self, t):
+            self.key, self.data = t.key, {**t.data, "lora_policy": {"mode": "declared",
+                                                                       "compatible_loras": [PDMD, "rogue.safetensors"]}}
+
+    class _Reg:
+        def select(self, *a, **k):
+            return _Tpl(real(*a, **k))
+
+    monkeypatch.setattr(dispatch, "get_workflow_registry", lambda: _Reg())
+    assert gate([{"lora": "rogue.safetensors"}]).startswith("LORA_NOT_REGISTERED")
+    assert gate([{"lora": PDMD}]) is None
+
+
+def test_non_h3_template_is_not_routed_through_h3_gate(monkeypatch):
+    from app.services.comfyui import workflow_registry
+
+    real = workflow_registry.get_workflow_registry().select
+
+    class _Tpl:
+        def __init__(self, t):
+            self.key = t.key
+            self.data = {**t.data, "model_family": "other", "lora_policy": {"mode": "declared", "compatible_loras": [SWAP]}}
+
+    class _Reg:
+        def select(self, *a, **k):
+            return _Tpl(real(*a, **k))
+
+    monkeypatch.setattr(dispatch, "get_workflow_registry", lambda: _Reg())
+    assert gate([{"lora": SWAP}]) is None
+
+
+def test_bad_inventory_fails_closed(monkeypatch):
+    from app.printfilm_studio import h3_model_inventory as inv
+
+    def boom(*a, **k):
+        raise inv.InventoryError("broken")
+
+    monkeypatch.setattr(inv, "load_h3_inventory", boom)
+    assert gate([{"lora": PDMD}]).startswith("LORA_INVENTORY_INVALID")
+
+
+def test_not_implemented_marker_is_gone_from_backend_gates():
+    assert not hasattr(dispatch, "NOT_IMPLEMENTED")
+    sel = [{"lora": PDMD}]
+    assert lora_dispatch_blocker("image", "x", sel, route=_Route("openai")).startswith("LORA_ENGINE_NO_INJECTION")
+    assert lora_dispatch_blocker("audio", "x", sel, route=_Route()).startswith("LORA_UNSUPPORTED_KIND")
+
+
+def _scan(sha, dispatchable_runtime="VERIFIED"):
+    return {"packs": [{"model": {"id": "h3", "name": "H3", "capabilities": ["image"]}, "status": "DISCOVERED",
+                       "adapter_status": "REGISTERED", "runtime_compatibility": dispatchable_runtime,
+                       "components": [{"id": "lora1", "kind": "lora", "status": "PRESENT", "size_bytes": 1,
+                                       "sha256": sha}]}]}
+
+
+def test_catalog_h3_lora_uses_adapter_gate():
+    ok = public_model_library_catalog(_scan(PDMD_SHA), discovery_enabled=True)["loras"][0]
+    assert ok["dispatchable"] is True and ok["dispatch_blocker"] is None and ok["h3_gate"] == "PASS"
+    restricted = public_model_library_catalog(_scan(SWAP_SHA), discovery_enabled=True)["loras"][0]
+    assert restricted["dispatchable"] is False and restricted["dispatch_blocker"] == "LORA_RESTRICTED"
+    pending = public_model_library_catalog(_scan(PDMD_SHA, "NOT_VERIFIED"), discovery_enabled=True)["loras"][0]
+    assert pending["dispatchable"] is False and pending["dispatch_blocker"] == "RUNTIME_NOT_VERIFIED"
+    other = public_model_library_catalog(_scan("c" * 64), discovery_enabled=True)["loras"][0]
+    assert other["dispatchable"] is False and other["dispatch_blocker"] == "LORA_ENGINE_NO_INJECTION"
+    assert "h3_gate" not in other

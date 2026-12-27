@@ -8,6 +8,27 @@ from __future__ import annotations
 from typing import Any
 
 
+def _h3_gate_for_sha(sha: Any) -> str | None:
+    """H3 S2：元件 sha256 屬 H3 S1 清單的 LoRA 時回 "PASS" 或阻擋碼；不屬 H3 回 None（restricted 一律不放行）。"""
+    from app.printfilm_studio import h3_model_inventory as inventory
+    from app.services.h3_lora_adapter import LoraAdapterError, resolve_h3_lora
+
+    if not isinstance(sha, str):
+        return None
+    try:
+        entries = inventory.load_h3_inventory()["entries"]
+    except inventory.InventoryError:
+        return "LORA_INVENTORY_INVALID"
+    entry = next((e for e in entries if e["kind"] == "loras" and e["sha256"] == sha), None)
+    if entry is None:
+        return None
+    try:
+        resolve_h3_lora({"id": entry["id"], "sha256": sha})
+    except LoraAdapterError as exc:
+        return exc.code
+    return "PASS"
+
+
 def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: bool) -> dict[str, Any]:
     """Project a model-pack scan into a path-free API contract for the frontend."""
     models: list[dict[str, Any]] = []
@@ -52,6 +73,16 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
             }
             components.append(public_component)
             if kind == "lora" and component_id:
+                h3_gate = _h3_gate_for_sha(component.get("sha256"))
+                lora_ok = h3_gate == "PASS" and dispatchable and status == "PRESENT"
+                if h3_gate is None:
+                    lora_blocker = "LORA_ENGINE_NO_INJECTION"
+                elif h3_gate != "PASS":
+                    lora_blocker = h3_gate
+                elif not lora_ok:
+                    lora_blocker = dispatch_blocker or (status if status != "PRESENT" else "RUNTIME_NOT_VERIFIED")
+                else:
+                    lora_blocker = None
                 loras.append({
                     "id": f"{model_id}:{component_id}",
                     "model_id": model_id,
@@ -68,8 +99,9 @@ def public_model_library_catalog(scan: dict[str, Any], *, discovery_enabled: boo
                     "selection_blocker": None if configurable and status == "PRESENT" else (
                         status if status != "PRESENT" else selection_blocker
                     ),
-                    "dispatchable": False,
-                    "dispatch_blocker": "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED",
+                    "dispatchable": lora_ok,
+                    "dispatch_blocker": lora_blocker,
+                    **({"h3_gate": h3_gate} if h3_gate is not None else {}),
                 })
 
         models.append({

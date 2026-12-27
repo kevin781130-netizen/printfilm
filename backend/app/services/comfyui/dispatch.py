@@ -1,9 +1,13 @@
 """LoRA 派發閘門：依實際路由的 Engine 能力與 Workflow 支援程度決定能否派發，而不是全域拒絕。
 
 - 沒有選 LoRA（或全部停用）→ 不檢查。
-- 路由不是本機 ComfyUI（雲端、H3 sd.cpp 等）→ 仍維持 LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED；
+- 非 image/video → LORA_UNSUPPORTED_KIND。
+- 路由不是本機 ComfyUI（雲端、H3 sd.cpp 等）→ LORA_ENGINE_NO_INJECTION（該引擎沒有可驗證的 LoRA 注入）；
   H3 sd.cpp 的 LoRA 行為保持原樣，不套用 ComfyUI 的 Graph 注入。
 - 本機 ComfyUI：Workflow 必須宣告 LoRA 錨點，且 LoRA 在 Template 的相容清單中。
+- H3 S2：Template 屬 minimax-h3 家族時，啟用中的 LoRA 一律再經 H3 LoRA 適配器閘門
+  （須登記於 H3 S1 清單、kind=loras、政策表有條目；restricted 預設拒、allow_restricted 須為真 bool；
+  任一項被拒即整批拒）。
 """
 from __future__ import annotations
 
@@ -16,7 +20,9 @@ from app.services.engine_channels import LOCAL_ENGINE_CHANNEL_IDS
 from .graph import WorkflowError, parse_lora_selections
 from .workflow_registry import WorkflowRegistryError, get_workflow_registry
 
-NOT_IMPLEMENTED = "LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED"
+UNSUPPORTED_KIND = "LORA_UNSUPPORTED_KIND"
+ENGINE_NO_INJECTION = "LORA_ENGINE_NO_INJECTION"
+H3_FAMILY_PREFIX = "minimax-h3"
 
 
 def resolve_media_route(kind: str, model_id: str | None):
@@ -28,20 +34,21 @@ def resolve_media_route(kind: str, model_id: str | None):
 
 
 def lora_dispatch_blocker(kind: str, model_id: str | None, raw_selections: Any, *, has_reference: bool = False,
-                          workflow_id: str | None = None, route: Any = None) -> str | None:
+                          workflow_id: str | None = None, route: Any = None,
+                          allow_restricted: bool = False) -> str | None:
     """回傳阻擋原因（錯誤碼: 說明），可派發時回傳 None。"""
     if not raw_selections or (isinstance(raw_selections, list)
                               and all(isinstance(i, dict) and i.get("enabled") is False for i in raw_selections)):
         return None
     if kind not in {"image", "video"}:
-        return f"{NOT_IMPLEMENTED}: 此類型不支援 LoRA"
+        return f"{UNSUPPORTED_KIND}: 此類型不支援 LoRA"
     if route is None:
         try:
             route = resolve_media_route(kind, model_id)
         except (ValueError, LookupError):
             route = None
     if route is None or getattr(route, "protocol", "") != "comfyui":
-        return f"{NOT_IMPLEMENTED}: 目前選用的推論引擎沒有可驗證的 LoRA 注入（只有本機 ComfyUI Workflow 支援）"
+        return f"{ENGINE_NO_INJECTION}: 目前選用的推論引擎沒有可驗證的 LoRA 注入（只有本機 ComfyUI Workflow 支援）"
     try:
         selections = [item for item in parse_lora_selections(raw_selections) if item.enabled]
     except WorkflowError as exc:
@@ -61,7 +68,35 @@ def lora_dispatch_blocker(kind: str, model_id: str | None, raw_selections: Any, 
         unknown = [item.name for item in selections if item.name not in allowed]
         if unknown:
             return "LORA_COMPATIBILITY_UNVERIFIED: " + "、".join(unknown) + f" 未列入 {template.key} 的相容清單"
+    if str(template.data.get("model_family") or "").startswith(H3_FAMILY_PREFIX):
+        return h3_lora_gate([item.name for item in selections], allow_restricted=allow_restricted)
     return None
+
+
+def h3_lora_gate(names: list[str], *, allow_restricted: Any = False) -> str | None:
+    """H3 S2：以檔名對應 H3 S1 清單的 LoRA，再交 h3_lora_adapter 整批驗證；回傳阻擋原因或 None。"""
+    from app.printfilm_studio import h3_model_inventory as inventory
+    from app.services.h3_lora_adapter import h3_lora_blocker
+
+    if type(allow_restricted) is not bool:
+        return "LORA_INVALID_FLAG: allow_restricted must be a bool"
+    try:
+        entries = inventory.load_h3_inventory()["entries"]
+    except inventory.InventoryError as exc:
+        return f"LORA_INVENTORY_INVALID: {exc}"
+    by_name: dict[str, list[str]] = {}
+    for entry in entries:
+        if entry["kind"] == "loras":
+            by_name.setdefault(entry["name"], []).append(entry["id"])
+    ids: list[str] = []
+    for name in names:
+        found = by_name.get(name, [])
+        if not found:
+            return f"LORA_NOT_REGISTERED: {name} 不在 H3 S1 清單"
+        if len(found) > 1:
+            return f"LORA_AMBIGUOUS: {name} 在 H3 S1 清單中對應多個項目"
+        ids.append(found[0])
+    return h3_lora_blocker(ids, allow_restricted=allow_restricted)
 
 
 def pin_workflow_version(kind: str, model_id: str | None, *, has_reference: bool, workflow_id: str | None = None) -> str | None:

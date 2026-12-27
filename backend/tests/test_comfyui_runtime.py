@@ -233,13 +233,13 @@ class _Route:
 def test_lora_gate_depends_on_engine_capability_not_global_refusal():
     sel = [{"lora": PDMD, "strength_model": 1}]
     assert lora_dispatch_blocker("image", "x", [], route=_Route("openai")) is None
-    assert lora_dispatch_blocker("image", "x", sel, route=_Route("openai")).startswith("LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED")
+    assert lora_dispatch_blocker("image", "x", sel, route=_Route("openai")).startswith("LORA_ENGINE_NO_INJECTION")
     # H3 sd.cpp 影片保持原行為：不套用 ComfyUI Graph 注入
-    assert lora_dispatch_blocker("video", "x", sel, route=_Route("sdcpp")).startswith("LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED")
+    assert lora_dispatch_blocker("video", "x", sel, route=_Route("sdcpp")).startswith("LORA_ENGINE_NO_INJECTION")
     assert lora_dispatch_blocker("image", "x", sel, route=_Route("comfyui")) is None
     assert lora_dispatch_blocker("image", "x", [{"lora": "x.safetensors"}], route=_Route("comfyui")).startswith("LORA_COMPATIBILITY_UNVERIFIED")
     assert lora_dispatch_blocker("video", "x", sel, route=_Route("comfyui")).startswith("WORKFLOW_REQUIRED")
-    assert lora_dispatch_blocker("audio", "x", sel, route=_Route("comfyui")).startswith("LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED")
+    assert lora_dispatch_blocker("audio", "x", sel, route=_Route("comfyui")).startswith("LORA_UNSUPPORTED_KIND")
 
 
 def test_generation_options_are_task_scoped():
@@ -401,12 +401,18 @@ def test_canvas_node_lora_follows_engine_gate_not_global_refusal():
     settings = {"imageRatio": "1:1"}
     with patch("app.services.media_model_presets.current_model_selection", lambda kind, model, *a: model), \
             patch("app.services.comfyui.dispatch.resolve_media_route", return_value=_Route("openai")), \
-            pytest.raises(ValueError, match="LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED"):
+            pytest.raises(ValueError, match="LORA_ENGINE_NO_INJECTION"):
         workflow.params_for(node, settings)
+    # H3 S2：受限的 SWAP 預設被 H3 適配器擋下（整批拒）；只選不受限的 PDMD 才放行
+    with patch("app.services.media_model_presets.current_model_selection", lambda kind, model, *a: model), \
+            patch("app.services.comfyui.dispatch.resolve_media_route", return_value=_Route("comfyui")), \
+            pytest.raises(ValueError, match="LORA_RESTRICTED"):
+        workflow.params_for(node, settings)
+    node["data"]["loraSelections"] = [{"id": f"comfyui-lora:{PDMD}", "weight": 0.7}]
     with patch("app.services.media_model_presets.current_model_selection", lambda kind, model, *a: model), \
             patch("app.services.comfyui.dispatch.resolve_media_route", return_value=_Route("comfyui")):
         kind, params = workflow.params_for(node, settings)
     assert kind == "image"
-    assert [item["lora"] for item in params["lora_selections"]] == [f"comfyui-lora:{PDMD}", f"comfyui-lora:{SWAP}"]
-    assert [item["strength_model"] for item in params["lora_selections"]] == [0.7, 0.4]
-    assert [s.name for s in parse_lora_selections(params["lora_selections"])] == [PDMD, SWAP]
+    assert [item["lora"] for item in params["lora_selections"]] == [f"comfyui-lora:{PDMD}"]
+    assert [item["strength_model"] for item in params["lora_selections"]] == [0.7]
+    assert [s.name for s in parse_lora_selections(params["lora_selections"])] == [PDMD]

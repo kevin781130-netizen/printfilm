@@ -88,7 +88,7 @@ def params_for(node, settings):
     from app.services.media_model_presets import current_model_selection
     if kind == 'text':
         if data.get('loraSelections'):
-            raise ValueError('LORA_RUNTIME_ADAPTER_NOT_IMPLEMENTED: 文字节点不支援 LoRA')
+            raise ValueError('LORA_UNSUPPORTED_KIND: 文字节点不支援 LoRA')
         return kind, {'model_id': current_model_selection(kind, data.get('writingModel') or settings.get('textModel'), settings.get('textModel')) or None}
     model_id = current_model_selection(kind, data.get('modelId') or settings.get(f'{kind}Model')) or None
     lora = {}
