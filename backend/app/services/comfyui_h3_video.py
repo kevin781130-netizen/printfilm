@@ -5,12 +5,14 @@ import asyncio
 import copy
 import json
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 from app.services.engine_channels import LOCAL_COMFYUI_VIDEO_CHANNEL_ID
+from app.services.local_video_provider import UpstreamRequestRejected
 
 MODEL_ID = "h3-t2v-basic"
 TASK_PREFIX = "comfyui:"
@@ -25,6 +27,15 @@ class ComfyUiVideoError(RuntimeError):
         self.code = code
 
 
+class ComfyPromptRejected(UpstreamRequestRejected):
+    """ComfyUI answered 4xx (not 408), e.g. prompt validation failed: nothing was queued, retry is safe.
+    The raw body is kept on .body only; str() stays fixed text."""
+
+    def __init__(self, status_code: int, body: Any) -> None:
+        super().__init__(status_code, f"comfyui rejected the prompt (HTTP {status_code})")
+        self.body = body if isinstance(body, dict) else {}
+
+
 class UrllibComfyHttp:
     def __init__(self, base_url: str = "http://127.0.0.1:8188", timeout: float = 30.0) -> None:
         self.base, self.timeout = base_url.rstrip("/"), timeout
@@ -32,8 +43,17 @@ class UrllibComfyHttp:
     def post_json(self, path: str, body: dict) -> dict:
         req = urllib.request.Request(self.base + path, data=json.dumps(body).encode("utf-8"),
                                      headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500 and exc.code != 408:
+                try:
+                    body = json.loads(exc.read().decode("utf-8", "replace"))
+                except ValueError:
+                    body = {}
+                raise ComfyPromptRejected(exc.code, body) from exc
+            raise
 
     def get_json(self, path: str) -> dict:
         with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:

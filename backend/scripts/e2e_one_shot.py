@@ -29,11 +29,15 @@ def _port_open(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-def _ensure_comfy(start: bool, wait_s: int) -> str:
-    if _port_open(8188):
+def _ensure_comfy(url: str, start: bool, wait_s: int) -> str:
+    from urllib.parse import urlsplit
+    port = urlsplit(url).port or 80
+    if _port_open(port):
         return "already-running"
     if not start:
-        raise SystemExit("ComfyUI 8188 not running (pass --start-comfy)")
+        raise SystemExit(f"ComfyUI {port} not running (pass --start-comfy)")
+    if port != 8188:
+        raise SystemExit(f"NO_LAUNCHER: no ComfyUI launcher known for port {port} (only the 8188 image install)")
     subprocess.Popen(COMFY_CMD, cwd=r"E:\Minimax-H3-Image\ComfyUI", stdout=open(Path(ARGS.out) / "comfyui.log", "ab"), stderr=subprocess.STDOUT)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
@@ -49,7 +53,7 @@ def main() -> int:
 
     out = Path(ARGS.out)
     out.mkdir(parents=True, exist_ok=True)
-    comfy = _ensure_comfy(ARGS.start_comfy, ARGS.comfy_start_timeout)
+    comfy = _ensure_comfy(ARGS.comfy_url, ARGS.start_comfy, ARGS.comfy_start_timeout)
     adapter = ComfyUiH3VideoAdapter(UrllibComfyHttp(ARGS.comfy_url, timeout=120), workflow_path=ARGS.workflow, steps=ARGS.steps)
     t0 = time.monotonic()
     res = asyncio.run(run_one_shot(ARGS.idea, out_dir=out, authorize_gpu=ARGS.authorize_gpu, adapter=adapter,
@@ -66,7 +70,7 @@ if __name__ == "__main__":
     ap.add_argument("--out", default=r"D:\AI\tmp\e2e")
     ap.add_argument("--authorize-gpu", action="store_true")
     ap.add_argument("--workflow", default=DEFAULT_WF)
-    ap.add_argument("--comfy-url", default="http://127.0.0.1:8188")
+    ap.add_argument("--comfy-url", default="http://127.0.0.1:8189")
     ap.add_argument("--start-comfy", action="store_true")
     ap.add_argument("--comfy-start-timeout", type=int, default=240)
     ap.add_argument("--wait-timeout", type=float, default=900)

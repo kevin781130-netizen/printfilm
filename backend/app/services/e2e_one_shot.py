@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,40 @@ from app.services.fl2va_manifest import Fl2vaManifestRegistry
 MANIFEST_ID = "e2e-5090-baseline"
 ROUTE_ID = "real-5090-comfyui-h3-t2v"
 ENGINE = "minimax-h3-fl2va-comfyui"
+
+
+SUMMARY_MAX = 300
+_MASKS = (
+    (re.compile(r"(?i)\b(?:bearer|token|api[_-]?key|secret|password)\b\s*[=:]?\s*\S+"), "[secret]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]+"), "[secret]"),
+    (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "[ip]"),
+    (re.compile(r"(?i)[A-Z]:\\Users\\[^\\\s'\"]+"), "[home]"),
+    (re.compile(r"/(?:home|Users)/[^/\s'\"]+"), "[home]"),
+)
+
+
+def _mask(text: str) -> str:
+    for pat, rep in _MASKS:
+        text = pat.sub(rep, text)
+    return text
+
+
+def summarize_cause(exc: BaseException | None) -> str:
+    """<=300 chars, masked: node id + class + missing value from ComfyUI node_errors; else the exception type."""
+    if exc is None:
+        return ""
+    body = getattr(exc, "body", None)
+    parts = []
+    if isinstance(body, dict) and isinstance(body.get("node_errors"), dict):
+        for node_id, ne in sorted(body["node_errors"].items(), key=lambda kv: str(kv[0])):
+            if not isinstance(ne, dict):
+                continue
+            for err in ne.get("errors") or []:
+                details = str((err or {}).get("details") or (err or {}).get("message") or "")
+                details = details.split(" not in ", 1)[0]          # drop the installed-models list
+                parts.append(f"{node_id} {ne.get('class_type', '?')}: {details}")
+    text = _mask("; ".join(parts)) if parts else type(exc).__name__
+    return text if len(text) <= SUMMARY_MAX else text[:SUMMARY_MAX - 3] + "..."
 
 
 def idea_to_shot(idea: str, *, duration: int = 2) -> dict[str, Any]:
@@ -40,7 +75,8 @@ async def run_one_shot(idea: str, *, out_dir: str | Path, authorize_gpu: bool, a
             result = await dispatch_fl2va({"manifest_id": MANIFEST_ID, "lora_refs": [], "route_log": str(log)}, shot=shot,
                                           registry=registry, authorization=authz)
         except Fl2vaDispatchError as exc:
-            return {"status": "REFUSED", "stage": exc.stage, "cause": exc.cause, "retry_safe": exc.retry_safe}
+            return {"status": "REFUSED", "stage": exc.stage, "cause": exc.cause, "retry_safe": exc.retry_safe,
+                    "cause_summary": summarize_cause(exc.__cause__)}
         try:
             name, data = await adapter.wait_for_video(result["task_id"], timeout=wait_timeout)
         except ComfyUiVideoError as exc:
