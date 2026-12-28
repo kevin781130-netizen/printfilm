@@ -44,10 +44,10 @@ def _ensure_comfy(url: str, start: bool, wait_s: int) -> str:
     subprocess.Popen(cmd, cwd=cwd, stdout=open(Path(ARGS.out) / "comfyui.log", "ab"), stderr=subprocess.STDOUT)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
-        if _port_open(8188):
+        if _port_open(port):
             return "started"
         time.sleep(3)
-    raise SystemExit(f"COMFY_START_TIMEOUT: 8188 not listening after {wait_s}s")
+    raise SystemExit(f"COMFY_START_TIMEOUT: {port} not listening after {wait_s}s")
 
 
 def main() -> int:
