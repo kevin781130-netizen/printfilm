@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, Protocol, runtime_checkable
 
 from app.services.engine_channels import LOCAL_COMFYUI_VIDEO_CHANNEL_ID, LOCAL_VIDEO_CHANNEL_ID, LOCAL_VIDEO_CHANNEL_IDS
-from app.services.fl2va_auto_route import MOCK_ROUTE_TABLE, Fl2vaRouteError, select_route
+from app.services.fl2va_auto_route import Fl2vaRouteError, manifest_route_rows, select_route
 from app.services.fl2va_generator import Fl2vaPreflightError, preflight
 
 ENGINE_CHANNELS: Mapping[str, str] = {
@@ -184,7 +184,8 @@ def _select_real(real: Any, manifest_id: str) -> tuple[dict[str, Any], Any]:
 
 def _select_table(job: Any, table: Any, manifest_id: str, registry: Any, policy: Any, decisions_path: Any,
                   inventory_path: Any) -> dict[str, Any]:
-    rows = MOCK_ROUTE_TABLE if table is _DEFAULT else table
+    # H3 S3b-2: production default is manifest-driven (empty registry fails closed; no mock fallback).
+    rows = manifest_route_rows(registry) if table is _DEFAULT else table
     if isinstance(rows, (list, tuple)):
         if not all(isinstance(r, Mapping) for r in rows):
             raise Fl2vaDispatchError("route", "ROUTE_TABLE_INVALID", "route table contains a malformed row")

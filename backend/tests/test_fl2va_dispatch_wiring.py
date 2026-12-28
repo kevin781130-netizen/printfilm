@@ -210,7 +210,9 @@ async def test_engine_without_a_local_video_channel_is_refused(reg, route_log, s
     assert (e.stage, e.cause) == ("route", "CHANNEL_UNSUPPORTED") and calls == []
 
 
-async def test_default_mock_table_has_no_registered_manifest_so_it_refuses(reg, route_log, submits):
+async def test_default_route_table_is_manifest_driven_and_refuses_without_registered_manifests(reg, route_log, submits):
+    # H3 S3b-2: default = manifest-driven rows; an empty registry fails closed (ROUTE_TABLE_EMPTY),
+    # no silent mock fallback. Assertions below stay generic: route-stage refusal, nothing submitted.
     calls, submit = submits
     e = await _err(_mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(), submit=submit))
     assert e.stage == "route" and calls == []
@@ -336,11 +338,13 @@ def test_refusals_before_submit_default_to_retry_safe():
 
 # ------------------------------------------------------------------ guards
 @pytest.mark.skipif(not (APP.parents[1] / ".git").exists(), reason="base comparison requires Git metadata")
-def test_dispatch_py_and_route_modules_are_not_modified_by_this_cut():
+def test_route_core_modules_not_modified_beyond_the_s3b2_default():
+    # W3752 intentionally changes fl2va_auto_route.py (manifest-driven default route table) and the
+    # default-table line of fl2va_dispatch.py; this guard keeps the rest of the route core
+    # (comfyui dispatch, generator, manifest) untouched since the S3-4 base.
     import subprocess
     out = subprocess.run(["git", "diff", "--name-only", "eb7d9eb", "--", "backend/app/services/comfyui/dispatch.py",
-                          "backend/app/services/fl2va_auto_route.py", "backend/app/services/fl2va_generator.py",
-                          "backend/app/services/fl2va_manifest.py"],
+                          "backend/app/services/fl2va_generator.py", "backend/app/services/fl2va_manifest.py"],
                          cwd=APP.parents[1], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == ""

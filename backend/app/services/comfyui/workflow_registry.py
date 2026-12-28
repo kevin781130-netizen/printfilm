@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .graph import combo_options, validate_prompt_against_object_info
+from .workflow_graph_convert import graph_to_template
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +141,13 @@ class WorkflowRegistry:
             return
         for path in sorted(directory.glob("*.json")):
             try:
-                self.register(_check_template(json.loads(path.read_text(encoding="utf-8")), source))
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                # H3 S3b-2: a ComfyUI UI graph (nodes/links, no workflow_id) is converted to a
+                # Template first; anything underivable fails closed into issues (never guessed).
+                if isinstance(raw, dict) and "workflow_id" not in raw \
+                        and isinstance(raw.get("nodes"), list) and isinstance(raw.get("links"), list):
+                    raw = graph_to_template(raw, filename=path.name, declared={})
+                self.register(_check_template(raw, source))
             except (OSError, ValueError) as exc:
                 self.issues.append({"file": path.name, "error": str(exc)[:300]})
                 logger.warning("ComfyUI workflow template skipped: %s (%s)", path.name, type(exc).__name__)
