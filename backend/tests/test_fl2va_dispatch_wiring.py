@@ -275,12 +275,12 @@ async def test_default_submit_refuses_when_the_model_route_is_not_the_decided_lo
 
 
 # ------------------------------------------------------------------ guards
+@pytest.mark.skipif(not (APP.parents[1] / ".git").exists(), reason="base comparison requires Git metadata")
 def test_dispatch_py_and_route_modules_are_not_modified_by_this_cut():
     import subprocess
     out = subprocess.run(["git", "diff", "--name-only", "eb7d9eb", "--", "backend/app/services/comfyui/dispatch.py",
                           "backend/app/services/fl2va_auto_route.py", "backend/app/services/fl2va_generator.py",
                           "backend/app/services/fl2va_manifest.py"],
                          cwd=APP.parents[1], capture_output=True, text=True)
-    if out.returncode != 0:
-        pytest.skip("git history unavailable in this checkout")
+    assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == ""
