@@ -144,3 +144,26 @@ async def test_failure_dumps_masked_raw_body(tmp_path, wf_path):
 async def test_no_raw_body_means_no_dump(tmp_path, wf_path):
     out = await _run(tmp_path, wf_path, TimeoutError("t"))
     assert "http_body" not in out and not list((tmp_path / "e2e").glob("http_body*"))
+
+
+def test_error_type_alone_is_a_definite_reject(monkeypatch):
+    cv, http = _post(monkeypatch, exc=_http(400, json.dumps({"error": {"type": "invalid_prompt", "message": "m"}}).encode()))
+    with pytest.raises(cv.ComfyPromptRejected):
+        http.post_json("/prompt", {})
+
+
+def test_malformed_entries_do_not_drop_valid_nodes():
+    ne = {"1": {"errors": ["oops", None, 3]}, "2": "x", **VALIDATION["node_errors"]}
+    s = _m("e2e_one_shot").summarize_cause(_m("comfyui_h3_video").ComfyPromptRejected(400, {"node_errors": ne}))
+    assert "128 CLIPLoader: clip_name 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors'" in s
+
+
+class _ExplodingBody(dict):
+    def get(self, *a, **k):
+        raise RuntimeError("boom")
+
+
+def test_body_access_that_raises_falls_back_to_type_name():
+    class Weird(Exception):
+        body = _ExplodingBody()
+    assert _m("e2e_one_shot").summarize_cause(Weird()) == "Weird"
