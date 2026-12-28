@@ -118,7 +118,7 @@ _COMFY_VALIDATION_ERROR_TYPES = frozenset({"prompt_outputs_failed_validation"})
 
 
 def _has_node_error_structure(node_errors: Any) -> bool:
-    if not isinstance(node_errors, dict) or not node_errors:
+    if not isinstance(node_errors, dict):
         return False
     return any(isinstance(v, dict) and isinstance(v.get("errors"), list) and v["errors"]
                and all(isinstance(e, dict) and isinstance(e.get("type"), str) for e in v["errors"])

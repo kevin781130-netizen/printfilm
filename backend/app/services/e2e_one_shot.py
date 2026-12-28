@@ -33,12 +33,12 @@ _SECRET_VAL = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,}\]]+)"""
 _PSEG = r"""(?:[^\s"',}\]]+|[ \t]+(?=[^\s"',}\]]))"""
 _DUMP_MASKS = (
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"), "[secret]"),
-    (re.compile(r"""(?i)(["']?)(?<![\w-])""" + _SECRET_KEY + r"""\b\1\s*[:=]\s*""" + _SECRET_VAL), "[secret]"),
+    (re.compile(r"""(?i)["']?\b""" + _SECRET_KEY + r"""\b["']?\s*[:=]\s*""" + _SECRET_VAL), "[secret]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]+"), "[secret]"),
     (re.compile(r"""(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s'",}\]]+"""), "[url]"),
     (re.compile(r"(?:\\\\){1,2}" + _PSEG + "+"), "[unc]"),
     (re.compile(r"\b[A-Za-z]:(?:\\\\|\\|/)" + _PSEG + "*"), "[path]"),
-    (re.compile(r"""(?<![A-Za-z0-9])/(?:[^\s/'",}\]]+(?:[ \t]+[^\s/'",}\]]+)*/)+""" + _PSEG + "*"), "[path]"),
+    (re.compile(r"""(?<![A-Za-z0-9])/(?:[^\s/'",}\]]+/)+""" + _PSEG + "*"), "[path]"),
     (re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
     (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "[ip]"),
 )

@@ -75,3 +75,9 @@ def test_mask_body_has_no_catastrophic_backtracking(name):
     t = time.perf_counter()
     _m("e2e_one_shot").mask_body(ADVERSARIAL[name])
     assert time.perf_counter() - t < 1.0
+
+
+@pytest.mark.parametrize("key", ["X-" + "very-long-vendor-prefix-" * 3 + "password", "my_db_password", "x-auth-token"])
+def test_long_or_prefixed_secret_keys_masked(key):
+    text = _m("e2e_one_shot").mask_body(json.dumps({key: "hunter2 value"}).encode())
+    assert "hunter2" not in text
