@@ -36,9 +36,12 @@ def _ensure_comfy(url: str, start: bool, wait_s: int) -> str:
         return "already-running"
     if not start:
         raise SystemExit(f"ComfyUI {port} not running (pass --start-comfy)")
-    if port != 8188:
-        raise SystemExit(f"NO_LAUNCHER: no ComfyUI launcher known for port {port} (only the 8188 image install)")
-    subprocess.Popen(COMFY_CMD, cwd=r"E:\Minimax-H3-Image\ComfyUI", stdout=open(Path(ARGS.out) / "comfyui.log", "ab"), stderr=subprocess.STDOUT)
+    launchers = {8188: (COMFY_CMD, r"E:\Minimax-H3-Image\ComfyUI"),
+                 8189: (["cmd", "/c", r"D:\AI\launchers\run_comfyui_h3_video.cmd"], None)}   # H3 video edition (W3631)
+    if port not in launchers:
+        raise SystemExit(f"NO_LAUNCHER: no ComfyUI launcher known for port {port}")
+    cmd, cwd = launchers[port]
+    subprocess.Popen(cmd, cwd=cwd, stdout=open(Path(ARGS.out) / "comfyui.log", "ab"), stderr=subprocess.STDOUT)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         if _port_open(8188):
