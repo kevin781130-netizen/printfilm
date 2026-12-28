@@ -1,0 +1,99 @@
+"""ComfyUI MiniMax-H3 text-to-video adapter (LocalVideoAdapter) over the existing h3_basic_t2v workflow export."""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from app.services.engine_channels import LOCAL_COMFYUI_VIDEO_CHANNEL_ID
+
+MODEL_ID = "h3-t2v-basic"
+TASK_PREFIX = "comfyui:"
+# node ids in h3_basic_t2v.json
+N_SAVE, N_RES, N_SCHED, N_SEED, N_SECONDS, N_TEXT = "92", "115", "124", "129", "133", "144"
+ASPECTS = {"16:9": "16:9 (Widescreen)", "9:16": "9:16 (Portrait)", "1:1": "1:1 (Square)"}
+
+
+class ComfyUiVideoError(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+class UrllibComfyHttp:
+    def __init__(self, base_url: str = "http://127.0.0.1:8188", timeout: float = 30.0) -> None:
+        self.base, self.timeout = base_url.rstrip("/"), timeout
+
+    def post_json(self, path: str, body: dict) -> dict:
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def get_json(self, path: str) -> dict:
+        with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def get_bytes(self, path: str) -> bytes:
+        with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:
+            return r.read()
+
+
+class ComfyUiH3VideoAdapter:
+    def __init__(self, http: Any, *, workflow_path: str | Path, steps: int = 8, megapixels: float = 0.25, seed: int = 20261228,
+                 poll_interval: float = 3.0) -> None:
+        self.http, self.workflow_path = http, Path(workflow_path)
+        self.steps, self.megapixels, self.seed, self.poll_interval = steps, megapixels, seed, poll_interval
+
+    def resolve_channel(self, model_id: str) -> str | None:
+        return LOCAL_COMFYUI_VIDEO_CHANNEL_ID if model_id == MODEL_ID else None
+
+    def build_workflow(self, *, prompt: str, duration: int, aspect_ratio: str) -> dict:
+        wf = json.loads(self.workflow_path.read_text(encoding="utf-8"))
+        wf = copy.deepcopy(wf.get("prompt", wf))
+        for node in (N_SAVE, N_RES, N_SCHED, N_SEED, N_SECONDS, N_TEXT):
+            if node not in wf:
+                raise ComfyUiVideoError("WORKFLOW_SHAPE", f"workflow node {node} missing")
+        wf[N_TEXT]["inputs"]["text"] = prompt
+        wf[N_SECONDS]["inputs"]["value"] = duration
+        wf[N_SCHED]["inputs"]["steps"] = self.steps
+        wf[N_SEED]["inputs"]["noise_seed"] = self.seed
+        wf[N_RES]["inputs"]["megapixels"] = self.megapixels
+        wf[N_RES]["inputs"]["aspect_ratio"] = ASPECTS.get(aspect_ratio, wf[N_RES]["inputs"].get("aspect_ratio"))
+        wf[N_SAVE]["inputs"]["filename_prefix"] = "e2e_one_shot/clip"
+        return wf
+
+    async def submit_video(self, *, channel_id: str, prompt: str, duration: int, resolution: str, aspect_ratio: str) -> Any:
+        wf = self.build_workflow(prompt=prompt, duration=duration, aspect_ratio=aspect_ratio)
+        res = await asyncio.to_thread(self.http.post_json, "/prompt", {"prompt": wf})
+        pid = res.get("prompt_id") if isinstance(res, dict) else None
+        return f"{TASK_PREFIX}{pid}" if isinstance(pid, str) and pid else None
+
+    async def wait_for_video(self, task_id: str, *, timeout: float) -> tuple[str, bytes]:
+        if not task_id.startswith(TASK_PREFIX):
+            raise ComfyUiVideoError("TASK_ID_INVALID", "not a comfyui task id")
+        pid = task_id[len(TASK_PREFIX):]
+        deadline = time.monotonic() + timeout
+        while True:
+            hist = await asyncio.to_thread(self.http.get_json, f"/history/{urllib.parse.quote(pid)}")
+            item = hist.get(pid) if isinstance(hist, dict) else None
+            if item:
+                status = item.get("status") or {}
+                if status.get("status_str") == "error" or status.get("completed") is False:
+                    raise ComfyUiVideoError("ENGINE_FAILED", f"comfyui status {status.get('status_str')!r}")
+                for out in (item.get("outputs") or {}).values():
+                    for key in ("videos", "gifs", "images"):
+                        for f in out.get(key) or []:
+                            if str(f.get("filename", "")).lower().endswith((".mp4", ".webm", ".mov", ".mkv")):
+                                q = urllib.parse.urlencode({"filename": f["filename"], "subfolder": f.get("subfolder", ""),
+                                                            "type": f.get("type", "output")})
+                                return f["filename"], await asyncio.to_thread(self.http.get_bytes, f"/view?{q}")
+                raise ComfyUiVideoError("NO_VIDEO_OUTPUT", "job finished without a video file")
+            if time.monotonic() >= deadline:
+                raise ComfyUiVideoError("WAIT_TIMEOUT", f"no result within {timeout}s")
+            await asyncio.sleep(self.poll_interval)

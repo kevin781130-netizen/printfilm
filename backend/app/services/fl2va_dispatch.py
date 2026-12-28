@@ -26,6 +26,7 @@ from app.services.fl2va_generator import Fl2vaPreflightError, preflight
 ENGINE_CHANNELS: Mapping[str, str] = {
     "minimax-h3-fl2va": LOCAL_VIDEO_CHANNEL_ID,
     "minimax-h3-ref2va-comfyui": LOCAL_COMFYUI_VIDEO_CHANNEL_ID,
+    "minimax-h3-fl2va-comfyui": LOCAL_COMFYUI_VIDEO_CHANNEL_ID,
 }
 _SHOT_KEYS = {"prompt", "duration", "resolution", "aspect_ratio", "model_id"}
 _ROUTE_REQUEST_KEYS = ("lora_refs", "allow_restricted", "restricted_ack_ids")
@@ -152,6 +153,37 @@ async def _dispatch_internal(job: Any, *, shot: Any, registry: Any, authorizatio
                                  "LoRA injection is not wired into dispatch yet; send lora_refs=[] for a baseline clip")
 
     manifest_id = job["manifest_id"]
+    adapter = None
+    from app.services import fl2va_real_route
+    real = fl2va_real_route.registered() if table is _DEFAULT else ()
+    if real:
+        decision, adapter = _select_real(real, manifest_id)
+    else:
+        decision = _select_table(job, table, manifest_id, registry, policy, decisions_path, inventory_path)
+
+    channel_id = ENGINE_CHANNELS.get(decision["engine"])
+    if channel_id not in LOCAL_VIDEO_CHANNEL_IDS:
+        raise Fl2vaDispatchError("route", "CHANNEL_UNSUPPORTED", f"engine {decision['engine']!r} has no local video channel")
+    if submit is None and decision.get("data_source") != "REAL":
+        raise Fl2vaDispatchError("route", "MOCK_ROUTE_REAL_SUBMIT", "a MOCK route decision may not drive the real gateway")
+    if submit is None and adapter is not None:
+        submit = adapter_submit(adapter)
+
+    _gpu_enabled("submit", "GPU_DISABLED_BEFORE_SUBMIT")
+    return await _submit(submit, channel_id, decision, clean_shot, manifest_id)
+
+
+def _select_real(real: Any, manifest_id: str) -> tuple[dict[str, Any], Any]:
+    own = sorted((r for r in real if r.manifest_id == manifest_id and r.available is True), key=lambda r: (r.est_cost, r.route_id))
+    if not own:
+        raise Fl2vaDispatchError("route", "NO_ELIGIBLE_ROUTE", "no available REAL route serves this manifest")
+    r = own[0]
+    return ({"selected": r.route_id, "engine": r.engine, "manifest_id": manifest_id, "est_cost": r.est_cost,
+             "basis": "OPERATOR_DECLARED", "data_source": "REAL", "preflight": {"ok": True}}, r.adapter)
+
+
+def _select_table(job: Any, table: Any, manifest_id: str, registry: Any, policy: Any, decisions_path: Any,
+                  inventory_path: Any) -> dict[str, Any]:
     rows = MOCK_ROUTE_TABLE if table is _DEFAULT else table
     if isinstance(rows, (list, tuple)):
         if not all(isinstance(r, Mapping) for r in rows):
@@ -167,14 +199,11 @@ async def _dispatch_internal(job: Any, *, shot: Any, registry: Any, authorizatio
         raise Fl2vaDispatchError("route", exc.code, str(exc)) from None
     if decision.get("manifest_id") != manifest_id or decision.get("preflight", {}).get("ok") is not True:
         raise Fl2vaDispatchError("route", "ROUTE_DECISION_INCONSISTENT", "route decision does not belong to this job")
+    return decision
 
-    channel_id = ENGINE_CHANNELS.get(decision["engine"])
-    if channel_id not in LOCAL_VIDEO_CHANNEL_IDS:
-        raise Fl2vaDispatchError("route", "CHANNEL_UNSUPPORTED", f"engine {decision['engine']!r} has no local video channel")
-    if submit is None and decision.get("data_source") != "REAL":
-        raise Fl2vaDispatchError("route", "MOCK_ROUTE_REAL_SUBMIT", "a MOCK route decision may not drive the real gateway")
 
-    _gpu_enabled("submit", "GPU_DISABLED_BEFORE_SUBMIT")
+async def _submit(submit: Submit | None, channel_id: str, decision: Mapping[str, Any], clean_shot: dict[str, Any],
+                  manifest_id: str) -> dict[str, Any]:
     try:
         task_id = await (submit or _default_submit())(channel_id=channel_id, decision=decision, shot=clean_shot)
     except Fl2vaDispatchError:
