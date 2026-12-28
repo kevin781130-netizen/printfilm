@@ -141,7 +141,7 @@ def test_policy_shape_is_validated():
 
 def test_result_is_path_free_except_inventory_relative_binding():
     out = ad.resolve_h3_lora(CLEARED)
-    assert set(out) == {"id", "name", "source", "sha256", "size_bytes", "restricted", "rel_path"}
+    assert set(out) == {"id", "name", "source", "sha256", "size_bytes", "restricted", "rel_path", "content_rating", "rating_decision_id"}
     assert not out["rel_path"].startswith("/") and ":" not in out["rel_path"]
 
 
