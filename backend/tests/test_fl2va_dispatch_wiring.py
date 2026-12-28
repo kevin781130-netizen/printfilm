@@ -223,11 +223,28 @@ async def test_bad_shot_is_refused_before_anything_runs(reg, route_log, submits,
     assert (e.stage, e.cause) == ("request", "SHOT_INVALID") and calls == []
 
 
-async def test_submit_exception_propagates_as_refusal_not_success(reg, route_log):
+async def test_unknown_submit_exception_is_unconfirmed_not_retry_safe(reg, route_log):
+    boom = RuntimeError("engine down")
+
     async def submit(**_):
-        raise RuntimeError("engine down")
+        raise boom
     e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
-    assert (e.stage, e.cause) == ("submit", "SUBMIT_FAILED")
+    assert (e.stage, e.cause, e.retry_safe) == ("submit", "SUBMIT_UNCONFIRMED", False) and e.__cause__ is boom
+
+
+def _rejected():
+    from app.services.local_video_provider import UpstreamRequestRejected
+    return UpstreamRequestRejected(422, "HTTP 422")
+
+
+@pytest.mark.parametrize("make", [lambda: ValueError("bad params"), _rejected])
+async def test_definitely_not_sent_is_submit_failed_retry_safe_with_cause(reg, route_log, make):
+    exc = make()
+
+    async def submit(**_):
+        raise exc
+    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    assert (e.stage, e.cause, e.retry_safe) == ("submit", "SUBMIT_FAILED", True) and e.__cause__ is exc
 
 
 @pytest.mark.parametrize("task_id", ["", None, 5])
@@ -235,7 +252,7 @@ async def test_submit_without_a_task_id_is_not_success(reg, route_log, task_id):
     async def submit(**_):
         return task_id
     e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
-    assert (e.stage, e.cause) == ("submit", "SUBMIT_NO_TASK_ID")
+    assert (e.stage, e.cause, e.retry_safe) == ("submit", "SUBMIT_NO_TASK_ID", False)
 
 
 # ------------------------------------------------------------------ default submit = existing ArkGateway local-video path
@@ -272,6 +289,34 @@ async def test_default_submit_refuses_when_the_model_route_is_not_the_decided_lo
     monkeypatch.setattr("app.services.ark.get_ark", lambda: fake)
     e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, table=[row("r-a")]))
     assert (e.stage, e.cause) == ("submit", "CHANNEL_MISMATCH") and fake.submitted == []
+
+
+class _TimeoutAfterPostArk(_FakeArk):
+    """Controllable fake: POST reaches the engine, then the read times out (ark keeps lease submit_unconfirmed)."""
+
+    def __init__(self, channel_id):
+        super().__init__(channel_id)
+        self.leases = []
+
+    async def _local_video_submit(self, route, **kw):
+        self.submitted.append((route.channel_id, kw))
+        exc = TimeoutError("read timed out after POST")
+        self.leases.append({"upstream_state": "unknown", "retention_reason": f"submit_unconfirmed:{type(exc).__name__}"})
+        raise exc
+
+
+async def test_timeout_after_post_is_submit_unconfirmed_and_never_resubmitted(reg, route_log, monkeypatch):
+    fake = _TimeoutAfterPostArk(LOCAL_VIDEO_CHANNEL_ID)
+    monkeypatch.setattr("app.services.ark.get_ark", lambda: fake)
+    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, table=[row("r-a")]))
+    assert (e.stage, e.cause, e.retry_safe) == ("submit", "SUBMIT_UNCONFIRMED", False)
+    assert isinstance(e.__cause__, TimeoutError) and str(e.__cause__) == "read timed out after POST"
+    assert len(fake.submitted) == 1
+    assert fake.leases == [{"upstream_state": "unknown", "retention_reason": "submit_unconfirmed:TimeoutError"}]
+
+
+def test_refusals_before_submit_default_to_retry_safe():
+    assert _mod().Fl2vaDispatchError("route", "X", "m").retry_safe is True
 
 
 # ------------------------------------------------------------------ guards

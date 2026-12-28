@@ -33,9 +33,20 @@ Submit = Callable[..., Awaitable[Any]]
 
 
 class Fl2vaDispatchError(ValueError):
-    def __init__(self, stage: str, cause: str, message: str) -> None:
+    """retry_safe=False means the engine MAY already hold the job (lease kept as submit_unconfirmed):
+    callers must reconcile the lease/upstream task, never blindly resubmit."""
+
+    def __init__(self, stage: str, cause: str, message: str, *, retry_safe: bool = True) -> None:
         super().__init__(f"DISPATCH_REFUSED[{stage}/{cause}]: {message}")
         self.code, self.stage, self.cause = "DISPATCH_REFUSED", stage, cause
+        self.retry_safe = retry_safe
+
+
+def _definitely_not_sent(exc: BaseException) -> bool:
+    """Mirror ArkGateway._local_video_submit: only ValueError / UpstreamRequestRejected release the lease
+    (job never accepted); every other failure keeps it as submit_unconfirmed."""
+    from app.services.local_video_provider import UpstreamRequestRejected
+    return isinstance(exc, (ValueError, UpstreamRequestRejected))
 
 
 def _nonempty(value: Any) -> bool:
@@ -100,10 +111,14 @@ async def dispatch_fl2va(job: Any, *, shot: Any, registry: Any, submit: Submit |
         task_id = await (submit or ark_local_video_submit)(channel_id=channel_id, decision=decision, shot=clean_shot)
     except Fl2vaDispatchError:
         raise
-    except Exception as exc:  # any submit failure is a refusal, never a success
-        raise Fl2vaDispatchError("submit", "SUBMIT_FAILED", f"{type(exc).__name__}: {exc}") from None
+    except Exception as exc:  # never a success; split "definitely not sent" from "outcome unknown"
+        if _definitely_not_sent(exc):
+            raise Fl2vaDispatchError("submit", "SUBMIT_FAILED", f"{type(exc).__name__}: {exc}") from exc
+        raise Fl2vaDispatchError("submit", "SUBMIT_UNCONFIRMED",
+                                 f"{type(exc).__name__}: {exc}; engine may hold the job, reconcile before retry",
+                                 retry_safe=False) from exc
     if not _nonempty(task_id):
-        raise Fl2vaDispatchError("submit", "SUBMIT_NO_TASK_ID", "submit returned no task id")
+        raise Fl2vaDispatchError("submit", "SUBMIT_NO_TASK_ID", "submit returned no task id", retry_safe=False)
 
     return {"task_id": task_id, "channel_id": channel_id, "route_id": decision["selected"], "engine": decision["engine"],
             "manifest_id": manifest_id, "est_cost": decision["est_cost"], "estimated": True, "basis": decision["basis"],
