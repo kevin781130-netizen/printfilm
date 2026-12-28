@@ -120,3 +120,14 @@ def test_dispatch_py_is_unchanged_from_the_s3_2_base():
 def test_the_caller_checks_the_flag_before_the_dispatch_gate():
     src = Path(studio_generation.__file__).read_text(encoding="utf-8")
     assert src.index("check_allow_restricted(") < src.index("lora_dispatch_blocker(kind")
+
+
+# ------------------------------------------------------------------ error MESSAGE text (not only the code)
+def test_error_messages_are_pinned_not_just_codes():
+    from app.services.h3_lora_grant import check_allow_restricted
+    with pytest.raises(ValueError) as e1:
+        check_allow_restricted(1)
+    assert str(e1.value) == "LORA_ALLOW_RESTRICTED_INVALID: allow_restricted must be a bool"
+    with pytest.raises(ValueError) as e2:
+        parse_lora_grant("maybe", "")
+    assert str(e2.value) == "LORA_ALLOW_RESTRICTED_INVALID: allow_restricted must be exactly 'true' or 'false'"
