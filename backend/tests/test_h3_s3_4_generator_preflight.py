@@ -299,6 +299,10 @@ def test_preflight_does_not_mutate_inputs_registry_or_decision_file(reg, decisio
     assert json.dumps(j, sort_keys=True) == snapshot and reg.entries() == entries and decisions.read_bytes() == raw
 
 
+@pytest.mark.skipif(
+    not (Path(__file__).resolve().parents[2] / ".git").exists(),
+    reason="dispatch history comparison requires Git metadata",
+)
 def test_dispatch_py_is_unchanged_from_the_s3_3_base():
     root = Path(__file__).resolve().parents[2]
     assert subprocess.run(["git", "diff", "--quiet", "60c0a92", "HEAD", "--", "backend/app/services/comfyui/dispatch.py"], cwd=root).returncode == 0

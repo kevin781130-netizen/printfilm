@@ -107,6 +107,10 @@ def test_grant_for_one_request_does_not_leak_into_the_next():
 
 
 # ------------------------------------------------------------------ scope guards
+@pytest.mark.skipif(
+    not (Path(__file__).resolve().parents[2] / ".git").exists(),
+    reason="dispatch history comparison requires Git metadata",
+)
 def test_dispatch_py_is_unchanged_from_the_s3_2_base():
     root = Path(__file__).resolve().parents[2]
     out = subprocess.run(["git", "diff", "--quiet", "2bb64d5", "HEAD", "--", "backend/app/services/comfyui/dispatch.py"], cwd=root)

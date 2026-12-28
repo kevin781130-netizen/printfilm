@@ -254,6 +254,10 @@ def test_inputs_and_registry_are_not_mutated_and_results_are_copies(reg):
     assert copy.deepcopy(MOCK_ROUTE_TABLE) == MOCK_ROUTE_TABLE
 
 
+@pytest.mark.skipif(
+    not (Path(__file__).resolve().parents[2] / ".git").exists(),
+    reason="dispatch history comparison requires Git metadata",
+)
 def test_dispatch_py_is_unchanged_from_the_s3_4_base():
     root = Path(__file__).resolve().parents[2]
     assert subprocess.run(["git", "diff", "--quiet", "da74b35", "HEAD", "--", "backend/app/services/comfyui/dispatch.py"], cwd=root).returncode == 0
