@@ -1190,7 +1190,7 @@ function PrintfilmStudioWorkspace() {
     if (generationRunningRef.current.has(submittingId) || (action !== 'compose' && !liveComposerPrompt.trim())) return
     if (action !== 'compose' && ratingFilenames !== '[]') {
       if (!currentRating || currentRating.failed) {
-        reportError('???? LoRA ?????????????? LoRA?')
+        reportError('無法確認所選 LoRA 的分級狀態，已阻擋送出；請稍後重試，或先移除該 LoRA。')
         return
       }
       if (currentRating.ids.length && !validRatingGrant) {

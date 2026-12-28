@@ -38,7 +38,7 @@ export function LoraRatingCardDialog({ ids, api, onGranted, onClose }: {
     if (!card || !answers) { setError('請逐項勾選並選擇分級'); return }
     setBusy(true); setError('')
     try {
-      const grant = grantFromConfirmed(await api.confirm(card.card_id, answers))
+      const grant = grantFromConfirmed(await api.confirm(card.card_id, answers), ids)
       if (!grant) { setError('後端回應無效，未取得授權'); return }
       onGranted(grant)
     } catch (e) { setError(errorText(e)) } finally { setBusy(false) }

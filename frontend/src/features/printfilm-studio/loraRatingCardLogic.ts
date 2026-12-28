@@ -39,13 +39,19 @@ export function buildAnswers(card: LoraRatingCard, draft: Draft): LoraRatingCard
   return card.items.map((item) => ({ id: item.id, checked: true, content_rating: draft[item.id].content_rating as ContentRating }))
 }
 
-/** 只有 confirm 結果嚴格有效（allow_restricted 真 true、ack ids 為非空字串陣列）才轉成生成授權；否則 null＝維持拒絕。 */
-export function grantFromConfirmed(result: unknown): LoraGrant | null {
+/** 只有 confirm 結果嚴格有效（allow_restricted 真 true、ack ids 為非空字串陣列）才轉成生成授權；否則 null＝維持拒絕。
+ *  帶入 expectedIds（伺服器查詢出的 restricted id）時，ack 集合必須與其完全一致（不多、不少、不重複），否則一律拒絕。 */
+export function grantFromConfirmed(result: unknown, expectedIds?: readonly string[]): LoraGrant | null {
   if (!result || typeof result !== 'object') return null
   const r = result as { status?: unknown; allow_restricted?: unknown; restricted_ack_ids?: unknown }
   if (r.status !== 'confirmed' || r.allow_restricted !== true) return null
   const ids = r.restricted_ack_ids
   if (!Array.isArray(ids) || !ids.length || !ids.every((i) => typeof i === 'string' && i.length > 0)) return null
+  if (expectedIds !== undefined) {
+    const expected = new Set(expectedIds)
+    const acked = new Set<string>(ids)
+    if (!expected.size || acked.size !== ids.length || expected.size !== acked.size || ![...expected].every((id) => acked.has(id))) return null
+  }
   return { allowRestricted: true, restrictedAckIds: [...ids] }
 }
 

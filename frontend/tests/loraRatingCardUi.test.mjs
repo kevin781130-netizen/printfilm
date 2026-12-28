@@ -119,3 +119,33 @@ test('dialog component enforces the ticks client-side and never auto-confirms', 
   assert.match(src, /cancel\(/)
   assert.doesNotMatch(src, /checked=\{true\}|defaultChecked/)
 })
+
+test('ack set must equal the server-resolved restricted ids exactly', () => {
+  const expected = ['h3s1-008', 'h3s1-058']
+  assert.deepEqual(grantFromConfirmed(confirmed(), expected), { allowRestricted: true, restrictedAckIds: ['h3s1-008', 'h3s1-058'] })
+  assert.deepEqual(grantFromConfirmed(confirmed(), ['h3s1-058', 'h3s1-008']), { allowRestricted: true, restrictedAckIds: ['h3s1-008', 'h3s1-058'] })
+  for (const [ack, want] of [
+    [['h3s1-008'], expected],                                   // 少
+    [['h3s1-008', 'h3s1-058', 'h3s1-099'], expected],           // 多
+    [['h3s1-008', 'h3s1-099'], expected],                       // 不同
+    [['h3s1-008', 'h3s1-008'], ['h3s1-008', 'h3s1-058']],       // 重複湊數
+    [['h3s1-008', 'h3s1-008'], ['h3s1-008']],                   // 重複
+    [['h3s1-008'], []],                                         // 查詢結果為空
+  ]) {
+    assert.ok(grantFromConfirmed(confirmed({ restricted_ack_ids: ack }), want) === null, JSON.stringify([ack, want]))
+  }
+})
+
+test('dialog passes the server-resolved ids into the consistency check', () => {
+  const src = readFileSync(new URL('../src/features/printfilm-studio/LoraRatingCardDialog.tsx', import.meta.url), 'utf8')
+  assert.match(src, /grantFromConfirmed\(await api\.confirm\(card\.card_id, answers\), ids\)/)
+})
+
+test('no garbled placeholder strings remain in the studio page and the rating-card sources', () => {
+  const page = readFileSync(new URL('../src/features/printfilm-studio/PrintfilmStudioPage.tsx', import.meta.url), 'utf8')
+  assert.ok(!/\?{4,}/.test(page))
+  assert.match(page, /reportError\('無法確認所選 LoRA 的分級狀態，已阻擋送出；請稍後重試，或先移除該 LoRA。'\)/)
+  for (const f of ['LoraRatingCardDialog.tsx', 'loraRatingCardLogic.ts', '../../api/loraRatingCards.ts']) {
+    assert.ok(!/\?{4,}/.test(readFileSync(new URL(`../src/features/printfilm-studio/${f}`, import.meta.url), 'utf8')), f)
+  }
+})
