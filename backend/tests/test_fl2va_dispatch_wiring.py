@@ -1,0 +1,286 @@
+"""Launch cut 2: FL2VA dispatch caller chain.
+
+dispatch_fl2va(job) -> preflight (fail-closed) -> route decision via fl2va_auto_route.select_route
+-> engine -> local video channel -> existing ArkGateway local-video submit path.
+Every failure stops before submit; nothing downgrades to a default route. No LoRA injection, no PointFlux, no real GPU.
+"""
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+
+from app.printfilm_studio import h3_model_inventory as inv
+from app.services.engine_channels import LOCAL_COMFYUI_VIDEO_CHANNEL_ID, LOCAL_VIDEO_CHANNEL_ID
+from app.services.fl2va_manifest import Fl2vaManifestRegistry
+
+APP = Path(__file__).resolve().parents[1] / "app"
+ENV = "FILMPRINT_H3_RATING_DECISIONS"
+CLEARED, CLEARED2, SWAP = "h3s1-009", "h3s1-060", "h3s1-008"
+SHOT = {"prompt": "rainy alley, courier turns", "duration": 5, "resolution": "480p", "aspect_ratio": "9:16", "model_id": "local-video-model"}
+
+
+def _by_id():
+    return {e["id"]: e for e in inv.load_h3_inventory()["entries"]}
+
+
+def mref(i, rating="general"):
+    return {"id": i, "sha256": _by_id()[i]["sha256"], "content_rating": rating}
+
+
+def jref(i):
+    return {"id": i, "sha256": _by_id()[i]["sha256"]}
+
+
+def row(route_id, engine="minimax-h3-fl2va", manifest_id="m-a", cost=1.0, available=True):
+    return {"route_id": route_id, "engine": engine, "manifest_id": manifest_id, "est_cost": cost, "est_available": available,
+            "basis": "ESTIMATED", "source": "MOCK"}
+
+
+@pytest.fixture
+def decisions(tmp_path, monkeypatch):
+    p = tmp_path / "decisions.jsonl"
+    rec = {"id": SWAP, "sha256": _by_id()[SWAP]["sha256"], "content_rating": "general", "decided_at": "2026-12-28T00:41:47Z",
+           "confirmer": "user", "rating_source": "operator_review", "rating_decision_id": f"card-direct:{SWAP}"}
+    p.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    monkeypatch.setenv(ENV, str(p))
+    return p
+
+
+@pytest.fixture
+def reg(decisions):
+    r = Fl2vaManifestRegistry()
+    r.register({"manifest_id": "m-a", "lora_refs": [mref(CLEARED), mref(CLEARED2), mref(SWAP)]})
+    r.register({"manifest_id": "m-b", "lora_refs": [mref(CLEARED)]})
+    return r
+
+
+@pytest.fixture
+def route_log(tmp_path):
+    p = tmp_path / "route.log"
+    p.write_text("route log\n", encoding="utf-8")
+    return str(p)
+
+
+@pytest.fixture
+def submits():
+    calls = []
+
+    async def submit(*, channel_id, decision, shot):
+        calls.append({"channel_id": channel_id, "decision": decision, "shot": dict(shot)})
+        return "local-video-task-1"
+
+    return calls, submit
+
+
+def job(route_log, **over):
+    j = {"manifest_id": "m-a", "lora_refs": [], "gpu_authorized": True, "route_log": route_log}
+    j.update(over)
+    return j
+
+
+def _mod():
+    from app.services import fl2va_dispatch
+    return fl2va_dispatch
+
+
+async def _err(coro):
+    mod = _mod()
+    with pytest.raises(mod.Fl2vaDispatchError) as e:
+        await coro
+    return e.value
+
+
+# ------------------------------------------------------------------ red evidence: a consumer must exist
+def _importers(module: str) -> set[str]:
+    hits = set()
+    for path in APP.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            if module in names:
+                hits.add(path.relative_to(APP).as_posix())
+    return hits
+
+
+def test_auto_route_has_a_dispatch_consumer():
+    assert "services/fl2va_dispatch.py" in _importers("app.services.fl2va_auto_route")
+
+
+def test_dispatch_consumer_also_calls_preflight_directly():
+    assert "services/fl2va_dispatch.py" in _importers("app.services.fl2va_generator")
+
+
+# ------------------------------------------------------------------ happy path
+async def test_dispatch_runs_preflight_then_route_then_local_video_submit(reg, route_log, submits):
+    calls, submit = submits
+    out = await _mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit,
+                                      table=[row("r-a", cost=2.0), row("r-other", manifest_id="m-b", cost=0.5)])
+    assert out["task_id"] == "local-video-task-1"
+    assert out["channel_id"] == LOCAL_VIDEO_CHANNEL_ID and out["route_id"] == "r-a" and out["manifest_id"] == "m-a"
+    assert out["estimated"] is True and out["basis"] == "ESTIMATED" and out["data_source"] == "MOCK"
+    assert len(calls) == 1 and calls[0]["channel_id"] == LOCAL_VIDEO_CHANNEL_ID and calls[0]["shot"] == SHOT
+    assert calls[0]["decision"]["selected"] == "r-a"          # the cheaper m-b route is not this job's manifest
+
+
+async def test_ref2va_comfyui_engine_maps_to_the_comfyui_video_channel(reg, route_log, submits):
+    calls, submit = submits
+    out = await _mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit,
+                                      table=[row("r-c", engine="minimax-h3-ref2va-comfyui")])
+    assert out["channel_id"] == LOCAL_COMFYUI_VIDEO_CHANNEL_ID and calls[0]["channel_id"] == LOCAL_COMFYUI_VIDEO_CHANNEL_ID
+
+
+# ------------------------------------------------------------------ fail-closed: nothing reaches submit
+@pytest.mark.parametrize("over, stage, cause", [
+    ({"manifest_id": "nope"}, "preflight", "MANIFEST_NOT_REGISTERED"),
+    ({"lora_refs": [{"id": CLEARED, "sha256": "0" * 64}]}, "preflight", "LORA_SHA_MISMATCH"),
+    ({"allow_restricted": 1}, "preflight", "LORA_ALLOW_RESTRICTED_INVALID"),
+    ({"gpu_authorized": "true"}, "preflight", "PREFLIGHT_JOB_INVALID"),
+])
+async def test_preflight_failure_stops_before_routing_and_submit(reg, route_log, submits, monkeypatch, over, stage, cause):
+    calls, submit = submits
+    mod = _mod()
+    routed = []
+    monkeypatch.setattr(mod, "select_route", lambda *a, **k: routed.append(1))
+    e = await _err(mod.dispatch_fl2va(job(route_log, **over), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    assert (e.code, e.stage, e.cause) == ("DISPATCH_REFUSED", stage, cause)
+    assert calls == [] and routed == []
+
+
+async def test_restricted_lora_without_grant_is_refused_by_preflight(reg, route_log, submits):
+    calls, submit = submits
+    e = await _err(_mod().dispatch_fl2va(job(route_log, lora_refs=[jref(SWAP)]), shot=SHOT, registry=reg, submit=submit,
+                                         table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("preflight", "LORA_RESTRICTED") and calls == []
+
+
+@pytest.mark.parametrize("over", [{"gpu_authorized": False}, {"route_log": None}, {"gpu_authorized": None}])
+async def test_gpu_not_enabled_by_preflight_refuses_dispatch(reg, route_log, submits, over):
+    calls, submit = submits
+    j = job(route_log)
+    for k, v in over.items():
+        if v is None:
+            j.pop(k)
+        else:
+            j[k] = v
+    e = await _err(_mod().dispatch_fl2va(j, shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("preflight", "GPU_NOT_ENABLED") and calls == []
+
+
+async def test_missing_route_log_file_refuses_dispatch(reg, route_log, submits):
+    calls, submit = submits
+    e = await _err(_mod().dispatch_fl2va(job(route_log + ".missing"), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("preflight", "GPU_NOT_ENABLED") and calls == []
+
+
+@pytest.mark.parametrize("table, cause", [
+    ([row("r-a", available=False)], "NO_ELIGIBLE_ROUTE"),
+    ([row("r-a", engine="mystery-engine")], "NO_ELIGIBLE_ROUTE"),
+    ([row("r-other", manifest_id="m-b")], "ROUTE_TABLE_EMPTY"),        # no route serves this job's manifest: never borrow another
+    ([row("r-a", cost=float("nan"))], "ROUTE_TABLE_INVALID"),
+])
+async def test_route_failure_never_downgrades_and_never_submits(reg, route_log, submits, table, cause):
+    calls, submit = submits
+    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=table))
+    assert (e.code, e.stage, e.cause) == ("DISPATCH_REFUSED", "route", cause) and calls == []
+
+
+@pytest.mark.parametrize("mapping", [{}, {"minimax-h3-fl2va": "ark-cloud"}, {"minimax-h3-fl2va": None}])
+async def test_engine_without_a_local_video_channel_is_refused(reg, route_log, submits, monkeypatch, mapping):
+    calls, submit = submits
+    mod = _mod()
+    monkeypatch.setattr(mod, "ENGINE_CHANNELS", mapping)
+    e = await _err(mod.dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("route", "CHANNEL_UNSUPPORTED") and calls == []
+
+
+async def test_default_mock_table_has_no_registered_manifest_so_it_refuses(reg, route_log, submits):
+    calls, submit = submits
+    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit))
+    assert e.stage == "route" and calls == []
+
+
+async def test_lora_refs_are_refused_because_injection_is_out_of_scope(reg, route_log, submits):
+    calls, submit = submits
+    e = await _err(_mod().dispatch_fl2va(job(route_log, lora_refs=[jref(CLEARED)]), shot=SHOT, registry=reg, submit=submit,
+                                         table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("scope", "LORA_INJECTION_NOT_WIRED") and calls == []
+
+
+@pytest.mark.parametrize("bad", [
+    None, {}, {**SHOT, "prompt": "  "}, {**SHOT, "duration": 0}, {**SHOT, "duration": True}, {**SHOT, "duration": 16},
+    {**SHOT, "extra": 1}, {k: v for k, v in SHOT.items() if k != "model_id"},
+])
+async def test_bad_shot_is_refused_before_anything_runs(reg, route_log, submits, bad):
+    calls, submit = submits
+    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=bad, registry=reg, submit=submit, table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("request", "SHOT_INVALID") and calls == []
+
+
+async def test_submit_exception_propagates_as_refusal_not_success(reg, route_log):
+    async def submit(**_):
+        raise RuntimeError("engine down")
+    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("submit", "SUBMIT_FAILED")
+
+
+@pytest.mark.parametrize("task_id", ["", None, 5])
+async def test_submit_without_a_task_id_is_not_success(reg, route_log, task_id):
+    async def submit(**_):
+        return task_id
+    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("submit", "SUBMIT_NO_TASK_ID")
+
+
+# ------------------------------------------------------------------ default submit = existing ArkGateway local-video path
+class _Route:
+    def __init__(self, channel_id):
+        self.channel_id = channel_id
+
+
+class _FakeArk:
+    def __init__(self, channel_id):
+        self.channel_id, self.resolved, self.submitted = channel_id, [], []
+
+    def _resolve_ark_route(self, capability, model_id):
+        self.resolved.append((capability, model_id))
+        return _Route(self.channel_id) if self.channel_id else None
+
+    async def _local_video_submit(self, route, **kw):
+        self.submitted.append((route.channel_id, kw))
+        return "local-video:abc"
+
+
+async def test_default_submit_uses_ark_local_video_submit_on_the_decided_channel(reg, route_log, monkeypatch):
+    fake = _FakeArk(LOCAL_VIDEO_CHANNEL_ID)
+    monkeypatch.setattr("app.services.ark.get_ark", lambda: fake)
+    out = await _mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, table=[row("r-a")])
+    assert out["task_id"] == "local-video:abc"
+    assert fake.resolved == [("video", "local-video-model")]
+    assert fake.submitted == [(LOCAL_VIDEO_CHANNEL_ID, {"prompt": SHOT["prompt"], "duration": 5, "resolution": "480p", "aspect_ratio": "9:16"})]
+
+
+@pytest.mark.parametrize("resolved", [None, "ark-cloud", LOCAL_COMFYUI_VIDEO_CHANNEL_ID])
+async def test_default_submit_refuses_when_the_model_route_is_not_the_decided_local_channel(reg, route_log, monkeypatch, resolved):
+    fake = _FakeArk(resolved)
+    monkeypatch.setattr("app.services.ark.get_ark", lambda: fake)
+    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("submit", "CHANNEL_MISMATCH") and fake.submitted == []
+
+
+# ------------------------------------------------------------------ guards
+def test_dispatch_py_and_route_modules_are_not_modified_by_this_cut():
+    import subprocess
+    out = subprocess.run(["git", "diff", "--name-only", "eb7d9eb", "--", "backend/app/services/comfyui/dispatch.py",
+                          "backend/app/services/fl2va_auto_route.py", "backend/app/services/fl2va_generator.py",
+                          "backend/app/services/fl2va_manifest.py"],
+                         cwd=APP.parents[1], capture_output=True, text=True)
+    if out.returncode != 0:
+        pytest.skip("git history unavailable in this checkout")
+    assert out.stdout.strip() == ""
