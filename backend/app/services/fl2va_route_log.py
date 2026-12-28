@@ -120,6 +120,12 @@ class RouteLog:
                 try:
                     _lock(fd)
                     try:
+                        size = os.fstat(fd).st_size
+                        if size:
+                            os.lseek(fd, size - 1, os.SEEK_SET)
+                            if os.read(fd, 1) != b"\n":
+                                # W3714 P3-3: a torn tail (crash/partial write) must never be glued onto
+                                raise RouteLogError("route log does not end with a newline; refusing to append")
                         os.lseek(fd, 0, os.SEEK_END)
                         os.write(fd, data)   # one write under the lock: lines never interleave
                         os.fsync(fd)

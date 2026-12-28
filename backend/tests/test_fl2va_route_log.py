@@ -255,3 +255,71 @@ def test_engines_counts_only_submitted_dispatches(log):
     log.append(OK)
     log.append({**REFUSED, "engine": "minimax-h3-ref2va-comfyui"})
     assert log.engines("m-a") == ["minimax-h3-fl2va"]
+
+
+# ---- W3714 P3-3: file-tail tear guard --------------------------------------------------------------------
+def test_append_rejects_half_line_tear(tmp_path):
+    log = rl.RouteLog(tmp_path / "routes.jsonl", clock=clock)
+    log.ensure()
+    with open(log.path, "ab") as f:
+        f.write(b'{"partial": no closing brace')          # torn tail: not LF-terminated
+    torn = log.path.read_bytes()
+    with pytest.raises(rl.RouteLogError, match="does not end with a newline"):
+        log.append(OK)
+    assert log.path.read_bytes() == torn                   # nothing glued onto the torn line
+
+
+def test_append_after_final_lf_still_succeeds(tmp_path):
+    log = rl.RouteLog(tmp_path / "routes.jsonl", clock=clock)
+    log.append(OK)                                          # normal LF-terminated file
+    log.append(REFUSED)                                     # append must still work
+    assert [r["outcome"] for r in log.read()] == ["SUBMITTED", "REFUSED"]
+
+
+def test_append_to_empty_file_succeeds(tmp_path):
+    log = rl.RouteLog(tmp_path / "routes.jsonl", clock=clock)
+    log.ensure()                                            # 0-byte file exists
+    log.append(OK)                                          # first line on an empty file is fine
+    assert log.read()[0]["manifest_id"] == OK["manifest_id"]
+
+
+# ---- W3714 P3-4: unregistered manifest id is never logged raw --------------------------------------------
+BAD_ID = "../evil/path manifest with token=abc123"
+SAFE_ID_RE = r"len\d+:sha256:[0-9a-f]{12}"
+
+
+def _unregistered(tmp_path):
+    log = rl.RouteLog(tmp_path / "routes.jsonl", clock=clock)
+    reg = Fl2vaManifestRegistry()                            # empty registry: nothing registered
+
+    async def never(*a, **k):
+        raise AssertionError("dispatcher must not run for unregistered manifests")
+
+    return log, reg, never
+
+
+def test_unregistered_manifest_id_masked_in_log(tmp_path):
+    log, reg, never = _unregistered(tmp_path)
+    with pytest.raises(d.Fl2vaDispatchError) as ei:
+        asyncio.run(wc._run_internal(BAD_ID, {}, registry=reg, authorization=AUTH, log=log, dispatcher=never))
+    assert ei.value.cause == "MANIFEST_NOT_REGISTERED"
+    rows = log.read()
+    assert len(rows) == 1 and rows[0]["outcome"] == "REFUSED"
+    import re as _re
+    assert _re.fullmatch(SAFE_ID_RE, rows[0]["manifest_id"]), rows[0]["manifest_id"]
+    text = log.path.read_text(encoding="utf-8")
+    assert "token=abc123" not in text and "evil" not in text and BAD_ID not in text
+
+
+def test_registered_manifest_id_still_logged_as_is(tmp_path):
+    log, reg, never = _unregistered(tmp_path)
+    reg._entries["m-reg"] = {"manifest_id": "m-reg"}
+
+    result = {**OK, "manifest_id": "m-reg"}
+
+    async def ok_dispatch(job, shot=None, registry=None, authorization=None):
+        return result
+
+    out = asyncio.run(wc._run_internal("m-reg", {}, registry=reg, authorization=AUTH, log=log, dispatcher=ok_dispatch))
+    rows = log.read()
+    assert rows[-1]["manifest_id"] == "m-reg" and out["route_logged"] is True
