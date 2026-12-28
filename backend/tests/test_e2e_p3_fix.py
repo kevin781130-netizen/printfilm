@@ -12,7 +12,12 @@ from tests.test_e2e_one_shot import FakeComfy, _adapter, _clean_real_routes, _m,
 NODE_ERRORS = {"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"},
                "node_errors": {
                    "128": {"class_type": "CLIPLoader", "errors": [{"type": "value_not_in_list", "message": "Value not in list",
-                           "details": "clip_name: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors' not in ['clip_l.safetensors']"}]},
+                           "details": "clip_name: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors' not in ['clip_l.safetensors', 'p-h3-image_text_encoder_w4a8.safetensors']"}]},
+                   # 119/120 mirror comfyui.log:375/:379 (W3629 run) -- real HTTP JSON body still NOT VERIFIED
+                   "119": {"class_type": "VAELoader", "errors": [{"type": "value_not_in_list", "message": "Value not in list",
+                           "details": "vae_name: 'minimax_h3_video_vae_fp16.safetensors' not in ['minimax_h3_image_vae_fp16.safetensors', 'taef1', 'taesdxl', 'taesd', 'taesd3', 'pixel_space']"}]},
+                   "120": {"class_type": "VAELoader", "errors": [{"type": "value_not_in_list", "message": "Value not in list",
+                           "details": "vae_name: 'minimax_h3_audio_vae_fp32.safetensors' not in ['minimax_h3_image_vae_fp16.safetensors', 'taef1', 'taesdxl', 'taesd', 'taesd3', 'pixel_space']"}]},
                    "127": {"class_type": "UNETLoader", "errors": [{"type": "value_not_in_list", "message": "Value not in list",
                            "details": "unet_name: 'C:\\Users\\alice\\models\\x.safetensors' not in ['a']"}]},
                    "9": {"class_type": "Loader", "errors": [{"details": "token=sk-SECRET123 Bearer abcDEF123456 at 10.0.0.9:8188 /home/bob/m"}]},
@@ -68,7 +73,8 @@ async def test_validation_reject_is_submit_failed_retry_safe_with_masked_summary
     assert (out["status"], out["cause"], out["retry_safe"]) == ("REFUSED", "SUBMIT_FAILED", True)
     s = out["cause_summary"]
     assert len(s) <= 300 and "128 CLIPLoader" in s and "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors" in s
-    for leak in ("alice", "SECRET123", "abcDEF123456", "10.0.0.9", "bob", "clip_l.safetensors"):
+    assert "119 VAELoader: vae_name 'minimax_h3_video_vae_fp16.safetensors'" in s
+    for leak in ("alice", "SECRET123", "abcDEF123456", "10.0.0.9", "bob", "clip_l.safetensors", "p-h3-image_text_encoder", "taesd"):
         assert leak not in s
 
 

@@ -94,12 +94,29 @@ def adapt_workflow(wf: dict, info: Any) -> dict:
 
 
 class ComfyPromptRejected(UpstreamRequestRejected):
-    """ComfyUI answered 4xx (not 408), e.g. prompt validation failed: nothing was queued, retry is safe.
-    The raw body is kept on .body only; str() stays fixed text."""
+    """ComfyUI /prompt answered 4xx with its own validation shape (error.type or node_errors): nothing was queued,
+    retry is safe. Raw body kept on .body/.raw_body only; str() stays fixed text."""
 
-    def __init__(self, status_code: int, body: Any) -> None:
+    def __init__(self, status_code: int, body: Any, *, raw_body: bytes | None = None) -> None:
         super().__init__(status_code, f"comfyui rejected the prompt (HTTP {status_code})")
         self.body = body if isinstance(body, dict) else {}
+        self.raw_body = raw_body
+
+
+class ComfyResponseUnknown(RuntimeError):
+    """A response we cannot attribute (non-ComfyUI 4xx, truncated/unparsable 2xx): the job MAY be queued -> unconfirmed."""
+
+    def __init__(self, status_code: int, raw_body: bytes | None) -> None:
+        super().__init__(f"comfyui response not understood (HTTP {status_code})")
+        self.status_code, self.raw_body = status_code, raw_body
+
+
+def is_comfy_validation_body(body: Any) -> bool:
+    if not isinstance(body, dict):
+        return False
+    err = body.get("error")
+    return (isinstance(err, dict) and isinstance(err.get("type"), str) and bool(err["type"])) \
+        or isinstance(body.get("node_errors"), dict)
 
 
 class UrllibComfyHttp:
@@ -111,15 +128,22 @@ class UrllibComfyHttp:
                                      headers={"Content-Type": "application/json"}, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                return json.loads(r.read().decode("utf-8"))
+                raw = r.read()
         except urllib.error.HTTPError as exc:
             if 400 <= exc.code < 500 and exc.code != 408:
+                raw = exc.read()
                 try:
-                    body = json.loads(exc.read().decode("utf-8", "replace"))
+                    parsed = json.loads(raw.decode("utf-8"))
                 except ValueError:
-                    body = {}
-                raise ComfyPromptRejected(exc.code, body) from exc
+                    parsed = None
+                if is_comfy_validation_body(parsed):
+                    raise ComfyPromptRejected(exc.code, parsed, raw_body=raw) from exc
+                raise ComfyResponseUnknown(exc.code, raw) from exc
             raise
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError as exc:                     # 2xx but truncated/garbled: the prompt may be queued
+            raise ComfyResponseUnknown(200, raw) from exc
 
     def get_json(self, path: str) -> dict:
         with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:

@@ -18,37 +18,74 @@ ENGINE = "minimax-h3-fl2va-comfyui"
 
 
 SUMMARY_MAX = 300
-_MASKS = (
-    (re.compile(r"(?i)\b(?:bearer|token|api[_-]?key|secret|password)\b\s*[=:]?\s*\S+"), "[secret]"),
+BODY_DUMP_MAX = 64 * 1024
+# whitelist: only node id, class name, field name and a model *basename* are ever echoed
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_]{1,32}$")
+_SAFE_CLASS = re.compile(r"^[A-Za-z][A-Za-z0-9_ .-]{0,63}$")
+_FIELD = re.compile(r"^([a-z_][a-z0-9_]{0,63}): ")
+_QUOTED = re.compile(r"'([^']*)'")
+_SAFE_BASENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+# blacklist masks, used only for the raw-body dump file
+_DUMP_MASKS = (
+    (re.compile(r"(?i)\b(?:bearer|token|api[_-]?key|secret|password)\b\s*[=:]?\s*[^\s'\",}]+"), "[secret]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]+"), "[secret]"),
+    (re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\",}\]]+"), "[url]"),
+    (re.compile(r"(?:\\\\){1,2}[^\s'\",}\]]+"), "[unc]"),
+    (re.compile(r"\b[A-Za-z]:(?:\\\\|\\|/)[^\s'\",}\]]*"), "[path]"),
+    (re.compile(r"(?<![A-Za-z0-9])/(?:[^\s/'\",}\]]+/)+[^\s'\",}\]]*"), "[path]"),
+    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
     (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "[ip]"),
-    (re.compile(r"(?i)[A-Z]:\\Users\\[^\\\s'\"]+"), "[home]"),
-    (re.compile(r"/(?:home|Users)/[^/\s'\"]+"), "[home]"),
 )
 
 
-def _mask(text: str) -> str:
-    for pat, rep in _MASKS:
-        text = pat.sub(rep, text)
-    return text
+def _basename(value: str) -> str | None:
+    base = re.split(r"[\\/]", value)[-1]
+    return base if _SAFE_BASENAME.match(base) else None
+
+
+def _summarize_node_errors(node_errors: dict) -> list[str]:
+    parts = []
+    for node_id, ne in sorted(node_errors.items(), key=lambda kv: str(kv[0])):
+        if not isinstance(ne, dict):
+            continue
+        nid = str(node_id) if _SAFE_ID.match(str(node_id)) else "?"
+        cls = ne.get("class_type")
+        cls = cls if isinstance(cls, str) and _SAFE_CLASS.match(cls) else "?"
+        errors = ne.get("errors")
+        for err in errors if isinstance(errors, list) else []:
+            details = err.get("details") if isinstance(err, dict) else None
+            item = f"{nid} {cls}"
+            if isinstance(details, str):
+                field = _FIELD.match(details)
+                if field:
+                    item += f": {field.group(1)}"
+                    quoted = _QUOTED.search(details[field.end():])
+                    base = _basename(quoted.group(1)) if quoted else None
+                    if base:
+                        item += f" '{base}'"
+            parts.append(item)
+    return parts
 
 
 def summarize_cause(exc: BaseException | None) -> str:
-    """<=300 chars, masked: node id + class + missing value from ComfyUI node_errors; else the exception type."""
+    """<=300 chars, whitelist-only: node id + class + field + model basename; otherwise the exception type name."""
     if exc is None:
         return ""
-    body = getattr(exc, "body", None)
-    parts = []
-    if isinstance(body, dict) and isinstance(body.get("node_errors"), dict):
-        for node_id, ne in sorted(body["node_errors"].items(), key=lambda kv: str(kv[0])):
-            if not isinstance(ne, dict):
-                continue
-            for err in ne.get("errors") or []:
-                details = str((err or {}).get("details") or (err or {}).get("message") or "")
-                details = details.split(" not in ", 1)[0]          # drop the installed-models list
-                parts.append(f"{node_id} {ne.get('class_type', '?')}: {details}")
-    text = _mask("; ".join(parts)) if parts else type(exc).__name__
+    try:
+        body = getattr(exc, "body", None)
+        ne = body.get("node_errors") if isinstance(body, dict) else None
+        parts = _summarize_node_errors(ne) if isinstance(ne, dict) else []
+    except Exception:  # never let a malformed body hide the refusal
+        parts = []
+    text = "; ".join(parts) if parts else type(exc).__name__
     return text if len(text) <= SUMMARY_MAX else text[:SUMMARY_MAX - 3] + "..."
+
+
+def mask_body(raw: bytes) -> str:
+    text = raw[:BODY_DUMP_MAX].decode("utf-8", "replace")
+    for pat, rep in _DUMP_MASKS:
+        text = pat.sub(rep, text)
+    return text
 
 
 def idea_to_shot(idea: str, *, duration: int = 2) -> dict[str, Any]:
@@ -75,8 +112,14 @@ async def run_one_shot(idea: str, *, out_dir: str | Path, authorize_gpu: bool, a
             result = await dispatch_fl2va({"manifest_id": MANIFEST_ID, "lora_refs": [], "route_log": str(log)}, shot=shot,
                                           registry=registry, authorization=authz)
         except Fl2vaDispatchError as exc:
-            return {"status": "REFUSED", "stage": exc.stage, "cause": exc.cause, "retry_safe": exc.retry_safe,
-                    "cause_summary": summarize_cause(exc.__cause__)}
+            res = {"status": "REFUSED", "stage": exc.stage, "cause": exc.cause, "retry_safe": exc.retry_safe,
+                   "cause_summary": summarize_cause(exc.__cause__)}
+            raw = getattr(exc.__cause__, "raw_body", None)
+            if isinstance(raw, (bytes, bytearray)):
+                dump = out / f"http_body_{time.strftime('%Y%m%dT%H%M%S')}.txt"
+                dump.write_text(mask_body(bytes(raw)) + "\n", encoding="utf-8")
+                res["http_body"] = str(dump)
+            return res
         try:
             name, data = await adapter.wait_for_video(result["task_id"], timeout=wait_timeout)
         except ComfyUiVideoError as exc:
