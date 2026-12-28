@@ -28,12 +28,57 @@ _SAFE_BASENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 # blacklist masks, used only for the raw-body dump file (summary is whitelist-only). Over-masking is fail-safe.
 # W3655/W3669: secret keys match inside JSON ("key": "value with spaces \" escapes") and as key=value / headers;
 # paths may contain spaces in later segments (drive, UNC, POSIX).
-_SECRET_KEY = r"[\w-]{0,40}(?:pass(?:word|wd)?|pwd|token|secret|api[_-]?key|auth(?:orization)?|cookie|session)[\w-]{0,40}"
+# W3683 P3-1: key names are matched by a linear scan (no regex prefix/suffix windows), so any key length is masked
+# without ReDoS exposure. A key is sensitive when its whole [\w-] run contains one of these fragments.
+_SECRET_FRAGMENTS = ("pass", "pwd", "token", "secret", "apikey", "api_key", "api-key", "auth", "cookie", "session")
 _SECRET_VAL = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,}\]]+)"""
 _PSEG = r"""(?:[^\s"',}\]]+|[ \t]+(?=[^\s"',}\]]))"""
+_VAL_RE = re.compile(_SECRET_VAL)
+_AUTH_REST = re.compile(r"[^\r\n]*")
+_KEY_CH = re.compile(r"[\w-]")
+
+
+def _mask_secret_kv(text: str) -> str:
+    """Mask `key: value` / `key=value` / JSON `"key": "value"` pairs whose key names a secret (linear time).
+
+    W3683 P2-2: for auth-like keys (Authorization, Proxy-Authorization, ...) an unquoted value is a whole header
+    (`Basic <b64>`, `Digest a="b", ...`, `AWS4-HMAC-SHA256 Credential=..., Signature=...`) -> masked to end of line.
+    """
+    out, pos, n = [], 0, len(text)
+    for m in re.finditer(r"[:=]", text):
+        i = m.start()
+        if i < pos:
+            continue
+        k = i
+        while k > pos and text[k - 1] in " \t\r\n":
+            k -= 1
+        if k > pos and text[k - 1] in "\"'":
+            k -= 1
+        end_key = k
+        while k > pos and _KEY_CH.match(text[k - 1]):
+            k -= 1
+        key = text[k:end_key].lower()
+        if not key or not any(f in key for f in _SECRET_FRAGMENTS):
+            continue
+        start = k - 1 if k > pos and text[k - 1] in "\"'" else k
+        v = i + 1
+        while v < n and text[v] in " \t\r\n":
+            v += 1
+        if "auth" in key and v < n and text[v] not in "\"'":
+            vm = _AUTH_REST.match(text, v)
+        else:
+            vm = _VAL_RE.match(text, v)
+        if not vm or vm.end() == v:
+            continue
+        out.append(text[pos:start])
+        out.append("[secret]")
+        pos = vm.end()
+    out.append(text[pos:])
+    return "".join(out)
+
+
 _DUMP_MASKS = (
     (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"), "[secret]"),
-    (re.compile(r"""(?i)["']?\b""" + _SECRET_KEY + r"""\b["']?\s*[:=]\s*""" + _SECRET_VAL), "[secret]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]+"), "[secret]"),
     (re.compile(r"""(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s'",}\]]+"""), "[url]"),
     (re.compile(r"(?:\\\\){1,2}" + _PSEG + "+"), "[unc]"),
@@ -96,6 +141,7 @@ def mask_body(raw: bytes) -> str:
     multi-byte character.
     """
     text = raw[:BODY_DUMP_MAX].decode("utf-8", "replace")
+    text = _mask_secret_kv(text)
     for pat, rep in _DUMP_MASKS:
         text = pat.sub(rep, text)
     data = text.encode("utf-8")

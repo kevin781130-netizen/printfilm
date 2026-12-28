@@ -22,7 +22,7 @@ NODE_ERRORS = {"error": {"type": "prompt_outputs_failed_validation", "message": 
                    "127": {"class_type": "UNETLoader", "errors": [{"type": "value_not_in_list", "message": "Value not in list",
                            "details": r"unet_name: 'minimax\minimax_h3_fl2va_pruned_int8_convrot.safetensors' "
                                       r"not in ['minimax_h3_image_pruned_w4a8.safetensors']"}]},
-                   "9": {"class_type": "Loader", "errors": [{"details": "token=sk-SECRET123 Bearer abcDEF123456 at 10.0.0.9:8188 /home/bob/m"}]},
+                   "9": {"class_type": "Loader", "errors": [{"type": "value_not_in_list", "details": "token=sk-SECRET123 Bearer abcDEF123456 at 10.0.0.9:8188 /home/bob/m"}]},
                }}
 
 
