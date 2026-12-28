@@ -111,12 +111,26 @@ class ComfyResponseUnknown(RuntimeError):
         self.status_code, self.raw_body = status_code, raw_body
 
 
+# W3655/W3669 P2-1: a definite reject needs the FULL ComfyUI /prompt validation shape -- the known error.type
+# AND a non-empty node_errors dict whose entries carry non-empty lists of error dicts. Anything partial or of
+# unknown origin (proxy 409/429 JSON, type-only, node_errors-only) -> ComfyResponseUnknown (UNCONFIRMED).
+_COMFY_VALIDATION_ERROR_TYPES = frozenset({"prompt_outputs_failed_validation"})
+
+
+def _has_node_error_structure(node_errors: Any) -> bool:
+    if not isinstance(node_errors, dict) or not node_errors:
+        return False
+    return any(isinstance(v, dict) and isinstance(v.get("errors"), list) and v["errors"]
+               and all(isinstance(e, dict) and isinstance(e.get("type"), str) for e in v["errors"])
+               for v in node_errors.values())
+
+
 def is_comfy_validation_body(body: Any) -> bool:
     if not isinstance(body, dict):
         return False
     err = body.get("error")
-    return (isinstance(err, dict) and isinstance(err.get("type"), str) and bool(err["type"])) \
-        or isinstance(body.get("node_errors"), dict)
+    known_type = isinstance(err, dict) and err.get("type") in _COMFY_VALIDATION_ERROR_TYPES
+    return known_type and _has_node_error_structure(body.get("node_errors"))
 
 
 class UrllibComfyHttp:

@@ -25,15 +25,21 @@ _SAFE_CLASS = re.compile(r"^[A-Za-z][A-Za-z0-9_ .-]{0,63}$")
 _FIELD = re.compile(r"^([a-z_][a-z0-9_]{0,63}): ")
 _QUOTED = re.compile(r"'([^']*)'")
 _SAFE_BASENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-# blacklist masks, used only for the raw-body dump file
+# blacklist masks, used only for the raw-body dump file (summary is whitelist-only). Over-masking is fail-safe.
+# W3655/W3669: secret keys match inside JSON ("key": "value with spaces \" escapes") and as key=value / headers;
+# paths may contain spaces in later segments (drive, UNC, POSIX).
+_SECRET_KEY = r"[\w-]{0,40}(?:pass(?:word|wd)?|pwd|token|secret|api[_-]?key|auth(?:orization)?|cookie|session)[\w-]{0,40}"
+_SECRET_VAL = r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,}\]]+)"""
+_PSEG = r"""(?:[^\s"',}\]]+|[ \t]+(?=[^\s"',}\]]))"""
 _DUMP_MASKS = (
-    (re.compile(r"(?i)\b(?:bearer|token|api[_-]?key|secret|password)\b\s*[=:]?\s*[^\s'\",}]+"), "[secret]"),
+    (re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"), "[secret]"),
+    (re.compile(r"""(?i)(["']?)(?<![\w-])""" + _SECRET_KEY + r"""\b\1\s*[:=]\s*""" + _SECRET_VAL), "[secret]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]+"), "[secret]"),
-    (re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\",}\]]+"), "[url]"),
-    (re.compile(r"(?:\\\\){1,2}[^\s'\",}\]]+"), "[unc]"),
-    (re.compile(r"\b[A-Za-z]:(?:\\\\|\\|/)[^\s'\",}\]]*"), "[path]"),
-    (re.compile(r"(?<![A-Za-z0-9])/(?:[^\s/'\",}\]]+/)+[^\s'\",}\]]*"), "[path]"),
-    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
+    (re.compile(r"""(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s'",}\]]+"""), "[url]"),
+    (re.compile(r"(?:\\\\){1,2}" + _PSEG + "+"), "[unc]"),
+    (re.compile(r"\b[A-Za-z]:(?:\\\\|\\|/)" + _PSEG + "*"), "[path]"),
+    (re.compile(r"""(?<![A-Za-z0-9])/(?:[^\s/'",}\]]+(?:[ \t]+[^\s/'",}\]]+)*/)+""" + _PSEG + "*"), "[path]"),
+    (re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
     (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"), "[ip]"),
 )
 
@@ -82,10 +88,20 @@ def summarize_cause(exc: BaseException | None) -> str:
 
 
 def mask_body(raw: bytes) -> str:
+    """Mask secrets/paths/urls/emails/IPs out of a raw HTTP body for the dump file.
+
+    W3655 P3: the returned text encodes to at most BODY_DUMP_MAX (64 KiB) UTF-8
+    bytes even when the input is larger or full of invalid UTF-8 (each invalid
+    byte would otherwise expand to a 3-byte U+FFFD); truncation never splits a
+    multi-byte character.
+    """
     text = raw[:BODY_DUMP_MAX].decode("utf-8", "replace")
     for pat, rep in _DUMP_MASKS:
         text = pat.sub(rep, text)
-    return text
+    data = text.encode("utf-8")
+    if len(data) > BODY_DUMP_MAX:
+        data = data[:BODY_DUMP_MAX].decode("utf-8", "ignore").encode("utf-8")
+    return data.decode("utf-8", "replace")
 
 
 def idea_to_shot(idea: str, *, duration: int = 2) -> dict[str, Any]:
@@ -117,7 +133,9 @@ async def run_one_shot(idea: str, *, out_dir: str | Path, authorize_gpu: bool, a
             raw = getattr(exc.__cause__, "raw_body", None)
             if isinstance(raw, (bytes, bytearray)):
                 dump = out / f"http_body_{time.strftime('%Y%m%dT%H%M%S')}.txt"
-                dump.write_text(mask_body(bytes(raw)) + "\n", encoding="utf-8")
+                # W3655 P3: mask_body caps at BODY_DUMP_MAX bytes; no trailing
+                # newline is appended so the file itself stays <= 64 KiB.
+                dump.write_bytes(mask_body(bytes(raw)).encode("utf-8"))   # bytes: no CRLF expansion past 64 KiB
                 res["http_body"] = str(dump)
             return res
         try:

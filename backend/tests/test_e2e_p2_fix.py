@@ -47,8 +47,12 @@ def test_4xx_without_comfy_validation_shape_is_unconfirmed(monkeypatch, code, ra
     assert not isinstance(e.value, (ValueError, cv.ComfyPromptRejected)) and e.value.raw_body == raw
 
 
-@pytest.mark.parametrize("body", [VALIDATION, {"error": {"type": "invalid_prompt", "message": "m"}, "node_errors": {}},
-                                  {"node_errors": {"1": {}}}])
+# W3655 P2-1: the definite-reject set shrank to real ComfyUI validation shapes.
+# The former weak cases (arbitrary error.type, empty/structureless node_errors)
+# moved to test_w3655_unknown_origin_json_4xx_is_unconfirmed.
+# W3669: only the full shape (known type AND node_errors structure) is a definite reject; partial shapes are
+# covered as UNCONFIRMED in test_e2e_p2_fix2.py::test_partial_comfy_shape_is_unconfirmed.
+@pytest.mark.parametrize("body", [VALIDATION])
 def test_comfy_shaped_4xx_is_a_definite_reject(monkeypatch, body):
     cv, http = _post(monkeypatch, exc=_http(400, json.dumps(body).encode()))
     with pytest.raises(cv.ComfyPromptRejected):
@@ -146,9 +150,11 @@ async def test_no_raw_body_means_no_dump(tmp_path, wf_path):
     assert "http_body" not in out and not list((tmp_path / "e2e").glob("http_body*"))
 
 
-def test_error_type_alone_is_a_definite_reject(monkeypatch):
+def test_error_type_alone_unknown_is_unconfirmed(monkeypatch):
+    # W3655 P2-1 flip: an arbitrary error.type alone is NOT a ComfyUI validation
+    # shape anymore; the known type alone IS (covered in the w3655 section).
     cv, http = _post(monkeypatch, exc=_http(400, json.dumps({"error": {"type": "invalid_prompt", "message": "m"}}).encode()))
-    with pytest.raises(cv.ComfyPromptRejected):
+    with pytest.raises(cv.ComfyResponseUnknown):
         http.post_json("/prompt", {})
 
 
@@ -167,3 +173,63 @@ def test_body_access_that_raises_falls_back_to_type_name():
     class Weird(Exception):
         body = _ExplodingBody()
     assert _m("e2e_one_shot").summarize_cause(Weird()) == "Weird"
+
+
+# ── W3655: tightened ComfyUI 4xx contract + dump masking/size ───────────────────────────────────────────
+
+@pytest.mark.parametrize("code,body", [
+    (409, {"error": {"type": "whatever_from_unknown_origin", "message": "m"}}),
+    (429, {"error": {"type": "rate_limited", "message": "m"}, "node_errors": {}}),
+    (400, {"node_errors": {"1": {}}}),                      # dict but no node-error structure
+    (400, {"error": {"type": "", "message": "m"}}),         # empty type
+    (429, {"error": "rate limited"}),                        # error is a string, not dict
+])
+def test_w3655_unknown_origin_json_4xx_is_unconfirmed(monkeypatch, code, body):
+    cv, http = _post(monkeypatch, exc=_http(code, json.dumps(body).encode()))
+    with pytest.raises(cv.ComfyResponseUnknown) as e:
+        http.post_json("/prompt", {})
+    assert e.value.status_code == code and not isinstance(e.value, cv.ComfyPromptRejected)
+
+
+def test_w3655_known_validation_type_alone_is_unconfirmed(monkeypatch):    # W3669 flip: partial shape
+    body = {"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation"}}
+    cv, http = _post(monkeypatch, exc=_http(400, json.dumps(body).encode()))
+    with pytest.raises(cv.ComfyResponseUnknown):
+        http.post_json("/prompt", {})
+
+
+def test_w3655_node_errors_structure_alone_is_unconfirmed(monkeypatch):    # W3669 flip: partial shape
+    body = {"node_errors": {"3": {"class_type": "KSampler",
+                                  "errors": [{"type": "value_not_in_list", "message": "m"}]}}}
+    cv, http = _post(monkeypatch, exc=_http(400, json.dumps(body).encode()))
+    with pytest.raises(cv.ComfyResponseUnknown):
+        http.post_json("/prompt", {})
+
+
+def test_w3655_json_password_value_masked_across_field_quote():
+    raw = json.dumps({"password": "hunter2secret", "note": "ok"}).encode()
+    text = _m("e2e_one_shot").mask_body(raw)
+    assert "hunter2secret" not in text and "[secret]" in text
+
+
+def test_w3655_spaced_windows_path_fully_masked():
+    text = _m("e2e_one_shot").mask_body(rb'{"p": "C:\Users\Test User\Documents\model.safetensors"}')
+    for frag in ("Test User", "Documents", "model.safetensors"):
+        assert frag not in text, f"path residue: {text}"
+
+
+def test_w3655_mask_body_caps_output_at_64kib():
+    mb = _m("e2e_one_shot")
+    assert len(mb.mask_body(b"A" * (mb.BODY_DUMP_MAX + 1)).encode("utf-8")) <= mb.BODY_DUMP_MAX
+    assert len(mb.mask_body(b"\xff\xfe" * 100000).encode("utf-8")) <= mb.BODY_DUMP_MAX
+
+
+@pytest.mark.parametrize("raw", [
+    pytest.param(b"A" * 65537, id="ascii-65537"),
+    pytest.param(b"\xff\xfe" * 98305, id="invalid-utf8"),
+])
+async def test_w3655_dump_file_at_most_64kib(tmp_path, wf_path, raw):
+    cv = _m("comfyui_h3_video")
+    out = await _run(tmp_path, wf_path, cv.ComfyPromptRejected(400, {}, raw_body=raw))
+    dump = tmp_path / "e2e" / out["http_body"].replace("\\", "/").rsplit("/", 1)[-1]
+    assert dump.stat().st_size <= 64 * 1024

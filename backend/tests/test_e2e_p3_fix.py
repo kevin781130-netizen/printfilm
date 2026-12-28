@@ -18,8 +18,10 @@ NODE_ERRORS = {"error": {"type": "prompt_outputs_failed_validation", "message": 
                            "details": "vae_name: 'minimax_h3_video_vae_fp16.safetensors' not in ['minimax_h3_image_vae_fp16.safetensors', 'taef1', 'taesdxl', 'taesd', 'taesd3', 'pixel_space']"}]},
                    "120": {"class_type": "VAELoader", "errors": [{"type": "value_not_in_list", "message": "Value not in list",
                            "details": "vae_name: 'minimax_h3_audio_vae_fp32.safetensors' not in ['minimax_h3_image_vae_fp16.safetensors', 'taef1', 'taesdxl', 'taesd', 'taesd3', 'pixel_space']"}]},
+                   # 127 mirrors comfyui.log:377 (W3629 run) -- real UNET name/allowed list
                    "127": {"class_type": "UNETLoader", "errors": [{"type": "value_not_in_list", "message": "Value not in list",
-                           "details": "unet_name: 'C:\\Users\\alice\\models\\x.safetensors' not in ['a']"}]},
+                           "details": r"unet_name: 'minimax\minimax_h3_fl2va_pruned_int8_convrot.safetensors' "
+                                      r"not in ['minimax_h3_image_pruned_w4a8.safetensors']"}]},
                    "9": {"class_type": "Loader", "errors": [{"details": "token=sk-SECRET123 Bearer abcDEF123456 at 10.0.0.9:8188 /home/bob/m"}]},
                }}
 
@@ -74,6 +76,8 @@ async def test_validation_reject_is_submit_failed_retry_safe_with_masked_summary
     s = out["cause_summary"]
     assert len(s) <= 300 and "128 CLIPLoader" in s and "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors" in s
     assert "119 VAELoader: vae_name 'minimax_h3_video_vae_fp16.safetensors'" in s
+    # W3655 P3-2: UNET fixture now mirrors comfyui.log:377 (real name + allowed list)
+    assert "127 UNETLoader: unet_name 'minimax_h3_fl2va_pruned_int8_convrot.safetensors'" in s
     for leak in ("alice", "SECRET123", "abcDEF123456", "10.0.0.9", "bob", "clip_l.safetensors", "p-h3-image_text_encoder", "taesd"):
         assert leak not in s
 
