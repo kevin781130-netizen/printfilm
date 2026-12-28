@@ -42,6 +42,9 @@ def validate_generation(tool_id: str, prompt: str, params: dict, file_count: int
     if lora_selections:
         # 依實際路由的 Engine 能力與 Workflow 錨點決定；不支援的引擎回 LORA_ENGINE_NO_INJECTION；H3 Template 另經 H3 LoRA 適配器閘門
         from app.services.comfyui.dispatch import lora_dispatch_blocker
+        from app.services.h3_lora_grant import check_allow_restricted
+        if "allow_restricted" in params:
+            check_allow_restricted(params["allow_restricted"])      # S3-3：先於派發閘門的嚴格型別檢查
         blocker = lora_dispatch_blocker(kind, params.get("model_id"), lora_selections,
                                         has_reference=bool(file_count) or tool_id in {"i2i", "i2p", "v2v"},
                                         workflow_id=params.get("workflow_id"),

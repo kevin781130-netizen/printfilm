@@ -49,7 +49,7 @@ def test_true_and_false_are_the_only_flag_spellings():
 
 @pytest.mark.parametrize("bad", ["True", "TRUE", "1", "yes", "on", " true", "true ", "null", "0"])
 def test_any_other_flag_spelling_is_rejected(bad):
-    with pytest.raises(ValueError, match="LORA_INVALID_FLAG"):
+    with pytest.raises(ValueError, match="LORA_ALLOW_RESTRICTED_INVALID"):
         _grant()(bad, "")
 
 
