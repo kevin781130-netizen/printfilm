@@ -1,6 +1,6 @@
 """Launch cut 2: FL2VA dispatch caller chain.
 
-dispatch_fl2va(job) -> preflight (fail-closed) -> route decision via fl2va_auto_route.select_route
+_dispatch_internal(job) -> preflight (fail-closed) -> route decision via fl2va_auto_route.select_route
 -> engine -> local video channel -> existing ArkGateway local-video submit path.
 Every failure stops before submit; nothing downgrades to a default route. No LoRA injection, no PointFlux, no real GPU.
 """
@@ -76,7 +76,7 @@ def submits():
 
 
 def job(route_log, **over):
-    j = {"manifest_id": "m-a", "lora_refs": [], "gpu_authorized": True, "route_log": route_log}
+    j = {"manifest_id": "m-a", "lora_refs": [], "route_log": route_log}
     j.update(over)
     return j
 
@@ -84,6 +84,10 @@ def job(route_log, **over):
 def _mod():
     from app.services import fl2va_dispatch
     return fl2va_dispatch
+
+
+def _authz():
+    return _mod().GpuAuthorization(granted_by="test-operator")
 
 
 async def _err(coro):
@@ -120,7 +124,7 @@ def test_dispatch_consumer_also_calls_preflight_directly():
 # ------------------------------------------------------------------ happy path
 async def test_dispatch_runs_preflight_then_route_then_local_video_submit(reg, route_log, submits):
     calls, submit = submits
-    out = await _mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit,
+    out = await _mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(), submit=submit,
                                       table=[row("r-a", cost=2.0), row("r-other", manifest_id="m-b", cost=0.5)])
     assert out["task_id"] == "local-video-task-1"
     assert out["channel_id"] == LOCAL_VIDEO_CHANNEL_ID and out["route_id"] == "r-a" and out["manifest_id"] == "m-a"
@@ -131,7 +135,7 @@ async def test_dispatch_runs_preflight_then_route_then_local_video_submit(reg, r
 
 async def test_ref2va_comfyui_engine_maps_to_the_comfyui_video_channel(reg, route_log, submits):
     calls, submit = submits
-    out = await _mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit,
+    out = await _mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(), submit=submit,
                                       table=[row("r-c", engine="minimax-h3-ref2va-comfyui")])
     assert out["channel_id"] == LOCAL_COMFYUI_VIDEO_CHANNEL_ID and calls[0]["channel_id"] == LOCAL_COMFYUI_VIDEO_CHANNEL_ID
 
@@ -141,41 +145,47 @@ async def test_ref2va_comfyui_engine_maps_to_the_comfyui_video_channel(reg, rout
     ({"manifest_id": "nope"}, "preflight", "MANIFEST_NOT_REGISTERED"),
     ({"lora_refs": [{"id": CLEARED, "sha256": "0" * 64}]}, "preflight", "LORA_SHA_MISMATCH"),
     ({"allow_restricted": 1}, "preflight", "LORA_ALLOW_RESTRICTED_INVALID"),
-    ({"gpu_authorized": "true"}, "preflight", "PREFLIGHT_JOB_INVALID"),
+    ({"gpu_authorized": "true"}, "request", "JOB_SELF_AUTHORIZATION"),
+    ({"gpu_authorized": True}, "request", "JOB_SELF_AUTHORIZATION"),
 ])
 async def test_preflight_failure_stops_before_routing_and_submit(reg, route_log, submits, monkeypatch, over, stage, cause):
     calls, submit = submits
     mod = _mod()
     routed = []
     monkeypatch.setattr(mod, "select_route", lambda *a, **k: routed.append(1))
-    e = await _err(mod.dispatch_fl2va(job(route_log, **over), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    e = await _err(mod._dispatch_internal(job(route_log, **over), shot=SHOT, registry=reg, authorization=_authz(), submit=submit, table=[row("r-a")]))
     assert (e.code, e.stage, e.cause) == ("DISPATCH_REFUSED", stage, cause)
     assert calls == [] and routed == []
 
 
 async def test_restricted_lora_without_grant_is_refused_by_preflight(reg, route_log, submits):
     calls, submit = submits
-    e = await _err(_mod().dispatch_fl2va(job(route_log, lora_refs=[jref(SWAP)]), shot=SHOT, registry=reg, submit=submit,
+    e = await _err(_mod()._dispatch_internal(job(route_log, lora_refs=[jref(SWAP)]), shot=SHOT, registry=reg, authorization=_authz(), submit=submit,
                                          table=[row("r-a")]))
     assert (e.stage, e.cause) == ("preflight", "LORA_RESTRICTED") and calls == []
 
 
-@pytest.mark.parametrize("over", [{"gpu_authorized": False}, {"route_log": None}, {"gpu_authorized": None}])
-async def test_gpu_not_enabled_by_preflight_refuses_dispatch(reg, route_log, submits, over):
+@pytest.mark.parametrize("authz", [None, True, {"granted_by": "x"}, "yes", "AUTHZ"])
+async def test_gpu_not_enabled_without_a_caller_authorization_object(reg, route_log, submits, authz):
+    calls, submit = submits
+    mod = _mod()
+    a = mod.GpuAuthorization(granted_by="  ") if authz == "AUTHZ" else authz
+    e = await _err(mod._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=a, submit=submit,
+                                          table=[row("r-a")]))
+    assert (e.stage, e.cause) == ("preflight", "GPU_NOT_ENABLED") and calls == []
+
+
+async def test_route_log_missing_from_job_refuses_dispatch(reg, route_log, submits):
     calls, submit = submits
     j = job(route_log)
-    for k, v in over.items():
-        if v is None:
-            j.pop(k)
-        else:
-            j[k] = v
-    e = await _err(_mod().dispatch_fl2va(j, shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    j.pop("route_log")
+    e = await _err(_mod()._dispatch_internal(j, shot=SHOT, registry=reg, authorization=_authz(), submit=submit, table=[row("r-a")]))
     assert (e.stage, e.cause) == ("preflight", "GPU_NOT_ENABLED") and calls == []
 
 
 async def test_missing_route_log_file_refuses_dispatch(reg, route_log, submits):
     calls, submit = submits
-    e = await _err(_mod().dispatch_fl2va(job(route_log + ".missing"), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    e = await _err(_mod()._dispatch_internal(job(route_log + ".missing"), shot=SHOT, registry=reg, authorization=_authz(), submit=submit, table=[row("r-a")]))
     assert (e.stage, e.cause) == ("preflight", "GPU_NOT_ENABLED") and calls == []
 
 
@@ -187,7 +197,7 @@ async def test_missing_route_log_file_refuses_dispatch(reg, route_log, submits):
 ])
 async def test_route_failure_never_downgrades_and_never_submits(reg, route_log, submits, table, cause):
     calls, submit = submits
-    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=table))
+    e = await _err(_mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(), submit=submit, table=table))
     assert (e.code, e.stage, e.cause) == ("DISPATCH_REFUSED", "route", cause) and calls == []
 
 
@@ -196,19 +206,19 @@ async def test_engine_without_a_local_video_channel_is_refused(reg, route_log, s
     calls, submit = submits
     mod = _mod()
     monkeypatch.setattr(mod, "ENGINE_CHANNELS", mapping)
-    e = await _err(mod.dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    e = await _err(mod._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(), submit=submit, table=[row("r-a")]))
     assert (e.stage, e.cause) == ("route", "CHANNEL_UNSUPPORTED") and calls == []
 
 
 async def test_default_mock_table_has_no_registered_manifest_so_it_refuses(reg, route_log, submits):
     calls, submit = submits
-    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit))
+    e = await _err(_mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(), submit=submit))
     assert e.stage == "route" and calls == []
 
 
 async def test_lora_refs_are_refused_because_injection_is_out_of_scope(reg, route_log, submits):
     calls, submit = submits
-    e = await _err(_mod().dispatch_fl2va(job(route_log, lora_refs=[jref(CLEARED)]), shot=SHOT, registry=reg, submit=submit,
+    e = await _err(_mod()._dispatch_internal(job(route_log, lora_refs=[jref(CLEARED)]), shot=SHOT, registry=reg, authorization=_authz(), submit=submit,
                                          table=[row("r-a")]))
     assert (e.stage, e.cause) == ("scope", "LORA_INJECTION_NOT_WIRED") and calls == []
 
@@ -219,7 +229,7 @@ async def test_lora_refs_are_refused_because_injection_is_out_of_scope(reg, rout
 ])
 async def test_bad_shot_is_refused_before_anything_runs(reg, route_log, submits, bad):
     calls, submit = submits
-    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=bad, registry=reg, submit=submit, table=[row("r-a")]))
+    e = await _err(_mod()._dispatch_internal(job(route_log), shot=bad, registry=reg, authorization=_authz(), submit=submit, table=[row("r-a")]))
     assert (e.stage, e.cause) == ("request", "SHOT_INVALID") and calls == []
 
 
@@ -228,7 +238,7 @@ async def test_unknown_submit_exception_is_unconfirmed_not_retry_safe(reg, route
 
     async def submit(**_):
         raise boom
-    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    e = await _err(_mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(), submit=submit, table=[row("r-a")]))
     assert (e.stage, e.cause, e.retry_safe) == ("submit", "SUBMIT_UNCONFIRMED", False) and e.__cause__ is boom
 
 
@@ -243,7 +253,7 @@ async def test_definitely_not_sent_is_submit_failed_retry_safe_with_cause(reg, r
 
     async def submit(**_):
         raise exc
-    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    e = await _err(_mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(), submit=submit, table=[row("r-a")]))
     assert (e.stage, e.cause, e.retry_safe) == ("submit", "SUBMIT_FAILED", True) and e.__cause__ is exc
 
 
@@ -251,7 +261,7 @@ async def test_definitely_not_sent_is_submit_failed_retry_safe_with_cause(reg, r
 async def test_submit_without_a_task_id_is_not_success(reg, route_log, task_id):
     async def submit(**_):
         return task_id
-    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, submit=submit, table=[row("r-a")]))
+    e = await _err(_mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(), submit=submit, table=[row("r-a")]))
     assert (e.stage, e.cause, e.retry_safe) == ("submit", "SUBMIT_NO_TASK_ID", False)
 
 
@@ -274,20 +284,25 @@ class _FakeArk:
         return "local-video:abc"
 
 
-async def test_default_submit_uses_ark_local_video_submit_on_the_decided_channel(reg, route_log, monkeypatch):
+def _ark_submit(fake):
+    mod = _mod()
+    return mod.adapter_submit(mod.ArkLocalVideoAdapter(fake))
+
+
+async def test_ark_adapter_submits_on_the_decided_channel(reg, route_log):
     fake = _FakeArk(LOCAL_VIDEO_CHANNEL_ID)
-    monkeypatch.setattr("app.services.ark.get_ark", lambda: fake)
-    out = await _mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, table=[row("r-a")])
+    out = await _mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(),
+                                          submit=_ark_submit(fake), table=[row("r-a")])
     assert out["task_id"] == "local-video:abc"
     assert fake.resolved == [("video", "local-video-model")]
     assert fake.submitted == [(LOCAL_VIDEO_CHANNEL_ID, {"prompt": SHOT["prompt"], "duration": 5, "resolution": "480p", "aspect_ratio": "9:16"})]
 
 
 @pytest.mark.parametrize("resolved", [None, "ark-cloud", LOCAL_COMFYUI_VIDEO_CHANNEL_ID])
-async def test_default_submit_refuses_when_the_model_route_is_not_the_decided_local_channel(reg, route_log, monkeypatch, resolved):
+async def test_adapter_submit_refuses_when_the_model_route_is_not_the_decided_local_channel(reg, route_log, resolved):
     fake = _FakeArk(resolved)
-    monkeypatch.setattr("app.services.ark.get_ark", lambda: fake)
-    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, table=[row("r-a")]))
+    e = await _err(_mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(),
+                                             submit=_ark_submit(fake), table=[row("r-a")]))
     assert (e.stage, e.cause) == ("submit", "CHANNEL_MISMATCH") and fake.submitted == []
 
 
@@ -305,10 +320,10 @@ class _TimeoutAfterPostArk(_FakeArk):
         raise exc
 
 
-async def test_timeout_after_post_is_submit_unconfirmed_and_never_resubmitted(reg, route_log, monkeypatch):
+async def test_timeout_after_post_is_submit_unconfirmed_and_never_resubmitted(reg, route_log):
     fake = _TimeoutAfterPostArk(LOCAL_VIDEO_CHANNEL_ID)
-    monkeypatch.setattr("app.services.ark.get_ark", lambda: fake)
-    e = await _err(_mod().dispatch_fl2va(job(route_log), shot=SHOT, registry=reg, table=[row("r-a")]))
+    e = await _err(_mod()._dispatch_internal(job(route_log), shot=SHOT, registry=reg, authorization=_authz(),
+                                             submit=_ark_submit(fake), table=[row("r-a")]))
     assert (e.stage, e.cause, e.retry_safe) == ("submit", "SUBMIT_UNCONFIRMED", False)
     assert isinstance(e.__cause__, TimeoutError) and str(e.__cause__) == "read timed out after POST"
     assert len(fake.submitted) == 1

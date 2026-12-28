@@ -2,19 +2,22 @@
 
 Chain, strictly in this order and fail-closed at every step (no default route, no downgrade):
 
-    dispatch_fl2va(job, shot)
-      -> shot check
+    dispatch_fl2va(job, *, shot, registry, authorization)   (public: no injectable dependencies)
+      -> shot check; job may not self-report gpu_authorized (only a caller GpuAuthorization grants GPU)
       -> fl2va_generator.preflight      (manifest registration, policy, sha, grant; gpu_enabled must be True)
       -> scope check                    (LoRA injection and PointFlux are out of scope: any lora_refs -> refused)
       -> fl2va_auto_route.select_route  (route decision over rows serving *this* job's manifest only)
       -> engine -> local video channel  (minimax-h3-fl2va -> local-video, minimax-h3-ref2va-comfyui -> local-comfyui-video)
-      -> submit                         (default: the existing ArkGateway local-video submit path)
+      -> mock guard                     (a MOCK route decision never drives the real gateway)
+      -> preflight re-check             (TOCTOU: gpu_enabled must still hold immediately before submit)
+      -> submit                         (default: ArkLocalVideoAdapter over the existing ArkGateway local-video path)
 
 A returned dict means a provider task id was obtained -- not that a clip was rendered (READY is not delivery).
 """
 from __future__ import annotations
 
-from typing import Any, Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Mapping, Protocol, runtime_checkable
 
 from app.services.engine_channels import LOCAL_COMFYUI_VIDEO_CHANNEL_ID, LOCAL_VIDEO_CHANNEL_ID, LOCAL_VIDEO_CHANNEL_IDS
 from app.services.fl2va_auto_route import MOCK_ROUTE_TABLE, Fl2vaRouteError, select_route
@@ -42,6 +45,16 @@ class Fl2vaDispatchError(ValueError):
         self.retry_safe = retry_safe
 
 
+@dataclass(frozen=True)
+class GpuAuthorization:
+    """Caller-owned GPU grant. Only an instance of this exact type enables GPU; a job dict never can."""
+    granted_by: str
+
+
+def _authorized(authorization: Any) -> bool:
+    return type(authorization) is GpuAuthorization and _nonempty(authorization.granted_by)
+
+
 def _definitely_not_sent(exc: BaseException) -> bool:
     """Mirror ArkGateway._local_video_submit: only ValueError / UpstreamRequestRejected release the lease
     (job never accepted); every other failure keeps it as submit_unconfirmed."""
@@ -62,38 +75,90 @@ def _check_shot(shot: Any) -> dict[str, Any]:
     return dict(shot)
 
 
-async def ark_local_video_submit(*, channel_id: str, decision: Mapping[str, Any], shot: Mapping[str, Any]) -> Any:
-    """Existing path: ArkGateway resolves the model route; it must land on the decided local video channel."""
+@runtime_checkable
+class LocalVideoAdapter(Protocol):
+    """Stable internal submit interface; only ArkLocalVideoAdapter knows ArkGateway internals."""
+
+    def resolve_channel(self, model_id: str) -> str | None: ...
+
+    async def submit_video(self, *, channel_id: str, prompt: str, duration: int, resolution: str, aspect_ratio: str) -> Any: ...
+
+
+class ArkLocalVideoAdapter:
+    """Thin wrapper: the single place that touches ArkGateway private methods."""
+
+    def __init__(self, gateway: Any) -> None:
+        self._gateway, self._routes = gateway, {}
+
+    def resolve_channel(self, model_id: str) -> str | None:
+        route = self._gateway._resolve_ark_route("video", model_id)
+        channel_id = getattr(route, "channel_id", None) if route is not None else None
+        if channel_id is not None:
+            self._routes[channel_id] = route
+        return channel_id
+
+    async def submit_video(self, *, channel_id: str, prompt: str, duration: int, resolution: str, aspect_ratio: str) -> Any:
+        return await self._gateway._local_video_submit(self._routes[channel_id], prompt=prompt, duration=duration,
+                                                       resolution=resolution, aspect_ratio=aspect_ratio)
+
+
+def adapter_submit(adapter: Any) -> Submit:
+    async def submit(*, channel_id: str, decision: Mapping[str, Any], shot: Mapping[str, Any]) -> Any:
+        if adapter.resolve_channel(shot["model_id"]) != channel_id:
+            raise Fl2vaDispatchError("submit", "CHANNEL_MISMATCH", "model does not resolve to the decided local video channel")
+        return await adapter.submit_video(channel_id=channel_id, prompt=shot["prompt"], duration=shot["duration"],
+                                          resolution=shot["resolution"], aspect_ratio=shot["aspect_ratio"])
+    return submit
+
+
+def _default_submit() -> Submit:
     from app.services import ark
-
-    gateway = ark.get_ark()
-    route = gateway._resolve_ark_route("video", shot["model_id"])
-    if route is None or getattr(route, "channel_id", None) != channel_id:
-        raise Fl2vaDispatchError("submit", "CHANNEL_MISMATCH",
-                                 f"model {shot['model_id']!r} does not resolve to the decided channel {channel_id!r}")
-    return await gateway._local_video_submit(route, prompt=shot["prompt"], duration=shot["duration"],
-                                             resolution=shot["resolution"], aspect_ratio=shot["aspect_ratio"])
+    return adapter_submit(ArkLocalVideoAdapter(ark.get_ark()))
 
 
-async def dispatch_fl2va(job: Any, *, shot: Any, registry: Any, submit: Submit | None = None, table: Any = _DEFAULT,
-                         policy: Mapping[str, Mapping[str, Any]] | None = None, decisions_path: Any = None,
-                         inventory_path: Any = None) -> dict[str, Any]:
+async def dispatch_fl2va(job: Any, *, shot: Any, registry: Any, authorization: Any) -> dict[str, Any]:
+    """Public entry: production table + real gateway only; nothing injectable from the request layer."""
+    return await _dispatch_internal(job, shot=shot, registry=registry, authorization=authorization)
+
+
+def _preflight_job(job: Any, authorization: Any) -> Any:
+    if isinstance(job, dict):
+        if "gpu_authorized" in job:
+            raise Fl2vaDispatchError("request", "JOB_SELF_AUTHORIZATION", "job may not carry gpu_authorized; pass a GpuAuthorization")
+        return {**job, "gpu_authorized": _authorized(authorization)}
+    return job
+
+
+async def _dispatch_internal(job: Any, *, shot: Any, registry: Any, authorization: Any, submit: Submit | None = None,
+                             table: Any = _DEFAULT, policy: Mapping[str, Mapping[str, Any]] | None = None,
+                             decisions_path: Any = None, inventory_path: Any = None) -> dict[str, Any]:
+    """Internal/test path: dependency injection lives here only."""
     clean_shot = _check_shot(shot)
+    pf_job = _preflight_job(job, authorization)
 
-    try:
-        checked = preflight(job, registry=registry, policy=policy, decisions_path=decisions_path, inventory_path=inventory_path)
-    except Fl2vaPreflightError as exc:
-        raise Fl2vaDispatchError("preflight", exc.code, str(exc)) from None
-    if checked.get("ok") is not True or checked.get("gpu_enabled") is not True:
-        raise Fl2vaDispatchError("preflight", "GPU_NOT_ENABLED",
-                                 "dispatch needs gpu_enabled=True (registered manifest, existing route log, gpu_authorized=True)")
-    if isinstance(job, dict) and job.get("lora_refs"):
+    def _gpu_enabled(stage: str, cause: str) -> None:
+        try:
+            checked = preflight(pf_job, registry=registry, policy=policy, decisions_path=decisions_path,
+                                inventory_path=inventory_path)
+        except Fl2vaPreflightError as exc:
+            raise Fl2vaDispatchError(stage, exc.code, str(exc)) from None
+        if checked.get("ok") is not True or checked.get("gpu_enabled") is not True:
+            raise Fl2vaDispatchError(stage, cause, "dispatch needs gpu_enabled=True (registered manifest, existing route log, "
+                                                   "caller GpuAuthorization)")
+
+    _gpu_enabled("preflight", "GPU_NOT_ENABLED")
+    if job.get("lora_refs"):
         raise Fl2vaDispatchError("scope", "LORA_INJECTION_NOT_WIRED",
                                  "LoRA injection is not wired into dispatch yet; send lora_refs=[] for a baseline clip")
 
     manifest_id = job["manifest_id"]
     rows = MOCK_ROUTE_TABLE if table is _DEFAULT else table
-    own = [r for r in rows if isinstance(r, Mapping) and r.get("manifest_id") == manifest_id] if isinstance(rows, (list, tuple)) else rows
+    if isinstance(rows, (list, tuple)):
+        if not all(isinstance(r, Mapping) for r in rows):
+            raise Fl2vaDispatchError("route", "ROUTE_TABLE_INVALID", "route table contains a malformed row")
+        own = [r for r in rows if r.get("manifest_id") == manifest_id]
+    else:
+        own = rows
     request = {k: job[k] for k in _ROUTE_REQUEST_KEYS if k in job}
     try:
         decision = select_route(request, registry=registry, table=own, policy=policy, decisions_path=decisions_path,
@@ -106,16 +171,19 @@ async def dispatch_fl2va(job: Any, *, shot: Any, registry: Any, submit: Submit |
     channel_id = ENGINE_CHANNELS.get(decision["engine"])
     if channel_id not in LOCAL_VIDEO_CHANNEL_IDS:
         raise Fl2vaDispatchError("route", "CHANNEL_UNSUPPORTED", f"engine {decision['engine']!r} has no local video channel")
+    if submit is None and decision.get("data_source") != "REAL":
+        raise Fl2vaDispatchError("route", "MOCK_ROUTE_REAL_SUBMIT", "a MOCK route decision may not drive the real gateway")
 
+    _gpu_enabled("submit", "GPU_DISABLED_BEFORE_SUBMIT")
     try:
-        task_id = await (submit or ark_local_video_submit)(channel_id=channel_id, decision=decision, shot=clean_shot)
+        task_id = await (submit or _default_submit())(channel_id=channel_id, decision=decision, shot=clean_shot)
     except Fl2vaDispatchError:
         raise
-    except Exception as exc:  # never a success; split "definitely not sent" from "outcome unknown"
+    except Exception as exc:  # never a success; fixed text only, raw detail stays on __cause__
         if _definitely_not_sent(exc):
-            raise Fl2vaDispatchError("submit", "SUBMIT_FAILED", f"{type(exc).__name__}: {exc}") from exc
+            raise Fl2vaDispatchError("submit", "SUBMIT_FAILED", f"submit rejected ({type(exc).__name__})") from exc
         raise Fl2vaDispatchError("submit", "SUBMIT_UNCONFIRMED",
-                                 f"{type(exc).__name__}: {exc}; engine may hold the job, reconcile before retry",
+                                 f"submit outcome unknown ({type(exc).__name__}); engine may hold the job, reconcile before retry",
                                  retry_safe=False) from exc
     if not _nonempty(task_id):
         raise Fl2vaDispatchError("submit", "SUBMIT_NO_TASK_ID", "submit returned no task id", retry_safe=False)
