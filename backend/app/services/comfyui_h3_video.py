@@ -27,6 +27,72 @@ class ComfyUiVideoError(RuntimeError):
         self.code = code
 
 
+OPTIONAL_NODES = frozenset({"RAMCleanup", "VRAMCleanup"})      # pure pass-through housekeeping; dropped if not installed
+
+
+class ComfyWorkflowUnavailable(ValueError):
+    """The target ComfyUI lacks a node class / model file the workflow needs: refused before /prompt (never sent)."""
+
+    def __init__(self, node_id: str, class_type: str, details: str) -> None:
+        super().__init__(f"workflow not runnable on this ComfyUI ({class_type})")
+        self.body = {"node_errors": {node_id: {"class_type": class_type, "errors": [{"details": details}]}}}
+
+
+def _basename(name: str) -> str:
+    return str(name).replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def unet_choices(info: Any) -> list[str]:
+    spec = (((info or {}).get("UNETLoader") or {}).get("input") or {}).get("required", {}).get("unet_name")
+    if isinstance(spec, list) and spec:
+        if isinstance(spec[0], list):
+            return [str(x) for x in spec[0]]
+        if len(spec) > 1 and isinstance(spec[1], dict) and isinstance(spec[1].get("options"), list):
+            return [str(x) for x in spec[1]["options"]]
+    return []
+
+
+def adapt_workflow(wf: dict, info: Any) -> dict:
+    """Fit an exported workflow to the live ComfyUI: drop absent OPTIONAL_NODES (rewire consumers to their
+    'anything' input), refuse any other absent node, and resolve UNETLoader.unet_name by basename."""
+    wf = copy.deepcopy(wf)
+    info = info if isinstance(info, dict) else {}
+    passthrough: dict[str, Any] = {}
+    for node_id, node in list(wf.items()):
+        cls = node.get("class_type")
+        if cls in info:
+            continue
+        if cls in OPTIONAL_NODES:
+            passthrough[node_id] = node.get("inputs", {}).get("anything")
+            del wf[node_id]
+            continue
+        raise ComfyWorkflowUnavailable(node_id, str(cls), f"node class '{cls}' not available")
+
+    def resolve(link: Any) -> Any:
+        seen = set()
+        while isinstance(link, list) and link and link[0] in passthrough and link[0] not in seen:
+            seen.add(link[0])
+            link = passthrough[link[0]]
+        return link
+
+    for node_id, node in wf.items():
+        for key, val in list(node.get("inputs", {}).items()):
+            if isinstance(val, list) and val and val[0] in passthrough:
+                target = resolve(val)
+                if not (isinstance(target, list) and target and target[0] in wf):
+                    raise ComfyWorkflowUnavailable(node_id, str(node.get("class_type")), f"input '{key}' lost its source")
+                node["inputs"][key] = list(target)
+    choices = unet_choices(info)
+    for node_id, node in wf.items():
+        if node.get("class_type") == "UNETLoader":
+            want = _basename(node["inputs"].get("unet_name", ""))
+            hit = next((c for c in choices if _basename(c) == want), None)
+            if hit is None:
+                raise ComfyWorkflowUnavailable(node_id, "UNETLoader", f"unet_name: '{want}' not available")
+            node["inputs"]["unet_name"] = hit
+    return wf
+
+
 class ComfyPromptRejected(UpstreamRequestRejected):
     """ComfyUI answered 4xx (not 408), e.g. prompt validation failed: nothing was queued, retry is safe.
     The raw body is kept on .body only; str() stays fixed text."""
@@ -89,7 +155,8 @@ class ComfyUiH3VideoAdapter:
         return wf
 
     async def submit_video(self, *, channel_id: str, prompt: str, duration: int, resolution: str, aspect_ratio: str) -> Any:
-        wf = self.build_workflow(prompt=prompt, duration=duration, aspect_ratio=aspect_ratio)
+        info = await asyncio.to_thread(self.http.get_json, "/object_info")
+        wf = adapt_workflow(self.build_workflow(prompt=prompt, duration=duration, aspect_ratio=aspect_ratio), info)
         res = await asyncio.to_thread(self.http.post_json, "/prompt", {"prompt": wf})
         pid = res.get("prompt_id") if isinstance(res, dict) else None
         return f"{TASK_PREFIX}{pid}" if isinstance(pid, str) and pid else None

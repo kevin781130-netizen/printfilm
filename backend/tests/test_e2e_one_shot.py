@@ -10,6 +10,8 @@ from app.services.engine_channels import LOCAL_COMFYUI_VIDEO_CHANNEL_ID, LOCAL_V
 
 WF = {
     "92": {"class_type": "SaveVideo", "inputs": {"filename_prefix": "MiniMax_H3", "video": ["130", 0]}},
+    "127": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax\\minimax_h3_fl2va_pruned_int8_convrot.safetensors"}},
+    "130": {"class_type": "CreateVideo", "inputs": {"fps": 24}},
     "115": {"class_type": "ResolutionSelector", "inputs": {"aspect_ratio": "16:9 (Widescreen)", "megapixels": 0.4}},
     "124": {"class_type": "BasicScheduler", "inputs": {"steps": 20}},
     "129": {"class_type": "RandomNoise", "inputs": {"noise_seed": 1}},
@@ -19,9 +21,20 @@ WF = {
 MP4 = b"\x00\x00\x00\x18ftypmp42fake-video-bytes"
 
 
+UNETS = ["minimax_h3_fl2va_pruned_int8_convrot.safetensors", "other.gguf"]
+CLASSES = ("SaveVideo", "ResolutionSelector", "BasicScheduler", "RandomNoise", "PrimitiveFloat", "CR Text", "CreateVideo")
+
+
+def object_info(unets=UNETS, classes=CLASSES, extra=()):
+    info = {c: {"input": {"required": {}}} for c in (*classes, *extra)}
+    info["UNETLoader"] = {"input": {"required": {"unet_name": [list(unets), {}]}}}
+    return info
+
+
 class FakeComfy:
-    def __init__(self, *, finish_after=1, fail=None):
+    def __init__(self, *, finish_after=1, fail=None, info=None):
         self.posts, self.finish_after, self.fail, self.polls = [], finish_after, fail, 0
+        self.info = object_info() if info is None else info
 
     def post_json(self, path, body):
         if self.fail == "post":
@@ -30,6 +43,8 @@ class FakeComfy:
         return {"prompt_id": "pid-1"}
 
     def get_json(self, path):
+        if path == "/object_info":
+            return self.info
         assert path == "/history/pid-1"
         self.polls += 1
         if self.polls < self.finish_after:
