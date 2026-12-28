@@ -105,6 +105,9 @@ import './agent/agentPanel.css'
 import './canvas/canvasRefinements.css'
 import './workspaceChrome.css'
 import { autoImageQuery } from './autoImageRequest'
+import { LoraRatingCardDialog } from './LoraRatingCardDialog'
+import type { LoraGrant } from './loraRatingCardLogic'
+import { cancelLoraRatingCard, confirmLoraRatingCard, lookupLoraRatingTarget, openLoraRatingCard } from '../../api/loraRatingCards'
 import { firstIncompatible, restoreLoraSelections, toRequestSelections, type LoraSelection } from './loraSelections'
 
 type Data = { label?: string; name?: string; mediaUrl?: string; url?: string; cover?: string; prompt?: string; status?: string; assetId?: number; taskId?: string; [key: string]: unknown }
@@ -132,6 +135,8 @@ function writingReference(node: Node<Data>) {
 function newNode(type: string, index: number, extras: Record<string, unknown> = {}): Node<Data> {
   return { id: `node-${Date.now()}-${index}`, type, position: { x: 90 + (index % 3) * 300, y: 130 + Math.floor(index / 3) * 210 }, data: { ...defaultNodeData(type), label: `新${nodeLabel[type] || '节点'}`, ...extras } }
 }
+
+const ratingCardApi = { open: openLoraRatingCard, confirm: confirmLoraRatingCard, cancel: cancelLoraRatingCard }
 
 export default function PrintfilmStudioPage() {
   const { projectId } = useParams()
@@ -1183,6 +1188,16 @@ function PrintfilmStudioWorkspace() {
       return
     }
     if (generationRunningRef.current.has(submittingId) || (action !== 'compose' && !liveComposerPrompt.trim())) return
+    if (action !== 'compose' && ratingFilenames !== '[]') {
+      if (!currentRating || currentRating.failed) {
+        reportError('???? LoRA ?????????????? LoRA?')
+        return
+      }
+      if (currentRating.ids.length && !validRatingGrant) {
+        setRatingOpen(true)
+        return
+      }
+    }
     const setGenerationRunning = (value: boolean) => {
       if (value) generationRunningRef.current.add(submittingId)
       else generationRunningRef.current.delete(submittingId)
@@ -1330,7 +1345,7 @@ function PrintfilmStudioWorkspace() {
         await save()
         if (dirtyRef.current) throw new Error('画布尚未保存，无法确认角色绑定，请稍后重试')
       }
-      const result = await runStudioTool({ projectId, identityNodeId: source?.id, autoBinding: autoChoice?.binding, editHeaders: editLockRequestHeaders(canvasTarget), toolId, loraSelections: toRequestSelections(loraSelections), prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
+      const result = await runStudioTool({ ...(validRatingGrant?.allowRestricted === true && validRatingGrant.restrictedAckIds.length ? validRatingGrant : {}), projectId, identityNodeId: source?.id, autoBinding: autoChoice?.binding, editHeaders: editLockRequestHeaders(canvasTarget), toolId, loraSelections: toRequestSelections(loraSelections), prompt: inpaint ? `对第一张原图做局部重绘。第二张为选区引导图，红色是修改范围，不要把红色标注画进结果。保留比例和区域外内容，返回完整图片。重绘要求：${message}` : message, modelId: genModel, voice: outputVoice, generateAudio: isVideoAction ? outputAudio : undefined, files, ratio: requestRatio, resolution: isVideoAction ? outputResolution : imageResolution, duration: action === 'audio' ? '' : isVideoAction ? outputDuration : '', pack: isVideoAction || action === 'audio' ? '' : inpaint ? '1' : outputCount, references: isVideoAction ? references : undefined, priceVersion, videoMode: toolId === 't2v' ? videoMode : undefined, nodeId: targetNodeId })
       if (!mountedRef.current) return
       const type = action === 'audio' ? 'audio' : isVideoAction || toolId === 't2v' ? 'video' : source?.type === 'inpaint' || source?.type === 'outpaint' || action === 'inpaint' || action === 'outpaint' ? (source?.type === 'inpaint' || action === 'inpaint' ? 'inpaint' : 'outpaint') : 'image'
       const resultUrls = (result.urls || []).map((item) => resolveToolMediaUrl(item) || item).filter(Boolean)
@@ -1922,6 +1937,41 @@ function PrintfilmStudioWorkspace() {
         .some(item => item.id === genModel && item.available !== false)
   const selectedLocalModel = routedModel ? undefined : modelLibraryCatalog?.models.find(item => item.id === genModel)
   const loraOptions = (modelLibraryCatalog?.loras || []).filter(item => item.model_id === genModel && (!routedModel || item.engine === 'comfyui'))
+  const ratingFilenames = JSON.stringify(loraOptions.filter(option => option.engine === 'comfyui'
+    && (genModel.split(':').at(-1)?.startsWith('minimax-h3') || option.dispatch_blocker === 'LORA_RESTRICTED')
+    && loraSelections.some(selection => selection.id === option.id && selection.enabled !== false))
+    .map(option => option.component_id))
+  const ratingScope = JSON.stringify([projectId, workspaceEpoch, selectedNodeId, genModel, ratingFilenames])
+  const [ratingLookup, setRatingLookup] = useState<{ scope: string; ids: string[]; failed: boolean } | null>(null)
+  const [ratingGrant, setRatingGrant] = useState<{ scope: string; value: LoraGrant } | null>(null)
+  const [ratingOpen, setRatingOpen] = useState(false)
+  useEffect(() => {
+    let active = true
+    setRatingLookup(null)
+    setRatingGrant(null)
+    setRatingOpen(false)
+    const filenames = JSON.parse(ratingFilenames) as string[]
+    if (canEdit && filenames.length) {
+      void Promise.all(filenames.map(lookupLoraRatingTarget)).then(targets => {
+        if (!active) return
+        if (targets.some(target => typeof target?.restricted !== 'boolean' || !/^h3s1-\d{3}$/.test(target.id))) {
+          throw new Error('Invalid LoRA rating lookup')
+        }
+        const ids = [...new Set(targets.filter(target => target.restricted === true).map(target => target.id))]
+        setRatingLookup({ scope: ratingScope, ids, failed: false })
+        setRatingOpen(ids.length > 0)
+      }).catch(() => {
+        if (active) setRatingLookup({ scope: ratingScope, ids: [], failed: true })
+      })
+    }
+    return () => { active = false }
+  }, [canEdit, ratingFilenames, ratingScope])
+  const currentRating = ratingLookup?.scope === ratingScope ? ratingLookup : null
+  const scopedGrant = ratingGrant?.scope === ratingScope ? ratingGrant.value : null
+  const validRatingGrant = scopedGrant?.allowRestricted === true && !!scopedGrant.restrictedAckIds.length
+    && !!currentRating?.ids.length && scopedGrant.restrictedAckIds.length === currentRating.ids.length
+    && currentRating.ids.every(id => scopedGrant.restrictedAckIds.includes(id))
+    ? scopedGrant : null
   const localModelValidation = selectedLocalModel && !selectedLocalModel.dispatchable
     ? '本機模型尚未通過實機推論驗證；可保存配置，但不能派發。'
     : undefined
@@ -2428,6 +2478,11 @@ function PrintfilmStudioWorkspace() {
       try { const bounds = window.document.querySelector('.pf-flow-area')?.getBoundingClientRect(); const at = flow && bounds ? flow.screenToFlowPosition({ x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }) : { x: 0, y: 0 }; const graph = instantiateRecipe(recipe.document, at); commitGraph([...nodesRef.current.map((node) => ({ ...node, selected: false })), ...graph.nodes as Node<Data>[]], [...edgesRef.current, ...graph.edges], `已应用配方：${recipe.name}`); setRecipeOpen(false) } catch (e) { setStatus(e instanceof Error ? e.message : '配方应用失败') }
     }} />}
     {contextMenu && <StudioContextMenu menu={contextMenu} actions={menuActions} onSelect={runMenuAction} onClose={() => setContextMenu(null)} />}
+    {canEdit && ratingOpen && !!currentRating?.ids.length && !validRatingGrant && (
+      <LoraRatingCardDialog key={ratingScope} ids={currentRating.ids} api={ratingCardApi}
+        onGranted={grant => { setRatingGrant({ scope: ratingScope, value: grant }); setRatingOpen(false) }}
+        onClose={() => { setRatingGrant(null); setRatingOpen(false) }} />
+    )}
     {!!batchNodeIds.length && <BatchRunDialog nodes={nodes.filter(node => batchNodeIds.includes(node.id))} imageModels={catalogImageModels(mediaCatalog).filter((model) => model.available !== false)} videoModels={catalogVideoModels(mediaCatalog).filter((model) => model.available !== false)} balance={wallet?.balance_yuan} onQuote={quoteAgentBatch} onRun={runAgentBatch} onClose={() => setBatchNodeIds([])} />}
     {inspectorOpen && inspectorDraft && <StudioInspector nodeId={selectedNodeId || undefined} references={selectedNode ? writingContext(selectedNode,nodes,edges).references : []} draft={inspectorDraft} kind={selectedNode?.type === 'group' ? 'group' : nodeMediaKind(selectedNode)} writable={canEdit} onChange={setInspectorDraft} onSave={saveInspector} onClose={() => setInspectorOpen(false)} />}
   </div></StudioComposerContext.Provider></StudioNodeActionsContext.Provider></CanvasIdentityScope>

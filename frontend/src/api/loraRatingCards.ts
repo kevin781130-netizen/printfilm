@@ -1,8 +1,3 @@
-/** H3 S2 P3-2-C：restricted LoRA 分級確認卡 REST 客戶端（僅本機；後端最終裁決）。
- *
- *  目前沒有對應的 UI 元件：本模組只提供型別化呼叫，勾選／分級畫面尚未接線。
- *  放在 src/api/：director-console 目錄守衛禁止功能目錄內出現寫入呼叫。
- */
 import { createJsonRequester } from './client'
 
 export class LoraRatingCardError extends Error {
@@ -38,6 +33,10 @@ export type LoraRatingCardConfirmed = {
   allow_restricted: true
   restricted_ack_ids: string[]
   recorded: Array<{ id: string; sha256: string; content_rating: ContentRating; decided_at: string; rating_decision_id: string }>
+}
+
+export function lookupLoraRatingTarget(filename: string): Promise<{ id: string; restricted: boolean }> {
+  return jsonRequest('/api/lora/rating-target', { method: 'POST', body: JSON.stringify({ filename }) })
 }
 
 const BASE = '/api/lora/rating-cards'

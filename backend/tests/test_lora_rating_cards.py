@@ -268,3 +268,32 @@ def test_frontend_client_urls_match_the_backend_routes_and_stay_out_of_feature_d
     paths = {r.path for r in api.router.routes}
     assert {"/lora/rating-cards", "/lora/rating-cards/{card_id}/confirm", "/lora/rating-cards/{card_id}/cancel"} <= paths
     assert not list((root / "frontend/src/features").rglob("loraRatingCards*"))
+
+
+async def test_rating_target_uses_inventory_and_existing_policy():
+    async with client() as c:
+        r = await c.post("/api/lora/rating-target", json={"filename": SWAP})
+        assert r.status_code == 200
+        assert r.json() == {"id": SWAP_ID, "restricted": True}
+        row = next(e for e in inv.load_h3_inventory()["entries"] if e["id"] == PDMD_ID)
+        r = await c.post("/api/lora/rating-target", json={"filename": row["name"]})
+        assert r.status_code == 200
+        assert r.json() == {"id": PDMD_ID, "restricted": False}
+
+
+@pytest.mark.parametrize(("scenario", "status", "code"), [
+    ("missing", 404, "LORA_NOT_REGISTERED"),
+    ("duplicate", 409, "LORA_AMBIGUOUS"),
+    ("missing-sha", 422, "LORA_SHA_UNKNOWN"),
+])
+async def test_rating_target_fails_closed(monkeypatch, scenario, status, code):
+    row = {"id": SWAP_ID, "kind": "loras", "rel_path": f"ComfyUI/models/loras/{SWAP}"}
+    rows = [] if scenario == "missing" else [row]
+    if scenario == "duplicate":
+        rows.append({**row, "id": COMBAT_ID})
+    monkeypatch.setattr(inv, "load_h3_inventory", lambda: {"entries": rows})
+    async with client() as c:
+        r = await c.post("/api/lora/rating-target", json={"filename": SWAP})
+    assert r.status_code == status
+    assert r.json()["code"] == code
+    assert "id" not in r.json() and "restricted" not in r.json()

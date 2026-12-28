@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -32,6 +33,7 @@ _STATUS = {
     "LORA_LOCAL_ONLY": 403, "LORA_CONTENT_TYPE_INVALID": 415, "LORA_INVALID_FLAG": 400, "LORA_FIELD_INVALID": 422, "LORA_RATING_INVALID": 422,
     "LORA_SHA_MISMATCH": 422, "LORA_NOT_REGISTERED": 404, "LORA_DUPLICATE_ID": 409, "LORA_DECISIONS_PATH_UNSET": 503,
     "LORA_DECISIONS_WRITE_FAILED": 500, "LORA_INVENTORY_INVALID": 500,
+    "LORA_AMBIGUOUS": 409, "LORA_SHA_UNKNOWN": 422,
     "LORA_ACK_MISSING": 422, "LORA_CARD_NOT_FOUND": 404, "LORA_CARD_CLOSED": 409, "LORA_TOO_MANY_CARDS": 429,
 }
 _MESSAGES = {
@@ -46,6 +48,8 @@ _MESSAGES = {
     "LORA_DECISIONS_PATH_UNSET": "the decisions file is not configured",
     "LORA_DECISIONS_WRITE_FAILED": "the decision could not be recorded",
     "LORA_INVENTORY_INVALID": "the H3 inventory is invalid",
+    "LORA_AMBIGUOUS": "LoRA filename matches multiple inventory entries",
+    "LORA_SHA_UNKNOWN": "LoRA inventory entry has no valid checksum",
     "LORA_ACK_MISSING": "every item must be ticked with an explicit content_rating",
     "LORA_CARD_NOT_FOUND": "the confirmation card does not exist",
     "LORA_CARD_CLOSED": "the confirmation card is already closed",
@@ -163,6 +167,47 @@ async def _card_call(fn: Any, *args: Any) -> Any:
         return await run_in_threadpool(fn, *args)
     except CardError as exc:
         return _error(exc.code)
+
+
+def _resolve_rating_target(filename: str) -> dict[str, Any]:
+    from app.printfilm_studio import h3_model_inventory as inventory
+    from app.services.h3_lora_adapter import LoraAdapterError, resolve_h3_lora
+
+    parts = filename.replace(chr(92), "/").split("/")
+    if any(part in ("", ".", "..") for part in parts) or ":" in filename:
+        raise CardError("LORA_FIELD_INVALID", "invalid LoRA filename")
+    try:
+        entries = inventory.load_h3_inventory()["entries"]
+    except inventory.InventoryError as exc:
+        raise CardError("LORA_INVENTORY_INVALID", "cannot load H3 inventory") from exc
+    matches = [entry for entry in entries if entry["kind"] == "loras"
+               and entry["rel_path"].split("/")[-len(parts):] == parts]
+    if not matches:
+        raise CardError("LORA_NOT_REGISTERED", "no matching inventory entry")
+    if len(matches) != 1:
+        raise CardError("LORA_AMBIGUOUS", "multiple matching inventory entries")
+    entry = matches[0]
+    sha = entry.get("sha256")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise CardError("LORA_SHA_UNKNOWN", "invalid inventory checksum")
+    try:
+        info = resolve_h3_lora({"id": entry["id"], "sha256": sha}, allow_restricted=True)
+    except LoraAdapterError as exc:
+        code = exc.code if exc.code in _STATUS else "LORA_INVENTORY_INVALID"
+        raise CardError(code, "cannot resolve H3 rating target") from exc
+    return {"id": info["id"], "restricted": info["restricted"]}
+
+
+@router.post("/rating-target", summary="Resolve a local ComfyUI LoRA filename without recording a decision")
+async def lookup_rating_target(request: Request, host: str | None = Depends(get_client_host)) -> Any:
+    refused = _guard(request, host)
+    if refused is not None:
+        return refused
+    body = await _json_object(request, {"filename"}, {"filename"})
+    filename = body["filename"] if body else None
+    if not isinstance(filename, str) or not 0 < len(filename) <= 512 or any(ord(c) < 32 for c in filename):
+        return _error("LORA_FIELD_INVALID")
+    return await _card_call(_resolve_rating_target, filename)
 
 
 @router.post(_CARD_PATH, summary="開啟 restricted LoRA 的分級確認卡（僅本機；不寫檔）")
