@@ -17,6 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 DEFAULT_WF = r"E:\ShuZhidaoyan\app\resources\workflows\h3_basic_t2v.json"
 LAUNCHER = r"D:\AI\launchers\start_comfyui_8188.cmd"
+# same interpreter/entry as the launcher chain (start_comfyui_5090.cmd); the launcher's netstat probe
+# matches our own SYN_SENT to :8188 and exits without starting, so start the same command directly.
+COMFY_CMD = [r"E:\Minimax-H3-Image\py312\python.exe", r"E:\Minimax-H3-Image\ComfyUI\main.py",
+             "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch"]
 
 
 def _port_open(port: int) -> bool:
@@ -30,7 +34,7 @@ def _ensure_comfy(start: bool, wait_s: int) -> str:
         return "already-running"
     if not start:
         raise SystemExit("ComfyUI 8188 not running (pass --start-comfy)")
-    subprocess.Popen(["cmd", "/c", LAUNCHER], stdout=open(Path(ARGS.out) / "comfyui.log", "ab"), stderr=subprocess.STDOUT)
+    subprocess.Popen(COMFY_CMD, cwd=r"E:\Minimax-H3-Image\ComfyUI", stdout=open(Path(ARGS.out) / "comfyui.log", "ab"), stderr=subprocess.STDOUT)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         if _port_open(8188):
