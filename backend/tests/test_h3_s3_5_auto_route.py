@@ -257,3 +257,26 @@ def test_inputs_and_registry_are_not_mutated_and_results_are_copies(reg):
 def test_dispatch_py_is_unchanged_from_the_s3_4_base():
     root = Path(__file__).resolve().parents[2]
     assert subprocess.run(["git", "diff", "--quiet", "da74b35", "HEAD", "--", "backend/app/services/comfyui/dispatch.py"], cwd=root).returncode == 0
+
+
+# ------------------------------------------------------------------ error MESSAGE text (not only the code)
+def test_error_messages_are_pinned_not_just_codes(reg):
+    msg = lambda fn: str(code(fn))   # noqa: E731
+    assert msg(lambda: select_route(req(), table=[], registry=reg)) == "ROUTE_TABLE_EMPTY: the route table must be a non-empty list"
+    assert msg(lambda: select_route(req(), table=[row("a"), "x"], registry=reg)) == (
+        "ROUTE_TABLE_INVALID: each row must be exactly " + ", ".join(sorted(route_mod._ROW_KEYS)))
+    assert msg(lambda: select_route(req(), table=[row("a", basis="MEASURED")], registry=reg)) == (
+        "ROUTE_TABLE_INVALID: row values must be ESTIMATED/MOCK, finite non-negative cost, bool availability")
+    assert msg(lambda: select_route(req(), table=[row("a"), row("a", manifest_id="m-b")], registry=reg)) == (
+        "ROUTE_TABLE_INVALID: duplicate route_id 'a'")
+    assert msg(lambda: select_route(req(), table=[row("r1")], registry=None)) == (
+        "ROUTE_REGISTRY_INVALID: a Fl2vaManifestRegistry is required")
+    assert msg(lambda: select_route(None, table=[row("r1")], registry=reg)) == (
+        "ROUTE_REQUEST_INVALID: request must be {lora_refs[, allow_restricted, restricted_ack_ids]}")
+    assert msg(lambda: select_route(req(), table=[row("r1", available=False)], registry=reg)) == (
+        "NO_ELIGIBLE_ROUTE: no route passed the estimated-availability and preflight checks")
+
+
+def test_duplicate_route_id_message_names_the_offending_id(reg):
+    e = code(lambda: select_route(req(), table=[row("x1"), row("zz-9"), row("zz-9", manifest_id="m-b")], registry=reg))
+    assert e.code == "ROUTE_TABLE_INVALID" and "duplicate route_id 'zz-9'" in str(e) and "x1" not in str(e)
