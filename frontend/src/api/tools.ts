@@ -208,6 +208,7 @@ export type EngineRenderResponse = {
   engine_id?: string
   engine_version?: string
   output_contract?: EngineRenderOutputContract
+  preview_url?: string
 }
 
 export async function listStudioEngines(signal?: AbortSignal): Promise<StudioEngine[]> {

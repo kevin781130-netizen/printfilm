@@ -1,135 +1,145 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { CODE_VIDEO_URL } from '../lib/siteLinks'
+import { API_BASE } from '../api/client'
+import { listStudioEngines, renderWithStudioEngine } from '../api/tools'
+import { canRenderCodeVideo, EXAMPLE_SEGMENTS, makeCodeVideoPreview } from '../lib/codeVideoWorkbench'
+import type { CodeVideoEngine, ScienceSegment } from '../lib/codeVideoWorkbench'
 import './codeVideo.css'
 
-const example = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
-  <rect width="1280" height="720" fill="#111627"/>
-  <circle cx="640" cy="360" r="236" fill="none" stroke="#445075" stroke-width="2"/>
-  <circle cx="640" cy="360" r="95" fill="#ffbd67"/>
-  <circle cx="876" cy="360" r="28" fill="#70e2d1">
-    <animateTransform attributeName="transform" type="rotate"
-      from="0 640 360" to="360 640 360" dur="5s" repeatCount="indefinite"/>
-  </circle>
-</svg>`
+const engineNames = { remotion: 'Remotion', motion_canvas: 'Motion Canvas' }
+const emptySegment = { title: '', seconds: 3, narration: '' }
+const errors: Record<string, string> = {
+  ENGINE_UNAVAILABLE: '本機引擎無法執行，請確認工作台設定。',
+  INPUT_INVALID: '引擎無法讀取這份腳本，請檢查段落格式。',
+  VERSION_MISMATCH: '本機引擎版本與工作台規格不符。',
+  OUTPUT_INCOMPLETE: '引擎未產出完整影片。',
+  OUTPUT_MISMATCH: '影片規格與分鏡設定不符。',
+}
 
 export default function CodeVideoPage() {
-  const [code, setCode] = useState(example)
-  const [duration, setDuration] = useState(5)
-  const [width, setWidth] = useState(1280)
-  const [video, setVideo] = useState('')
+  const [engines, setEngines] = useState<CodeVideoEngine[]>([])
+  const [engine, setEngine] = useState<CodeVideoEngine | ''>('')
+  const [loading, setLoading] = useState(true)
+  const [topic, setTopic] = useState('')
+  const [segments, setSegments] = useState<ScienceSegment[]>([{ ...emptySegment }])
+  const [preview, setPreview] = useState<ReturnType<typeof makeCodeVideoPreview>>(null)
+  const [confirmed, setConfirmed] = useState<typeof preview>(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const canvas = useRef<HTMLCanvasElement>(null)
-  const job = useRef<AbortController | null>(null)
-  useEffect(() => () => job.current?.abort(), [])
-  useEffect(() => () => { if (video) URL.revokeObjectURL(video) }, [video])
+  const rendering = useRef(false)
+  const [message, setMessage] = useState('')
+  const [previewUrl, setPreviewUrl] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    listStudioEngines(controller.signal).then((items) => {
+      if (controller.signal.aborted) return
+      const available = items.map(({ id }) => id).filter(
+        (id): id is CodeVideoEngine => id === 'remotion' || id === 'motion_canvas',
+      )
+      setEngines(available)
+      setEngine(available[0] ?? '')
+    }).catch(() => {
+      if (!controller.signal.aborted) setMessage('無法讀取本機引擎。請確認站內服務可用。')
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [])
+
+  function invalidate() {
+    setPreview(null)
+    setConfirmed(null)
+    setPreviewUrl('')
+    setMessage('')
+  }
+
+  function update(index: number, change: Partial<ScienceSegment>) {
+    invalidate()
+    setSegments((current) => current.map((segment, i) => i === index ? { ...segment, ...change } : segment))
+  }
+
+  function createPreview() {
+    invalidate()
+    const next = engine ? makeCodeVideoPreview(engine, topic, segments) : null
+    if (next) setPreview(next)
+    else setMessage('請填寫主題、各段標題及旁白，每段 1–15 秒，總長最多 60 秒。')
+  }
 
   async function render() {
-    const surface = canvas.current
-    if (!surface || job.current) return
-    const controller = new AbortController()
-    job.current = controller
+    if (!preview || !canRenderCodeVideo(preview, confirmed, busy) || rendering.current) return
+    rendering.current = true
     setBusy(true)
-    setError('')
-    setVideo('')
-    let stream: MediaStream | undefined
-    let frame = 0
-    // SVG is decoded in image mode only. Never mount user markup in the document.
-    let source = ''
+    setMessage('')
+    setPreviewUrl('')
     try {
-      if (!window.MediaRecorder || !surface.captureStream || !MediaRecorder.isTypeSupported('video/webm')) {
-        throw new Error('当前浏览器不支持 WebM 录制，请用桌面版 Chrome 或 Edge。')
+      const result = await renderWithStudioEngine(preview.payload)
+      if (!result.ok) {
+        const detail = result.code && Object.hasOwn(errors, result.code) ? errors[result.code] : '渲染失敗，請重試。'
+        setMessage(detail)
+      } else if (result.preview_url && /^\/static\/generated\/code_video\/[a-f0-9]{32}\.mp4$/.test(result.preview_url)) {
+        setPreviewUrl(API_BASE + result.preview_url)
+      } else {
+        setMessage('渲染已完成，但影片預覽目前無法開啟。')
       }
-      // Canvas snapshots SVG at time zero. Shift SMIL timelines to the frame time.
-      if (/<!DOCTYPE/i.test(code)) throw new Error('请移除 SVG 的 DOCTYPE 声明。')
-      const doc = new DOMParser().parseFromString(code, 'image/svg+xml')
-      const svg = doc.documentElement
-      if (svg.localName !== 'svg' || svg.namespaceURI !== 'http://www.w3.org/2000/svg' || doc.querySelector('parsererror')) {
-        throw new Error('无法读取 SVG，请检查根元素、命名空间与标签。')
-      }
-      svg.setAttribute('width', String(width))
-      svg.setAttribute('height', String(width * 9 / 16))
-      const animations = Array.from(svg.querySelectorAll('animate, animateTransform, animateMotion, set'), node => {
-        const time = (node.getAttribute('begin') || '0').trim()
-        if (!/^-?\d+(?:\.\d+)?(?:ms|s)?$/.test(time)) throw new Error('动画 begin 请使用秒或毫秒。')
-        const offset = parseFloat(time) * (time.endsWith('ms') ? 1 : 1000)
-        return { node, offset }
-      })
-      const serializer = new XMLSerializer()
-      const image = new Image()
-      async function snapshot(ms: number) {
-        for (const { node, offset } of animations) node.setAttribute('begin', String(offset - ms) + 'ms')
-        URL.revokeObjectURL(source)
-        source = URL.createObjectURL(new Blob([serializer.serializeToString(svg)], { type: 'image/svg+xml' }))
-        image.src = source
-        await image.decode()
-      }
-      await snapshot(0)
-      if (controller.signal.aborted) return
-      const ctx = surface.getContext('2d', { alpha: false })
-      if (!ctx) throw new Error('无法创建画布')
-      stream = surface.captureStream(30)
-      const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' })
-      const chunks: Blob[] = []
-      await new Promise<void>((resolve, reject) => {
-        recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data) }
-        recorder.onstop = () => resolve()
-        recorder.onerror = () => reject(new Error('录制失败，请降低分辨率后重试。'))
-        controller.signal.onabort = () => { if (recorder.state !== 'inactive') recorder.stop() }
-        recorder.start()
-        const start = performance.now()
-        async function draw() {
-          const elapsed = Math.round(performance.now() - start)
-          if (elapsed && animations.length) await snapshot(elapsed)
-          if (recorder.state === 'inactive') return
-          ctx!.fillStyle = '#111627'
-          ctx!.fillRect(0, 0, width, width * 9 / 16)
-          ctx!.drawImage(image, 0, 0, width, width * 9 / 16)
-          if (performance.now() - start >= duration * 1000) recorder.stop()
-          else frame = requestAnimationFrame(() => void draw().catch(reject))
-        }
-        void draw().catch(reject)
-      })
-      if (controller.signal.aborted) return
-      if (!chunks.length) throw new Error('录制结果为空，请重试。')
-      setVideo(URL.createObjectURL(new Blob(chunks, { type: 'video/webm' })))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '生成失败')
+    } catch {
+      setMessage('無法完成渲染，請檢查站內服務後重試。')
     } finally {
-      cancelAnimationFrame(frame)
-      stream?.getTracks().forEach(track => track.stop())
-      URL.revokeObjectURL(source)
-      job.current = null
+      rendering.current = false
       setBusy(false)
     }
   }
 
   return <main className="pf-code-video">
-    <Link to="/">← PRINTFILM</Link>
-    <h1>代码生视频</h1>
-    <p>在当前浏览器录制 SVG 动画，代码不会上传。支持自包含 SVG 与 SMIL 动画，不执行脚本。录制时请保持页面可见。</p>
-    <div className="cv-grid">
-      <section>
-        <label htmlFor="cv-code">SVG 动画代码</label>
-        <textarea id="cv-code" spellCheck={false} maxLength={200000} disabled={busy} value={code} onChange={e => setCode(e.target.value)} />
-        <div className="cv-controls">
-          <label>时长 <select disabled={busy} value={duration} onChange={e => setDuration(Number(e.target.value))}>
-            {[3, 5, 10, 15, 30].map(s => <option key={s} value={s}>{s} 秒</option>)}
-          </select></label>
-          <label>画质 <select disabled={busy} value={width} onChange={e => setWidth(Number(e.target.value))}>
-            <option value="1280">720p</option><option value="1920">1080p</option>
-          </select></label>
-          <button disabled={!code.trim()} onClick={() => busy ? job.current?.abort() : void render()}>{busy ? '取消录制' : '生成视频'}</button>
-        </div>
-        {error && <p role="alert">{error}</p>}
-      </section>
-      <section>
-        <strong>{busy ? '正在录制' : '视频预览'}</strong>
-        <canvas ref={canvas} hidden={!!video} width={width} height={width * 9 / 16} />
-        {video && <><video controls src={video} /><a download="printfilm.webm" href={video}>下载 WebM</a></>}
-      </section>
-    </div>
-    <p><a href={CODE_VIDEO_URL} rel="noopener noreferrer" target="_blank">AI 讲解动画与旁白 ↗</a> · 外部服务需单独登录</p>
+    <Link to="/">返回首頁</Link>
+    <h1>程式碼生影片</h1>
+    <fieldset disabled={busy}>
+      <legend>1. 編輯科普腳本</legend>
+      <label>本機引擎<select value={engine} onChange={(event) => {
+        invalidate(); setEngine(event.target.value as CodeVideoEngine)
+      }}>
+        {engines.length === 0 && <option value="">{loading ? '讀取中…' : '沒有可用引擎'}</option>}
+        {engines.map((id) => <option key={id} value={id}>{engineNames[id]}</option>)}
+      </select></label>
+      <label>科普主題<input maxLength={100} value={topic} onChange={(event) => {
+        invalidate(); setTopic(event.target.value)
+      }} /></label>
+      <button type="button" onClick={() => {
+        invalidate(); setTopic('黑洞是什麼？'); setSegments(EXAMPLE_SEGMENTS.map((s) => ({ ...s })))
+      }}>填入範例</button>
+      {segments.map((segment, i) => <fieldset key={i}>
+        <legend>第 {i + 1} 段</legend>
+        <label>標題<input maxLength={100} value={segment.title} onChange={(e) => update(i, { title: e.target.value })} /></label>
+        <label>秒數<input type="number" min={1} max={15} value={segment.seconds || ''} onChange={(e) => update(i, { seconds: Number(e.target.value) })} /></label>
+        <label>旁白／字幕<textarea rows={3} maxLength={500} value={segment.narration}
+          onChange={(e) => update(i, { narration: e.target.value })} /></label>
+        {segments.length > 1 && <button type="button" onClick={() => {
+          invalidate(); setSegments(segments.filter((_, index) => index !== i))
+        }}>移除第 {i + 1} 段</button>}
+      </fieldset>)}
+      <div className="cv-controls">
+        <button type="button" disabled={segments.length >= 8} onClick={() => {
+          invalidate(); setSegments([...segments, { ...emptySegment }])
+        }}>新增段落</button>
+        <button type="button" disabled={!engine} onClick={createPreview}>預覽腳本與分鏡</button>
+      </div>
+    </fieldset>
+    {preview && <section>
+      <h2>2. 腳本與分鏡預覽</h2>
+      <p>{preview.topic} · {engineNames[preview.payload.engine_id]} · {preview.duration} 秒 · {preview.dimensions.width} × {preview.dimensions.height}</p>
+      {preview.payload.engine_id === 'motion_canvas' && <p>Motion Canvas 此流程渲染圖形分鏡，旁白文字保留於預覽卡。</p>}
+      <ol>{preview.segments.map((segment, i) => <li key={i}>
+        <h3>{segment.title} · {segment.seconds} 秒</h3>
+        <p>{segment.narration}</p>
+      </li>)}</ol>
+      <label><input type="checkbox" disabled={busy} checked={confirmed === preview}
+        onChange={(e) => setConfirmed(e.target.checked ? preview : null)} />確認無誤</label>
+      <h2>3. 渲染成片</h2>
+      <button type="button" disabled={!canRenderCodeVideo(preview, confirmed, busy)} onClick={() => void render()}>
+        {busy ? '正在渲染…' : '開始渲染成片'}
+      </button>
+    </section>}
+    {message && <p role="alert">{message}</p>}
+    {previewUrl && <section>
+      <video controls src={previewUrl} preload="metadata" />
+      <a href={previewUrl} download="science-video.mp4">下載 MP4</a>
+    </section>}
   </main>
 }

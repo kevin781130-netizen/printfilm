@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -19,12 +21,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.deps import get_current_user
 from app.services import engine_selector_client as client
+from app.services.storage import STATIC_ROOT
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/engine-selector", tags=["engine-selector"])
 
 TIMEOUT_ENV = "FILMPRINT_ENGINE_TIMEOUT_SEC"
 _MAX_INPUT_BYTES = 64 * 1024
+_MAX_PREVIEW_BYTES = 256 * 1024 * 1024
 _MANIFEST_FILES = {"remotion": "remotion/manifest.json", "motion_canvas": "motioncanvas/manifest.json"}
 
 
@@ -63,9 +67,60 @@ def _timeout_sec() -> float:
 def _load_manifest(root: str, engine_id: str) -> dict | None:
     try:
         data = json.loads((Path(root) / "engines" / _MANIFEST_FILES[engine_id]).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if engine_id != "motion_canvas":
+            return None
+        entry = next(item for item in client.list_engines(root) if item["id"] == engine_id)
+        if not entry["available"]:
+            return None
+        return {"schema_version": 1, "engine": {
+            "id": engine_id, "version": entry["version"],
+            "cli": {"binary": "node", "render": "montage/build.mjs",
+                    "params": ["--input", "--output", "--fps", "--width", "--height", "--duration"]},
+            "input_contract": ["scene_id", "props_json", "fps", "width", "height", "duration_sec"],
+            "output_contract": ["rendered_path", "codec", "width", "height", "fps", "frame_count", "duration_sec", "sha256"],
+            "capabilities": ["programmatic_montage_render"],
+        }}
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _publish_preview(out: dict, cwd: Path, output_path: Path, motion_root: Path) -> str | None:
+    """Publish only the server-owned render location, with an atomic final name."""
+    try:
+        reported = Path(out["output_contract"]["rendered_path"])
+        if ".." in reported.parts:
+            return None
+        source = (cwd / reported).resolve(strict=True)
+        if out["engine_id"] == "motion_canvas":
+            parts = source.relative_to(motion_root).parts
+            if len(parts) != 3 or not parts[0].startswith("motion-canvas-") or parts[1:] != ("rendered", "master.mp4"):
+                return None
+        elif source != cwd / output_path:
+            return None
+        if not source.is_file() or not 0 < source.stat().st_size <= _MAX_PREVIEW_BYTES:
+            return None
+
+        static = STATIC_ROOT.resolve()
+        target = static / "generated" / "code_video"
+        if target.resolve() != target:
+            return None
+        target.mkdir(parents=True, exist_ok=True)
+        name = f"{uuid.uuid4().hex}.mp4"
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target, suffix=".part", delete=False) as pending:
+                temp = Path(pending.name)
+                with source.open("rb") as rendered:
+                    shutil.copyfileobj(rendered, pending)
+            temp.replace(target / name)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+        return f"/static/generated/code_video/{name}"
+    except (KeyError, TypeError, OSError, RuntimeError, ValueError):
+        return None
 
 
 def _dispatch(body: RenderRequest) -> dict:
@@ -78,16 +133,39 @@ def _dispatch(body: RenderRequest) -> dict:
     manifest = _load_manifest(root, body.engine_id)
     if manifest is None:
         return _failure("ENGINE_UNAVAILABLE")
-    command = [*base, "--output-path", f"out/{uuid.uuid4().hex}.mp4"]
+    output_path = Path("out") / f"{uuid.uuid4().hex}.mp4"
+    command = [*base, "--output-path", output_path.as_posix()]
     try:
-        out = client.run_selector(manifest, body.input, command=command, timeout_sec=_timeout_sec(), cwd=root)
+        configured = os.environ.get(f"FILMPRINT_{body.engine_id.upper()}_PROJECT_ROOT", "").strip()
+        cwd = Path(configured or root).resolve(strict=True)
+        if not cwd.is_dir():
+            return _failure("ENGINE_UNAVAILABLE")
+        motion_root = cwd / "out"
+        if motion_root.resolve() != motion_root:
+            return _failure("ENGINE_UNAVAILABLE")
+        if body.engine_id == "motion_canvas":
+            motion_root.mkdir(exist_ok=True)
+            motion_root = motion_root / output_path.stem
+            motion_root.mkdir()
+            command.extend(("--output-root", str(motion_root)))
+        elif configured and body.input.get("scene_id") == "ScienceExplainer":
+            manifest["engine"]["cli"]["entry"] = "src/index.jsx"
+        out = client.run_selector(manifest, body.input, command=command, timeout_sec=_timeout_sec(), cwd=str(cwd))
     except client.EngineSelectorError as exc:
         logger.warning("engine dispatch failed: engine=%s code=%s kind=%s", body.engine_id, exc.code, exc.kind)
         return _failure(exc.code, exc.fallback)
     except Exception:  # noqa: BLE001 - contract: never surface raw errors
         logger.exception("engine dispatch crashed: engine=%s", body.engine_id)
         return _failure("ENGINE_UNAVAILABLE")
-    return {"ok": True, "code": None, "fallback": None, **out}
+    url = _publish_preview(out, cwd, output_path, motion_root)
+    contract = out["output_contract"]
+    reported = Path(contract["rendered_path"])
+    if reported.is_absolute() or ".." in reported.parts:
+        contract = {**contract, "rendered_path": url or ""}
+    result = {"ok": True, "code": None, "fallback": None, **out, "output_contract": contract}
+    if url:
+        result["preview_url"] = url
+    return result
 
 
 @router.post("/render", summary="導演台：經 selector 派發動畫引擎渲染（回 {ok, code, fallback}）")

@@ -3,8 +3,14 @@
 .pf-code-video p { line-height: 1.7; color: #bcc7de; }
 .pf-code-video .cv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 28px; margin: 36px 0; }
 .pf-code-video :is(textarea, canvas, video) { width: 100%; background: #090d19; border: 1px solid #37415b; border-radius: 12px; margin: 12px 0; box-sizing: border-box; }
-.pf-code-video textarea { color: #e7ecff; padding: 16px; min-height: 340px; font: 14px/1.6 monospace; resize: vertical; }
+.pf-code-video textarea { color: #e7ecff; padding: 16px; min-height: 72px; font: 14px/1.6 monospace; resize: vertical; }
 .pf-code-video .cv-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .pf-code-video :is(button, select) { border: 0; border-radius: 8px; background: #28334c; color: white; padding: 10px; cursor: pointer; }
 .pf-code-video button { background: #70e2d1; color: #111627; font-weight: bold; margin-left: auto; }
 .pf-code-video [role=alert] { color: #ffb9a3; }
+
+.pf-code-video fieldset { border: 1px solid #37415b; border-radius: 12px; margin: 16px 0; padding: 16px; }
+.pf-code-video label { display: block; margin: 10px 0; }
+.pf-code-video input:not([type=checkbox]), .pf-code-video select { display: block; margin-top: 4px; padding: 8px; }
+.pf-code-video button:disabled { opacity: .45; cursor: not-allowed; }
+.pf-code-video li { padding: 6px 12px; border-block-end: 1px solid #37415b; }
