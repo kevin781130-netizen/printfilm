@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import AppShell from '../../components/layout/AppShell'
@@ -61,7 +61,7 @@ import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
 import { assembleDirector, fetchDirectorStatus, planDirectorShots, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelections } from '../../lib/modelOptions'
-import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, progressFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
+import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, progressFromStatus, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -113,6 +113,10 @@ export default function DirectorConsolePage() {
   const [refmod, setRefmod] = useState({ name: '', strength: 1 })
   const [musicUrl, setMusicUrl] = useState('')
   const [dirStatus, setDirStatus] = useState<DirectorStatus | null>(null)
+  // W4131 F1：production 鏡頭不可用時，改由 director-workflow status 建成果鏡頭卡。
+  const [statusShots, setStatusShots] = useState(false)
+  const shotLoadRef = useRef<'pending' | 'loaded' | 'empty' | 'error'>('pending')
+  const dirStatusRef = useRef<DirectorStatus | null>(null)
   const [assembleStatus, setAssembleStatus] = useState<'idle' | 'loading' | 'failed' | 'done'>('idle')
   const [plan, setPlan] = useState<DirectorPlanResult | null>(null)
   const [planStatus, setPlanStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
@@ -126,9 +130,22 @@ export default function DirectorConsolePage() {
     setBackendLoaded(false)
     setBackendError(false)
     setDirty(false)
+    shotLoadRef.current = 'pending'
+    dirStatusRef.current = null
+    setStatusShots(false)
     setScript(SAMPLE_SCRIPT)
     setShots(parseDirectorScript(SAMPLE_SCRIPT))
   }, [projectId])
+
+  // W4131 F1：production 鏡頭載入失敗／空清單時，用 status 的 generated＋各鏡 URL 建卡；已載入或使用者已編輯則不覆蓋。
+  const tryStatusShots = useCallback((v: DirectorStatus | null) => {
+    if (v == null || dirtyRef.current || shotLoadRef.current === 'loaded') return
+    const cards = shotsFromStatus(v)
+    if (!cards.length) return
+    setShots(cards)
+    setScript(shotsToScriptText(cards))
+    setStatusShots(true)
+  }, [])
 
   useEffect(() => {
     try {
@@ -140,10 +157,18 @@ export default function DirectorConsolePage() {
     let cancelled = false
     setDirStatus(null)
     setCharacterRefs([])
+    dirStatusRef.current = null
     if (projectId == null) return undefined
-    fetchDirectorStatus(projectId).then((v) => { if (!cancelled) setDirStatus(v) }).catch(() => { if (!cancelled) setDirStatus(null) })
+    fetchDirectorStatus(projectId)
+      .then((v) => {
+        if (cancelled) return
+        setDirStatus(v)
+        dirStatusRef.current = v
+        tryStatusShots(v)
+      })
+      .catch(() => { if (!cancelled) setDirStatus(null) })
     return () => { cancelled = true }
-  }, [projectId])
+  }, [projectId, tryStatusShots])
   const progress = progressFromStatus(shots, dirStatus)
   const runAssemble = () => {
     if (projectId == null) return
@@ -319,16 +344,26 @@ export default function DirectorConsolePage() {
     const controller = new AbortController()
     void fetchDirectorShots(projectId, (pid, signal) => productionApi.view(pid, signal), controller.signal)
       .then((backendShots) => {
-        if (controller.signal.aborted || !backendShots.length || dirtyRef.current) return
+        if (controller.signal.aborted || dirtyRef.current) return
+        if (!backendShots.length) {
+          shotLoadRef.current = 'empty'
+          tryStatusShots(dirStatusRef.current) // W4131 F1：production 無鏡頭 → 改用成果鏡頭
+          return
+        }
+        shotLoadRef.current = 'loaded'
         setShots(backendShots)
         setScript(shotsToScriptText(backendShots))
         setBackendLoaded(true)
       })
       .catch(() => {
-        if (!controller.signal.aborted) setBackendError(true)
+        if (!controller.signal.aborted) {
+          shotLoadRef.current = 'error'
+          setBackendError(true)
+          tryStatusShots(dirStatusRef.current) // W4131 F1：production 載入失敗 → 改用成果鏡頭
+        }
       })
     return () => controller.abort()
-  }, [projectId])
+  }, [projectId, tryStatusShots])
 
   // H3-1：節拍表唯讀載入；失敗時 fail-closed 為「尚未建立」，並隨專案切換重置。
   useEffect(() => {
@@ -444,6 +479,7 @@ export default function DirectorConsolePage() {
                     dirty={dirty}
                     backendLoaded={backendLoaded}
                     backendError={backendError}
+                    statusShots={statusShots}
                     onChangeScript={editScript}
                     onChangeShots={editShots}
                   />
@@ -507,6 +543,8 @@ export default function DirectorConsolePage() {
                     onAssemble={runAssemble}
                     assembleStatus={assembleStatus}
                     canAssemble={shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
+                    assembledUrl={dirStatus?.assembled_url ?? null}
+                    assembledStale={dirStatus?.assembled_stale ?? false}
                   />
                   <GateStatusPanel
                     title="第一步確認"

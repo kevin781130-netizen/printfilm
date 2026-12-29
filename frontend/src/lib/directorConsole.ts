@@ -26,6 +26,8 @@ export interface DirectorShot {
   cameraAngle?: CameraAngle
   cameraMovement?: CameraMovement
   beatId?: string
+  /** W4131 F1：既有成果鏡頭的可播位址（/static/…）；無成果或無檔時為 null（不虛構）。 */
+  videoUrl?: string | null
 }
 
 export interface TurnaroundView {

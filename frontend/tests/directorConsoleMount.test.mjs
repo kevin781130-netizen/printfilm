@@ -25,13 +25,13 @@ test('導演台頁面標「未存檔」、編輯設 dirty，且切專案有重�
   // editScript / editShots 都設 dirty（dirty 永不設的突變會打紅）。
   assert.match(page, /const editScript = \(raw: string\) => \{\s*dirtyRef\.current = true\s*setDirty\(true\)/)
   assert.match(page, /const editShots = \(next: DirectorShot\[\]\) => \{\s*dirtyRef\.current = true\s*setDirty\(true\)/)
-  // 切專案重置 effect：依 projectId 依賴並清 backendLoaded/backendError/dirty/shots/script。
+  // 切專案重置 effect：依 projectId 依賴並清 backendLoaded/backendError/dirty/shots/script＋W4131 成果鏡頭狀態。
   assert.match(
     page,
-    /useEffect\(\(\) => \{\s*dirtyRef\.current = false\s*setBackendLoaded\(false\)\s*setBackendError\(false\)\s*setDirty\(false\)\s*setScript\(SAMPLE_SCRIPT\)\s*setShots\(parseDirectorScript\(SAMPLE_SCRIPT\)\)\s*\}, \[projectId\]\)/,
+    /useEffect\(\(\) => \{\s*dirtyRef\.current = false\s*setBackendLoaded\(false\)\s*setBackendError\(false\)\s*setDirty\(false\)\s*shotLoadRef\.current = 'pending'\s*dirStatusRef\.current = null\s*setStatusShots\(false\)\s*setScript\(SAMPLE_SCRIPT\)\s*setShots\(parseDirectorScript\(SAMPLE_SCRIPT\)\)\s*\}, \[projectId\]\)/,
   )
-  // 後端回填前檢查 dirtyRef（載入覆蓋 dirty 的突變會打紅）。
-  assert.match(page, /if \(controller\.signal\.aborted \|\| !backendShots\.length \|\| dirtyRef\.current\) return/)
+  // 後端回填前檢查 dirtyRef（載入覆蓋 dirty 的突變會打紅）；production 無鏡頭時改走成果鏡頭 fallback。
+  assert.match(page, /if \(controller\.signal\.aborted \|\| dirtyRef\.current\) return\s*if \(!backendShots\.length\) \{\s*shotLoadRef\.current = 'empty'/)
 })
 
 test('導演台全目錄沒有任何存檔呼叫', () => {

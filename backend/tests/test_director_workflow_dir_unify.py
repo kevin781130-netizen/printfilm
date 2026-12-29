@@ -64,6 +64,24 @@ def test_status_includes_legacy_shots(tmp_path):
     assert s["assembled_stale"] is False
 
 
+def test_status_includes_per_shot_urls(tmp_path):
+    """W4131 F1：status 附各鏡可播 URL——新約定檔用新目錄位址，舊檔用實際檔名。"""
+    make_legacy_project(tmp_path)
+    nd = tmp_path / "generated" / "director" / "p2"
+    nd.mkdir(parents=True)
+    (nd / "shot_001.mp4").write_bytes(b"x")  # 同 shot_no 新檔優先
+    s = state.status(tmp_path, 2)
+    assert s["shots"] == [
+        {"shot_no": 1, "url": "/static/generated/director/p2/shot_001.mp4"},
+        {"shot_no": 2, "url": "/static/generated/p2/shot_002_1798561196.mp4"},
+    ]
+
+
+def test_status_shots_empty_when_no_files(tmp_path):
+    s = state.status(tmp_path, 3)
+    assert s["generated"] == [] and s["shots"] == [] and s["assembled_url"] is None
+
+
 def test_status_prefers_new_convention_shot(tmp_path):
     make_legacy_project(tmp_path)
     nd = tmp_path / "generated" / "director" / "p2"

@@ -18,12 +18,16 @@ type Props = {
   onAssemble: () => void
   assembleStatus: 'idle' | 'loading' | 'failed' | 'done'
   canAssemble: boolean
+  /** W4131 F2：既有組裝成片位址（/static/…）；無成片為 null。 */
+  assembledUrl: string | null
+  /** W4131 F2：成片是否過期（組裝後又有新鏡生成）。 */
+  assembledStale: boolean
 }
 
 const STATE_MARK = { done: '✓', current: '▶', todo: '·' } as const
 
 /** 導演台工作流面板：模式切換（短劇／MV）、五段進度、每鏡參考上限（MiniMax 12–15）。 */
-export default function WorkflowModePanel({ mode, onMode, refCap, onRefCap, progress, onApplyRhythm, onPlan, planStatus, plan, refmod, onRefmod, musicUrl, onMusicUrl, onAssemble, assembleStatus, canAssemble }: Props) {
+export default function WorkflowModePanel({ mode, onMode, refCap, onRefCap, progress, onApplyRhythm, onPlan, planStatus, plan, refmod, onRefmod, musicUrl, onMusicUrl, onAssemble, assembleStatus, canAssemble, assembledUrl, assembledStale }: Props) {
   const spec = OUTPUT_MODES[mode]
   const stages = workflowStages(progress)
   return (
@@ -78,6 +82,14 @@ export default function WorkflowModePanel({ mode, onMode, refCap, onRefCap, prog
           {assembleStatus === 'loading' ? '組裝中…' : `組裝成片（${spec.music === 'lead' ? '音樂主導' : '配樂墊底'}）`}
         </button>
       </div>
+      {assembledUrl && (
+        <div className="dc-model-bar">
+          <a className="pf-btn pf-btn-ghost" href={assembledUrl} target="_blank" rel="noreferrer" data-testid="play-assembled">
+            播放成片{assembledStale ? '（過期）' : ''}
+          </a>
+          {assembledStale && <span className="dc-hint" role="status">成片已過期：組裝後又有鏡頭更新，請重新組裝。</span>}
+        </div>
+      )}
       {assembleStatus === 'failed' && <p className="dc-hint" role="alert">組裝失敗：確認每一鏡都已生成，配樂位址是否正確。</p>}
       {planStatus === 'failed' && <p className="dc-hint" role="alert">規劃失敗：請確認已選模型與鏡頭，或後端是否可用。</p>}
       {plan && (

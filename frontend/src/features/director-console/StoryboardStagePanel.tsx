@@ -46,6 +46,15 @@ export default function StoryboardStagePanel({ shots, dirty, onToggle, onDuratio
                   <span className="dc-shot-no">鏡 {String(shot.shot_no).padStart(2, '0')}</span>
                   <span className="dc-shot-text">{shot.narration}</span>
                 </div>
+                {shot.videoUrl && (
+                  <video
+                    className="dc-shot-video"
+                    src={shot.videoUrl}
+                    controls
+                    preload="metadata"
+                    aria-label={`鏡 ${shot.shot_no} 成果預覽`}
+                  />
+                )}
                 <label className="dc-shot-duration">
                   <Clock3 size={14} aria-hidden />
                   <input

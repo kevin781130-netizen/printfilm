@@ -89,18 +89,27 @@ def _assembled_target(root: Path, project_id: int) -> tuple[Path | None, str | N
     return None, None
 
 
+def _shot_url(root: Path, project_id: int, path: Path) -> str:
+    """各鏡可播 URL：新約定檔用新目錄位址；舊管線檔用實際（含時間戳）檔名。"""
+    pid = int(project_id)
+    if path.parent == project_dir(root, project_id):
+        return f"{_URL.format(pid=pid)}/{path.name}"
+    return f"/static/generated/p{pid}/{path.name}"
+
+
 def status(root: Path, project_id: int) -> dict[str, Any]:
-    shots: dict[int, float] = {}
+    shots: dict[int, tuple[float, Path]] = {}
     for n, p in _scan_shot_files(root, project_id).items():
         try:
-            shots[n] = p.stat().st_mtime
+            shots[n] = (p.stat().st_mtime, p)
         except OSError:
             continue
     asm, asm_url = _assembled_target(root, project_id)
     has_asm = asm is not None
-    stale = bool(has_asm and shots and asm.stat().st_mtime < max(shots.values()))
+    stale = bool(has_asm and shots and asm.stat().st_mtime < max(mtime for mtime, _ in shots.values()))
     return {
         "generated": sorted(shots),
+        "shots": [{"shot_no": n, "url": _shot_url(root, project_id, path)} for n, (_, path) in sorted(shots.items())],
         "assembled_url": asm_url if has_asm else None,
         "assembled_stale": stale,
     }

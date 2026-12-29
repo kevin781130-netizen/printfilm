@@ -144,7 +144,29 @@ export function characterRefUrls(characters: readonly CharacterRefSource[]): str
   return out
 }
 
-export type DirectorStatus = { generated: number[]; assembled_url: string | null; assembled_stale: boolean }
+export type DirectorStatusShot = { shot_no: number; url: string }
+export type DirectorStatus = {
+  generated: number[]
+  assembled_url: string | null
+  assembled_stale: boolean
+  /** W4131 F1：各鏡可播位址（後端新增欄位；舊後端無此欄位＝undefined）。 */
+  shots?: DirectorStatusShot[]
+}
+
+/** W4131 F1：由 status 的 generated 清單＋各鏡 URL 建鏡頭卡（selected；無 URL 者不虛構預覽）。 */
+export function shotsFromStatus(status: DirectorStatus | null): DirectorShot[] {
+  if (!status) return []
+  const urls = new Map((status.shots ?? []).map((s) => [s.shot_no, s.url]))
+  return status.generated.map((n) => ({
+    id: `status-shot-${n}`,
+    shot_no: n,
+    narration: `既有成果鏡 ${n}`,
+    visual: '',
+    durationSec: 5,
+    selected: true,
+    videoUrl: urls.get(n) ?? null,
+  }))
+}
 
 /** 進度面板的真實來源：後端依實際檔案回報的狀態。 */
 export function progressFromStatus(shots: readonly DirectorShot[], status: DirectorStatus | null): { generatedCount: number; assembled: boolean } {
@@ -160,5 +182,16 @@ export function parseDirectorStatus(raw: unknown): DirectorStatus | null {
   const r = raw as Record<string, unknown>
   if (!Array.isArray(r.generated) || !r.generated.every((n) => Number.isInteger(n) && (n as number) > 0)) return null
   if (r.assembled_url !== null && typeof r.assembled_url !== 'string') return null
-  return { generated: r.generated as number[], assembled_url: r.assembled_url as string | null, assembled_stale: r.assembled_stale === true }
+  let shots: DirectorStatusShot[] | undefined
+  if (r.shots !== undefined) {
+    if (!Array.isArray(r.shots)) return null
+    for (const s of r.shots) {
+      if (!s || typeof s !== 'object' || Array.isArray(s)) return null
+      const item = s as Record<string, unknown>
+      if (typeof item.shot_no !== 'number' || !Number.isInteger(item.shot_no) || (item.shot_no as number) <= 0) return null
+      if (typeof item.url !== 'string' || !(item.url as string).startsWith('/static/')) return null
+    }
+    shots = r.shots as DirectorStatusShot[]
+  }
+  return { generated: r.generated as number[], assembled_url: r.assembled_url as string | null, assembled_stale: r.assembled_stale === true, ...(shots ? { shots } : {}) }
 }
