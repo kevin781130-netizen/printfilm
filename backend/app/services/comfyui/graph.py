@@ -127,6 +127,16 @@ def _set_target(prompt: dict[str, Any], node_id: str, input_name: str, value: An
     node["inputs"][input_name] = value
 
 
+def _prune_node(prompt: dict[str, Any], node_id: str) -> None:
+    """移除未使用的（非必要）參考槽位節點，並拿掉其他節點上指向它的輸入。"""
+    prompt.pop(node_id, None)
+    for node in prompt.values():
+        inputs = node.get("inputs") if isinstance(node, dict) else None
+        if isinstance(inputs, dict):
+            for key in [k for k, v in inputs.items() if _is_link(v) and str(v[0]) == node_id]:
+                del inputs[key]
+
+
 def inject_loras(prompt: dict[str, Any], anchor: dict[str, Any], loras: list[LoraSelection]) -> list[dict[str, Any]]:
     """在錨點後串接 LoRA Loader，並把原本接在錨點輸出的節點改接到鏈尾；回傳注入紀錄。"""
     active = [item for item in loras if item.enabled]
@@ -219,9 +229,12 @@ def apply_template(template: dict[str, Any], params: dict[str, Any], *, referenc
     missing = [slot for index, slot in enumerate(slots) if slot.get("required") and (index >= len(refs) or refs[index] is None)]
     if missing:
         raise WorkflowError("REFERENCE_REQUIRED", f"此 Workflow 需要 {len([s for s in slots if s.get('required')])} 張參考圖")
-    for slot, name in zip(slots, refs):
+    for index, slot in enumerate(slots):
+        name = refs[index] if index < len(refs) else None
         if name is not None:
             _set_target(prompt, str(slot["node"]), str(slot.get("input") or "image"), name)
+        elif slot.get("prune_when_unused") and not slot.get("required"):
+            _prune_node(prompt, str(slot["node"]))
     records: list[dict[str, Any]] = []
     if loras:
         active = [item for item in loras if item.enabled]

@@ -198,6 +198,19 @@ async def _reference_bytes(url: str) -> tuple[bytes, str]:
         raise WorkflowError(exc.code, str(exc).split(": ", 1)[-1]) from None
 
 
+_H3_FPS, _H3_FRAME_STEP, _H3_MIN_FRAMES, _H3_MAX_FRAMES, _H3_DEFAULT_FRAMES = 24, 17, 5, 362, 124
+
+
+def length_from_duration(seconds: Any) -> int:
+    """秒數 → MiniMax H3 影格數：24 fps，落在官方範本 (n % 17 == 5) 的格點上，上限 362（訓練範圍）；無法解析則用預設 124（約 5 秒）。"""
+    try:
+        frames = max(_H3_MIN_FRAMES, round(float(seconds) * _H3_FPS))
+    except (TypeError, ValueError, OverflowError):
+        return _H3_DEFAULT_FRAMES
+    frames += (_H3_MIN_FRAMES - frames % _H3_FRAME_STEP) % _H3_FRAME_STEP
+    return min(frames, _H3_MAX_FRAMES)
+
+
 class ComfyUIProviderAdapter(ProviderAdapter):
     """ComfyUI 圖片／影片 Workflow；Template 由 Workflow Registry 依模型與輸入選擇，並在提交時固定。"""
 
@@ -345,6 +358,8 @@ class ComfyUIProviderAdapter(ProviderAdapter):
                     loras = parse_lora_selections(options.get("lora_selections"))
                     info = await cached_object_info(client, refresh=True)
                     values = {"prompt": params.get("prompt") or "", "size": params.get("size")}
+                    if params.get("duration") not in (None, ""):
+                        values["length"] = length_from_duration(params["duration"])
                     for name in ("seed", "steps", "cfg", "width", "height", "megapixels"):
                         if options.get(name) not in (None, ""):
                             values[name] = options[name]
