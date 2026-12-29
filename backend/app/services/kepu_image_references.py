@@ -67,14 +67,14 @@ def project_image_reference_inputs(project: Any) -> tuple[list[str], list[str]]:
 
 def _uses_local_image_route(project: Any) -> bool:
     """專案的圖片模型是否路由到本機圖片引擎（ComfyUI）。"""
-    from app.services.localai_image_provider import LOCALAI_IMAGE_CHANNEL_ID
+    from app.services.engine_channels import is_local_image_channel
 
     try:
         model = (getattr(project, "image_model", None) or "").strip() or None
         route = resolve_logical_model("image", resolve_logical_model_id("image", model))
     except Exception:
         return False
-    return bool(route and route.channel_id == LOCALAI_IMAGE_CHANNEL_ID)
+    return bool(route and is_local_image_channel(route.channel_id))
 
 
 def _local_static_reference(url: str) -> str | None:

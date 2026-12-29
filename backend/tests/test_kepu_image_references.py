@@ -271,3 +271,60 @@ def test_cloud_image_route_still_requires_public_style_reference(monkeypatch, tm
     (tmp_path / "templates/covers/anim_3d.png").write_bytes(b"cover")
     with pytest.raises(ValueError, match="画风参考图"):
         project_image_references(_project())
+
+
+def _route_for(channel_id, logical_id):
+    from app.schemas_routing import ResolvedModelRoute
+
+    return ResolvedModelRoute(capability="image", logical_model_id=logical_id, upstream_model="minimax-h3-image",
+                              channel_id=channel_id, channel_name=channel_id, base_url="http://127.0.0.1:8188", api_key="",
+                              protocol="comfyui", api_format="comfyui")
+
+
+def _local_only_env(monkeypatch, tmp_path):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "ark_mock", False)
+    monkeypatch.setattr(settings, "local_media_mock", False)
+    monkeypatch.setattr(settings, "public_base_url", "")
+    monkeypatch.setattr(storage, "STATIC_ROOT", tmp_path)
+    (tmp_path / "templates/covers").mkdir(parents=True)
+    (tmp_path / "templates/covers/anim_3d.png").write_bytes(b"cover")
+    (tmp_path / "uploads").mkdir()
+    (tmp_path / "uploads/subject.png").write_bytes(b"subject")
+
+
+@pytest.mark.parametrize("channel_id", ["localai-image", "local-comfyui-image"])
+def test_every_local_image_channel_counts_as_local_route(monkeypatch, tmp_path, channel_id):
+    """專用 ComfyUI 渠道（local-comfyui-image）與舊渠道同樣是本機路由：不要求公網畫風圖、畫風圖不外傳。"""
+    from app.services import kepu_image_references as refs
+
+    _local_only_env(monkeypatch, tmp_path)
+    logical = f"{channel_id}:minimax-h3-image"
+    monkeypatch.setattr(refs, "resolve_logical_model_id", lambda *_a, **_k: logical)
+    monkeypatch.setattr(refs, "resolve_logical_model", lambda *_a, **_k: _route_for(channel_id, logical))
+    assert refs._uses_local_image_route(_project(image_model=logical)) is True
+    assert project_image_references(_project()) == ([], [])
+    assert project_image_references(_project(ref_image_url="/static/uploads/subject.png")) == (["/static/uploads/subject.png"], [])
+    with pytest.raises(ValueError, match="主体参考图"):
+        project_image_references(_project(ref_image_url="/static/uploads/missing.png"))
+
+
+@pytest.mark.parametrize("channel_id", ["tokenfree", "local-comfyui-video", "local-video", "universal-local-text"])
+def test_non_image_or_cloud_channels_stay_cloud_route(monkeypatch, tmp_path, channel_id):
+    from app.services import kepu_image_references as refs
+
+    _local_only_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(refs, "resolve_logical_model_id", lambda *_a, **_k: "m")
+    monkeypatch.setattr(refs, "resolve_logical_model", lambda *_a, **_k: _route_for(channel_id, "m"))
+    assert refs._uses_local_image_route(_project(image_model="m")) is False
+    with pytest.raises(ValueError, match="画风参考图"):
+        project_image_references(_project())
+
+
+def test_unresolvable_route_stays_cloud(monkeypatch, tmp_path):
+    from app.services import kepu_image_references as refs
+
+    _local_only_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(refs, "resolve_logical_model_id", lambda *_a, **_k: "m")
+    monkeypatch.setattr(refs, "resolve_logical_model", lambda *_a, **_k: None)
+    assert refs._uses_local_image_route(_project(image_model="m")) is False
