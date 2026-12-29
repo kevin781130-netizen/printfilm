@@ -5,9 +5,11 @@ Chain, strictly in this order and fail-closed at every step (no default route, n
     dispatch_fl2va(job, *, shot, registry, authorization)   (public: no injectable dependencies)
       -> shot check; job may not self-report gpu_authorized (only a caller GpuAuthorization grants GPU)
       -> fl2va_generator.preflight      (manifest registration, policy, sha, grant; gpu_enabled must be True)
-      -> scope check                    (LoRA injection and PointFlux are out of scope: any lora_refs -> refused)
+      (lora_refs are validated by preflight: manifest, policy, sha, restricted = allow_restricted + ack + user decision)
       -> fl2va_auto_route.select_route  (route decision over rows serving *this* job's manifest only)
       -> engine -> local video channel  (minimax-h3-fl2va -> local-video, minimax-h3-ref2va-comfyui -> local-comfyui-video)
+      -> LoRA injection                 (W3894: only the local ComfyUI video workflow; S2 gate lora_dispatch_blocker;
+                                         approved refs -> workflow lora_selections, passed to submit)
       -> mock guard                     (a MOCK route decision never drives the real gateway)
       -> preflight re-check             (TOCTOU: gpu_enabled must still hold immediately before submit)
       -> submit                         (default: ArkLocalVideoAdapter over the existing ArkGateway local-video path)
@@ -104,12 +106,37 @@ class ArkLocalVideoAdapter:
 
 
 def adapter_submit(adapter: Any) -> Submit:
-    async def submit(*, channel_id: str, decision: Mapping[str, Any], shot: Mapping[str, Any]) -> Any:
+    async def submit(*, channel_id: str, decision: Mapping[str, Any], shot: Mapping[str, Any],
+                     lora_selections: list[dict[str, Any]] | None = None) -> Any:
         if adapter.resolve_channel(shot["model_id"]) != channel_id:
             raise Fl2vaDispatchError("submit", "CHANNEL_MISMATCH", "model does not resolve to the decided local video channel")
-        return await adapter.submit_video(channel_id=channel_id, prompt=shot["prompt"], duration=shot["duration"],
-                                          resolution=shot["resolution"], aspect_ratio=shot["aspect_ratio"])
+        # W3894: LoRA reaches the ComfyUI workflow through the existing task-scoped generation options
+        # (provider -> apply_template -> inject_loras at the template's declared LoRA anchor).
+        from app.services.comfyui.options import generation_options
+        with generation_options({"lora_selections": list(lora_selections or [])}):
+            return await adapter.submit_video(channel_id=channel_id, prompt=shot["prompt"], duration=shot["duration"],
+                                              resolution=shot["resolution"], aspect_ratio=shot["aspect_ratio"])
     return submit
+
+
+def _default_lora_gate() -> Callable[..., str | None]:
+    from app.services.comfyui.dispatch import lora_dispatch_blocker
+    return lora_dispatch_blocker
+
+
+def _lora_selections(approved: list[Mapping[str, Any]], policy: Any, inventory_path: Any) -> list[dict[str, Any]]:
+    """Preflight-approved refs -> ComfyUI LoRA selections (inventory file name, default strength), in job order."""
+    from app.services import h3_lora_adapter as lora_adapter
+    selections = []
+    for ref in approved:
+        try:
+            # restricted handling was already enforced by preflight (allow flag + ack + user decision record)
+            info = lora_adapter.resolve_h3_lora({"id": ref["id"], "sha256": ref["sha256"]}, allow_restricted=True,
+                                                policy=policy, inventory_path=inventory_path)
+        except lora_adapter.LoraAdapterError as exc:
+            raise Fl2vaDispatchError("lora_gate", exc.code, str(exc)) from None
+        selections.append({"lora": info["name"], "strength_model": 1.0})
+    return selections
 
 
 def _default_submit() -> Submit:
@@ -132,12 +159,13 @@ def _preflight_job(job: Any, authorization: Any) -> Any:
 
 async def _dispatch_internal(job: Any, *, shot: Any, registry: Any, authorization: Any, submit: Submit | None = None,
                              table: Any = _DEFAULT, policy: Mapping[str, Mapping[str, Any]] | None = None,
-                             decisions_path: Any = None, inventory_path: Any = None) -> dict[str, Any]:
+                             decisions_path: Any = None, inventory_path: Any = None,
+                             lora_gate: Callable[..., str | None] | None = None) -> dict[str, Any]:
     """Internal/test path: dependency injection lives here only."""
     clean_shot = _check_shot(shot)
     pf_job = _preflight_job(job, authorization)
 
-    def _gpu_enabled(stage: str, cause: str) -> None:
+    def _gpu_enabled(stage: str, cause: str) -> dict[str, Any]:
         try:
             checked = preflight(pf_job, registry=registry, policy=policy, decisions_path=decisions_path,
                                 inventory_path=inventory_path)
@@ -146,11 +174,9 @@ async def _dispatch_internal(job: Any, *, shot: Any, registry: Any, authorizatio
         if checked.get("ok") is not True or checked.get("gpu_enabled") is not True:
             raise Fl2vaDispatchError(stage, cause, "dispatch needs gpu_enabled=True (registered manifest, existing route log, "
                                                    "caller GpuAuthorization)")
+        return checked
 
-    _gpu_enabled("preflight", "GPU_NOT_ENABLED")
-    if job.get("lora_refs"):
-        raise Fl2vaDispatchError("scope", "LORA_INJECTION_NOT_WIRED",
-                                 "LoRA injection is not wired into dispatch yet; send lora_refs=[] for a baseline clip")
+    approved = list(_gpu_enabled("preflight", "GPU_NOT_ENABLED").get("lora_refs") or [])
 
     manifest_id = job["manifest_id"]
     adapter = None
@@ -164,13 +190,27 @@ async def _dispatch_internal(job: Any, *, shot: Any, registry: Any, authorizatio
     channel_id = ENGINE_CHANNELS.get(decision["engine"])
     if channel_id not in LOCAL_VIDEO_CHANNEL_IDS:
         raise Fl2vaDispatchError("route", "CHANNEL_UNSUPPORTED", f"engine {decision['engine']!r} has no local video channel")
+    selections: list[dict[str, Any]] = []
+    if approved:
+        if channel_id != LOCAL_COMFYUI_VIDEO_CHANNEL_ID:
+            raise Fl2vaDispatchError("lora_gate", "LORA_CHANNEL_UNSUPPORTED",
+                                     f"engine {decision['engine']!r} has no workflow LoRA anchor; only the local ComfyUI video "
+                                     "workflow accepts LoRA")
+        selections = _lora_selections(approved, policy, inventory_path)
+        blocker = (lora_gate or _default_lora_gate())(
+            "video", clean_shot["model_id"], selections, allow_restricted=job.get("allow_restricted") is True,
+            restricted_ack_ids=job.get("restricted_ack_ids"))
+        if blocker:
+            cause = blocker.split(":", 1)[0].strip() or "LORA_GATE_REFUSED"
+            raise Fl2vaDispatchError("lora_gate", cause, blocker)
     if submit is None and decision.get("data_source") != "REAL":
         raise Fl2vaDispatchError("route", "MOCK_ROUTE_REAL_SUBMIT", "a MOCK route decision may not drive the real gateway")
     if submit is None and adapter is not None:
         submit = adapter_submit(adapter)
 
     _gpu_enabled("submit", "GPU_DISABLED_BEFORE_SUBMIT")
-    return await _submit(submit, channel_id, decision, clean_shot, manifest_id)
+    result = await _submit(submit, channel_id, decision, clean_shot, manifest_id, selections)
+    return {**result, "lora_injected": [ref["id"] for ref in approved]}
 
 
 def _select_real(real: Any, manifest_id: str) -> tuple[dict[str, Any], Any]:
@@ -204,9 +244,10 @@ def _select_table(job: Any, table: Any, manifest_id: str, registry: Any, policy:
 
 
 async def _submit(submit: Submit | None, channel_id: str, decision: Mapping[str, Any], clean_shot: dict[str, Any],
-                  manifest_id: str) -> dict[str, Any]:
+                  manifest_id: str, selections: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    extra = {"lora_selections": selections} if selections else {}   # baseline clips keep the original submit contract
     try:
-        task_id = await (submit or _default_submit())(channel_id=channel_id, decision=decision, shot=clean_shot)
+        task_id = await (submit or _default_submit())(channel_id=channel_id, decision=decision, shot=clean_shot, **extra)
     except Fl2vaDispatchError:
         raise
     except Exception as exc:  # never a success; fixed text only, raw detail stays on __cause__

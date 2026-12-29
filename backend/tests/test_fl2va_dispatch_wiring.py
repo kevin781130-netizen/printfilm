@@ -2,7 +2,8 @@
 
 _dispatch_internal(job) -> preflight (fail-closed) -> route decision via fl2va_auto_route.select_route
 -> engine -> local video channel -> existing ArkGateway local-video submit path.
-Every failure stops before submit; nothing downgrades to a default route. No LoRA injection, no PointFlux, no real GPU.
+Every failure stops before submit; nothing downgrades to a default route. LoRA injection is covered in test_fl2va_lora_inject.py;
+no PointFlux, no real GPU.
 """
 from __future__ import annotations
 
@@ -218,11 +219,12 @@ async def test_default_route_table_is_manifest_driven_and_refuses_without_regist
     assert e.stage == "route" and calls == []
 
 
-async def test_lora_refs_are_refused_because_injection_is_out_of_scope(reg, route_log, submits):
+async def test_lora_refs_on_a_channel_without_workflow_lora_anchor_are_refused(reg, route_log, submits):
+    # W3894: LoRA injection is wired for the local ComfyUI video workflow only; the plain local-video engine refuses.
     calls, submit = submits
     e = await _err(_mod()._dispatch_internal(job(route_log, lora_refs=[jref(CLEARED)]), shot=SHOT, registry=reg, authorization=_authz(), submit=submit,
                                          table=[row("r-a")]))
-    assert (e.stage, e.cause) == ("scope", "LORA_INJECTION_NOT_WIRED") and calls == []
+    assert (e.stage, e.cause) == ("lora_gate", "LORA_CHANNEL_UNSUPPORTED") and calls == []
 
 
 @pytest.mark.parametrize("bad", [
