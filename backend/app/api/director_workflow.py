@@ -159,7 +159,7 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise HTTPException(status_code=503, detail="找不到 ffmpeg")
-    clips = [(n, director_state.shot_path(root, body.project_id, n)) for n in expected]
+    clips = [(n, director_state.resolve_shot_path(root, body.project_id, n)) for n in expected]
     try:
         await run_in_threadpool(asm.assemble, clips, director_state.assembled_path(root, body.project_id), music=music, role=spec["music"], ffmpeg=ffmpeg)
     except asm.AssembleError as exc:
