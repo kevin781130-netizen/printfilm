@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, defaultsFromTemplate } from '../../api'
 import type { Project, Shot, Template } from '../../api'
-import { runStudioTool, pollStudioToolTask } from '../../api/tools'
+import { runStudioTool, pollStudioToolTask, listStudioEngines } from '../../api/tools'
+import type { StudioEngine } from '../../api/tools'
 import { dispatchShotVideos, eligibleShots } from '../../lib/shotVideoDispatch'
 import type { ShotVideoState } from '../../lib/shotVideoDispatch'
 import { approveScript, browserApprovalStorage, generateGate, readApproval, shotOverviewRows } from '../../lib/previewApproval'
@@ -348,6 +349,23 @@ export default function StoryboardPage() {
   /** 核准后送出：逐镜走后端派发（t2v + 后端映射 manifest），轮询并把视频地址回填到对应镜头。 */
   const [shotVideos, setShotVideos] = useState<Record<number, ShotVideoState>>({})
   const [videoDispatching, setVideoDispatching] = useState(false)
+  const [videoEngines, setVideoEngines] = useState<StudioEngine[]>([])
+  const [videoEngine, setVideoEngine] = useState('')
+  const showVideoDispatch = Boolean(needsScriptConfirm && approval && project?.shots.length)
+  useEffect(() => {
+    if (!showVideoDispatch) return
+    const controller = new AbortController()
+    void listStudioEngines(controller.signal).then((engines) => {
+      if (controller.signal.aborted) return
+      setVideoEngines(engines)
+      setVideoEngine((current) => engines.some(({ id }) => id === current) ? current : '')
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setVideoEngines([])
+      setVideoEngine('')
+    })
+    return () => controller.abort()
+  }, [showVideoDispatch])
   const videoAbort = useRef({ aborted: false })
   const taskKey = project ? `filmprint.shotVideoTasks.v1.${project.id}` : ''
   function readTaskIds(): Record<number, string> {
@@ -359,7 +377,7 @@ export default function StoryboardPage() {
     setVideoDispatching(true)
     setError('')
     try {
-      await dispatchShotVideos(project.shots, { ratio: project.output_ratio || '16:9', resolution: '480p' }, {
+      await dispatchShotVideos(project.shots, { ratio: project.output_ratio || '16:9', resolution: '480p', engine: videoEngine || undefined }, {
         run: runStudioTool, poll: pollStudioToolTask, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         signal: videoAbort.current, resume: readTaskIds(),
         onUpdate: (s) => {
@@ -1136,6 +1154,17 @@ title={st("用当前镜头重新拼接")}
             ) : null}
             {needsScriptConfirm && approval && project.shots.length > 0 ? (
               <div className="pf-video-dispatch" data-testid="shot-video-dispatch" style={{ margin: '0 0 1rem' }}>
+                <label>
+                  {st("动画引擎")}
+                  <select value={videoEngine} disabled={videoDispatching || videoEngines.length === 0}
+                    onChange={(event) => setVideoEngine(event.target.value)}>
+                    <option value="">{st("默认视频路由")}</option>
+                    {videoEngines.map((engine) => (
+                      <option key={engine.id} value={engine.id}>{engine.id}{engine.version ? ` ${engine.version}` : ''}</option>
+                    ))}
+                  </select>
+                </label>
+                {videoEngine ? <p className="pf-muted">{st("所选引擎会随请求送出，当前服务器仍使用默认视频路由。")}</p> : null}
                 <button type="button" className="pf-btn pf-btn-lime pf-btn-sm" disabled={videoDispatching || gate.blocked || eligibleShots(project.shots).length === 0} onClick={() => void sendShotVideos()}>
                   {videoDispatching ? st("视频生成中…") : st("按核准分镜送出视频生成")}</button>
                 {videoDispatching ? (

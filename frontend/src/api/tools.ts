@@ -107,6 +107,7 @@ export function resolveToolMediaUrl(url?: string | null): string {
 }
 
 export type ToolRunPayload = {
+  engine?: string
   projectId?: number
   editHeaders?: HeadersInit
   autoBinding?: string
@@ -182,10 +183,22 @@ export function listToolReferenceAssets({ kind, q = '', page = 1, pageSize = 24 
   return requestToolJson(`/api/tools/reference-assets?${qs}`, '加载资产库失败', { signal })
 }
 
+export type StudioEngine = { id: string; version: string | null; available: boolean }
+
+export async function listStudioEngines(signal?: AbortSignal): Promise<StudioEngine[]> {
+  const result = await requestToolJson<{ selector_configured: boolean; engines: StudioEngine[] }>(
+    '/api/engine-selector/engines', '加载引擎失败', { signal },
+  )
+  return result.selector_configured && Array.isArray(result.engines)
+    ? result.engines.filter((engine) => engine?.available === true && typeof engine.id === 'string' && engine.id.trim() !== '')
+    : []
+}
+
 // 提交工具生成（multipart）
 export async function runStudioTool(payload: ToolRunPayload): Promise<ToolRunResult> {
   const body = new FormData()
   body.append('tool_id', payload.toolId)
+  if (payload.engine) body.append('engine', payload.engine)
   if (payload.autoBinding) body.append('auto_binding', payload.autoBinding)
   body.append('model_id', payload.modelId || '')
   body.append('resolution', payload.resolution || '')
