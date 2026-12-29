@@ -128,3 +128,45 @@ async def test_submit_video_passes_duration_as_length_and_prunes_extra_slots(tmp
     assert [k for k in sent if sent[k]["class_type"] == "LoadImage"] == ["11"]
     assert "ref_images.ref_image_2" not in sent["20"]["inputs"]
     assert result.metadata["workflow"] == "minimax-h3-ref2va.r2v@1.0.0"
+
+
+def _slots(**params):
+    return ComfyUIProviderAdapter._slot_references(get_workflow_registry().select(MODEL, output_type="video", has_reference=True), params)
+
+
+def test_first_frame_alone_fills_first_reference_slot():
+    assert _slots(first_frame="/static/a.png") == ["/static/a.png"]
+
+
+def test_first_frame_precedes_reference_media_and_last_frame_follows():
+    got = _slots(first_frame="/static/f.png", reference_images=["/static/r1.png", "/static/r2.png"], last_frame="/static/l.png")
+    assert got == ["/static/f.png", "/static/r1.png", "/static/r2.png", "/static/l.png"]
+
+
+def test_too_many_frames_still_rejected_not_silently_dropped():
+    with pytest.raises(WorkflowError) as exc:
+        _slots(first_frame="/s/f.png", reference_images=["/s/1.png", "/s/2.png", "/s/3.png"], last_frame="/s/l.png")
+    assert exc.value.code == "REFERENCE_UNSUPPORTED"
+
+
+async def test_submit_with_first_frame_and_reference_media_builds_valid_prompt(tmp_path):
+    class Fake(_FakeComfy):
+        def handler(self, request):
+            if request.url.path == "/object_info":
+                return httpx.Response(200, json=_info())
+            return super().handler(request)
+
+    fake = Fake()
+    adapter = ComfyUIProviderAdapter(transport=httpx.MockTransport(fake.handler), poll_interval=0)
+    (tmp_path / "generated").mkdir()
+    for n in ("f", "r"):
+        (tmp_path / "generated" / f"{n}.png").write_bytes(_png() + n.encode())
+    request = ProviderRequest(operation_id="v2", capability="video", model_id=MODEL, idempotency_key="v2",
+                              parameters={"prompt": "走", "first_frame": "/static/generated/f.png",
+                                          "reference_images": ["/static/generated/r.png"]})
+    with patch("app.services.storage.STATIC_ROOT", tmp_path):
+        result = await adapter.submit(_conn(), request)
+    assert result.status == "queued"
+    sent = fake.submitted[0]["prompt"]
+    assert sorted(k for k in sent if sent[k]["class_type"] == "LoadImage") == ["11", "12"]
+    assert validate_prompt_against_object_info(sent, _info()) == []

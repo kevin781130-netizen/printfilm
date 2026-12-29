@@ -273,6 +273,14 @@ class ComfyUIProviderAdapter(ProviderAdapter):
                 pool[name].append(str(params[name]).strip())
         pool["reference_images"] = [str(u).strip() for u in (params.get("reference_images") or []) if str(u).strip()]
         slots = template.data.get("reference_media") or []
+        slot_params = {str(slot.get("param") or "reference_images") for slot in slots}
+        # 沒有專屬 first/last_frame 槽位時（如 Ref2VA），首／尾幀併入一般參考圖槽位：首幀在前、尾幀在後
+        if "first_frame" not in slot_params and "reference_images" in slot_params:
+            pool["reference_images"] = pool.pop("first_frame") + pool["reference_images"]
+            pool["first_frame"] = []
+        if "last_frame" not in slot_params and "reference_images" in slot_params:
+            pool["reference_images"] = pool["reference_images"] + pool.pop("last_frame")
+            pool["last_frame"] = []
         assigned: list[str | None] = []
         for slot in slots:
             queue = pool.get(str(slot.get("param") or "reference_images"))
