@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, defaultsFromTemplate } from '../../api'
 import type { Project, Shot, Template } from '../../api'
+import { approveScript, browserApprovalStorage, generateGate, readApproval, shotOverviewRows } from '../../lib/previewApproval'
 import AppShell from '../../components/layout/AppShell'
 import Stepper from '../../components/ui/Stepper'
 import ImageTextStoryboard from './ImageTextStoryboard'
@@ -251,6 +252,18 @@ export default function StoryboardPage() {
   const readyToCompose = phase === 'compose'
   const needsVideos = phase === 'videos'
   const needsScriptConfirm = phase === 'assets'
+  /** 生产前确认：剧本指纹 + localStorage 核准；编辑任何剧本字段 → 指纹变 → 核准失效。 */
+  // 核准写入 localStorage 后只需触发重绘；每次渲染按当前剧本重新判定（指纹计算很轻）
+  const [, setApprovalTick] = useState(0)
+  const approval = project ? readApproval(browserApprovalStorage(), project) : null
+  const gate = generateGate({ needsScriptConfirm: needsScriptConfirm && isFullPipeline, approved: Boolean(approval) })
+  const [overviewOpen, setOverviewOpen] = useState(false)
+  function confirmApproval() {
+    const storage = browserApprovalStorage()
+    if (!project || !storage) return
+    approveScript(storage, project)
+    setApprovalTick((t) => t + 1)
+  }
   const hasFinal = Boolean(project?.final_video_url)
   /** Primary CTA: confirm script → generate → (videos) → compose → preview */
   const primaryAction: 'generate' | 'compose' | 'preview' | 'busy' = running
@@ -265,6 +278,8 @@ export default function StoryboardPage() {
     ? st("生成中…")
     : shots.length === 0
       ? st("去风格页生成分镜")
+      : gate.blocked
+        ? st("待确认：请先确认通过")
       : needsScriptConfirm
         ? st("确认分镜，生成参考图画面")
         : needsVideos
@@ -329,6 +344,7 @@ export default function StoryboardPage() {
 
   async function continueGenerate() {
     if (!project) return
+    if (gate.blocked) return
     setBusy(true)
     setError('')
     try {
@@ -786,7 +802,7 @@ export default function StoryboardPage() {
               <button
                 type="button"
                 className="pf-btn pf-btn-lime pf-btn-sm pf-btn-icon"
-                disabled={busy || running}
+                disabled={busy || running || (shots.length > 0 && gate.blocked)}
                 onClick={() =>
                   shots.length === 0 ? nav(`/studio/${project.id}/style`) : void continueGenerate()
                 }
@@ -1063,6 +1079,22 @@ title={st("用当前镜头重新拼接")}
             ) : needsScriptConfirm ? (
               <p className="pf-muted" style={{ margin: '0 0 1rem' }}>
                 {st("分镜已就绪。点表格「旁白」改口播（会同步脚本并影响整片配音），点「逐段分镜」改画面节奏与 @duration。确认后按阶段预扣：画面+配音 → 镜头视频 → 合成。")}</p>
+            ) : null}
+            {needsScriptConfirm && project.shots.length > 0 ? (
+              <div className="pf-approval-bar" data-testid="preview-approval" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', margin: '0 0 1rem' }}>
+                <button type="button" className="pf-btn pf-btn-outline pf-btn-sm" onClick={() => setOverviewOpen(true)}>
+                  {st("全部镜头总览")}</button>
+                {approval ? (
+                  <span className="pf-muted" data-testid="approval-status">
+                    {st("已确认通过：{time}（剧本指纹 {hash}）", { time: new Date(approval.approvedAt).toLocaleString(), hash: approval.hash.slice(0, 8) })}</span>
+                ) : (
+                  <>
+                    <span className="pf-error" data-testid="approval-status">{st("待确认：生成前请先检查全部镜头并确认通过；之后修改剧本需重新确认")}</span>
+                    <button type="button" className="pf-btn pf-btn-lime pf-btn-sm" disabled={busy || running} onClick={confirmApproval}>
+                      {st("确认通过")}</button>
+                  </>
+                )}
+              </div>
             ) : null}
             {project.shots.length === 0 ? null : (
               <div className="pf-shot-table-wrap">
@@ -1636,6 +1668,34 @@ title={st("用当前镜头重新拼接")}
                 {st("恢复后台模板")}</button>
               <button type="button" className="pf-btn pf-btn-ghost" onClick={() => setPromptEdit(null)}>
                 {st("取消")}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {overviewOpen && project ? (
+        <div className="modal-backdrop" onClick={() => setOverviewOpen(false)}>
+          <div className="modal preview-modal" data-testid="shot-overview" onClick={(e) => e.stopPropagation()} style={{ maxHeight: '85vh', overflow: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0 }}>{st("全部镜头总览（{count} 镜）", { count: project.shots.length })}</h3>
+              <button type="button" className="pf-btn pf-btn-ghost pf-btn-sm" onClick={() => setOverviewOpen(false)}>
+                {st("关闭")}</button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '0.75rem', marginTop: '0.75rem' }}>
+              {shotOverviewRows(project.shots).map((row) => (
+                <div key={row.key} className="pf-overview-card" style={{ border: '1px solid rgba(255,255,255,0.12)', borderRadius: 8, padding: '0.5rem' }}>
+                  {row.imageUrl ? (
+                    <img src={api.assetUrl(row.imageUrl, row.version)} alt="" style={{ width: '100%', aspectRatio: '16 / 9', objectFit: 'cover', borderRadius: 6 }} />
+                  ) : (
+                    <div className="pf-muted" style={{ width: '100%', aspectRatio: '16 / 9', display: 'grid', placeItems: 'center', border: '1px dashed rgba(255,255,255,0.25)', borderRadius: 6 }}>{st("暂无画面")}</div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.4rem' }}>
+                    <strong>{st('镜头 {number}', { number: row.shotNo })}</strong>
+                    <span className="pf-muted">{row.duration}s · {row.status}</span>
+                  </div>
+                  <p style={{ margin: '0.3rem 0 0', fontSize: '0.85rem' }}>{row.narration}</p>
+                </div>
+              ))}
             </div>
           </div>
         </div>
