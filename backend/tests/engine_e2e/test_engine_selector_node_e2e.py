@@ -3,7 +3,7 @@
 - 真的啟動 `node --experimental-strip-types engine_selector_cli.ts`，經環境變數 FILMPRINT_ENGINE_SELECTOR_CMD 由
   `run_selector` 呼叫；驗 stdout 單行 JSON、output_contract 恰 8 鍵、8 碼白名單、不洩漏路徑／stderr。
 - 需要 STEPForge 引擎庫：環境變數 FILMPRINT_ENGINE_ROOT 指向含 engines/engine_selector_cli.ts 的目錄，且有 node；
-  缺任一者整檔 skip（不寫死個人路徑）。成功路徑的 adapter 是假的（不渲染、不用 GPU），其餘 CLI／selector 皆真。
+  缺任一者整檔 skip（不寫死個人路徑）；也可用 `pytest tests/engine_e2e --engine-root <dir>` 指定。成功路徑的 adapter 是假的（不渲染、不用 GPU），其餘 CLI／selector 皆真。
 """
 from __future__ import annotations
 
