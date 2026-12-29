@@ -348,6 +348,18 @@ async def _run_studio_generation(task: TaskRun) -> dict[str, Any] | None:
     )
 
 
+# W3917：角色台词 -> Qwen3-TTS ComfyUI 工作流（默认只构建请求；FILMPRINT_TTS_REAL_SUBMIT=1 才真实送出）。
+async def _run_tts_voice_line(task: TaskRun) -> dict[str, Any] | None:
+    from app.services.tts_voice import run_voice_line
+    if task.project_id:
+        ref = f"p{int(task.project_id)}"
+    elif task.drama_project_id:
+        ref = f"d{int(task.drama_project_id)}"
+    else:
+        ref = f"t{int(task.id)}"
+    return await run_voice_line(dict(task.payload or {}), project_ref=ref)
+
+
 async def _run_creation_turn(task: TaskRun) -> dict[str, Any] | None:
     from app.services.creation import execute_creation_turn
     return await execute_creation_turn(task)
@@ -386,6 +398,7 @@ TASK_HANDLERS: dict[tuple[str, str], TaskHandler] = {
     ("kepu", "project_regen_audio"): TaskHandler("kepu", "project_regen_audio", _run_kepu_project_audio),
     ("kepu", "project_compose_only"): TaskHandler("kepu", "project_compose_only", _run_kepu_compose),
     ("tools", "mock_delay"): TaskHandler("tools", "mock_delay", _run_tools_mock_delay),
+    ("tts", "voice_line"): TaskHandler("tts", "voice_line", _run_tts_voice_line),
 }
 
 

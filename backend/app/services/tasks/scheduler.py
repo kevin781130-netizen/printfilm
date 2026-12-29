@@ -8,7 +8,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, true, update
 from sqlalchemy.orm import aliased
 
 from app.config import get_settings
@@ -304,6 +304,9 @@ async def _claim_queue(queue: str, now: datetime) -> None:
         )
         team_active = aliased(TaskRun)
         team_active_count = (select(func.count(team_active.id)).where(team_active.team_id == TaskRun.team_id, team_active.status.in_(("leased", "running", "awaiting_poll")), ~llm_task_condition(team_active)).correlate(TaskRun).scalar_subquery())
+        # GPU priority (user rule 2026-12-29): images/videos wait for voice; see voice_priority.
+        from app.services.tasks.voice_priority import GATED_QUEUES, voice_gate
+        gpu_gate = voice_gate(TaskRun) if queue in GATED_QUEUES else true()
         for _ in range(_MAX_CLAIM_PAGES):
             remaining = available_slots - len(claimed_ids)
             if remaining <= 0:
@@ -313,6 +316,7 @@ async def _claim_queue(queue: str, now: datetime) -> None:
                 .where(
                     TaskRun.status == "pending",
                     TaskRun.queue_type == queue,
+                    gpu_gate,
                     ~llm_task_condition(TaskRun),
                     TaskRun.cancel_requested.is_(False),
                     TaskRun.next_action_at.is_not(None),
