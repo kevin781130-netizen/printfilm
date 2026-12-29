@@ -15,3 +15,20 @@ export type DirectorPlanResult = {
 export function planDirectorShots(body: DirectorPlanRequest): Promise<DirectorPlanResult> {
   return request<DirectorPlanResult>('/api/director-workflow/plan', { method: 'POST', body: JSON.stringify(body) })
 }
+
+import { parseDirectorStatus, type DirectorStatus } from '../lib/directorWorkflow'
+
+/** 逐鏡成果與組裝狀態（後端依實際檔案回報）。 */
+export async function fetchDirectorStatus(projectId: number): Promise<DirectorStatus | null> {
+  return parseDirectorStatus(await request<unknown>(`/api/director-workflow/status/${encodeURIComponent(String(projectId))}`))
+}
+
+/** 依 shot_no 串接成片，並依模式（短劇 bed／MV lead）混入配樂；musicUrl 需為 /static/ 位址。 */
+export function assembleDirector(body: { project_id: number; mode: string; expected_shots: number[]; music_url?: string }): Promise<{ music: 'bed' | 'lead'; url: string | null }> {
+  return request('/api/director-workflow/assemble', { method: 'POST', body: JSON.stringify(body) })
+}
+
+/** 局部重繪（會用 GPU，必須 confirm_gpu=true；前端尚未提供遮罩繪製介面）。 */
+export function inpaintShot(body: { project_id: number; canvas: string; mask: string; prompt: string; denoise: number; facefix?: boolean; confirm_gpu: boolean }): Promise<{ url: string }> {
+  return request('/api/director-workflow/inpaint', { method: 'POST', body: JSON.stringify(body) })
+}

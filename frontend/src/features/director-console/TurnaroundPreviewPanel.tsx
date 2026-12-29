@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { characterRefUrls } from '../../lib/directorWorkflow'
 import { createGenerationTracker } from '../../lib/directorConsole'
 import { AlertTriangle, RefreshCw, RotateCw, Scan, ShieldCheck } from 'lucide-react'
 import {
@@ -41,6 +42,8 @@ type Props = {
   onTurnaroundInvalidated?: (projectId: number, assetId: string) => void
   /** 載入完成後回報專案內全部角色資產 id（多角色須全部鎖定才放行）。 */
   onCharactersLoaded?: (projectId: number, assetIds: string[]) => void
+  /** 已就緒的角色三視圖 /static 位址（鎖臉參考圖來源）。 */
+  onCharacterRefs?: (projectId: number, urls: string[]) => void
   /** 父層已知的已鎖定角色（顯示用）。 */
   lockedAssetIds?: readonly string[]
 }
@@ -62,7 +65,7 @@ function reasonText(slot: { reason: string | null }): string {
   return slot.reason ?? '後端未提供此視圖'
 }
 
-export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock, onBackendLocked, onTurnaroundInvalidated, onCharactersLoaded, lockedAssetIds }: Props) {
+export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock, onBackendLocked, onTurnaroundInvalidated, onCharactersLoaded, onCharacterRefs, lockedAssetIds }: Props) {
   const [result, setResult] = useState<TurnaroundLoadResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -91,6 +94,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
       }
       setResult(next)
       onCharactersLoaded?.(id, next.characters.map((character) => character.assetId))
+      onCharacterRefs?.(id, characterRefUrls(next.characters))
     } catch (cause) {
       if (!loadGuard.current.isCurrent(token)) return
       setError(cause instanceof Error ? cause.message : '三視圖讀取失敗')

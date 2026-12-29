@@ -79,13 +79,15 @@ export function workflowStages(p: WorkflowProgress): { key: WorkflowStageKey; la
   })
 }
 
-export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[] }
+export type RefMod = { name: string; strength: number }
+export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod }
 export type DirectorPlanRequest = {
   mode: OutputMode
   ref_cap: number
   models: string[]
   allowed_models: string[]
   shots: DirectorPlanShot[]
+  project_id?: number
 }
 
 /** 後端 /api/director-workflow/plan 請求：只送選用鏡頭（依序）、已選且可用的模型、夾好的參考上限。無模型或無鏡頭回 null。 */
@@ -97,13 +99,20 @@ export function buildPlanRequest(input: {
   allowedModels: readonly string[]
   characterRefs: readonly string[]
   extraRefs: readonly string[]
+  projectId?: number
+  refmod?: RefMod | null
 }): DirectorPlanRequest | null {
   const allowed = [...new Set(input.allowedModels)]
   const models = [...new Set(input.selectedModels)].filter((id) => allowed.includes(id))
   const chosen = input.shots.filter((shot) => shot.selected).sort((a, b) => a.shot_no - b.shot_no)
   if (!models.length || !chosen.length) return null
   const cap = Math.min(MINIMAX_REF_MAX, Math.max(1, Math.floor(input.refCap) || MINIMAX_REF_DEFAULT))
+  const refmodName = input.refmod?.name.trim() ?? ''
+  const refmod: RefMod | undefined = refmodName
+    ? { name: refmodName, strength: Math.min(2, Math.max(0.1, Number(input.refmod?.strength) || 1)) }
+    : undefined
   return {
+    ...(input.projectId ? { project_id: input.projectId } : {}),
     mode: input.mode,
     ref_cap: cap,
     models,
@@ -114,6 +123,42 @@ export function buildPlanRequest(input: {
       duration_s: shot.durationSec,
       refs: [...input.extraRefs],
       character_refs: [...input.characterRefs],
+      ...(refmod ? { refmod } : {}),
     })),
   }
+}
+
+type RefSlot = { status?: string; url: string | null }
+export type CharacterRefSource = { slots: Record<'front' | 'side' | 'back', RefSlot>; imageUrl: string | null }
+
+/** 角色鎖臉參考：每個角色依 正面→側面→背面 取已就緒的 /static 圖片位址；沒有三視圖時退回單張角色圖。
+ *  只收後端能解析的 /static/ 位址（不送資產 ID、外部網址）。 */
+export function characterRefUrls(characters: readonly CharacterRefSource[]): string[] {
+  const out: string[] = []
+  const ok = (u: unknown): u is string => typeof u === 'string' && u.startsWith('/static/')
+  for (const c of characters) {
+    const views = (['front', 'side', 'back'] as const).map((k) => c.slots[k]).filter((s) => s && s.status !== 'missing' && ok(s.url)).map((s) => s.url as string)
+    const picked = views.length ? views : ok(c.imageUrl) ? [c.imageUrl] : []
+    for (const u of picked) if (!out.includes(u)) out.push(u)
+  }
+  return out
+}
+
+export type DirectorStatus = { generated: number[]; assembled_url: string | null; assembled_stale: boolean }
+
+/** 進度面板的真實來源：後端依實際檔案回報的狀態。 */
+export function progressFromStatus(shots: readonly DirectorShot[], status: DirectorStatus | null): { generatedCount: number; assembled: boolean } {
+  if (!status) return { generatedCount: 0, assembled: false }
+  const wanted = shots.filter((s) => s.selected).map((s) => s.shot_no)
+  const done = wanted.filter((n) => status.generated.includes(n)).length
+  return { generatedCount: done, assembled: Boolean(status.assembled_url) && !status.assembled_stale && wanted.length > 0 && done === wanted.length }
+}
+
+/** 後端狀態回應的嚴格解析；形狀不對就回 null（不讓壞回應弄壞頁面）。 */
+export function parseDirectorStatus(raw: unknown): DirectorStatus | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  if (!Array.isArray(r.generated) || !r.generated.every((n) => Number.isInteger(n) && (n as number) > 0)) return null
+  if (r.assembled_url !== null && typeof r.assembled_url !== 'string') return null
+  return { generated: r.generated as number[], assembled_url: r.assembled_url as string | null, assembled_stale: r.assembled_stale === true }
 }

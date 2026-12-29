@@ -108,14 +108,18 @@ def _client():
     app = FastAPI()
     app.include_router(dw.router, prefix="/api")
     app.dependency_overrides[dw.get_current_user] = lambda: object()
+    app.dependency_overrides[dw.get_db] = lambda: None
     return TestClient(app)
 
 
-def test_plan_endpoint_dry_run_never_touches_gpu(monkeypatch):
+def test_plan_endpoint_dry_run_never_touches_gpu(monkeypatch, tmp_path):
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    for i in range(20):
+        (tmp_path / f"r{i}.png").write_bytes(b"x")
     monkeypatch.setattr(dw, "_client_factory", lambda: (_ for _ in ()).throw(AssertionError("must not connect")))
     r = _client().post("/api/director-workflow/plan", json={
         "mode": "mv", "ref_cap": 15, "models": ["minimax-h3"], "allowed_models": ["minimax-h3", "x"],
-        "shots": [{"shot_no": 1, "prompt": "p", "duration_s": 20, "refs": [f"r{i}" for i in range(20)]}]})
+        "shots": [{"shot_no": 1, "prompt": "p", "duration_s": 20, "refs": [f"/static/r{i}.png" for i in range(20)]}]})
     assert r.status_code == 200, r.text
     d = r.json()
     assert d["music"] == "lead" and d["shots"][0]["duration_s"] == 8

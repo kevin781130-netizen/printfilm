@@ -59,9 +59,9 @@ import ShotAssessmentPanel from './ShotAssessmentPanel'
 import SubtitleModePanel from './SubtitleModePanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
-import { planDirectorShots, type DirectorPlanResult } from '../../api/directorWorkflow'
+import { assembleDirector, fetchDirectorStatus, planDirectorShots, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelections } from '../../lib/modelOptions'
-import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
+import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, progressFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -109,6 +109,11 @@ export default function DirectorConsolePage() {
   const [modelOpen, setModelOpen] = useState(false)
   const [outputMode, setOutputMode] = useState<OutputMode>('short_drama')
   const [refCap, setRefCap] = useState(MINIMAX_REF_DEFAULT)
+  const [characterRefs, setCharacterRefs] = useState<string[]>([])
+  const [refmod, setRefmod] = useState({ name: '', strength: 1 })
+  const [musicUrl, setMusicUrl] = useState('')
+  const [dirStatus, setDirStatus] = useState<DirectorStatus | null>(null)
+  const [assembleStatus, setAssembleStatus] = useState<'idle' | 'loading' | 'failed' | 'done'>('idle')
   const [plan, setPlan] = useState<DirectorPlanResult | null>(null)
   const [planStatus, setPlanStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
   const [models, setModels] = useState<ModelOverview>(DEFAULT_MODEL_OVERVIEW)
@@ -131,6 +136,24 @@ export default function DirectorConsolePage() {
       setRefCap(Number(localStorage.getItem(`pf-ref-cap:${projectId}`)) || MINIMAX_REF_DEFAULT)
     } catch { /* 無 localStorage：用預設 */ }
   }, [projectId])
+  useEffect(() => {
+    let cancelled = false
+    setDirStatus(null)
+    setCharacterRefs([])
+    if (projectId == null) return undefined
+    fetchDirectorStatus(projectId).then((v) => { if (!cancelled) setDirStatus(v) }).catch(() => { if (!cancelled) setDirStatus(null) })
+    return () => { cancelled = true }
+  }, [projectId])
+  const progress = progressFromStatus(shots, dirStatus)
+  const runAssemble = () => {
+    if (projectId == null) return
+    const expected = shots.filter((s) => s.selected).map((s) => s.shot_no)
+    setAssembleStatus('loading')
+    assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, ...(musicUrl.trim() ? { music_url: musicUrl.trim() } : {}) })
+      .then(() => fetchDirectorStatus(projectId))
+      .then((v) => { setDirStatus(v); setAssembleStatus('done') })
+      .catch(() => setAssembleStatus('failed'))
+  }
   const runPlan = () => {
     const video = models.capabilities.find((c) => c.capability === 'video')
     const req = video
@@ -138,7 +161,7 @@ export default function DirectorConsolePage() {
           shots, mode: outputMode, refCap,
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
-          characterRefs: turnaroundIds, extraRefs: [],
+          characterRefs, extraRefs: [], projectId: projectId ?? undefined, refmod,
         })
       : null
     if (!req) { setPlanStatus('failed'); return }
@@ -447,6 +470,9 @@ export default function DirectorConsolePage() {
                     locked={locked}
                     onToggleLock={() => setLocked((value) => !value)}
                     lockedAssetIds={Object.keys(turnaroundLocks)}
+                    onCharacterRefs={(pid, urls) => {
+                      if (pid === projectIdRef.current) setCharacterRefs(urls)
+                    }}
                     onCharactersLoaded={(pid, ids) => {
                       if (pid === projectIdRef.current) setTurnaroundIds(ids)
                     }}
@@ -471,9 +497,16 @@ export default function DirectorConsolePage() {
                       lockedCount: turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length,
                       shotCount: shots.length,
                       shotsConfirmed: shotsConfirmedFp === shotsFingerprint(shots),
-                      generatedCount: 0,
-                      assembled: false,
+                      generatedCount: progress.generatedCount,
+                      assembled: progress.assembled,
                     }}
+                    refmod={refmod}
+                    onRefmod={setRefmod}
+                    musicUrl={musicUrl}
+                    onMusicUrl={setMusicUrl}
+                    onAssemble={runAssemble}
+                    assembleStatus={assembleStatus}
+                    canAssemble={shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
                   />
                   <GateStatusPanel
                     title="第一步確認"

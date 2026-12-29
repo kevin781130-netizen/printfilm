@@ -84,6 +84,8 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         body["size"] = str(shot["size"])
     if shot.get("seed") is not None:
         body["seed"] = int(shot["seed"])
+    if shot.get("refmod"):
+        body["options"] = [refmod_option(shot["refmod"])]
     return ShotPlan(int(shot.get("shot_no", 0)), seconds, spec["music"], body, max(0, len(refs_all) - limit), list(models))
 
 
@@ -135,3 +137,67 @@ class HttpTransport:
         r = self._http.get(self._base + path)
         r.raise_for_status()
         return r.content
+
+
+import base64  # noqa: E402
+import re  # noqa: E402
+
+_REFMOD_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def refmod_option(refmod: Mapping[str, Any]) -> str:
+    """RefMod（固化角色調制）以 tela 引擎級 option 傳入；名稱只收安全字元，強度 0.1–2.0。"""
+    name = str(refmod.get("name") or "")
+    if not _REFMOD_NAME.match(name) or ".." in name:
+        raise TelaRequestError("RefMod 名稱不合法")
+    try:
+        strength = float(refmod.get("strength", 1.0))
+    except (TypeError, ValueError) as exc:
+        raise TelaRequestError("RefMod 強度不合法") from exc
+    if not 0.1 <= strength <= 2.0:
+        raise TelaRequestError("RefMod 強度需在 0.1–2.0")
+    return f"refmod={name}:{strength:.2f}"
+
+
+@dataclass
+class InpaintPlan:
+    path: str
+    body: dict[str, Any]
+
+
+def build_inpaint_request(canvas: str, mask: str, prompt: str, *, denoise: float = 0.6, facefix: bool = False, size: str | None = None) -> InpaintPlan:
+    """局部重繪：tela 同步生圖接口，canvas／mask／denoise／facefix 皆為引擎級 options。"""
+    text = str(prompt or "").strip()
+    if not text:
+        raise TelaRequestError("局部重繪提示詞不可為空")
+    if not canvas or not mask:
+        raise TelaRequestError("局部重繪需要底圖與遮罩")
+    try:
+        d = float(denoise)
+    except (TypeError, ValueError) as exc:
+        raise TelaRequestError("denoise 不合法") from exc
+    if not 0.0 < d <= 1.0:
+        raise TelaRequestError("denoise 需在 0–1")
+    options = [f"canvas={canvas}", f"mask={mask}", f"denoise={d:.2f}"]
+    if facefix:
+        options.append("facefix=on")
+    body: dict[str, Any] = {"prompt": text, "frames": 1, "options": options, "response_format": "b64_json", "output_format": "png"}
+    if size:
+        body["size"] = str(size)
+    return InpaintPlan("/v1/images/generations", body)
+
+
+def render_inpaint(transport: Transport, plan: InpaintPlan) -> bytes:
+    resp = transport.post(plan.path, plan.body)
+    items = resp.get("data") if isinstance(resp, Mapping) else None
+    b64 = items[0].get("b64_json") if isinstance(items, list) and items and isinstance(items[0], Mapping) else None
+    if not b64:
+        raise TelaRenderError("tela 沒有回傳圖片")
+    try:
+        data = base64.b64decode(b64, validate=True)
+    except ValueError as exc:
+        raise TelaRenderError("tela 回傳的圖片無法解碼") from exc
+    if not data.startswith(_PNG_MAGIC):
+        raise TelaRenderError("tela 回傳的不是 PNG")
+    return data

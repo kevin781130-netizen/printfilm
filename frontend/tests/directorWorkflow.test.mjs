@@ -92,3 +92,42 @@ test('buildPlanRequest drops selected models that are not allowed instead of sen
   const req = buildPlanRequest({ shots: [shot('1', 5)], mode: 'short_drama', refCap: 12, selectedModels: ['a', 'zz'], allowedModels: ['a'], characterRefs: [], extraRefs: [] })
   assert.deepEqual(req.models, ['a'])
 })
+
+import { characterRefUrls, progressFromStatus } from '../src/lib/directorWorkflow.ts'
+
+const slot = (url, status = 'ready') => ({ status, url })
+const ch = (front, side, back, imageUrl = null) => ({ slots: { front: slot(front, front ? 'ready' : 'missing'), side: slot(side, side ? 'ready' : 'missing'), back: slot(back, back ? 'ready' : 'missing') }, imageUrl })
+
+test('characterRefUrls gives front/side/back static urls per character, front first, falls back to imageUrl', () => {
+  const refs = characterRefUrls([ch('/static/a_f.png', '/static/a_s.png', null), ch(null, null, null, '/static/b.png')])
+  assert.deepEqual(refs, ['/static/a_f.png', '/static/a_s.png', '/static/b.png'])
+})
+
+test('characterRefUrls drops non-static, missing and duplicate urls instead of sending ids or foreign urls', () => {
+  const refs = characterRefUrls([ch('/other/x.png', '/static/a.png', '/static/a.png'), { slots: { front: slot('/static/z.png', 'missing'), side: slot(null), back: slot(null) }, imageUrl: null }])
+  assert.deepEqual(refs, ['/static/a.png'])
+})
+
+test('progressFromStatus counts only generated shots that are still selected; assembled needs a fresh file', () => {
+  const shots = [shot('1', 5), shot('2', 5), { ...shot('3', 5), selected: false }]
+  assert.deepEqual(progressFromStatus(shots, { generated: [1, 3, 9], assembled_url: null, assembled_stale: false }), { generatedCount: 1, assembled: false })
+  assert.equal(progressFromStatus(shots, { generated: [1, 2], assembled_url: '/static/a.mp4', assembled_stale: false }).assembled, true)
+  assert.equal(progressFromStatus(shots, { generated: [1, 2], assembled_url: '/static/a.mp4', assembled_stale: true }).assembled, false)
+  assert.equal(progressFromStatus(shots, { generated: [1], assembled_url: '/static/a.mp4', assembled_stale: false }).assembled, false)
+  assert.deepEqual(progressFromStatus(shots, null), { generatedCount: 0, assembled: false })
+})
+
+test('buildPlanRequest carries project id, and a valid refmod to every shot; invalid strength is dropped', () => {
+  const base = { shots: [shot('1', 5)], mode: 'mv', refCap: 12, selectedModels: ['a'], allowedModels: ['a'], characterRefs: [], extraRefs: [], projectId: 7 }
+  const req = buildPlanRequest({ ...base, refmod: { name: 'hero', strength: 0.8 } })
+  assert.equal(req.project_id, 7); assert.deepEqual(req.shots[0].refmod, { name: 'hero', strength: 0.8 })
+  assert.equal(buildPlanRequest({ ...base, refmod: { name: '  ', strength: 1 } }).shots[0].refmod, undefined)
+  assert.equal(buildPlanRequest({ ...base, refmod: { name: 'hero', strength: 9 } }).shots[0].refmod.strength, 2)
+})
+
+import { parseDirectorStatus } from '../src/lib/directorWorkflow.ts'
+
+test('parseDirectorStatus accepts the backend shape and rejects anything malformed', () => {
+  assert.deepEqual(parseDirectorStatus({ generated: [1, 2], assembled_url: null, assembled_stale: false }), { generated: [1, 2], assembled_url: null, assembled_stale: false })
+  for (const bad of [null, {}, { generated: 'x', assembled_url: null }, { generated: [0], assembled_url: null }, { generated: [1], assembled_url: 5 }]) assert.equal(parseDirectorStatus(bad), null)
+})

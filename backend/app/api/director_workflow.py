@@ -1,24 +1,37 @@
-"""導演台工作流後端接線（W4117）：每鏡出片請求規劃（dry-run）與 tela 出片（需明確確認 GPU）。
+"""導演台工作流後端接線：每鏡出片請求規劃（dry-run）、tela 出片、逐鏡成果狀態、組裝配樂、局部重繪。
 
-/plan 只算請求（參考上限、模型複選、模式節奏），不連引擎；/render 必須 confirm_gpu=true
-且設了本機 FILMPRINT_TELA_BASE_URL 才會連 tela serve，否則 fail-closed。
+/plan 只算請求，不連引擎；/render、/inpaint 必須 confirm_gpu=true 且設了本機 FILMPRINT_TELA_BASE_URL
+才會連 tela serve，否則 fail-closed。帶 project_id 的請求一律先過專案權限檢查。
 """
 from __future__ import annotations
 
 import os
+import shutil
 import uuid
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.director_core import _require_drama_project_access as require_project_access
+from app.database import get_db
 from app.deps import get_current_user
+from app.services import director_assemble as asm
+from app.services import director_refs, director_state
 from app.services import tela_serve_client as tela
 from app.services.storage import STATIC_ROOT
 
 router = APIRouter(prefix="/director-workflow", tags=["director-workflow"])
+
+
+class RefModIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    strength: float = 1.0
 
 
 class ShotIn(BaseModel):
@@ -30,6 +43,7 @@ class ShotIn(BaseModel):
     character_refs: list[str] = Field(default_factory=list, max_length=200)
     size: str | None = None
     seed: int | None = None
+    refmod: RefModIn | None = None
 
 
 class PlanIn(BaseModel):
@@ -40,12 +54,25 @@ class PlanIn(BaseModel):
     allowed_models: list[str]
     shots: list[ShotIn] = Field(min_length=1, max_length=200)
     confirm_gpu: bool = False
+    project_id: int | None = Field(default=None, gt=0)
+
+
+async def _authorize(user: Any, db: AsyncSession, project_id: int | None) -> None:
+    if project_id is not None:
+        await require_project_access(user, db, project_id)
 
 
 def _plans(body: PlanIn) -> list[tela.ShotPlan]:
+    root = STATIC_ROOT
     try:
         models = tela.resolve_models(body.models, body.allowed_models)
-        return [tela.build_shot_request(s.model_dump(), mode=body.mode, ref_cap=body.ref_cap, models=models) for s in body.shots]
+        out = []
+        for s in body.shots:
+            data = s.model_dump(exclude_none=True)
+            data["refs"] = [director_refs.resolve_static_ref(r, root) for r in s.refs]
+            data["character_refs"] = [director_refs.resolve_static_ref(r, root) for r in s.character_refs]
+            out.append(tela.build_shot_request(data, mode=body.mode, ref_cap=body.ref_cap, models=models))
+        return out
     except tela.TelaRequestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -63,28 +90,111 @@ def _client_factory() -> tela.Transport:
 
 
 @router.post("/plan", summary="每鏡出片請求規劃（dry-run，不連引擎）")
-async def plan(body: PlanIn, _user: Any = Depends(get_current_user)) -> dict[str, Any]:
+async def plan(body: PlanIn, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, body.project_id)
     plans = _plans(body)
     return {"mode": body.mode, "music": plans[0].music, "models": plans[0].models, "shots": [_view(p) for p in plans]}
 
 
 @router.post("/render", summary="逐鏡送 tela 出片（需 confirm_gpu）")
-async def render(body: PlanIn, _user: Any = Depends(get_current_user)) -> dict[str, Any]:
+async def render(body: PlanIn, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, body.project_id)
     if not body.confirm_gpu:
         raise HTTPException(status_code=400, detail="出片會使用 GPU，必須明確 confirm_gpu=true")
     plans = sorted(_plans(body), key=lambda p: p.shot_no)
     if len({p.shot_no for p in plans}) != len(plans):
         raise HTTPException(status_code=400, detail="鏡頭序號重複")
     transport = _client_factory()
-    target = STATIC_ROOT.resolve() / "generated" / "director"
-    target.mkdir(parents=True, exist_ok=True)
+    root = STATIC_ROOT.resolve()
     results: list[dict[str, Any]] = []
     for p in plans:
         try:
             data = await run_in_threadpool(tela.render_shot, transport, p)
+            if body.project_id is not None:
+                url = director_state.save_shot(root, body.project_id, p.shot_no, data)
+            else:
+                name = f"{uuid.uuid4().hex}.mp4"
+                director_state.write_atomic(root / "generated" / "director" / name, data)
+                url = f"/static/generated/director/{name}"
         except (tela.TelaRenderError, OSError) as exc:
             raise HTTPException(status_code=502, detail=f"第 {p.shot_no} 鏡出片失敗：{exc}") from exc
-        name = f"{uuid.uuid4().hex}.mp4"
-        (target / name).write_bytes(data)
-        results.append({"shot_no": p.shot_no, "url": f"/static/generated/director/{name}"})
+        results.append({"shot_no": p.shot_no, "url": url})
     return {"mode": body.mode, "music": plans[0].music, "shots": results}
+
+
+@router.get("/status/{project_id}", summary="逐鏡成果與組裝狀態（取自實際檔案）")
+async def status(project_id: int, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    if project_id <= 0:
+        raise HTTPException(status_code=404, detail="not found")
+    await _authorize(user, db, project_id)
+    return director_state.status(STATIC_ROOT.resolve(), project_id)
+
+
+class AssembleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: int = Field(gt=0)
+    mode: str
+    expected_shots: list[int] = Field(min_length=1, max_length=200)
+    music_url: str | None = None
+
+
+@router.post("/assemble", summary="依 shot_no 串接成片並依模式混入配樂")
+async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, body.project_id)
+    spec = tela.MODES.get(body.mode)
+    if spec is None:
+        raise HTTPException(status_code=400, detail=f"未知產出模式：{body.mode}")
+    root = STATIC_ROOT.resolve()
+    expected = sorted(set(body.expected_shots))
+    have = set(director_state.status(root, body.project_id)["generated"])
+    missing = [n for n in expected if n not in have]
+    if missing:
+        raise HTTPException(status_code=409, detail=f"尚未生成的鏡頭：{missing}")
+    music = None
+    if body.music_url:
+        try:
+            music = Path(director_refs.resolve_static_ref(body.music_url, root))
+        except tela.TelaRequestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="找不到 ffmpeg")
+    clips = [(n, director_state.shot_path(root, body.project_id, n)) for n in expected]
+    try:
+        await run_in_threadpool(asm.assemble, clips, director_state.assembled_path(root, body.project_id), music=music, role=spec["music"], ffmpeg=ffmpeg)
+    except asm.AssembleError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"music": spec["music"], "url": director_state.status(root, body.project_id)["assembled_url"]}
+
+
+class InpaintIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: int = Field(gt=0)
+    canvas: str
+    mask: str
+    prompt: str
+    denoise: float = 0.6
+    facefix: bool = False
+    confirm_gpu: bool = False
+
+
+@router.post("/inpaint", summary="局部重繪（tela 同步生圖，需 confirm_gpu）")
+async def inpaint(body: InpaintIn, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, body.project_id)
+    if not body.confirm_gpu:
+        raise HTTPException(status_code=400, detail="局部重繪會使用 GPU，必須明確 confirm_gpu=true")
+    root = STATIC_ROOT.resolve()
+    try:
+        canvas = director_refs.resolve_static_ref(body.canvas, root)
+        mask = director_refs.resolve_static_ref(body.mask, root)
+        plan_ = tela.build_inpaint_request(canvas, mask, body.prompt, denoise=body.denoise, facefix=body.facefix)
+    except tela.TelaRequestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    transport = _client_factory()
+    try:
+        png = await run_in_threadpool(tela.render_inpaint, transport, plan_)
+        name = f"inpaint_{uuid.uuid4().hex}.png"
+        director_state.write_atomic(director_state.project_dir(root, body.project_id) / name, png)
+    except (tela.TelaRenderError, OSError) as exc:
+        raise HTTPException(status_code=502, detail=f"局部重繪失敗：{exc}") from exc
+    return {"url": f"/static/generated/director/p{body.project_id}/{name}"}
