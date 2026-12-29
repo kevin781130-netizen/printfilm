@@ -143,7 +143,10 @@ async def enqueue_generation(db, user, *, tool_id: str, prompt: str, params: dic
             "status": "queued", "run_id": row.id, "message": "任务已排队，可在我的任务中查看进度"}
 
 
-async def execute_generation(task: TaskRun) -> dict:
+async def execute_generation(
+    task: TaskRun, *, fl2va_registry=None, fl2va_authorization=None, fl2va_log=None,
+) -> dict:
+    """FL2VA dependencies are supplied by a trusted caller, outside the task payload."""
     async with AsyncSessionLocal() as db:
         row = await db.get(ToolRun, int((task.payload or {}).get("run_id") or 0))
         if not row or row.user_id != task.requested_by:
@@ -165,11 +168,25 @@ async def execute_generation(task: TaskRun) -> dict:
             # Observation persists an accepted provider ID immediately; on recovery reuse it.
             provider_id = stored_task.provider_task_id
             if not provider_id:
-                data = await start_video_tool(db, user, tool_id=row.tool_id, prompt=row.prompt,
-                    ratio=params.get("ratio"), duration_raw=params.get("duration"),
-                    motion=params.get("motion"), files=files, output_no=row.id,
-                    model_id=params.get("model_id"), resolution=params.get("resolution"),
-                    video_mode=params.get("video_mode"), references=stored_task.payload, generate_audio=stored_task.payload.get("generate_audio", False))
+                if "fl2va_manifest_id" in params:
+                    from app.services.fl2va_workflow_call import run_shot_via_manifest
+
+                    if files or params.get("lora_selections") or row.tool_id != "t2v":
+                        raise ValueError("FL2VA manifest routing currently accepts baseline text-to-video only")
+                    payload = stored_task.payload or {}
+                    data = await run_shot_via_manifest(
+                        params["fl2va_manifest_id"],
+                        {"prompt": row.prompt, "duration": int(str(params.get("duration") or "5").removesuffix("s")),
+                         "resolution": payload.get("resolution") or "480p",
+                         "aspect_ratio": params.get("ratio") or "9:16", "model_id": params.get("model_id")},
+                        registry=fl2va_registry, authorization=fl2va_authorization, log=fl2va_log,
+                    )
+                else:
+                    data = await start_video_tool(db, user, tool_id=row.tool_id, prompt=row.prompt,
+                        ratio=params.get("ratio"), duration_raw=params.get("duration"),
+                        motion=params.get("motion"), files=files, output_no=row.id,
+                        model_id=params.get("model_id"), resolution=params.get("resolution"),
+                        video_mode=params.get("video_mode"), references=stored_task.payload, generate_audio=stored_task.payload.get("generate_audio", False))
                 provider_id = data["task_id"]
                 row.preview_url = data.get("preview_url")
             stored_task.provider_task_id = provider_id
