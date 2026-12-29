@@ -58,6 +58,8 @@ import Step1SummaryPanel from './Step1SummaryPanel'
 import ShotAssessmentPanel from './ShotAssessmentPanel'
 import SubtitleModePanel from './SubtitleModePanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
+import WorkflowModePanel from './WorkflowModePanel'
+import { MINIMAX_REF_DEFAULT, applyModeRhythm, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -103,6 +105,8 @@ export default function DirectorConsolePage() {
   // 逐鏡白模覆寫（鏡頭 id → use／skip）；未覆寫者依自動評估。
   const [blockingOverrides, setBlockingOverrides] = useState<Record<string, BlockingDecision>>({})
   const [modelOpen, setModelOpen] = useState(false)
+  const [outputMode, setOutputMode] = useState<OutputMode>('short_drama')
+  const [refCap, setRefCap] = useState(MINIMAX_REF_DEFAULT)
   const [models, setModels] = useState<ModelOverview>(DEFAULT_MODEL_OVERVIEW)
   const [modelStatus, setModelStatus] = useState<ModelPanelStatus>('fallback')
   const [modelError, setModelError] = useState<string | null>(null)
@@ -116,6 +120,21 @@ export default function DirectorConsolePage() {
     setScript(SAMPLE_SCRIPT)
     setShots(parseDirectorScript(SAMPLE_SCRIPT))
   }, [projectId])
+
+  useEffect(() => {
+    try {
+      setOutputMode(normalizeOutputMode(localStorage.getItem(`pf-output-mode:${projectId}`)))
+      setRefCap(Number(localStorage.getItem(`pf-ref-cap:${projectId}`)) || MINIMAX_REF_DEFAULT)
+    } catch { /* 無 localStorage：用預設 */ }
+  }, [projectId])
+  const changeMode = (mode: OutputMode) => {
+    setOutputMode(mode)
+    try { localStorage.setItem(`pf-output-mode:${projectId}`, mode) } catch { /* ignore */ }
+  }
+  const changeRefCap = (cap: number) => {
+    setRefCap(cap)
+    try { localStorage.setItem(`pf-ref-cap:${projectId}`, String(cap)) } catch { /* ignore */ }
+  }
 
   // 切換專案時，三步確認閘門與模型面板同步重置（新專案不得沿用舊專案的確認狀態）。
   useEffect(() => {
@@ -418,6 +437,21 @@ export default function DirectorConsolePage() {
                     }}
                     onTurnaroundInvalidated={(pid, assetId) => {
                       if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
+                    }}
+                  />
+                  <WorkflowModePanel
+                    mode={outputMode}
+                    onMode={changeMode}
+                    refCap={refCap}
+                    onRefCap={changeRefCap}
+                    onApplyRhythm={() => editShots(applyModeRhythm(shots, outputMode))}
+                    progress={{
+                      characterCount: turnaroundIds.length,
+                      lockedCount: turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length,
+                      shotCount: shots.length,
+                      shotsConfirmed: shotsConfirmedFp === shotsFingerprint(shots),
+                      generatedCount: 0,
+                      assembled: false,
                     }}
                   />
                   <GateStatusPanel

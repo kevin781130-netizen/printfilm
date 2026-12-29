@@ -1,0 +1,70 @@
+// 導演台工作流：短劇／MV 模式、每鏡 5–15s、最多 12–15 參考（角色鎖臉優先）、階段狀態。
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  MINIMAX_REF_DEFAULT, MINIMAX_REF_MAX, OUTPUT_MODES, applyModeRhythm, normalizeOutputMode, planShotReferences, workflowStages,
+} from '../src/lib/directorWorkflow.ts'
+
+const shot = (id, durationSec) => ({ id, shot_no: Number(id), narration: 'n', visual: 'v', durationSec, selected: true })
+
+test('normalizeOutputMode falls back to short_drama for unknown values', () => {
+  assert.equal(normalizeOutputMode('mv'), 'mv')
+  assert.equal(normalizeOutputMode('short_drama'), 'short_drama')
+  assert.equal(normalizeOutputMode('x'), 'short_drama')
+  assert.equal(normalizeOutputMode(undefined), 'short_drama')
+})
+
+test('modes differ in rhythm and music; both keep 5-15s shots', () => {
+  assert.equal(OUTPUT_MODES.short_drama.minSec, 5); assert.equal(OUTPUT_MODES.short_drama.maxSec, 15)
+  assert.equal(OUTPUT_MODES.mv.minSec, 5); assert.ok(OUTPUT_MODES.mv.maxSec < 15)
+  assert.equal(OUTPUT_MODES.mv.music, 'lead'); assert.equal(OUTPUT_MODES.short_drama.music, 'bed')
+})
+
+test('applyModeRhythm clamps durations per mode and does not mutate', () => {
+  const src = [shot('1', 2), shot('2', 10), shot('3', 20)]
+  const d = applyModeRhythm(src, 'short_drama').map((s) => s.durationSec)
+  assert.deepEqual(d, [5, 10, 15])
+  const m = applyModeRhythm(src, 'mv').map((s) => s.durationSec)
+  assert.deepEqual(m, [5, OUTPUT_MODES.mv.maxSec, OUTPUT_MODES.mv.maxSec])
+  assert.equal(src[0].durationSec, 2)
+})
+
+test('planShotReferences puts locked character refs first, dedupes, caps at 12 default and 15 max', () => {
+  const chars = ['c1', 'c2']; const extra = Array.from({ length: 20 }, (_, i) => `e${i}`)
+  const p = planShotReferences(chars, [...extra, 'c1'])
+  assert.equal(MINIMAX_REF_DEFAULT, 12); assert.equal(MINIMAX_REF_MAX, 15)
+  assert.equal(p.refs.length, 12); assert.deepEqual(p.refs.slice(0, 2), chars)
+  assert.equal(p.dropped, 10)
+  const q = planShotReferences(chars, extra, 15)
+  assert.equal(q.refs.length, 15)
+  assert.equal(planShotReferences(chars, extra, 99).refs.length, 15)
+  assert.equal(planShotReferences(chars, extra, 0).refs.length, 1)
+})
+
+test('character refs are never dropped in favour of extras, even when over the cap', () => {
+  const chars = Array.from({ length: 16 }, (_, i) => `c${i}`)
+  const p = planShotReferences(chars, ['e1'], 12)
+  assert.equal(p.refs.length, 12); assert.ok(p.refs.every((r) => r.startsWith('c'))); assert.equal(p.charactersTruncated, true)
+})
+
+test('workflowStages marks the first unfinished stage as current and later ones locked', () => {
+  const base = { characterCount: 2, lockedCount: 0, shotCount: 0, shotsConfirmed: false, generatedCount: 0, assembled: false }
+  const s0 = workflowStages(base)
+  assert.deepEqual(s0.map((s) => s.key), ['turnaround', 'script', 'storyboard', 'generate', 'assemble'])
+  assert.equal(s0[0].state, 'current'); assert.ok(s0.slice(1).every((s) => s.state === 'todo'))
+  const s1 = workflowStages({ ...base, lockedCount: 2, shotCount: 3 })
+  assert.deepEqual(s1.map((s) => s.state), ['done', 'done', 'current', 'todo', 'todo'])
+  const s2 = workflowStages({ ...base, lockedCount: 2, shotCount: 3, shotsConfirmed: true, generatedCount: 3 })
+  assert.deepEqual(s2.map((s) => s.state), ['done', 'done', 'done', 'done', 'current'])
+  assert.ok(workflowStages({ ...base, lockedCount: 2, shotCount: 3, shotsConfirmed: true, generatedCount: 3, assembled: true }).every((s) => s.state === 'done'))
+})
+
+test('no characters means the turnaround stage is skipped, not blocking', () => {
+  const s = workflowStages({ characterCount: 0, lockedCount: 0, shotCount: 1, shotsConfirmed: false, generatedCount: 0, assembled: false })
+  assert.equal(s[0].state, 'done')
+})
+
+test('duplicate character refs are collapsed before counting against the cap', () => {
+  const p = planShotReferences(['c1', 'c1', 'c2'], ['e1'], 12)
+  assert.deepEqual(p.refs, ['c1', 'c2', 'e1']); assert.equal(p.dropped, 0)
+})
