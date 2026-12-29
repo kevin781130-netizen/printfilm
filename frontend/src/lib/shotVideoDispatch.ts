@@ -11,8 +11,8 @@ import type { Shot } from '../api'
 /** 后端 MANIFEST_BY_MODEL 以小写比对此 id（见 backend fl2va_runtime）。 */
 export const H3_VIDEO_MODEL_ID = 'MiniMax-H3'
 
-export type DispatchOptions = { ratio: string; resolution: string; modelId?: string }
-export type RunPayload = { toolId: 't2v'; modelId: string; prompt: string; duration: string; ratio: string; resolution: string }
+export type DispatchOptions = { ratio: string; resolution: string; modelId?: string; engine?: string }
+export type RunPayload = { toolId: 't2v'; modelId: string; prompt: string; duration: string; ratio: string; resolution: string; engine?: string }
 export type RunResult = { status: string; urls: string[]; task_id?: string | null }
 export type PollResult = { status: string; urls: string[]; error?: string | null }
 export type ShotPhase = 'queued' | 'running' | 'succeeded' | 'failed' | 'timeout' | 'submit_failed' | 'aborted'
@@ -46,6 +46,7 @@ export function buildRunPayload(shot: ShotLike, opts: DispatchOptions): RunPaylo
   return {
     toolId: 't2v', modelId: opts.modelId || H3_VIDEO_MODEL_ID, prompt: shot.video_prompt.trim(),
     duration: `${sec}s`, ratio: opts.ratio, resolution: opts.resolution,
+    ...(opts.engine ? { engine: opts.engine } : {}),
   }
 }
 
