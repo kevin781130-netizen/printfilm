@@ -4,6 +4,8 @@ import { getActiveLocale, type Locale } from './detect.ts'
 export const storyboardEnglish: Record<string, string> = {
   '动画引擎': 'Animation engine', '默认视频路由': 'Default video routing',
   '所选引擎会随请求送出，当前服务器仍使用默认视频路由。': 'The engine choice is sent with the request. The server currently uses default video routing.',
+  '已选引擎将通过 /api/engine-selector/render 派发渲染。': 'Selected engine dispatches via /api/engine-selector/render.',
+  '成功': 'Succeeded', '降级': 'Degraded', '错误': 'Error', '建议切换': 'suggested fallback',
   '镜号': 'Shot number', '旁白': 'Narration', '画面描述': 'Visual description', '时长秒': 'Duration (seconds)', '状态': 'Status', '镜头标题': 'Shot title',
   '加载失败': 'Failed to load', '生成中…': 'Generating…', '去风格页生成分镜': 'Generate storyboard on the style page', '确认分镜，生成参考图画面': 'Confirm storyboard and generate reference images', '使用图片，逐镜生成视频': 'Generate shot videos from images', '继续生成': 'Continue generation',
   '主题解析': 'Topic analysis', '分镜脚本': 'Storyboard script', '镜头拼接': 'Join shot videos', '成片渲染': 'Render final video',

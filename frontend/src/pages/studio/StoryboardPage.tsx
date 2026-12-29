@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, defaultsFromTemplate } from '../../api'
 import type { Project, Shot, Template } from '../../api'
-import { runStudioTool, pollStudioToolTask, listStudioEngines } from '../../api/tools'
+import { runStudioTool, pollStudioToolTask, listStudioEngines, renderWithStudioEngine } from '../../api/tools'
 import type { StudioEngine } from '../../api/tools'
 import { dispatchShotVideos, eligibleShots } from '../../lib/shotVideoDispatch'
 import type { ShotVideoState } from '../../lib/shotVideoDispatch'
@@ -378,7 +378,7 @@ export default function StoryboardPage() {
     setError('')
     try {
       await dispatchShotVideos(project.shots, { ratio: project.output_ratio || '16:9', resolution: '480p', engine: videoEngine || undefined }, {
-        run: runStudioTool, poll: pollStudioToolTask, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        run: runStudioTool, poll: pollStudioToolTask, renderEngine: renderWithStudioEngine, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         signal: videoAbort.current, resume: readTaskIds(),
         onUpdate: (s) => {
           setShotVideos((prev) => ({ ...prev, [s.shotId]: s }))
@@ -1164,7 +1164,7 @@ title={st("用当前镜头重新拼接")}
                     ))}
                   </select>
                 </label>
-                {videoEngine ? <p className="pf-muted">{st("所选引擎会随请求送出，当前服务器仍使用默认视频路由。")}</p> : null}
+                {videoEngine ? <p className="pf-muted">{st("已选引擎将通过 /api/engine-selector/render 派发渲染。")}</p> : null}
                 <button type="button" className="pf-btn pf-btn-lime pf-btn-sm" disabled={videoDispatching || gate.blocked || eligibleShots(project.shots).length === 0} onClick={() => void sendShotVideos()}>
                   {videoDispatching ? st("视频生成中…") : st("按核准分镜送出视频生成")}</button>
                 {videoDispatching ? (
@@ -1172,8 +1172,14 @@ title={st("用当前镜头重新拼接")}
                 ) : null}
                 <ul className="pf-muted" style={{ listStyle: 'none', padding: 0, margin: '0.5rem 0 0' }}>
                   {Object.values(shotVideos).sort((a, b) => a.shotNo - b.shotNo).map((v) => (
-                    <li key={v.shotId} data-testid={`shot-video-${v.shotNo}`}>
-                      {st("镜头")} {v.shotNo}：{v.phase}{v.error ? ` — ${v.error}` : ''}
+                    <li key={v.shotId} data-testid={`shot-video-${v.shotNo}`} data-engine-outcome={v.engineOutcome || undefined}>
+                      {st("镜头")} {v.shotNo}：{v.phase === 'degraded'
+                        ? `${st("降级")}（${v.code || 'ENGINE_UNAVAILABLE'}${v.fallback ? `，${st("建议切换")} ${v.fallback}` : ''}）`
+                        : v.engineOutcome === 'succeeded'
+                          ? `${st("成功")}${v.renderedPath ? `（${v.renderedPath}）` : ''}`
+                          : v.engineOutcome === 'error'
+                            ? `${st("错误")}（${v.error || v.code || 'ENGINE_UNAVAILABLE'}）`
+                            : `${v.phase}${v.error ? ` — ${v.error}` : ''}`}
                       {v.url ? <video src={api.assetUrl(v.url)} controls preload="metadata" style={{ display: 'block', maxWidth: '20rem' }} /> : null}
                     </li>
                   ))}

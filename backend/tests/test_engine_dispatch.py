@@ -220,3 +220,14 @@ async def test_unexpected_exception_is_degraded_and_never_leaks(env, monkeypatch
     r = await post(inp(scenario="ok"))
     assert r.status_code == 200 and r.json() == {"ok": False, "code": "ENGINE_UNAVAILABLE", "fallback": None}
     assert "secret" not in r.text and "TOKEN" not in r.text
+
+
+@pytest.mark.asyncio
+async def test_director_desk_shot_input_shape_three_states(env):
+    base_input = {"shot_id": 10, "shot_no": 1, "prompt": "scene 1", "duration_sec": 5, "ratio": "16:9", "resolution": "480p"}
+    r_ok = await post({"engine_id": "remotion", "input": {**base_input, "scenario": "ok"}})
+    assert r_ok.status_code == 200 and r_ok.json()["ok"] is True and r_ok.json()["code"] is None and r_ok.json()["fallback"] is None
+    r_deg = await post({"engine_id": "remotion", "input": {**base_input, "scenario": "code:ENGINE_UNAVAILABLE", "fallback": "motion_canvas"}})
+    assert r_deg.status_code == 200 and r_deg.json() == {"ok": False, "code": "ENGINE_UNAVAILABLE", "fallback": "motion_canvas"}
+    r_err = await post({"engine_id": "remotion", "input": {**base_input, "scenario": "code:INPUT_INVALID"}})
+    assert r_err.status_code == 200 and r_err.json() == {"ok": False, "code": "INPUT_INVALID", "fallback": None}

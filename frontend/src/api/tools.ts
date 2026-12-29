@@ -185,6 +185,31 @@ export function listToolReferenceAssets({ kind, q = '', page = 1, pageSize = 24 
 
 export type StudioEngine = { id: string; version: string | null; available: boolean }
 
+export type EngineRenderRequest = {
+  engine_id: string
+  input: Record<string, unknown>
+}
+
+export type EngineRenderOutputContract = {
+  rendered_path: string
+  codec: string
+  width: number
+  height: number
+  fps: number
+  frame_count: number
+  duration_sec: number
+  sha256: string
+}
+
+export type EngineRenderResponse = {
+  ok: boolean
+  code: string | null
+  fallback: string | null
+  engine_id?: string
+  engine_version?: string
+  output_contract?: EngineRenderOutputContract
+}
+
 export async function listStudioEngines(signal?: AbortSignal): Promise<StudioEngine[]> {
   const result = await requestToolJson<{ selector_configured: boolean; engines: StudioEngine[] }>(
     '/api/engine-selector/engines', '加载引擎失败', { signal },
@@ -192,6 +217,13 @@ export async function listStudioEngines(signal?: AbortSignal): Promise<StudioEng
   return result.selector_configured && Array.isArray(result.engines)
     ? result.engines.filter((engine) => engine?.available === true && typeof engine.id === 'string' && engine.id.trim() !== '')
     : []
+}
+
+export function renderWithStudioEngine(payload: EngineRenderRequest): Promise<EngineRenderResponse> {
+  return requestToolJson<EngineRenderResponse>('/api/engine-selector/render', '引擎渲染失败', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }
 
 // 提交工具生成（multipart）
