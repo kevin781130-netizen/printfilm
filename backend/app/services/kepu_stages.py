@@ -64,7 +64,12 @@ def project_audio_ready(project: Any) -> bool:
     if project_id is not None and continuous_narration_ok(int(project_id)):
         return True
     shots = list(getattr(project, "shots", None) or [])
-    return bool(shots) and all(shot_audio_file_ok(s) for s in shots)
+    # 逐鏡獨立配音：無旁白的鏡頭不需要音檔
+    return bool(shots) and all(
+        shot_audio_file_ok(s)
+        or (not (getattr(s, "narration", None) or "").strip() and not getattr(s, "audio_url", None))
+        for s in shots
+    )
 
 
 def resolve_kepu_billing_phase(project: Any) -> str:

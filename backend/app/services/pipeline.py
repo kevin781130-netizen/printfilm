@@ -307,10 +307,11 @@ def join_shot_narrations(narrations: list[str]) -> str:
 
 
 def per_shot_audio_independent(media: list, full_audio: Path | None) -> bool:
-    """每鏡都有自己獨立的旁白檔（互不相同、且不是整片音檔）才可逐鏡對齊；否則不可假裝對齊。"""
-    if not media or any(getattr(m, "audio_path", None) is None for m in media):
+    """每個有旁白的鏡頭都有自己獨立的音檔（互不相同、且不是整片音檔）才可逐鏡對齊；缺檔不假裝對齊。"""
+    voiced = [m for m in media if (getattr(m, "narration", "") or "").strip() or getattr(m, "audio_path", None) is not None]
+    if not voiced or any(getattr(m, "audio_path", None) is None for m in voiced):
         return False
-    paths = [Path(m.audio_path).resolve() for m in media]
+    paths = [Path(m.audio_path).resolve() for m in voiced]
     if len(set(paths)) != len(paths):
         return False
     return not (full_audio is not None and Path(full_audio).resolve() in paths)
@@ -331,9 +332,13 @@ def plan_shot_timing(media: list, full_audio: Path | None, *, native_audio: bool
     """
     if not native_audio and mode == "full" and per_shot_audio_independent(media, full_audio):
         for item in media:
-            adur = probe_duration(item.audio_path)
+            adur = probe_duration(item.audio_path) if item.audio_path is not None else None
             if adur and adur > 0.3:
                 item.duration = narration_shot_duration(adur, hi=max(max_shot, adur + 0.5))
+            elif item.video_path:
+                probed = probe_duration(item.video_path)
+                if probed and probed > 0.5:
+                    item.duration = float(probed)
         return None
     if mode == "full":
         for item in media:
@@ -359,6 +364,16 @@ def video_gen_duration(script_dur: float, audio_path: Path | None, full_audio: P
     return int(math.ceil(narration_shot_duration(dur, lo=lo, hi=hi)))
 
 
+def _shots_have_own_audio(shot_rows: list) -> bool:
+    """每個有旁白的鏡頭都有自己獨立、有效的音檔（指向舊整片音檔的不算）。"""
+    from app.services.kepu_stages import shot_audio_file_ok
+
+    narrated = [r for r in shot_rows if (getattr(r, "narration", None) or "").strip()]
+    return bool(narrated) and all(
+        shot_audio_file_ok(r) and not str(r.audio_url).endswith("full_narration.mp3") for r in narrated
+    )
+
+
 def _continuous_audio_ok(project_id: int) -> bool:
     from app.services.kepu_stages import continuous_narration_ok
 
@@ -372,58 +387,73 @@ async def _synthesize_continuous_audio(
     shot_rows: list,
     force: bool = False,
 ) -> Path:
-    """One TTS pass for the whole film; redistribute shot durations by narration weight."""
-    dest = _full_narration_path(project_id)
-    narrations = [(getattr(s, "narration", None) or "") for s in shot_rows]
-    full_text = join_shot_narrations(narrations)
-    if not full_text.strip():
+    """逐鏡獨立配音：每個有旁白的鏡頭各生一個專屬音檔（shot_NNN_tts.mp3），audio_url 與 duration 寫回該鏡。
+
+    不再合成單一整片音軌（會讓旁白與鏡頭起點脫鉤）；回傳專案目錄。force=False 時保留已有且有效的鏡頭音檔。
+    """
+    ordered = sorted(shot_rows, key=lambda r: getattr(r, "shot_no", 0))
+    numbers = {id(r): getattr(r, "shot_no", None) or i for i, r in enumerate(ordered, start=1)}
+    if not any((getattr(s, "narration", None) or "").strip() for s in ordered):
         raise ValueError("全部镜头旁白为空，无法配音")
+    pdir = storage.project_dir(project_id)
+    # 舊的整片音軌作廢，避免合成時被誤當共用音軌
+    _full_narration_path(project_id).unlink(missing_ok=True)
 
     ark = get_ark()
-    regenerated = force or not _continuous_audio_ok(project_id)
-    if regenerated:
-        hint = sum(max(float(getattr(s, "duration", 4) or 4), 2.0) for s in shot_rows)
+    s = get_settings()
+    results: dict[int, tuple[str, float]] = {}
+    for shot in ordered:
+        text = (getattr(shot, "narration", None) or "").strip()
+        if not text:
+            continue
+        existing = storage.local_path_from_url(shot.audio_url) if getattr(shot, "audio_url", None) else None
+        if (
+            not force
+            and existing is not None
+            and existing.exists()
+            and existing.name != "full_narration.mp3"
+            and not is_near_silent_audio(existing)
+        ):
+            dur = await asyncio.to_thread(probe_duration, existing)
+            if dur and dur >= 0.3:
+                results[shot.id] = (shot.audio_url, float(dur))
+                continue
         audio_url = await ark.tts(
-            full_text,
+            text,
             voice,
             project_id=project_id,
-            shot_no=0,
-            duration_hint=hint,
+            shot_no=numbers[id(shot)],
+            duration_hint=max(float(getattr(shot, "duration", 4) or 4), 2.0),
         )
-        s = get_settings()
-        await _record_usage_est(
-            project_id,
-            "tts",
-            tokens=s.billing_est_tts_tokens * max(len(shot_rows), 1),
-            model=s.model_audio,
-        )
+        await _record_usage_est(project_id, "tts", tokens=s.billing_est_tts_tokens, model=s.model_audio)
         src = storage.local_path_from_url(audio_url or "")
         if not src or not src.exists():
-            raise RuntimeError("整片配音生成失败")
+            raise RuntimeError(f"第 {numbers[id(shot)]} 镜配音生成失败")
+        dest = pdir / f"shot_{numbers[id(shot)]:03d}_tts.mp3"
         if src.resolve() != dest.resolve():
             dest.write_bytes(src.read_bytes())
         # 新合成必须复查近静音：TTS 偶发返回极低音量音频，静默合成会产出无声成片
         if is_near_silent_audio(dest):
-            raise RuntimeError("整片配音近静音（音量异常），请重新配音")
+            raise RuntimeError(f"第 {numbers[id(shot)]} 镜配音近静音（音量异常），请重新配音")
+        dur = await asyncio.to_thread(probe_duration, dest)
+        if not dur or dur < 0.3:
+            raise RuntimeError(f"第 {numbers[id(shot)]} 镜配音时长异常")
+        results[shot.id] = (storage.publish_local(dest), float(dur))
 
-    dur = await asyncio.to_thread(probe_duration, dest)
-    if not dur or dur < 0.8:
-        raise RuntimeError("整片配音时长异常")
-
-    allocated = allocate_durations_by_narration(narrations, dur)
     async with _db_write_lock():
         async with AsyncSessionLocal() as db:
-            for shot, new_dur in zip(shot_rows, allocated):
+            for shot in ordered:
                 row = await db.get(Shot, shot.id)
                 if not row:
                     continue
-                row.duration = float(new_dur)
-                # Point every shot at the same continuous file (compose prefers full_narration)
-                row.audio_url = storage.publish_local(dest)
-                if row.status == ShotStatus.PENDING:
+                if shot.id in results:
+                    row.audio_url, row.duration = results[shot.id][0], results[shot.id][1]
+                else:
+                    row.audio_url = None  # 無旁白的鏡頭不掛音檔
+                if row.status == ShotStatus.PENDING and row.audio_url:
                     row.status = ShotStatus.AUDIO_READY
             await db.commit()
-    return dest
+    return pdir
 
 
 async def _resume_plan(project_id: int) -> tuple[bool, bool, bool, bool]:
@@ -1008,9 +1038,7 @@ async def _parallel_image_and_audio(project_id: int) -> None:
     progress_lock = asyncio.Lock()
     # 静图成片仍走外部 TTS；full + Seedance 内置口播则跳过
     native_audio = _kepu_seedance_native_audio(project)
-    need_audio = (not native_audio) and (
-        not _continuous_audio_ok(project_id)
-    )
+    need_audio = (not native_audio) and (not _shots_have_own_audio(shot_rows))
 
     async def bump_images() -> None:
         nonlocal done_img
