@@ -140,13 +140,15 @@ def test_default_mock_table_is_valid_and_fully_estimated():
         assert r["basis"] == "ESTIMATED" and r["source"] == "MOCK"
 
 
-def test_default_table_is_used_when_none_is_given(decisions):
+def test_default_table_is_manifest_driven_and_fails_closed_without_engine_manifests(decisions):
+    # H3 S3b-2: the production default no longer falls back to MOCK_ROUTE_TABLE. Registering the
+    # mock fixture ids (not engine manifests) must yield ROUTE_TABLE_EMPTY, not a mock selection.
     r = Fl2vaManifestRegistry()
     for item in MOCK_ROUTE_TABLE:
         if item["manifest_id"] not in r.entries():
             r.register({"manifest_id": item["manifest_id"], "lora_refs": [mref(CLEARED)]})
-    out = select_route(req(), registry=r)
-    assert out["selected"] in {i["route_id"] for i in MOCK_ROUTE_TABLE} and out["estimated"] is True
+    e = code(lambda: select_route(req(), registry=r))
+    assert e.code == "ROUTE_TABLE_EMPTY"
 
 
 # ------------------------------------------------------------------ preflight / grading stays fail-closed
@@ -269,8 +271,9 @@ def test_error_messages_are_pinned_not_just_codes(reg):
     assert msg(lambda: select_route(req(), table=[], registry=reg)) == "ROUTE_TABLE_EMPTY: the route table must be a non-empty list"
     assert msg(lambda: select_route(req(), table=[row("a"), "x"], registry=reg)) == (
         "ROUTE_TABLE_INVALID: each row must be exactly " + ", ".join(sorted(route_mod._ROW_KEYS)))
+    # W3752: the row-value message now covers manifest-driven rows (null cost, MANIFEST source).
     assert msg(lambda: select_route(req(), table=[row("a", basis="MEASURED")], registry=reg)) == (
-        "ROUTE_TABLE_INVALID: row values must be ESTIMATED/MOCK, finite non-negative cost, bool availability")
+        "ROUTE_TABLE_INVALID: row values must be ESTIMATED basis, finite non-negative or null cost, bool availability, MOCK/MANIFEST source")
     assert msg(lambda: select_route(req(), table=[row("a"), row("a", manifest_id="m-b")], registry=reg)) == (
         "ROUTE_TABLE_INVALID: duplicate route_id 'a'")
     assert msg(lambda: select_route(req(), table=[row("r1")], registry=None)) == (
