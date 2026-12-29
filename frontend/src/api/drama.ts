@@ -310,6 +310,8 @@ export const dramaApi = {
     episode_count?: number
     image_style_id?: string
     workflow?: 'script' | 'canvas'
+    /** 扩展配置，例如 { production_type: 'short_drama' } */
+    params?: Record<string, unknown>
   }) =>
     request<DramaProject>('/api/drama/projects', { method: 'POST', body: JSON.stringify(body) }),
   getProject: (id: number) => request<DramaProject>(`/api/drama/projects/${id}`),

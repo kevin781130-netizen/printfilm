@@ -1,5 +1,5 @@
 import { Settings2 } from 'lucide-react'
-import { MODEL_CAPABILITIES, effectiveSelection, type ModelOverview } from '../../lib/modelOptions'
+import { MODEL_CAPABILITIES, effectiveSelection, selectedIdsOf, type ModelOverview } from '../../lib/modelOptions'
 
 export type ModelPanelStatus = 'loading' | 'ready' | 'fallback' | 'saving'
 
@@ -8,6 +8,8 @@ type Props = {
   status: ModelPanelStatus
   error: string | null
   onSelect: (capability: string, optionId: string) => void
+  /** 勾選／取消主模型之外的額外模型（複選）。 */
+  onToggleExtra: (capability: string, optionId: string) => void
 }
 
 const STATUS_TEXT: Record<ModelPanelStatus, string> = {
@@ -17,8 +19,8 @@ const STATUS_TEXT: Record<ModelPanelStatus, string> = {
   saving: '儲存中…',
 }
 
-/** 模型自選設定：六大能力的下拉切換；不可用的選項顯示但不可選。 */
-export default function ModelSettingsPanel({ overview, status, error, onSelect }: Props) {
+/** 模型自選設定：六大能力各有一個主模型下拉，另可勾選多個額外模型；不可用的選項顯示但不可選。 */
+export default function ModelSettingsPanel({ overview, status, error, onSelect, onToggleExtra }: Props) {
   return (
     <aside className="pf-card dc-models" aria-label="模型自選設定">
       <div className="pf-section-head">
@@ -37,8 +39,11 @@ export default function ModelSettingsPanel({ overview, status, error, onSelect }
           const cap = overview.capabilities.find((item) => item.capability === meta.key)
           if (!cap) return null
           const eff = effectiveSelection(cap)
+          const extras = new Set(selectedIdsOf(cap))
+          const busy = status === 'loading' || status === 'saving'
           return (
-            <label key={meta.key} className="dc-label">
+            <div key={meta.key} className="dc-model-cap">
+            <label className="dc-label">
               {meta.label}
               <select
                 value={eff.id ?? ''}
@@ -55,6 +60,25 @@ export default function ModelSettingsPanel({ overview, status, error, onSelect }
               </select>
               {eff.isDefault && <small>預設</small>}
             </label>
+            {cap.options.some((opt) => opt.available && opt.id !== eff.id) && (
+              <fieldset className="dc-model-extra" disabled={busy}>
+                <legend>同時使用（可複選）</legend>
+                {cap.options
+                  .filter((opt) => opt.available && opt.id !== eff.id)
+                  .map((opt) => (
+                    <label key={opt.id} className="dc-model-extra-item">
+                      <input
+                        type="checkbox"
+                        data-capability-extra={meta.key}
+                        checked={extras.has(opt.id)}
+                        onChange={() => onToggleExtra(meta.key, opt.id)}
+                      />{' '}
+                      {opt.name}
+                    </label>
+                  ))}
+              </fieldset>
+            )}
+            </div>
           )
         })}
       </div>

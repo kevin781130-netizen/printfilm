@@ -63,7 +63,7 @@ function mergeItems<T extends { id: string }>(base: T[], local: T[], remote: T[]
 /** Merge against the document that supplied expected_version, never blindly overwrite a newer canvas. */
 export function mergeCanvasDocuments(baseRaw: unknown, localRaw: unknown, remoteRaw: unknown): CanvasDocument {
   const base = persistedCanvas(baseRaw), local = persistedCanvas(localRaw), remote = persistedCanvas(remoteRaw)
-  const extras = (doc: CanvasDocument) => { const { nodes, edges, viewport, ...rest } = doc; return rest }
+  const extras = (doc: CanvasDocument) => { const { nodes: _nodes, edges: _edges, viewport: _viewport, ...rest } = doc; return rest }
   const nodes = mergeItems(base.nodes, local.nodes, remote.nodes, 'nodes')
   const edges = mergeItems(base.edges, local.edges, remote.edges, 'edges')
   const ids = new Set(nodes.map(node => node.id))

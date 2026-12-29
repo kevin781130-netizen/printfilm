@@ -27,10 +27,13 @@ function modeFromParams(params: URLSearchParams): AuthMode {
   return 'login'
 }
 
+/** 本机单机模式不需要登录，直接进入项目；其余走表单（Hooks 放在子组件，避免条件调用）。 */
 export default function AuthPage() {
-  if (isLocalSoloMode()) {
-    return <Navigate to="/drama/projects/1" replace />
-  }
+  if (isLocalSoloMode()) return <Navigate to="/drama/projects/1" replace />
+  return <AuthForm />
+}
+
+function AuthForm() {
   const nav = useNavigate()
   const { t } = useI18n()
   const [params, setSearchParams] = useSearchParams()

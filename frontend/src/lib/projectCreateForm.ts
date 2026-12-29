@@ -2,15 +2,32 @@ import type { ImageStyleId } from './dramaImageStyles'
 
 export type ProjectCreateKind = 'drama' | 'canvas'
 
+/** 作品形态：漫剧（默认）或短剧；后端以项目 params.production_type 保存，仅短剧写入。 */
+export type ProductionType = 'drama' | 'short_drama'
+export const PRODUCTION_TYPES: { value: ProductionType; label: string; hint: string }[] = [
+  { value: 'drama', label: '漫剧', hint: '多集漫画风格剧集' },
+  { value: 'short_drama', label: '短剧', hint: '竖屏短剧，节奏更快' },
+]
+
+export function normalizeProductionType(value: unknown): ProductionType {
+  return value === 'short_drama' ? 'short_drama' : 'drama'
+}
+
+/** 创建项目时随请求带上的扩展 params；漫剧不写入，保持与旧项目一致。 */
+export function productionParams(type: ProductionType): Record<string, unknown> | undefined {
+  return type === 'short_drama' ? { production_type: 'short_drama' } : undefined
+}
+
 export type ProjectCreateValues = {
   title: string
   source: string
   description: string
   episodeCount: number
   imageStyleId: ImageStyleId | ''
+  productionType: ProductionType
 }
 
-export type ProjectCreateDraft = Omit<ProjectCreateValues, 'episodeCount'> & { episodeCount: string }
+export type ProjectCreateDraft = Omit<ProjectCreateValues, 'episodeCount' | 'productionType'> & { episodeCount: string; productionType?: ProductionType }
 export type ProjectCreateErrors = Partial<Record<'title' | 'source' | 'description' | 'episodeCount', string>>
 
 /** 与个人和团队创建接口的集数边界保持一致。 */
@@ -44,7 +61,7 @@ export function validateProjectCreate(
   }
 
   return {
-    values: { title, source: kind === 'canvas' ? '' : source, description, episodeCount: kind === 'canvas' ? 1 : episodeCount, imageStyleId: kind === 'canvas' ? '' : draft.imageStyleId },
+    values: { title, source: kind === 'canvas' ? '' : source, description, episodeCount: kind === 'canvas' ? 1 : episodeCount, imageStyleId: kind === 'canvas' ? '' : draft.imageStyleId, productionType: kind === 'canvas' ? 'drama' : normalizeProductionType(draft.productionType) },
     errors,
   }
 }

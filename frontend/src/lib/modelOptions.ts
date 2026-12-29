@@ -20,7 +20,10 @@ export interface ModelOptionItem {
 
 export interface ModelCapability {
   capability: CapabilityKey
+  /** 主模型（後端單值）；未選為 null。 */
   selected: string | null
+  /** 複選：主模型在最前面，其後為額外模型；舊資料沒有此欄位時視為 [selected]。 */
+  selectedIds?: string[]
   options: ModelOptionItem[]
 }
 
@@ -65,6 +68,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+/** selected 可為 null／字串／字串陣列（複選），另可帶 selected_ids；形狀不符回傳 null。 */
+function parseSelectedIds(selected: unknown, selectedIds: unknown): string[] | null {
+  const fromArray = (value: unknown): string[] | null =>
+    Array.isArray(value) && value.every((v) => typeof v === 'string') ? [...new Set(value as string[])] : null
+  let ids: string[]
+  if (selected === null || selected === undefined) ids = []
+  else if (typeof selected === 'string') ids = [selected]
+  else {
+    const arr = fromArray(selected)
+    if (!arr) return null
+    ids = arr
+  }
+  if (selectedIds !== undefined) {
+    const extra = fromArray(selectedIds)
+    if (!extra) return null
+    if (ids.length === 0 || extra[0] === ids[0]) ids = extra
+  }
+  return ids
+}
+
 /** 嚴格解析後端 overview；形狀不符回傳 null（呼叫端改用離線預設，不崩潰）。 */
 export function parseModelOverview(raw: unknown): ModelOverview | null {
   if (!isRecord(raw) || !Number.isInteger(raw.revision) || !Array.isArray(raw.capabilities)) return null
@@ -72,19 +95,28 @@ export function parseModelOverview(raw: unknown): ModelOverview | null {
   const capabilities: ModelCapability[] = []
   for (const item of raw.capabilities) {
     if (!isRecord(item) || typeof item.capability !== 'string' || !KEYS.has(item.capability) || seen.has(item.capability)) return null
-    if (!Array.isArray(item.options) || (item.selected !== null && typeof item.selected !== 'string')) return null
+    if (!Array.isArray(item.options)) return null
+    const ids = parseSelectedIds(item.selected, item.selected_ids)
+    if (!ids) return null
     const options: ModelOptionItem[] = []
     for (const opt of item.options) {
       if (!isRecord(opt) || typeof opt.id !== 'string' || typeof opt.name !== 'string' || typeof opt.available !== 'boolean') return null
       options.push({ id: opt.id, name: opt.name, available: opt.available, note: typeof opt.note === 'string' ? opt.note : '' })
     }
     seen.add(item.capability)
-    capabilities.push({ capability: item.capability as CapabilityKey, selected: item.selected as string | null, options })
+    capabilities.push({ capability: item.capability as CapabilityKey, selected: ids[0] ?? null, selectedIds: ids, options })
   }
   return seen.size === MODEL_CAPABILITIES.length ? { revision: raw.revision as number, capabilities } : null
 }
 
-export type SelectResult = { ok: true; overview: ModelOverview } | { ok: false; code: 'UNKNOWN_CAPABILITY' | 'UNKNOWN_OPTION' | 'OPTION_UNAVAILABLE' }
+export type SelectResult =
+  | { ok: true; overview: ModelOverview }
+  | { ok: false; code: 'UNKNOWN_CAPABILITY' | 'UNKNOWN_OPTION' | 'OPTION_UNAVAILABLE' | 'IS_PRIMARY' }
+
+/** 目前勾選的 id 清單（主模型在前）；舊資料沒有 selectedIds 時退回 [selected]。 */
+export function selectedIdsOf(cap: ModelCapability): string[] {
+  return cap.selectedIds ?? (cap.selected ? [cap.selected] : [])
+}
 
 /** 本機切換選擇：只接受該能力存在且可用的選項；失敗不改動原資料。 */
 export function selectModel(overview: ModelOverview, capability: string, optionId: string): SelectResult {
@@ -97,9 +129,37 @@ export function selectModel(overview: ModelOverview, capability: string, optionI
     ok: true,
     overview: {
       ...overview,
-      capabilities: overview.capabilities.map((item) => (item === cap ? { ...item, selected: optionId } : item)),
+      capabilities: overview.capabilities.map((item) =>
+        item === cap ? { ...item, selected: optionId, selectedIds: [optionId, ...selectedIdsOf(item).filter((id) => id !== optionId)] } : item,
+      ),
     },
   }
+}
+
+/** 勾選／取消「額外模型」（主模型之外）；主模型本身不可在此切換。失敗不改動原資料。 */
+export function toggleExtraModel(overview: ModelOverview, capability: string, optionId: string): SelectResult {
+  const cap = overview.capabilities.find((item) => item.capability === capability)
+  if (!cap) return { ok: false, code: 'UNKNOWN_CAPABILITY' }
+  const opt = cap.options.find((item) => item.id === optionId)
+  if (!opt) return { ok: false, code: 'UNKNOWN_OPTION' }
+  if (!opt.available) return { ok: false, code: 'OPTION_UNAVAILABLE' }
+  const primary = effectiveSelection(cap).id
+  if (optionId === primary) return { ok: false, code: 'IS_PRIMARY' }
+  const current = selectedIdsOf(cap).filter((id) => id !== primary)
+  const extras = current.includes(optionId) ? current.filter((id) => id !== optionId) : [...current, optionId]
+  const ids = primary ? [primary, ...extras] : extras
+  return {
+    ok: true,
+    overview: { ...overview, capabilities: overview.capabilities.map((item) => (item === cap ? { ...item, selected: primary, selectedIds: ids } : item)) },
+  }
+}
+
+/** 顯示用：所有已選模型；未選時回傳第一個可用選項（標示為預設）。 */
+export function effectiveSelections(cap: ModelCapability): { ids: string[]; isDefault: boolean } {
+  const ids = selectedIdsOf(cap)
+  if (ids.length) return { ids, isDefault: false }
+  const first = cap.options.find((item) => item.available)
+  return { ids: first ? [first.id] : [], isDefault: true }
 }
 
 /** 顯示用：目前選擇；未選時回傳第一個可用選項（標示為預設）。 */

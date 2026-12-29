@@ -199,7 +199,7 @@ test('runGpuLoop: dispatch failure on first shot does not abort the batch (parti
       if (shotId === 's1') throw apiError('FIRST_FRAME_REQUIRED', 'no bound first frame', 409)
       return okDispatch(shotId)(params)
     },
-    task: async (shotId) => statusOf('completed'),
+    task: async () => statusOf('completed'),
     sleep: noSleep,
   }, 'model-x')
   // 首鏡派發失敗后续跑 s2（不拖垮整批），聚合為部分成功，失敗帶稳定碼。
@@ -236,7 +236,7 @@ test('runGpuLoop: all dispatch failures aggregate as all_failed', async () => {
   const out = await runGpuLoop({
     isOwner: () => true,
     fetchView: async () => viewOf([makeShot(), makeShot({ shot_id: 's2', order: 2 })]),
-    dispatch: async (shotId) => { throw apiError('CHARACTER_LOCK_MISSING', 'no locked evidence', 422) },
+    dispatch: async () => { throw apiError('CHARACTER_LOCK_MISSING', 'no locked evidence', 422) },
     task: async () => { throw new Error('must not poll when nothing dispatched') },
     sleep: noSleep,
   }, 'model-x')

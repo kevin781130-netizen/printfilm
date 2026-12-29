@@ -3,7 +3,7 @@ import { ArrowUpRight, Check, Clapperboard, LayoutGrid, LoaderCircle, Sparkles }
 import Modal from '../ui/Modal'
 import Button from '../ui/Button'
 import { DramaImageStyleModal } from '../../pages/drama/DramaImageStyleModal'
-import { PROJECT_EPISODE_MAX, validateProjectCreate, type ProjectCreateConstraints, type ProjectCreateDraft, type ProjectCreateErrors, type ProjectCreateValues } from '../../lib/projectCreateForm'
+import { PRODUCTION_TYPES, PROJECT_EPISODE_MAX, validateProjectCreate, type ProjectCreateConstraints, type ProjectCreateDraft, type ProjectCreateErrors, type ProjectCreateValues } from '../../lib/projectCreateForm'
 import './project-create.css'
 
 export type { ProjectCreateValues } from '../../lib/projectCreateForm'
@@ -40,7 +40,7 @@ function ProjectCreateDialogForm({
   const formId = useId()
   const canvas = kind === 'canvas'
   /* 保留集数输入原文，允许用户清空后重新输入；提交时统一校验。 */
-  const [draft, setDraft] = useState<ProjectCreateDraft>({ title: canvas ? '未命名画布' : '', source: '', description: '', imageStyleId: '', episodeCount: '1' })
+  const [draft, setDraft] = useState<ProjectCreateDraft>({ title: canvas ? '未命名画布' : '', source: '', description: '', imageStyleId: '', episodeCount: '1', productionType: 'drama' })
   const [errors, setErrors] = useState<ProjectCreateErrors>({})
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -110,6 +110,12 @@ function ProjectCreateDialogForm({
         </div>
 
         {!canvas && <aside className="pf-project-create-settings" aria-label="创作设置">
+          <div className="pf-project-create-style" role="radiogroup" aria-label="作品形态">
+            <span className="pf-project-create-label">作品形态</span>
+            <div className="pf-project-create-episode-presets">
+              {PRODUCTION_TYPES.map((item) => <button key={item.value} type="button" role="radio" data-production-type={item.value} aria-checked={draft.productionType === item.value} aria-pressed={draft.productionType === item.value} disabled={busy} title={item.hint} onClick={() => update('productionType', item.value)}>{item.label}</button>)}
+            </div>
+          </div>
           <div className="pf-project-create-episodes">
             <label className="pf-project-create-label" htmlFor={`${formId}-episodeCount`}>初始集数<small>1–{PROJECT_EPISODE_MAX} 集</small></label>
             <div className="pf-project-create-episode-presets" role="group" aria-label="常用集数">

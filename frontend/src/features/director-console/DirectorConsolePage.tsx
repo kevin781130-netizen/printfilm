@@ -25,7 +25,7 @@ import {
   type GateState,
   type WhiteboxConfirmation,
 } from '../../lib/directorConsole'
-import { DEFAULT_MODEL_OVERVIEW, selectModel, type ModelOverview } from '../../lib/modelOptions'
+import { DEFAULT_MODEL_OVERVIEW, selectModel, selectedIdsOf, toggleExtraModel, type ModelOverview } from '../../lib/modelOptions'
 import { buildDefaultBlockingSpec, specsEqual, type BlockingPreviewMeta } from '../../lib/blockingSpec'
 import { fetchBlockingVideoUrl, fetchLatestBlocking, requestBlockingPreview } from '../../api/blocking'
 import { createBatchGenerate } from '../../api/batchGenerate'
@@ -217,9 +217,8 @@ export default function DirectorConsolePage() {
     }
   }, [projectId])
 
-  const onSelectModel = (capability: string, optionId: string) => {
-    setModelError(null)
-    const local = selectModel(models, capability, optionId)
+  /** 套用本機計算好的新選擇；後端可用時把主模型寫入專案（額外模型由 api 層保存在本機）。 */
+  const applyModelChoice = (capability: string, local: ReturnType<typeof selectModel>) => {
     if (!local.ok) {
       setModelError(local.code === 'OPTION_UNAVAILABLE' ? '此模型目前不可用，無法選擇' : '無效的模型選項')
       return
@@ -228,10 +227,11 @@ export default function DirectorConsolePage() {
       setModels(local.overview) // 後端不可用：僅本機預覽
       return
     }
+    const ids = selectedIdsOf(local.overview.capabilities.find((item) => item.capability === capability)!)
     setModelStatus('saving')
     const token = modelGuard.current.begin(projectId)
     const stale = () => !modelGuard.current.isCurrent(token, projectIdRef.current)
-    void saveModelSelection(projectId, capability, optionId, models.revision)
+    void saveModelSelection(projectId, capability, ids, models.revision)
       .then((overview) => {
         if (stale()) return // 專案已切換或已有更新的請求：丟棄舊回應
         setModels(overview)
@@ -242,6 +242,16 @@ export default function DirectorConsolePage() {
         setModelError('儲存失敗，已保留原選擇')
         setModelStatus('ready')
       })
+  }
+
+  const onSelectModel = (capability: string, optionId: string) => {
+    setModelError(null)
+    applyModelChoice(capability, selectModel(models, capability, optionId))
+  }
+
+  const onToggleExtraModel = (capability: string, optionId: string) => {
+    setModelError(null)
+    applyModelChoice(capability, toggleExtraModel(models, capability, optionId))
   }
 
   useEffect(() => {
@@ -363,7 +373,7 @@ export default function DirectorConsolePage() {
               </button>
             </div>
           )}
-          {step !== 'generate' && modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} />}
+          {step !== 'generate' && modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} />}
           {step === 'confirm' && (
             <DirectorSplit
               left={
@@ -459,7 +469,7 @@ export default function DirectorConsolePage() {
             <DirectorSplit
               left={
                 <>
-                  <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} />
+                  <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} />
                   <SubtitleModePanel burnSubtitles={burnSubtitles} onChange={setBurnSubtitles} />
                   <LipsyncFinalPreviewPanel shots={active} locked={locked} voice={voice} onVoiceChange={setVoice} />
                 </>

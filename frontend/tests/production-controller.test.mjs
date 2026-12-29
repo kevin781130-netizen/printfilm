@@ -72,7 +72,7 @@ test('開啟專案：載入四階段資料與預設 Shot 的任務狀態（Proje
 
 test('API 正常派發：綁定取自後端視圖、帶 client_request_id、不含計費欄位', async () => {
   const b = fakeBackend(); const c = mk(b, { newRequestId: () => 'req-1' })
-  b.s.onDispatch = (body) => { setTask(b.s, 'pending', { task_id: 'task-5' }); return { task_id: 'task-5', platform_task_id: 5, status: 'pending', billing_owner_id: 3, operator_user_id: 4 } }
+  b.s.onDispatch = () => { setTask(b.s, 'pending', { task_id: 'task-5' }); return { task_id: 'task-5', platform_task_id: 5, status: 'pending', billing_owner_id: 3, operator_user_id: 4 } }
   await c.open(1)
   const result = await c.generate(OPT)
   const [, pid, sid, body] = b.calls.find((x) => x[0] === 'dispatch')

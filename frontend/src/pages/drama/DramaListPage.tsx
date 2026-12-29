@@ -31,6 +31,7 @@ import { useI18n } from '../../i18n'
 import { DramaProjectCardMenu } from './DramaProjectCardMenu'
 import { ProjectCard, ProjectGrid } from '../../components/projects/ProjectCard'
 import ProjectCreateDialog, { type ProjectCreateValues } from '../../components/projects/ProjectCreateDialog'
+import { productionParams } from '../../lib/projectCreateForm'
 import DramaPublishModal from '../../features/marketplace/DramaPublishModal'
 import { useMarketplace } from '../../features/marketplace/hooks'
 import './drama.css'
@@ -144,6 +145,7 @@ function DramaListInner({ workflow }: { workflow: DramaWorkflow }) {
       episode_count: canvasMode ? 1 : values.episodeCount,
       image_style_id: !canvasMode && values.imageStyleId ? values.imageStyleId : undefined,
       workflow,
+      params: canvasMode ? undefined : productionParams(values.productionType),
     })
     setShowCreate(false)
     if (canvasMode) navigate(`/drama/projects/${project.id}/printfilm-studio`)
