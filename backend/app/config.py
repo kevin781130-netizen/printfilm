@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     # Universal Director: explicit, independent local text route (restart to change).
     local_text_enabled: bool = False
     local_text_base_url: str = "http://127.0.0.1:1234/v1"
+    # 本机 Qwen3-TTS 独立服务（backend/scripts/local_qwen3_tts_server.py）
+    local_qwen3_tts_base_url: str = "http://127.0.0.1:8190"
     local_text_model: str = ""
     local_text_api_key: str = Field("", repr=False)
     local_text_catalog_file: Path | None = None

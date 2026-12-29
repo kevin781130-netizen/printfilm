@@ -16,7 +16,7 @@ export const zhShortVideoCreate = {
   settingsTitle: '短片设置', settingsHint: '先用默认设置，也可以按需要调整。', outputMode: '成片方式',
   aiVideo: 'AI 视频', aiVideoDesc: '参考图生图 → 图生视频 → 合成', stillVideo: '静图成片', stillVideoDesc: '参考图生图 → 图片运镜与配音',
   aspectRatio: '画面比例', noCommonRatio: '暂无共同支持的画幅', portrait: '竖屏', landscape: '横屏', square: '方形', duration: '目标时长', durationOption: '约 {seconds} 秒',
-  voice: '旁白音色', defaultVoice: '默认普通话音色', existingVoice: '项目原有音色', voiceError: '音色列表暂未加载，仍可使用默认配音。', nativeAudio: '视频模型生成旁白与声音。',
+  voice: '旁白音色', ttsProvider: '配音引擎', ttsEdge: 'Edge 語音（快速免費）', ttsQwen3: 'Qwen3-TTS（本機 1.7B）', defaultVoice: '默认普通话音色', existingVoice: '项目原有音色', voiceError: '音色列表暂未加载，仍可使用默认配音。', nativeAudio: '视频模型生成旁白与声音。',
   modelsTitle: '生成模型与清晰度', imageModel: '参考图生图模型', videoModel: '图生视频模型', unavailable: '{model}（当前不可用）',
   noImageModels: '暂无可用参考图模型', noVideoModels: '暂无可用图生视频模型', loadingModels: '正在加载模型…', imageResolution: '图片清晰度', videoResolution: '视频清晰度', selectModel: '请选择可用模型',
   modelHint: '请重新选择可用模型，生图需支持 {count} 张参考图{videoRequirement}，并确认清晰度和画幅。', videoRequirement: '，视频需支持 2 张参考图',

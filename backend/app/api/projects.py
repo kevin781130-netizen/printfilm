@@ -46,6 +46,7 @@ from app.services.tasks.service import (
     create_task,
     list_active_tasks_for_owner,
 )
+from app.services.tts_provider import join_voice, merge_voice_update
 from app.services.voices import ensure_voice_preview, list_voices
 from app.services.kepu_stages import resolve_kepu_billing_phase
 from app.services.kepu_projects import list_project_page, project_runtime_view
@@ -82,7 +83,13 @@ def _demote_after_edit(project: Project, *, recheck_stage: bool = False) -> None
     description="无需登录，返回科普短片可使用的配音音色目录。",
     response_description="可选音色列表",
 )
-async def get_voices() -> list[dict]:
+async def get_voices(
+    with_providers: bool = False,  # true 时改回传 {voices, providers}：edge / 本机 Qwen3-TTS 两个配音引擎与各自音色
+) -> list[dict] | dict:
+    if with_providers:
+        from app.services.tts_provider import provider_catalog
+
+        return {"voices": list_voices(), "providers": provider_catalog()}
     return list_voices()
 
 
@@ -319,7 +326,7 @@ async def create_project(
         resolution_mode=body.resolution_mode,
         pipeline_mode=body.pipeline_mode,
         output_ratio=(body.output_ratio or "").strip(),
-        voice_id=(body.voice_id or "").strip(),
+        voice_id=join_voice(body.tts_provider, body.voice_id),
         # 空则生成时读后台模板；不在创建时拷贝，避免后台改模板对已有项目不生效
         style_prompt=(body.style_prompt or "").strip(),
         character_prompt=(body.character_prompt or "").strip(),
@@ -529,6 +536,11 @@ async def update_project(
 
         if not is_valid_project_media_model(data["video_model"], "video"):
             raise HTTPException(status_code=400, detail="无效视频模型")
+    if "tts_provider" in data or "voice_id" in data:
+        data["voice_id"] = merge_voice_update(
+            project.voice_id, voice_id=data.get("voice_id"), provider=data.get("tts_provider")
+        )
+        data.pop("tts_provider", None)
     if "bgm_lock" in data:
         data["bgm_lock"] = str(data["bgm_lock"] or "").strip()
     if "subtitle_preset" in data:

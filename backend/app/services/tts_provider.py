@@ -1,0 +1,73 @@
+"""配音引擎（edge / qwen3_local）：以 voice_id 前綴保存，既有資料表免遷移。
+
+voice_id 編碼：預設引擎 edge 不加前綴（與舊資料相容）；本機 Qwen3-TTS 存成 ``qwen3_local:<音色>``。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+EDGE = "edge"
+QWEN3_LOCAL = "qwen3_local"
+PROVIDER_IDS = (EDGE, QWEN3_LOCAL)
+DEFAULT_QWEN3_VOICE = "Vivian"
+
+# Qwen3-TTS-12Hz-1.7B-CustomVoice 內建音色（中文常用）
+QWEN3_VOICES: list[dict[str, str]] = [
+    {"id": "Vivian", "label": "Vivian（明亮年輕女聲）", "gender": "female", "speaker": "Vivian"},
+    {"id": "Serena", "label": "Serena（溫柔女聲）", "gender": "female", "speaker": "Serena"},
+    {"id": "Uncle_Fu", "label": "Uncle_Fu（沉穩男聲）", "gender": "male", "speaker": "Uncle_Fu"},
+    {"id": "Dylan", "label": "Dylan（北京男聲）", "gender": "male", "speaker": "Dylan"},
+    {"id": "Eric", "label": "Eric（四川男聲）", "gender": "male", "speaker": "Eric"},
+]
+
+
+def split_voice(voice_id: str | None) -> tuple[str, str]:
+    """voice_id → (引擎, 音色)。無前綴一律視為 edge。"""
+    raw = (voice_id or "").strip()
+    for pid in PROVIDER_IDS:
+        prefix = f"{pid}:"
+        if raw.startswith(prefix):
+            return pid, raw[len(prefix):]
+    return EDGE, raw
+
+
+def parse_explicit(voice: str | None) -> tuple[str | None, str]:
+    """送進 ark.tts 的 voice：帶引擎前綴才回傳引擎，否則 (None, 原值) 走舊的雲端→edge 鏈。"""
+    raw = (voice or "").strip()
+    for pid in PROVIDER_IDS:
+        prefix = f"{pid}:"
+        if raw.startswith(prefix):
+            return pid, raw[len(prefix):]
+    return None, raw
+
+
+def join_voice(provider: str | None, voice: str | None) -> str:
+    voice = (voice or "").strip()
+    if provider == QWEN3_LOCAL:
+        return f"{QWEN3_LOCAL}:{voice}"
+    return voice
+
+
+def merge_voice_update(current: str | None, *, voice_id: str | None, provider: str | None) -> str:
+    """更新時只給其中一半，另一半沿用目前值。"""
+    cur_provider, cur_voice = split_voice(current)
+    return join_voice(provider if provider is not None else cur_provider, voice_id if voice_id is not None else cur_voice)
+
+
+def project_tts_voice(voice_id: str | None, *, template_preset: str | None = None) -> str:
+    """產生送進 ark.tts 的 voice（一律帶明確引擎前綴）。"""
+    from app.services.voices import resolve_speaker
+
+    provider, voice = split_voice(voice_id)
+    if provider == QWEN3_LOCAL:
+        return f"{QWEN3_LOCAL}:{voice or DEFAULT_QWEN3_VOICE}"
+    return f"{EDGE}:{resolve_speaker(voice, template_preset=template_preset)}"
+
+
+def provider_catalog() -> list[dict[str, Any]]:
+    from app.services.voices import list_voices
+
+    return [
+        {"id": EDGE, "label": "Edge 語音（快速免費）", "voices": list_voices()},
+        {"id": QWEN3_LOCAL, "label": "Qwen3-TTS（本機 1.7B）", "voices": list(QWEN3_VOICES)},
+    ]

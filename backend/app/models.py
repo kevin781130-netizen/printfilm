@@ -121,6 +121,14 @@ class Project(Base):
     output_ratio: Mapped[str] = mapped_column(String(16), default="")
     # 配音预设 id；空则用模板默认
     voice_id: Mapped[str] = mapped_column(String(128), default="")
+
+    @property
+    def tts_provider(self) -> str:
+        """配音引擎（edge | qwen3_local），編碼在 voice_id 前綴，免遷移。"""
+        from app.services.tts_provider import split_voice
+
+        return split_voice(self.voice_id)[0]
+
     # Canonical cast/look description for Seedream consistency across shots
     character_bible: Mapped[str] = mapped_column(Text, default="")
     # Project-level BGM mood lock (same across shots)

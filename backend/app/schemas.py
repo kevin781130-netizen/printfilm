@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, EmailStr, Field, SecretStr, field_validator
 
@@ -160,6 +160,7 @@ class ProjectCreate(BaseModel):
         max_length=16,
     )
     voice_id: str | None = Field(default=None, max_length=128)
+    tts_provider: Literal["edge", "qwen3_local"] | None = None
     style_prompt: str | None = Field(default=None, max_length=2000)
     character_prompt: str | None = Field(default=None, max_length=2000)
     extra_prompt: str | None = Field(default=None, max_length=2000)
@@ -184,6 +185,7 @@ class ProjectUpdate(BaseModel):
     )
     resolution_mode: str | None = Field(default=None, pattern="^(preview|hd)$")
     voice_id: str | None = Field(default=None, max_length=128)
+    tts_provider: Literal["edge", "qwen3_local"] | None = None
     style_prompt: str | None = Field(default=None, max_length=2000)
     character_prompt: str | None = Field(default=None, max_length=2000)
     extra_prompt: str | None = Field(default=None, max_length=2000)
@@ -214,6 +216,7 @@ class ProjectOut(BaseModel):
     pipeline_mode: str = "full"
     output_ratio: str = ""
     voice_id: str = ""
+    tts_provider: str = "edge"
     character_bible: str = ""
     bgm_lock: str = ""
     subtitle_preset: str = ""
@@ -229,6 +232,14 @@ class ProjectOut(BaseModel):
     active_tasks: list[TaskRunBriefOut] = []
 
     model_config = {"from_attributes": True}
+
+    @field_validator("voice_id", mode="after")
+    @classmethod
+    def _plain_voice(cls, value: str) -> str:
+        """對外只給音色本身；引擎另由 tts_provider 提供。"""
+        from app.services.tts_provider import split_voice
+
+        return split_voice(value)[1]
 
 
 class ProjectListItem(BaseModel):

@@ -97,6 +97,10 @@ export type VoicePreset = {
   speaker: string
 }
 
+export type TtsProviderId = 'edge' | 'qwen3_local'
+
+export type TtsProviderOption = { id: TtsProviderId; label: string; voices: VoicePreset[] }
+
 /** 项目 voice_id / 模板别名 → 与音色列表一致的 speaker id */
 export function resolveVoiceId(raw: string, voices: VoicePreset[]): string {
   const id = (raw || '').trim()
@@ -127,6 +131,7 @@ export type Project = {
   pipeline_mode?: PipelineMode
   output_ratio?: string
   voice_id?: string
+  tts_provider?: TtsProviderId
   character_bible?: string
   bgm_lock?: string
   subtitle_preset?: string
@@ -386,6 +391,7 @@ export const api = {
     pipeline_mode?: PipelineMode
     output_ratio?: string
     voice_id?: string
+    tts_provider?: TtsProviderId
     style_prompt?: string
     character_prompt?: string
     extra_prompt?: string
@@ -408,6 +414,7 @@ export const api = {
       output_ratio?: string
       resolution_mode?: 'preview' | 'hd'
       voice_id?: string
+      tts_provider?: TtsProviderId
       style_prompt?: string
       character_prompt?: string
       extra_prompt?: string
@@ -436,6 +443,9 @@ export const api = {
   },
   voices() {
     return request<VoicePreset[]>('/api/voices')
+  },
+  voiceProviders() {
+    return request<{ voices: VoicePreset[]; providers: TtsProviderOption[] }>('/api/voices?with_providers=true')
   },
   previewVoice(voiceId: string) {
     return request<{ url: string; voice_id: string }>('/api/voices/preview', {

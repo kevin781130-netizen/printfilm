@@ -167,11 +167,11 @@ test('UI locale does not rewrite project content or force the narration language
   const mediaSettings = { ratio: '9:16', imageModel: 'image-model', videoModel: 'video-model', imageResolution: '2K', videoResolution: '720p' }
   for (const locale of ['en', 'zh']) {
     for (const pipelineMode of ['full', 'image_text']) {
-      const build = vm.runInNewContext(source, { templateId: 'kids_flat', pipelineMode, mediaSettings, ratio: '16:9', duration: 90, voice: 'zh-CN-voice', locale, shortVideoCreate: loadLocale(locale) })
+      const build = vm.runInNewContext(source, { templateId: 'kids_flat', pipelineMode, mediaSettings, ratio: '16:9', duration: 90, voice: 'zh-CN-voice', ttsProvider: 'qwen3_local', locale, shortVideoCreate: loadLocale(locale) })
       assert.deepEqual(JSON.parse(JSON.stringify(build('  原始中文旁白 English input  ', '  用户标题  '))), {
         template_id: 'kids_flat', title: '用户标题', source_type: 'script', source_text: '原始中文旁白 English input',
         pipeline_mode: pipelineMode, resolution_mode: 'hd', output_ratio: '9:16', target_duration_sec: 90,
-        voice_id: 'zh-CN-voice', image_model: 'image-model', video_model: 'video-model', image_resolution: '2K', video_resolution: '720p',
+        voice_id: 'zh-CN-voice', tts_provider: 'qwen3_local', image_model: 'image-model', video_model: 'video-model', image_resolution: '2K', video_resolution: '720p',
       })
       assert.equal(build('  原始中文旁白  ', ' ').title, '原始中文旁白')
     }

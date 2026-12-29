@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, ArrowRight, Check, Clapperboard, Clock3, LoaderCircle, Save, Sparkles } from 'lucide-react'
-import { api, type PipelineMode, type Project, type Template, type VoicePreset } from '../../api'
+import { api, type PipelineMode, type Project, type Template, type TtsProviderId, type TtsProviderOption, type VoicePreset } from '../../api'
+import { normalizeTtsProvider, voicesForProvider } from '../../lib/ttsProvider'
 import AppShell from '../../components/layout/AppShell'
 import BillingErrorNotice from '../../components/billing/BillingErrorNotice'
 import Button from '../../components/ui/Button'
@@ -39,6 +40,8 @@ export default function CreateProjectPage() {
   const mediaCatalog = useMediaModelsCatalog()
   const [duration, setDuration] = useState(60)
   const [voice, setVoice] = useState('')
+  const [ttsProvider, setTtsProvider] = useState<TtsProviderId>('edge')
+  const [ttsProviders, setTtsProviders] = useState<TtsProviderOption[]>([])
   const [mode, setMode] = useState<'idea' | 'copy'>('idea')
   const [idea, setIdea] = useState('')
   const [copy, setCopy] = useState('')
@@ -63,7 +66,7 @@ export default function CreateProjectPage() {
       return
     }
     api.templates().then(rows => { if (!disposed) setTemplates(rows) }).catch(cause => { if (!disposed) setError(cause.message || 'templatesFailed') })
-    api.voices().then(rows => { if (!disposed) setVoices(rows) }).catch(() => { if (!disposed) setVoiceError(true) })
+    api.voiceProviders().then(value => { if (!disposed) { setVoices(value.voices); setTtsProviders(value.providers) } }).catch(() => { if (!disposed) setVoiceError(true) })
     return () => { disposed = true }
   }, [nav, editId, returnPath])
   useEffect(() => {
@@ -81,6 +84,7 @@ export default function CreateProjectPage() {
       setVideoResolution('')
       setDuration(60)
       setVoice('')
+      setTtsProvider('edge')
       setMode('idea')
       setIdea('')
       setCopy('')
@@ -108,6 +112,7 @@ export default function CreateProjectPage() {
       setVideoResolution(value.video_resolution || '')
       setDuration(value.target_duration_sec || 60)
       setVoice(value.voice_id || '')
+      setTtsProvider(normalizeTtsProvider(value.tts_provider))
       setTitle(value.title)
       setIdea(value.source_text)
       if (value.source_type === 'script') {
@@ -121,6 +126,7 @@ export default function CreateProjectPage() {
   }, [editId, requestedTemplate, requestedPipelineMode, nav])
 
   const selectedTemplate = templates.find(item => item.id === templateId)
+  const activeVoices = voicesForProvider(ttsProviders, ttsProvider, voices)
   const mediaSettings = resolveShortVideoMediaSettings(mediaCatalog, pipelineMode, { imageModel, videoModel, imageResolution, videoResolution, ratio }, project?.ref_image_url ? 3 : 2)
   const running = Boolean(project && (isRunning(project.status) || project.active_tasks?.some(task => ['pending', 'leased', 'running', 'awaiting_poll', 'awaiting_review', 'cancel_requested'].includes(task.status))))
   const disabled = Boolean(busy || loading || running)
@@ -129,7 +135,7 @@ export default function CreateProjectPage() {
       template_id: templateId, title: name.trim().slice(0, 200) || text.trim().slice(0, 30),
       source_type: 'script' as const, source_text: text.trim(),
       pipeline_mode: pipelineMode, resolution_mode: 'hd' as const,
-      output_ratio: mediaSettings.ratio || ratio, target_duration_sec: duration, voice_id: voice,
+      output_ratio: mediaSettings.ratio || ratio, target_duration_sec: duration, voice_id: voice, tts_provider: ttsProvider,
       image_model: mediaSettings.imageModel, video_model: mediaSettings.videoModel,
       image_resolution: mediaSettings.imageResolution, video_resolution: mediaSettings.videoResolution,
     }
@@ -139,7 +145,7 @@ export default function CreateProjectPage() {
     project.title !== draftFields.title || project.source_text !== draftFields.source_text ||
     project.template_id !== templateId || project.output_ratio !== draftFields.output_ratio ||
     shortVideoPipelineMode(project.pipeline_mode) !== pipelineMode ||
-    (project.target_duration_sec || 60) !== duration || (project.voice_id || '') !== voice ||
+    (project.target_duration_sec || 60) !== duration || (project.voice_id || '') !== voice || (project.tts_provider || 'edge') !== ttsProvider ||
     (project.image_model || '') !== draftFields.image_model || (project.video_model || '') !== draftFields.video_model ||
     (project.image_resolution || '') !== draftFields.image_resolution || (project.video_resolution || '') !== draftFields.video_resolution
   ))
@@ -271,7 +277,8 @@ export default function CreateProjectPage() {
             <label className="sv-field"><span>{c.aspectRatio}</span><select value={mediaSettings.ratio} onChange={event => setRatio(event.target.value)} disabled={disabled || !mediaSettings.ratios.length}>{!mediaSettings.ratios.length && <option value="">{c.noCommonRatio}</option>}{mediaSettings.ratios.map(value => <option key={value} value={value}>{value}{value === '9:16' ? ` ${c.portrait}` : value === '16:9' ? ` ${c.landscape}` : value === '1:1' ? ` ${c.square}` : ''}</option>)}</select></label>
             <label className="sv-field"><span>{c.duration}</span><select value={duration} onChange={event => setDuration(Number(event.target.value))} disabled={disabled}>{[...new Set([30, 60, 90, 120, 180, duration])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{t('shortVideoCreate.durationOption', { seconds: value })}</option>)}</select></label>
             {pipelineMode === 'image_text' ? <>
-              <label className="sv-field"><span>{c.voice}</span><select value={voice} onChange={event => setVoice(event.target.value)} disabled={disabled}><option value="">{c.defaultVoice}</option>{voice && !voices.some(item => (item.speaker || item.id) === voice) && <option value={voice}>{c.existingVoice}</option>}{voices.map(item => <option key={item.id} value={item.speaker || item.id}>{item.label}</option>)}</select></label>
+              <label className="sv-field"><span>{c.ttsProvider}</span><select value={ttsProvider} onChange={event => { setTtsProvider(normalizeTtsProvider(event.target.value)); setVoice('') }} disabled={disabled}>{(ttsProviders.length ? ttsProviders : [{ id: 'edge' as const, label: c.ttsEdge, voices: [] }, { id: 'qwen3_local' as const, label: c.ttsQwen3, voices: [] }]).map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+              <label className="sv-field"><span>{c.voice}</span><select value={voice} onChange={event => setVoice(event.target.value)} disabled={disabled}><option value="">{c.defaultVoice}</option>{voice && !activeVoices.some(item => (item.speaker || item.id) === voice) && <option value={voice}>{c.existingVoice}</option>}{activeVoices.map(item => <option key={item.id} value={item.speaker || item.id}>{item.label}</option>)}</select></label>
               {voiceError && <p className="sv-saved-note">{c.voiceError}</p>}
             </> : <p className="sv-saved-note">{c.nativeAudio}</p>}
             <details className="sv-model-settings" open={pipelineMode === 'full'}><summary>{c.modelsTitle}</summary>

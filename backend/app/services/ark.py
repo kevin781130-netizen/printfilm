@@ -108,6 +108,7 @@ from app.services.local_video_provider import (
     register_sdcpp_video_adapter,
 )
 
+from app.services.tts_provider import parse_explicit as parse_explicit_tts_voice  # noqa: E402
 logger = logging.getLogger(__name__)
 register_openai_image_adapter()
 register_openai_video_adapter()
@@ -3358,6 +3359,14 @@ class ArkGateway:
         speaker = voice_map.get(voice, voice) or "zh_female_cancan_uranus_bigtts"
         clean = (text or "").strip() or "这一幕。"
 
+        # 明确指定配音引擎（voice 带 edge: / qwen3_local: 前缀）：只走该引擎，失败即报错，不跨引擎降级
+        explicit, explicit_voice = parse_explicit_tts_voice(voice)
+        if explicit:
+            return await self._tts_explicit_provider(
+                explicit, explicit_voice, clean,
+                project_id=project_id, shot_no=shot_no, result_metadata=result_metadata,
+            )
+
         if self.mock:
             digest = hashlib.md5(f"{speaker}:{clean}".encode()).hexdigest()[:8]
             dest = Path(__file__).resolve().parents[2] / "static" / "mock" / f"audio_{digest}.mp3"
@@ -3427,6 +3436,61 @@ class ArkGateway:
 
         logger.error("TTS all providers failed shot=%s", shot_no)
         raise RuntimeError("配音失败：语音服务暂不可用，请稍后重试")
+
+    async def _tts_explicit_provider(
+        self,
+        provider: str,
+        voice: str,
+        text: str,
+        *,
+        project_id: int | None,
+        shot_no: int | None,
+        result_metadata: dict | None,
+    ) -> str:
+        dest = storage.project_dir(project_id or 0) / f"shot_{(shot_no or 0):03d}_tts.mp3"
+        if provider == "qwen3_local":
+            await self._tts_qwen3_local(text, voice or "Vivian", dest)
+            model_id, speaker = "qwen3-tts-local", voice or "Vivian"
+        else:
+            speaker = {
+                "narrator_calm": "zh_female_cancan_uranus_bigtts",
+                "warm_storyteller": "zh_female_tianmeixiaoyuan_uranus_bigtts",
+                "teacher_clear": "zh_male_shaonianzixin_uranus_bigtts",
+                "urban_editorial": "zh_female_shuangkuaisisi_uranus_bigtts",
+                "retro_host": "zh_male_shaonianzixin_uranus_bigtts",
+                "guqin_narrator": "zh_female_vv_uranus_bigtts",
+            }.get(voice, voice) or "zh_female_cancan_uranus_bigtts"
+            try:
+                await self._tts_edge(text, dest, voice_hint=speaker)
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(f"Edge 语音生成失败：{exc}") from exc
+            model_id = "edge-tts"
+        if not dest.exists() or dest.stat().st_size < 2000:
+            raise RuntimeError(f"{'本机 Qwen3-TTS' if provider == 'qwen3_local' else 'Edge 语音'}未产出有效音频")
+        if await asyncio.to_thread(is_near_silent_audio, dest):
+            raise RuntimeError(f"{'本机 Qwen3-TTS' if provider == 'qwen3_local' else 'Edge 语音'}产出近静音音频，请重试")
+        if result_metadata is not None:
+            result_metadata.update(model_id=model_id, speaker=speaker)
+        return storage.publish_local(dest)
+
+    async def _tts_qwen3_local(self, text: str, voice: str, dest: Path) -> None:
+        """本机 Qwen3-TTS 独立服务（/v1/audio/speech）。服务未启动或报错一律抛中文错误，绝不降级到别的引擎。"""
+        base = (getattr(self.settings, "local_qwen3_tts_base_url", "") or "http://127.0.0.1:8190").rstrip("/")
+        try:
+            async with httpx.AsyncClient(timeout=300.0, trust_env=False) as client:
+                resp = await client.post(
+                    f"{base}/v1/audio/speech",
+                    json={"text": text, "voice": voice, "language": "Chinese"},
+                )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"本机 Qwen3-TTS 服务未启动或无法连线（{base}）：请先启动 backend/scripts/local_qwen3_tts_server.py，"
+                f"或把配音引擎切回 Edge 语音。（{type(exc).__name__}）"
+            ) from exc
+        if resp.status_code >= 400:
+            raise RuntimeError(f"本机 Qwen3-TTS 服务回错 HTTP {resp.status_code}：{(resp.text or '')[:200]}")
+        if not self._persist_tts_mp3(dest, resp.content):
+            raise RuntimeError("本机 Qwen3-TTS 回传的音频无效或无法转成 mp3")
 
     async def _tts_edge(self, text: str, dest: Path, voice_hint: str = "") -> None:
         """微软 edge-tts 兜底。国内连 api.msedgeservices.com 常超过默认 10s，拉长握手并重试。"""

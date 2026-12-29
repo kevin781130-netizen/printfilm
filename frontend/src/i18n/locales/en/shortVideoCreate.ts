@@ -51,7 +51,7 @@ export const enShortVideoCreate = {
   duration: 'Target duration',
   durationOption: 'About {seconds} seconds',
   voice: 'Narration voice',
-  defaultVoice: 'Default Mandarin voice',
+  ttsProvider: 'Voice engine', ttsEdge: 'Edge voice (fast, free)', ttsQwen3: 'Qwen3-TTS (local 1.7B)', defaultVoice: 'Default Mandarin voice',
   existingVoice: 'Original project voice',
   voiceError: 'Voices could not be loaded. You can still use the default voiceover.',
   nativeAudio: 'The video model generates narration and sound.',

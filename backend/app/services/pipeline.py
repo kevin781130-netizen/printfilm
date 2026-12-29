@@ -228,7 +228,9 @@ def _project_voice(project: Project) -> str:
     tpl_preset = ""
     if project.template and project.template.audio_config:
         tpl_preset = str(project.template.audio_config.get("voice_preset") or "")
-    return resolve_speaker(getattr(project, "voice_id", None) or "", template_preset=tpl_preset)
+    from app.services.tts_provider import project_tts_voice
+
+    return project_tts_voice(getattr(project, "voice_id", None) or "", template_preset=tpl_preset)
 
 
 def clamp_shot_duration(duration: float, *, pipeline_mode: str, tpl_min: int, tpl_max: int) -> float:
