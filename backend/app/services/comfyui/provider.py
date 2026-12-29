@@ -47,7 +47,7 @@ from .contract import (
     resolve_prompt_id,
     template_digest,
 )
-from .graph import WorkflowError, apply_template, parse_lora_selections, validate_prompt_against_object_info
+from .graph import WorkflowError, apply_template, parse_lora_selections, parse_size, validate_prompt_against_object_info
 from .options import current_generation_options
 from .workflow_registry import WorkflowRegistryError, compatibility, get_workflow_registry
 
@@ -199,6 +199,40 @@ async def _reference_bytes(url: str) -> tuple[bytes, str]:
 
 
 _H3_FPS, _H3_FRAME_STEP, _H3_MIN_FRAMES, _H3_MAX_FRAMES, _H3_DEFAULT_FRAMES = 24, 17, 5, 362, 124
+
+
+_REF2VA_DIMENSIONS = {
+    "480p": {"9:16": (480, 864), "16:9": (864, 480), "1:1": (640, 640),
+             "3:4": (480, 640), "4:3": (640, 480)},
+    "720p": {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (960, 960),
+             "3:4": (720, 960), "4:3": (960, 720)},
+}
+
+
+def _ref2va_dimensions(template: dict, params: dict, values: dict) -> dict:
+    """Apply the Ref2VA canvas to native video and any separate latent node."""
+    resolution = str(params.get("resolution") or "480p").strip().lower()
+    ratio = str(params.get("aspect_ratio") or "16:9").strip()
+    dims = _REF2VA_DIMENSIONS.get(resolution, {}).get(ratio)
+    explicit_size = parse_size(values.get("size"))
+    for index, name in enumerate(("width", "height")):
+        if name not in values:
+            if params.get(name) not in (None, ""):
+                values[name] = params[name]
+            elif dims is not None and not explicit_size:
+                values[name] = dims[index]
+
+    parameters = dict(template["parameters"])
+    for name in ("width", "height"):
+        spec = parameters[name]
+        targets = [list(target) for target in spec.get("targets", [])]
+        for node_id, node in template["prompt"].items():
+            if node["class_type"] in {"MiniMaxH3ReferenceToVideo", "EmptyMiniMaxH3LatentAV"}:
+                target = [node_id, name]
+                if target not in targets:
+                    targets.append(target)
+        parameters[name] = {**spec, "multiple_of": 16, "targets": targets}
+    return {**template, "parameters": parameters}
 
 
 def length_from_duration(seconds: Any) -> int:
@@ -371,17 +405,20 @@ class ComfyUIProviderAdapter(ProviderAdapter):
                     for name in ("seed", "steps", "cfg", "width", "height", "megapixels"):
                         if options.get(name) not in (None, ""):
                             values[name] = options[name]
+                    render_template = template.data
+                    if template.workflow_id == "minimax-h3-ref2va.r2v":
+                        render_template = _ref2va_dimensions(render_template, params, values)
                     slot_urls = self._slot_references(template, params)
                     # 先以佔位名稱套用並驗證，確定可執行後才上傳參考圖，失敗時不留下多餘檔案
                     placeholder = [None if u is None else f"filmprint/pending_{i}.png" for i, u in enumerate(slot_urls)]
-                    applied = apply_template(template.data, values, reference_names=placeholder, loras=loras)
+                    applied = apply_template(render_template, values, reference_names=placeholder, loras=loras)
                     problems = list(validate_prompt_against_object_info(applied.prompt, info))
                     if problems:
                         first = problems[0]
                         raise WorkflowError("WORKFLOW_INCOMPATIBLE" if first["code"] != "VALUE_NOT_AVAILABLE" else "MISSING_DEPENDENCY",
                                             "；".join(p["message"] for p in problems[:5]), detail=problems)
                     names = await self._upload_references(client, slot_urls)
-                    applied = apply_template(template.data, {**values, "seed": applied.seed}, reference_names=names, loras=loras)
+                    applied = apply_template(render_template, {**values, "seed": applied.seed}, reference_names=names, loras=loras)
                     identity = inspect_uploads()  # 角色母版沒有上傳就不送出 Workflow
                     posted = True  # 從這裡開始，回應遺失也可能已經入列
                     try:
