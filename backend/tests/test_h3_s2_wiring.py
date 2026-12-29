@@ -138,3 +138,19 @@ def test_catalog_h3_lora_uses_adapter_gate():
     other = public_model_library_catalog(_scan("c" * 64), discovery_enabled=True)["loras"][0]
     assert other["dispatchable"] is False and other["dispatch_blocker"] == "LORA_ENGINE_NO_INJECTION"
     assert "h3_gate" not in other
+
+
+def test_duplicate_inventory_name_is_ambiguous(monkeypatch):
+    from app.printfilm_studio import h3_model_inventory as inv
+
+    real = inv.load_h3_inventory()
+    dup = dict(next(e for e in real["entries"] if e["kind"] == "loras" and e["name"] == PDMD))
+    dup["id"] = "h3s1-dup-test"
+    fake = dict(real, entries=list(real["entries"]) + [dup])
+    monkeypatch.setattr(inv, "load_h3_inventory", lambda *a, **k: fake)
+    for flag in (False, True):
+        msg = gate([{"lora": PDMD}], allow_restricted=flag)
+        assert msg is not None and msg.startswith("LORA_AMBIGUOUS"), msg
+        assert PDMD in msg
+    # 只有重名項目觸發；其他 LoRA 仍照常判定
+    assert gate([{"lora": SWAP}]).startswith("LORA_RESTRICTED")
