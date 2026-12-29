@@ -29,6 +29,10 @@ from pydantic import BaseModel, Field
 HOST = "127.0.0.1"
 DEFAULT_MODEL_DIR = r"E:\FILMPRINT\models\tts\qwen3_tts\Qwen3-TTS-12Hz-1.7B-CustomVoice"
 VOICES = ("Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee")
+# 中文常用音色的聲線說明（既有預設音色由後端映射到這 5 個；其餘未知音色一律 400）
+VOICE_LABELS = {
+    "Vivian": "知性女聲", "Serena": "溫柔女聲", "Uncle_Fu": "沉穩男聲", "Dylan": "北京男聲", "Eric": "四川男聲",
+}
 
 
 class Engine(Protocol):
@@ -137,7 +141,7 @@ def create_app(engine: Engine, *, encoder=_encode) -> FastAPI:
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        return {"status": "ok", "model_ready": engine.ready(), "model_loaded": engine.loaded(), "voices": list(VOICES)}
+        return {"status": "ok", "model_ready": engine.ready(), "model_loaded": engine.loaded(), "voices": list(VOICES), "voice_labels": VOICE_LABELS}
 
     @app.post("/v1/audio/speech")
     def speech(body: SpeechRequest) -> Response:

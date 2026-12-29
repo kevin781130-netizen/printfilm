@@ -175,6 +175,7 @@ def test_server_binds_loopback_only_and_health_and_speech_contract():
     c = TestClient(app)
     h = c.get("/health").json()
     assert h["status"] == "ok" and h["model_ready"] is True and "Vivian" in h["voices"]
+    assert h["voice_labels"]["Eric"] == "四川男聲"
     r = c.post("/v1/audio/speech", json={"text": "你好", "voice": "Vivian", "language": "Chinese"})
     assert r.status_code == 200 and r.headers["content-type"].startswith("audio/") and len(r.content) > 1000
     assert c.post("/v1/audio/speech", json={"text": "你好", "voice": "NoSuch"}).status_code == 400

@@ -69,6 +69,7 @@ export const studioSecondaryEnglish: Record<string, string> = {
   "风格提示词（可选覆盖）": "Style prompt (optional override)",
   "配音音色": "Voice",
   "更多音色": "More voices",
+  "配音引擎": "Voice engine",
   "女声": "Female voice",
   "男声": "Male voice",
   "生成中…": "Generating…",

@@ -3,7 +3,8 @@ import { useMarketplaceLocale } from '../../features/marketplace/useMarketplaceL
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { api, defaultsFromTemplate, resolveVoiceId } from '../../api'
-import type { MediaModelOption, PipelineMode, Project, Template, VoicePreset } from '../../api'
+import type { MediaModelOption, PipelineMode, Project, Template, TtsProviderId, TtsProviderOption, VoicePreset } from '../../api'
+import { normalizeTtsProvider, pickVoiceForProvider, previewVoiceId, voicesForProvider } from '../../lib/ttsProvider'
 import { resolveCatalogModelSelection, useMediaModelsCatalog } from '../../hooks/useMediaModelsCatalog'
 import { MediaCostNotice } from '../../components/billing/MediaCostNotice'
 import AppShell from '../../components/layout/AppShell'
@@ -53,6 +54,8 @@ export default function StyleConfigPage() {
   const [project, setProject] = useState<Project | null>(null)
   const [templates, setTemplates] = useState<Template[]>([])
   const [voices, setVoices] = useState<VoicePreset[]>([])
+  const [ttsProviders, setTtsProviders] = useState<TtsProviderOption[]>([])
+  const [ttsProvider, setTtsProvider] = useState<TtsProviderId>('edge')
   const [stylePrompt, setStylePrompt] = useState('')
   const [extraPrompt, setExtraPrompt] = useState('')
   const [voiceId, setVoiceId] = useState('')
@@ -83,7 +86,7 @@ export default function StyleConfigPage() {
     if (!projectId) {
       nav('/studio/new')
     }
-    api.voices().then(setVoices)
+    api.voiceProviders().then((value) => { setVoices(value.voices); setTtsProviders(value.providers) }).catch(() => api.voices().then(setVoices))
     Promise.all([api.templates(), api.getProject(projectId)])
       .then(async ([list, p]) => {
         if (p.pipeline_mode === 'image_text') {
@@ -100,6 +103,7 @@ export default function StyleConfigPage() {
         setStylePrompt(p.style_prompt || '')
         setExtraPrompt(p.extra_prompt || '')
         setVoiceId(p.voice_id || '')
+        setTtsProvider(normalizeTtsProvider(p.tts_provider))
         setPipelineMode(p.pipeline_mode || 'full')
         setRatio(p.output_ratio || '16:9')
         if (p.image_model) setImageModel(p.image_model)
@@ -117,20 +121,22 @@ export default function StyleConfigPage() {
     }
   }, [])
 
+  const activeVoices = useMemo(() => voicesForProvider(ttsProviders, ttsProvider, voices), [ttsProviders, ttsProvider, voices])
+
   useEffect(() => {
-    if (!voices.length) return
+    if (!voices.length || ttsProvider !== 'edge') return
     setVoiceId((prev) => {
       const next = resolveVoiceId(prev, voices)
       return next === prev ? prev : next
     })
-  }, [voices])
+  }, [voices, ttsProvider])
 
   const currentTpl = useMemo(
     () => templates.find((t) => t.id === project?.template_id),
     [templates, project?.template_id],
   )
 
-  const selectedVoice = voices.find((v) => voiceKey(v) === voiceId || v.id === voiceId)
+  const selectedVoice = activeVoices.find((v) => voiceKey(v) === voiceId || v.id === voiceId)
 
   useEffect(() => {
     if (!project || !currentTpl) return
@@ -157,6 +163,14 @@ export default function StyleConfigPage() {
     setPlayingId(null)
   }
 
+  function switchProvider(next: TtsProviderId) {
+    if (next === ttsProvider) return
+    stopPreview()
+    const target = voicesForProvider(ttsProviders, next, voices)
+    setVoiceId((prev) => pickVoiceForProvider(target, prev, activeVoices))
+    setTtsProvider(next)
+  }
+
   function selectVoice(v: VoicePreset) {
     const vid = voiceKey(v)
     if (vid !== voiceId) stopPreview()
@@ -177,7 +191,7 @@ export default function StyleConfigPage() {
     stopPreview()
     setPreviewBusy(vid)
     try {
-      const res = await api.previewVoice(vid)
+      const res = await api.previewVoice(previewVoiceId(ttsProvider, vid))
       const url = api.assetUrl(res.url)
       const audio = new Audio(url)
       audioRef.current = audio
@@ -223,6 +237,7 @@ export default function StyleConfigPage() {
         character_prompt: '',
         extra_prompt: sameExtra ? '' : extraOut,
         voice_id: voiceId,
+        tts_provider: ttsProvider,
         pipeline_mode: pipelineMode,
         output_ratio: ratio,
         image_model: imageModel,
@@ -361,8 +376,16 @@ export default function StyleConfigPage() {
             <h3>{mt("配音音色")}<button type="button" className="pf-btn pf-btn-ghost pf-btn-sm" disabled>{mt("更多音色")}<ComingSoon />
               </button>
             </h3>
+            <label className="pf-voice-engine">
+              <span>{mt("配音引擎")}</span>
+              <select value={ttsProvider} onChange={(e) => switchProvider(normalizeTtsProvider(e.target.value))} disabled={busy}>
+                {(ttsProviders.length ? ttsProviders : [{ id: 'edge' as const, label: 'Edge 語音（快速免費）' }, { id: 'qwen3_local' as const, label: 'Qwen3-TTS（本機 1.7B）' }]).map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))}
+              </select>
+            </label>
             <div className="pf-voice-row">
-              {voices.map((v) => {
+              {activeVoices.map((v) => {
                 const vid = voiceKey(v)
                 const selected = voiceId === vid
                 const loading = previewBusy === vid

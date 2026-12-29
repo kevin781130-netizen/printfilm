@@ -3449,8 +3449,11 @@ class ArkGateway:
     ) -> str:
         dest = storage.project_dir(project_id or 0) / f"shot_{(shot_no or 0):03d}_tts.mp3"
         if provider == "qwen3_local":
-            await self._tts_qwen3_local(text, voice or "Vivian", dest)
-            model_id, speaker = "qwen3-tts-local", voice or "Vivian"
+            from app.services.tts_provider import resolve_qwen3_speaker
+
+            speaker = resolve_qwen3_speaker(voice)  # 未知音色 ValueError，不降級
+            await self._tts_qwen3_local(text, speaker, dest)
+            model_id = "qwen3-tts-local"
         else:
             speaker = {
                 "narrator_calm": "zh_female_cancan_uranus_bigtts",

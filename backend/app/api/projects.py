@@ -46,7 +46,7 @@ from app.services.tasks.service import (
     create_task,
     list_active_tasks_for_owner,
 )
-from app.services.tts_provider import join_voice, merge_voice_update
+from app.services.tts_provider import join_voice, merge_voice_update, validate_voice_id
 from app.services.voices import ensure_voice_preview, list_voices
 from app.services.kepu_stages import resolve_kepu_billing_phase
 from app.services.kepu_projects import list_project_page, project_runtime_view
@@ -316,6 +316,7 @@ async def create_project(
     tpl = await db.get(Template, body.template_id)
     if not tpl or not tpl.is_active:
         raise HTTPException(status_code=400, detail="无效模板")
+    validate_voice_id(join_voice(body.tts_provider, body.voice_id))
     project = Project(
         user_id=user.id,
         template_id=body.template_id,
@@ -541,6 +542,7 @@ async def update_project(
             project.voice_id, voice_id=data.get("voice_id"), provider=data.get("tts_provider")
         )
         data.pop("tts_provider", None)
+        validate_voice_id(data["voice_id"])
     if "bgm_lock" in data:
         data["bgm_lock"] = str(data["bgm_lock"] or "").strip()
     if "subtitle_preset" in data:
