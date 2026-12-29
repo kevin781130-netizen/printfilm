@@ -260,6 +260,12 @@ async def on_startup() -> None:
     from app.services.gpu_lease import get_gpu_lease_manager
 
     get_gpu_lease_manager().mark_startup_recovery_pending()
+    try:
+        from app.services.fl2va_runtime import register_real_routes_from_settings
+
+        register_real_routes_from_settings()  # default off; construct-only; idempotent
+    except Exception:  # noqa: BLE001
+        logger.exception("FL2VA real route registration failed")
     if settings.secret_key == "dev-secret-change-me":
         # 不影響驗證邏輯；只提示：以預設金鑰簽發的 JWT 在換成正式 SECRET_KEY 的程序上會一律回 401「登录已失效」
         logger.warning("SECRET_KEY 使用预设值；请在 .env 或环境变量设定固定的 SECRET_KEY，否则不同进程签发的登录令牌互不承认")

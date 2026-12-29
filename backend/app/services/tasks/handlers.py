@@ -340,8 +340,12 @@ async def _noop_ephemeral(task: TaskRun) -> dict[str, Any] | None:
 
 
 async def _run_studio_generation(task: TaskRun) -> dict[str, Any] | None:
+    from app.services import fl2va_runtime as runtime
     from app.services.studio_generation import execute_generation
-    return await execute_generation(task)
+    return await execute_generation(
+        task, fl2va_registry=runtime.get_registry(), fl2va_authorization=runtime.get_authorization(),
+        fl2va_log=runtime.get_route_log(),
+    )
 
 
 async def _run_creation_turn(task: TaskRun) -> dict[str, Any] | None:
