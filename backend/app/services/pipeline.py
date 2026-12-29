@@ -23,6 +23,7 @@ from app.services.ffmpeg_compose import (
     compose_project,
     is_ffmpeg_interrupted_error,
     is_near_silent_audio,
+    narration_shot_duration,
     probe_duration,
 )
 from app.services.progress import publish_progress
@@ -303,6 +304,59 @@ def join_shot_narrations(narrations: list[str]) -> str:
             t += "。"
         parts.append(t)
     return "".join(parts)
+
+
+def per_shot_audio_independent(media: list, full_audio: Path | None) -> bool:
+    """每鏡都有自己獨立的旁白檔（互不相同、且不是整片音檔）才可逐鏡對齊；否則不可假裝對齊。"""
+    if not media or any(getattr(m, "audio_path", None) is None for m in media):
+        return False
+    paths = [Path(m.audio_path).resolve() for m in media]
+    if len(set(paths)) != len(paths):
+        return False
+    return not (full_audio is not None and Path(full_audio).resolve() in paths)
+
+
+def ordered_shot_media(media: list) -> list:
+    """依 shot_no 排序；shot_no 重複代表資料錯亂，直接擋下避免靜默錯位。"""
+    nos = [m.shot_no for m in media]
+    if len(set(nos)) != len(nos):
+        raise RuntimeError(f"镜头序号重复，无法合成：{sorted(nos)}")
+    return sorted(media, key=lambda m: m.shot_no)
+
+
+def plan_shot_timing(media: list, full_audio: Path | None, *, native_audio: bool, mode: str, max_shot: float) -> Path | None:
+    """決定每鏡長度與是否沿用整片音軌；回傳最終要用的 full_audio（逐鏡對齊時為 None）。
+
+    後期 TTS 且每鏡有獨立旁白：鏡長 = 旁白 + 0.5s，整片音軌不用；否則 full 模式鏡長跟影片實際長度。
+    """
+    if not native_audio and mode == "full" and per_shot_audio_independent(media, full_audio):
+        for item in media:
+            adur = probe_duration(item.audio_path)
+            if adur and adur > 0.3:
+                item.duration = narration_shot_duration(adur, hi=max(max_shot, adur + 0.5))
+        return None
+    if mode == "full":
+        for item in media:
+            if not item.video_path:
+                continue
+            probed = probe_duration(item.video_path)
+            if probed and probed > 0.5:
+                item.duration = float(probed)
+    return full_audio
+
+
+def video_gen_duration(script_dur: float, audio_path: Path | None, full_audio: Path | None, *, lo: float, hi: float) -> int:
+    """送進影片模型的秒數：該鏡有獨立旁白檔時取 ceil(旁白+0.5s)（夾在 lo..hi），否則沿用腳本秒數。"""
+    import math
+
+    if audio_path is None or not Path(audio_path).exists():
+        return int(script_dur)
+    if full_audio is not None and Path(audio_path).resolve() == Path(full_audio).resolve():
+        return int(script_dur)
+    dur = probe_duration(Path(audio_path))
+    if not dur or dur < 0.3:
+        return int(script_dur)
+    return int(math.ceil(narration_shot_duration(dur, lo=lo, hi=hi)))
 
 
 def _continuous_audio_ok(project_id: int) -> bool:
@@ -1172,6 +1226,7 @@ async def _parallel_videos(project_id: int) -> None:
                 "segment_script": getattr(s, "segment_script", "") or s.video_prompt or "",
                 "camera": s.camera,
                 "image_ref": video_image_ref(s),
+                "audio_url": s.audio_url,
                 "image_ark_url": s.image_ark_url,
                 "image_url": s.image_url,
                 "last_frame_url": getattr(s, "last_frame_url", None),
@@ -1253,6 +1308,12 @@ async def _parallel_videos(project_id: int) -> None:
             fallback=meta["duration"],
             lo=cfg.seedance_duration_min,
             hi=cfg.seedance_duration_max,
+        )
+        # 該鏡有獨立旁白檔：鏡長跟旁白（+0.5s）走，不一律送腳本秒數（省算力、節奏緊湊）
+        _own_audio = storage.local_path_from_url(meta.get("audio_url") or "") if meta.get("audio_url") else None
+        dur = video_gen_duration(
+            dur, _own_audio, _full_narration_path(project_id),
+            lo=cfg.seedance_duration_min, hi=cfg.seedance_duration_max,
         )
         try:
             local_video, task_result = await ark.gen_and_wait_video(
@@ -1443,15 +1504,7 @@ async def _compose_stage(project_id: int) -> None:
         ratio = _project_output_ratio(project)
         mode = project.pipeline_mode or "full"
 
-        # full 模式：成片节奏跟镜头视频真实时长，勿被整片旁白重分配后的短 duration 裁掉画面
-        if mode == "full":
-            for item in media:
-                if not item.video_path:
-                    continue
-                probed = await asyncio.to_thread(probe_duration, item.video_path)
-                if probed and probed > 0.5:
-                    item.duration = float(probed)
-
+        media = ordered_shot_media(media)
         native_audio = _kepu_seedance_native_audio(project)
         # 视频内置口播：不叠外部 full_narration；回退/静图仍可用整片 TTS
         full_audio = None
@@ -1459,6 +1512,10 @@ async def _compose_stage(project_id: int) -> None:
             full_audio = _full_narration_path(project_id)
             if not full_audio.exists():
                 full_audio = None
+        full_audio = await asyncio.to_thread(
+            plan_shot_timing, media, full_audio,
+            native_audio=native_audio, mode=mode, max_shot=float(get_settings().seedance_duration_max),
+        )
 
         if mode == "image_text":
             if not media or any(item.image_path is None for item in media):

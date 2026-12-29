@@ -68,6 +68,18 @@ class ComposeOptions:
     sfx_volume: float = 0.22
 
 
+NARRATION_TAIL_SEC = 0.5
+MIN_NARRATED_SHOT_SEC = 3.0
+
+
+def narration_shot_duration(audio_dur: float, *, lo: float = MIN_NARRATED_SHOT_SEC, hi: float | None = None) -> float:
+    """逐鏡配音的鏡頭長度：旁白秒數 + 0.5s 呼吸尾，夾在 [lo, hi]。"""
+    target = float(audio_dur) + NARRATION_TAIL_SEC
+    if hi is not None:
+        target = min(target, float(hi))
+    return max(target, float(lo))
+
+
 def allocate_durations_by_narration(
     narrations: list[str],
     total_audio_dur: float,
