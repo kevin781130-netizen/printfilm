@@ -59,7 +59,9 @@ import ShotAssessmentPanel from './ShotAssessmentPanel'
 import SubtitleModePanel from './SubtitleModePanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
-import { MINIMAX_REF_DEFAULT, applyModeRhythm, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
+import { planDirectorShots, type DirectorPlanResult } from '../../api/directorWorkflow'
+import { effectiveSelections } from '../../lib/modelOptions'
+import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -107,6 +109,8 @@ export default function DirectorConsolePage() {
   const [modelOpen, setModelOpen] = useState(false)
   const [outputMode, setOutputMode] = useState<OutputMode>('short_drama')
   const [refCap, setRefCap] = useState(MINIMAX_REF_DEFAULT)
+  const [plan, setPlan] = useState<DirectorPlanResult | null>(null)
+  const [planStatus, setPlanStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
   const [models, setModels] = useState<ModelOverview>(DEFAULT_MODEL_OVERVIEW)
   const [modelStatus, setModelStatus] = useState<ModelPanelStatus>('fallback')
   const [modelError, setModelError] = useState<string | null>(null)
@@ -127,6 +131,20 @@ export default function DirectorConsolePage() {
       setRefCap(Number(localStorage.getItem(`pf-ref-cap:${projectId}`)) || MINIMAX_REF_DEFAULT)
     } catch { /* 無 localStorage：用預設 */ }
   }, [projectId])
+  const runPlan = () => {
+    const video = models.capabilities.find((c) => c.capability === 'video')
+    const req = video
+      ? buildPlanRequest({
+          shots, mode: outputMode, refCap,
+          selectedModels: effectiveSelections(video).ids,
+          allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
+          characterRefs: turnaroundIds, extraRefs: [],
+        })
+      : null
+    if (!req) { setPlanStatus('failed'); return }
+    setPlanStatus('loading')
+    planDirectorShots(req).then((result) => { setPlan(result); setPlanStatus('idle') }).catch(() => setPlanStatus('failed'))
+  }
   const changeMode = (mode: OutputMode) => {
     setOutputMode(mode)
     try { localStorage.setItem(`pf-output-mode:${projectId}`, mode) } catch { /* ignore */ }
@@ -445,6 +463,9 @@ export default function DirectorConsolePage() {
                     refCap={refCap}
                     onRefCap={changeRefCap}
                     onApplyRhythm={() => editShots(applyModeRhythm(shots, outputMode))}
+                    onPlan={runPlan}
+                    planStatus={planStatus}
+                    plan={plan}
                     progress={{
                       characterCount: turnaroundIds.length,
                       lockedCount: turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length,

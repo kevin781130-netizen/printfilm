@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.api import auth, billing, capabilities, creation, longstory_studio, projects, tasks, templates, tools
 from app.api import team_content
 from app.api import director_core
+from app.api import director_workflow
 from app.director_core import wiring  # noqa: F401  # 匯入即安裝接線（api._default）
 from app.api.admin import router as admin_router
 from app.api.drama import router as drama_router
@@ -239,6 +240,7 @@ app.include_router(retired_teams_router, prefix="/api")
 app.include_router(team_content.personal_router, prefix="/api")
 app.include_router(admin_router, prefix="/api")
 app.include_router(director_core.router, prefix="/api")
+app.include_router(director_workflow.router, prefix="/api")
 # Agent MCP（Bearer 服務令牌）：刪除以下兩行即可秒回滾停用，不影響 /api/admin/mcp。
 from app.api.agent.mcp import router as agent_mcp_router
 app.include_router(agent_mcp_router, prefix="/api")

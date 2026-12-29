@@ -78,3 +78,42 @@ export function workflowStages(p: WorkflowProgress): { key: WorkflowStageKey; la
     return { key, label: STAGE_LABELS[key], state }
   })
 }
+
+export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[] }
+export type DirectorPlanRequest = {
+  mode: OutputMode
+  ref_cap: number
+  models: string[]
+  allowed_models: string[]
+  shots: DirectorPlanShot[]
+}
+
+/** 後端 /api/director-workflow/plan 請求：只送選用鏡頭（依序）、已選且可用的模型、夾好的參考上限。無模型或無鏡頭回 null。 */
+export function buildPlanRequest(input: {
+  shots: readonly DirectorShot[]
+  mode: OutputMode
+  refCap: number
+  selectedModels: readonly string[]
+  allowedModels: readonly string[]
+  characterRefs: readonly string[]
+  extraRefs: readonly string[]
+}): DirectorPlanRequest | null {
+  const allowed = [...new Set(input.allowedModels)]
+  const models = [...new Set(input.selectedModels)].filter((id) => allowed.includes(id))
+  const chosen = input.shots.filter((shot) => shot.selected).sort((a, b) => a.shot_no - b.shot_no)
+  if (!models.length || !chosen.length) return null
+  const cap = Math.min(MINIMAX_REF_MAX, Math.max(1, Math.floor(input.refCap) || MINIMAX_REF_DEFAULT))
+  return {
+    mode: input.mode,
+    ref_cap: cap,
+    models,
+    allowed_models: allowed,
+    shots: chosen.map((shot) => ({
+      shot_no: shot.shot_no,
+      prompt: shot.visual || shot.narration,
+      duration_s: shot.durationSec,
+      refs: [...input.extraRefs],
+      character_refs: [...input.characterRefs],
+    })),
+  }
+}

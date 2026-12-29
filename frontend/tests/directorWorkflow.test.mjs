@@ -68,3 +68,27 @@ test('duplicate character refs are collapsed before counting against the cap', (
   const p = planShotReferences(['c1', 'c1', 'c2'], ['e1'], 12)
   assert.deepEqual(p.refs, ['c1', 'c2', 'e1']); assert.equal(p.dropped, 0)
 })
+
+import { buildPlanRequest } from '../src/lib/directorWorkflow.ts'
+
+
+test('buildPlanRequest sends mode, clamped ref cap, every selected model and per-shot refs', () => {
+  const shots = [shot('2', 6), shot('1', 5), { ...shot('3', 7), selected: false }]
+  const req = buildPlanRequest({ shots, mode: 'mv', refCap: 99, selectedModels: ['b', 'a'], allowedModels: ['a', 'b', 'c'], characterRefs: ['c1'], extraRefs: ['e1'] })
+  assert.equal(req.mode, 'mv'); assert.equal(req.ref_cap, MINIMAX_REF_MAX)
+  assert.deepEqual(req.models, ['b', 'a']); assert.deepEqual(req.allowed_models, ['a', 'b', 'c'])
+  assert.deepEqual(req.shots.map((s) => s.shot_no), [1, 2])
+  assert.deepEqual(req.shots[0].character_refs, ['c1']); assert.deepEqual(req.shots[0].refs, ['e1'])
+  assert.equal(req.shots[0].prompt, 'v')
+})
+
+test('buildPlanRequest returns null when no model is selected or no shot is selected', () => {
+  const base = { shots: [shot('1', 5)], mode: 'short_drama', refCap: 12, selectedModels: ['a'], allowedModels: ['a'], characterRefs: [], extraRefs: [] }
+  assert.equal(buildPlanRequest({ ...base, selectedModels: [] }), null)
+  assert.equal(buildPlanRequest({ ...base, shots: [{ ...shot('1', 5), selected: false }] }), null)
+})
+
+test('buildPlanRequest drops selected models that are not allowed instead of sending them', () => {
+  const req = buildPlanRequest({ shots: [shot('1', 5)], mode: 'short_drama', refCap: 12, selectedModels: ['a', 'zz'], allowedModels: ['a'], characterRefs: [], extraRefs: [] })
+  assert.deepEqual(req.models, ['a'])
+})

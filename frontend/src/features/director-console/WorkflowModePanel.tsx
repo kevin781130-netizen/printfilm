@@ -1,3 +1,4 @@
+import type { DirectorPlanResult } from '../../api/directorWorkflow'
 import { MINIMAX_REF_DEFAULT, MINIMAX_REF_MAX, OUTPUT_MODES, type OutputMode, type WorkflowStageKey, workflowStages, type WorkflowProgress } from '../../lib/directorWorkflow'
 
 type Props = {
@@ -7,12 +8,15 @@ type Props = {
   onRefCap: (cap: number) => void
   progress: WorkflowProgress
   onApplyRhythm: () => void
+  onPlan: () => void
+  planStatus: 'idle' | 'loading' | 'failed'
+  plan: DirectorPlanResult | null
 }
 
 const STATE_MARK = { done: '✓', current: '▶', todo: '·' } as const
 
 /** 導演台工作流面板：模式切換（短劇／MV）、五段進度、每鏡參考上限（MiniMax 12–15）。 */
-export default function WorkflowModePanel({ mode, onMode, refCap, onRefCap, progress, onApplyRhythm }: Props) {
+export default function WorkflowModePanel({ mode, onMode, refCap, onRefCap, progress, onApplyRhythm, onPlan, planStatus, plan }: Props) {
   const spec = OUTPUT_MODES[mode]
   const stages = workflowStages(progress)
   return (
@@ -46,6 +50,17 @@ export default function WorkflowModePanel({ mode, onMode, refCap, onRefCap, prog
           ))}
         </select>
       </label>
+      <div className="dc-model-bar">
+        <button type="button" className="pf-btn pf-btn-ghost" onClick={onPlan} disabled={planStatus === 'loading'} data-testid="plan-shots">
+          {planStatus === 'loading' ? '規劃中…' : '預覽每鏡出片請求（不用 GPU）'}
+        </button>
+      </div>
+      {planStatus === 'failed' && <p className="dc-hint" role="alert">規劃失敗：請確認已選模型與鏡頭，或後端是否可用。</p>}
+      {plan && (
+        <p className="dc-hint" role="status" data-testid="plan-summary">
+          {plan.shots.length} 鏡 · 配樂{plan.music === 'lead' ? '主導' : '墊底'} · 模型 {plan.models.join('、')} · 超出參考上限被略過 {plan.shots.reduce((n, s) => n + s.dropped_refs, 0)} 張
+        </p>
+      )}
     </section>
   )
 }
