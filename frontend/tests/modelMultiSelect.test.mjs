@@ -1,4 +1,4 @@
-// 模型複選：主模型（後端單值）＋額外模型（前端保存），一個能力可同時勾選多個。
+// 模型複選：一個能力可同時勾選多個；整個清單（主模型在前）送後端同步，不再用 localStorage。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -52,15 +52,19 @@ test('effectiveSelections lists all chosen ids, or the default first available o
   assert.deepEqual(effectiveSelections(image(parseModelOverview(raw()))), { ids: ['a'], isDefault: true })
 })
 
-test('saveModelSelection sends only the primary (backend is single-valued) and keeps extras locally', async () => {
-  const store = new Map()
-  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) }
+test('saveModelSelection sends the full list to the backend; localStorage is no longer read or written', async () => {
   const realFetch = globalThis.fetch
   const bodies = []
+  const lsCalls = [] // 記錄所有 localStorage 存取：模型額外選擇絕不得再使用它
+  globalThis.localStorage = {
+    getItem: (k) => { lsCalls.push(['get', k]); return null },
+    setItem: (k, v) => { lsCalls.push(['set', k]) },
+    removeItem: (k) => { lsCalls.push(['remove', k]) },
+  }
+  const respond = () => new Response(JSON.stringify(raw({ selected: ['a', 'b', 'c'] })), { status: 200, headers: { 'Content-Type': 'application/json' } })
   globalThis.fetch = async (url, init) => {
-    const method = (init?.method ?? 'GET').toUpperCase()
-    if (method === 'PUT') { bodies.push(JSON.parse(init.body)); return new Response(JSON.stringify(raw({ selected: 'a' })), { status: 200, headers: { 'Content-Type': 'application/json' } }) }
-    return new Response(JSON.stringify(raw({ selected: 'a' })), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    if ((init?.method ?? 'GET').toUpperCase() === 'PUT') { bodies.push(JSON.parse(init.body)); return respond() }
+    return respond()
   }
   const { createServer } = await import('vite')
   const server = await createServer({ configFile: false, root: fileURLToPath(new URL('..', import.meta.url)),
@@ -68,13 +72,12 @@ test('saveModelSelection sends only the primary (backend is single-valued) and k
   try {
     const { saveModelSelection, fetchModelOptions } = await server.ssrLoadModule('/src/api/modelOptions.ts')
     const saved = await saveModelSelection(7, 'image', ['a', 'b', 'c'], 2)
-    assert.deepEqual(bodies[0], { selection: { image: 'a' }, expected_revision: 2 })
+    assert.deepEqual(bodies[0], { selection: { image: ['a', 'b', 'c'] }, expected_revision: 2 }) // 整個清單進 body
     assert.deepEqual(image(saved).selectedIds, ['a', 'b', 'c'])
-    assert.deepEqual(image(await fetchModelOptions(7)).selectedIds, ['a', 'b', 'c']) // 重新載入仍在
-    store.set('pf-model-multi:7', JSON.stringify({ image: ['b', 'a'] })) // 主模型已和後端不同 → 忽略舊的額外選擇
-    assert.deepEqual(image(await fetchModelOptions(7)).selectedIds, ['a'])
-    await saveModelSelection(7, 'image', 'b', 3) // 單值字串仍可用
-    assert.deepEqual(bodies[1], { selection: { image: 'b' }, expected_revision: 3 })
+    assert.deepEqual(image(await fetchModelOptions(7)).selectedIds, ['a', 'b', 'c']) // 重新載入由後端提供
+    await saveModelSelection(7, 'image', 'b', 3) // 單值字串輸入仍可用，正規化為清單
+    assert.deepEqual(bodies[1], { selection: { image: ['b'] }, expected_revision: 3 })
+    assert.equal(lsCalls.filter(([, key]) => String(key).startsWith('pf-model-multi')).length, 0) // 模型複選不再碰 localStorage
   } finally { globalThis.fetch = realFetch; delete globalThis.localStorage; await server.close() }
 })
 

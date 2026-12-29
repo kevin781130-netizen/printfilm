@@ -277,7 +277,7 @@ export default function DirectorConsolePage() {
     }
   }, [projectId])
 
-  /** 套用本機計算好的新選擇；後端可用時把主模型寫入專案（額外模型由 api 層保存在本機）。 */
+  /** 套用本機計算好的新選擇；後端可用時把整個複選清單（主模型在前）寫入專案同步。 */
   const applyModelChoice = (capability: string, local: ReturnType<typeof selectModel>) => {
     if (!local.ok) {
       setModelError(local.code === 'OPTION_UNAVAILABLE' ? '此模型目前不可用，無法選擇' : '無效的模型選項')

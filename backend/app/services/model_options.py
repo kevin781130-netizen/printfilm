@@ -2,7 +2,7 @@
 
 * 選項目錄：TTS 取自 ``tts_engine_registry``、Upscale 取自 ``upscale_stage_protocol``；其餘為內建預設，
   可由 :meth:`ModelCatalog.register_option` 或外部 JSON 擴充。
-* 選擇只存「能力 → 選項 id」；寫入前驗證：必須是該能力目前可用的選項（TTS 另須註冊表已啟用，SAPI 永遠拒絕）。
+* 選擇存「能力 → 選項 id（單值）或 id 清單（複選，主模型在前）」；寫入前驗證：每一項都必須是該能力目前可用的選項（TTS 另須註冊表已啟用，SAPI 永遠拒絕）。
 * 持久化：每專案一個 JSON（原子寫入、revision 樂觀鎖），不綁定資料庫。
 """
 from __future__ import annotations
@@ -63,6 +63,11 @@ def _check_cap(capability: Any) -> str:
     if type(capability) is not str or capability not in CAPABILITIES:
         raise ModelOptionsError("CAPABILITY_UNKNOWN", f"capability must be one of {CAPABILITIES}")
     return capability
+
+
+def _stored_value_ok(value: Any) -> bool:
+    """持久化選擇值形狀：單值字串（舊檔向後相容）或非空字串清單（複選）。"""
+    return type(value) is str or (type(value) is list and bool(value) and all(type(x) is str for x in value))
 
 
 class ModelCatalog:
@@ -186,16 +191,29 @@ class SelectionStore:
             data = json.loads(p.read_text(encoding="utf-8"))
             sel = data["selection"]
             rev = data["revision"]
-            if type(rev) is not int or not isinstance(sel, dict) or any(k not in CAPABILITIES or type(v) is not str for k, v in sel.items()):
+            if type(rev) is not int or not isinstance(sel, dict) or any(k not in CAPABILITIES or not _stored_value_ok(v) for k, v in sel.items()):
                 raise ValueError("shape")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ModelOptionsError("SELECTION_FILE_CORRUPT", "stored selection is unreadable") from exc
         return {"revision": rev, "selection": dict(sel)}
 
+    def _validate_value(self, capability: str, value: Any) -> Any:
+        """單值字串原樣驗證；清單逐項驗證、去重保序（主模型在前由呼叫端保證）。空清單拒絕。"""
+        if type(value) is list:
+            if not value:
+                raise ModelOptionsError("SELECTION_EMPTY", "option list must not be empty")
+            seen: list[str] = []
+            for item in value:
+                ok = self._catalog.validate_choice(capability, item)
+                if ok not in seen:
+                    seen.append(ok)
+            return seen
+        return self._catalog.validate_choice(capability, value)
+
     def set(self, project_id: Any, updates: Any, *, expected_revision: int | None = None) -> dict[str, Any]:
         if not isinstance(updates, dict) or not updates:
             raise ModelOptionsError("SELECTION_EMPTY", "updates must be a non-empty object")
-        clean = {_check_cap(k): self._catalog.validate_choice(k, v) for k, v in updates.items()}  # 全數驗證後才寫
+        clean = {_check_cap(k): self._validate_value(k, v) for k, v in updates.items()}  # 全數驗證後才寫
         p = self._path(project_id)
         try:
             with _project_write_lock(p):
@@ -216,10 +234,14 @@ class SelectionStore:
 
     def overview(self, project_id: Any, *, state: dict[str, Any] | None = None) -> dict[str, Any]:
         cur = self.get(project_id) if state is None else state
-        return {
-            "revision": cur["revision"],
-            "capabilities": [
-                {"capability": c, "selected": cur["selection"].get(c), "options": self._catalog.list_options(c)}
-                for c in CAPABILITIES
-            ],
-        }
+        capabilities = []
+        for c in CAPABILITIES:
+            value = cur["selection"].get(c)
+            ids = [] if value is None else ([value] if type(value) is str else list(value))
+            capabilities.append({
+                "capability": c,
+                "selected": ids[0] if ids else None,  # 向後相容：主模型仍是單值
+                "selected_ids": ids,  # 複選：主模型在前
+                "options": self._catalog.list_options(c),
+            })
+        return {"revision": cur["revision"], "capabilities": capabilities}

@@ -411,6 +411,45 @@ def test_extra_options_can_be_registered_but_not_for_managed_caps(catalog, tmp_p
         catalog.register_option("llm", ModelOption("../bad", "x"))
 
 
+def test_selection_accepts_lists_with_primary_first(catalog, tmp_path):
+    st = SelectionStore(tmp_path, catalog)
+    out = st.set(7, {"video": ["minimax-h3-ref2va", "minimax-h3-fl2va"]})
+    assert out["selection"]["video"] == ["minimax-h3-ref2va", "minimax-h3-fl2va"]
+    video = next(c for c in st.overview(7)["capabilities"] if c["capability"] == "video")
+    assert video["selected"] == "minimax-h3-ref2va"  # 向後相容：主模型仍是單值
+    assert video["selected_ids"] == ["minimax-h3-ref2va", "minimax-h3-fl2va"]
+    # 重新載入仍在（清單持久化）
+    assert SelectionStore(tmp_path, catalog).get(7)["selection"]["video"] == ["minimax-h3-ref2va", "minimax-h3-fl2va"]
+
+
+def test_single_value_selection_still_works_and_reports_ids(catalog, tmp_path):
+    st = SelectionStore(tmp_path, catalog)
+    st.set(7, {"music": "ace-step"})
+    music = next(c for c in st.overview(7)["capabilities"] if c["capability"] == "music")
+    assert music["selected"] == "ace-step" and music["selected_ids"] == ["ace-step"]
+
+
+def test_list_selection_validates_every_element_and_dedups(catalog, tmp_path):
+    st = SelectionStore(tmp_path, catalog)
+    assert st.set(1, {"video": ["minimax-h3-fl2va", "minimax-h3-fl2va"]})["selection"]["video"] == ["minimax-h3-fl2va"]
+    fresh = tmp_path / "fresh"  # 獨立空目錄：驗證失敗更新全有或全無
+    st2 = SelectionStore(fresh, catalog)
+    for bad in ({"video": ["minimax-h3-ref2va", "no-such"]}, {"video": []}, {"video": ["minimax-h3-fl2va", 5]},
+                {"tts": ["indextts2", "sapi"]}, {"video": [["minimax-h3-fl2va"]]}):
+        with pytest.raises(ModelOptionsError):
+            st2.set(2, bad)
+    assert list(fresh.glob("*")) == []  # 連檔都沒建
+
+
+def test_legacy_single_value_file_still_readable(catalog, tmp_path):
+    (tmp_path / "9.model_selection.json").write_text(
+        '{"revision": 4, "selection": {"video": "minimax-h3-fl2va"}}', encoding="utf-8")
+    st = SelectionStore(tmp_path, catalog)
+    assert st.get(9) == {"revision": 4, "selection": {"video": "minimax-h3-fl2va"}}
+    video = next(c for c in st.overview(9)["capabilities"] if c["capability"] == "video")
+    assert video["selected"] == "minimax-h3-fl2va" and video["selected_ids"] == ["minimax-h3-fl2va"]
+
+
 # ---------------------------------------------------------------- HTTP API
 @pytest.fixture
 def client(tmp_path, monkeypatch):
@@ -453,6 +492,20 @@ def test_api_rejects_sapi_unknown_conflict_and_extra_fields(client):
 def test_api_ownership_is_enforced(client):
     assert client.get("/api/projects/2/model-options").status_code == 404
     assert client.put("/api/projects/2/model-selection", json={"revision": 0, "selection": {"music": "ace-step"}}).status_code == 404
+
+
+def test_api_accepts_list_selection_and_rejects_empty_list(client):
+    r = client.put("/api/projects/1/model-selection",
+                   json={"revision": 0, "selection": {"video": ["minimax-h3-ref2va", "minimax-h3-fl2va"]}})
+    assert r.status_code == 200
+    vid = next(c for c in r.json()["capabilities"] if c["capability"] == "video")
+    assert vid["selected"] == "minimax-h3-ref2va"
+    assert vid["selected_ids"] == ["minimax-h3-ref2va", "minimax-h3-fl2va"]
+    # 單值向後相容
+    r = client.put("/api/projects/1/model-selection", json={"revision": 1, "selection": {"video": "minimax-h3-fl2va"}})
+    assert r.status_code == 200
+    assert client.put("/api/projects/1/model-selection", json={"revision": 2, "selection": {"video": []}}).status_code == 422
+    assert client.put("/api/projects/1/model-selection", json={"revision": 3, "selection": {"video": ["x", 5]}}).status_code == 422
 
 
 @pytest.mark.parametrize("entry", [

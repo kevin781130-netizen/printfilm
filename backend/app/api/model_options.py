@@ -43,7 +43,8 @@ async def get_owned_project_id(
 
 class ModelSelectionBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    selection: dict[str, str] = Field(min_length=1, max_length=6, description="能力 → 選項 id")
+    selection: dict[str, str | list[str]] = Field(min_length=1, max_length=6,
+                                                  description="能力 → 選項 id（單值）或 id 清單（複選，主模型在前）")
     revision: int = Field(ge=0, strict=True, validation_alias=AliasChoices("revision", "expected_revision"))
 
 
@@ -64,7 +65,7 @@ def list_model_options(project_id: int = Depends(get_owned_project_id), store: S
         raise _http(exc) from exc
 
 
-@router.put("/{project_id}/model-selection", summary="切換專案的模型選擇（寫入前逐項驗證，SAPI 永遠拒絕）")
+@router.put("/{project_id}/model-selection", summary="切換專案的模型選擇（單值或複選清單；寫入前逐項驗證，SAPI 永遠拒絕）")
 def set_model_selection(body: ModelSelectionBody, project_id: int = Depends(get_owned_project_id), store: SelectionStore = Depends(get_store)) -> dict[str, Any]:
     try:
         state = store.set(project_id, body.selection, expected_revision=body.revision)
