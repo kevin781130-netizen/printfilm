@@ -90,10 +90,12 @@ async def _require_drama_project_access(user: Any, db: AsyncSession, project_id:
     """K01-P1-2-FIX：沿用既有專案權限檢查（不另創模型）。
 
     規則：DramaProject 擁有者（``project.user_id``，見
-    ``app.services.drama.access.require_drama_project_access``）或
+    ``app.services.drama.access.require_drama_project_access``）、
+    一般 Project（``projects`` 表，user_id 比對）或
     ``User.role == "admin"``（見 ``app.deps.get_current_admin`` 之 admin 規則）。
     任何不符或專案不存在 → 404（與既有 drama 檢查一致，不洩漏存在性）。
     """
+    from app.models import Project
     from app.models_drama import DramaProject
     from app.services.drama.access import require_drama_project_access
 
@@ -104,6 +106,9 @@ async def _require_drama_project_access(user: Any, db: AsyncSession, project_id:
         return
     try:
         project = await db.get(DramaProject, pid)
+        if project is None:
+            # W4123：一般專案（projects 表）同樣視為有效專案
+            project = await db.get(Project, pid)
     except Exception as exc:
         # K01-P1-2-FIX-2：fail-closed——DB 查詢錯誤無法驗證所屬時一律拒絕（503，
         # 不洩漏專案存在性）並記錄日誌；絕不放行，否則攻擊者可制造 DB 錯誤繞過 IDOR。
@@ -117,11 +122,16 @@ async def _require_drama_project_access(user: Any, db: AsyncSession, project_id:
         return
     if (getattr(user, "role", None) or "user") == "admin":
         return
-    try:
-        await require_drama_project_access(db, project, int(getattr(user, "id", 0) or 0))
-    except HTTPException:
-        # 沿用既有檢查的拒絕結果，但 wire 層統一為相同 404 body（P2-1）。
-        _raise_shot_not_found()
+    if isinstance(project, DramaProject):
+        try:
+            await require_drama_project_access(db, project, int(getattr(user, "id", 0) or 0))
+        except HTTPException:
+            # 沿用既有檢查的拒絕結果，但 wire 層統一為相同 404 body（P2-1）。
+            _raise_shot_not_found()
+    else:
+        # W4123：一般 Project（projects 表）擁有者才放行
+        if int(getattr(project, "user_id", -1)) != int(getattr(user, "id", 0) or 0):
+            _raise_shot_not_found()
 
 
 async def _authorize_shot(user: Any, db: AsyncSession, svc: CoreServices,
