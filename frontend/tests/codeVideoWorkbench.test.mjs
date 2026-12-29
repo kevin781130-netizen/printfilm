@@ -38,3 +38,24 @@ test('page calls the selector after the confirmation guard and exposes the previ
   assert.match(page, /<video controls src=\{previewUrl\}/)
   assert.match(page, /download="science-video\.mp4"/)
 })
+
+test('motion_canvas shots carry title and narration; remotion payload is unchanged', () => {
+  const motion = makeCodeVideoPreview('motion_canvas', 'Black holes', EXAMPLE_SEGMENTS)
+  motion.payload.input.props_json.shots.forEach((shot, i) => {
+    assert.equal(shot.title, EXAMPLE_SEGMENTS[i].title)
+    assert.equal(shot.narration, EXAMPLE_SEGMENTS[i].narration)
+    assert.equal(shot.duration_s, EXAMPLE_SEGMENTS[i].seconds)
+  })
+  const remotion = makeCodeVideoPreview('remotion', 'Black holes', EXAMPLE_SEGMENTS)
+  const scene = JSON.parse(remotion.payload.input.props_json).script.scenes[0]
+  assert.deepEqual(Object.keys(scene).sort(), ['durationSec', 'id', 'narration', 'title', 'visual'])
+  assert.equal(JSON.parse(remotion.payload.input.props_json).script.scenes.length, 3)
+})
+
+test('motion_canvas enforces title<=100 and narration<=500 instead of sending an invalid payload', () => {
+  const seg = (title, narration) => [{ title, seconds: 3, narration }]
+  assert.ok(makeCodeVideoPreview('motion_canvas', 't', seg('題'.repeat(100), '述'.repeat(500))))
+  assert.equal(makeCodeVideoPreview('motion_canvas', 't', seg('題'.repeat(101), '述')), null)
+  assert.equal(makeCodeVideoPreview('motion_canvas', 't', seg('題', '述'.repeat(501))), null)
+  assert.ok(makeCodeVideoPreview('remotion', 't', seg('題'.repeat(101), '述')))
+})

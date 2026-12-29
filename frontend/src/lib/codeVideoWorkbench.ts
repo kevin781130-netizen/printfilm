@@ -16,6 +16,8 @@ export function makeCodeVideoPreview(engine: CodeVideoEngine, topic: string, seg
         !Number.isInteger(seconds) || seconds < 1 || seconds > 15)) return null
 
   const remotion = engine === 'remotion'
+  // Motion Canvas 引擎驗證上限：title ≤ 100、narration ≤ 500，超過就不送出無效 payload
+  if (!remotion && normalized.some(({ title, narration }) => title.length > 100 || narration.length > 500)) return null
   const dimensions = remotion ? { fps: 30, width: 1280, height: 720 } : { fps: 24, width: 640, height: 360 }
   const duration_sec = normalized.reduce((sum, segment) => sum + segment.seconds, 0)
   if (duration_sec > 60) return null
@@ -28,8 +30,8 @@ export function makeCodeVideoPreview(engine: CodeVideoEngine, topic: string, seg
     })) },
   }) : {
     ...dimensions,
-    shots: normalized.map(({ seconds }, i) => ({
-      id: `scene-${i + 1}`, duration_s: seconds, kind: kinds[i % kinds.length],
+    shots: normalized.map(({ title, seconds, narration }, i) => ({
+      id: `scene-${i + 1}`, title, narration, duration_s: seconds, kind: kinds[i % kinds.length],
     })),
   }
   return {
