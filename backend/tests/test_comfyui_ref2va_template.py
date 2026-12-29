@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
+from dataclasses import replace
 from unittest.mock import patch
 
 import httpx
@@ -170,3 +172,46 @@ async def test_submit_with_first_frame_and_reference_media_builds_valid_prompt(t
     sent = fake.submitted[0]["prompt"]
     assert sorted(k for k in sent if sent[k]["class_type"] == "LoadImage") == ["11", "12"]
     assert validate_prompt_against_object_info(sent, _info()) == []
+
+@pytest.mark.parametrize(("ratio", "resolution", "explicit", "expected"), [
+    ("9:16", "480p", {}, (480, 864)),
+    ("9:16", "720p", {}, (720, 1280)),
+    ("16:9", "480p", {}, (864, 480)),
+    ("16:9", "720p", {}, (1280, 720)),
+    ("1:1", "480p", {}, (640, 640)),
+    ("1:1", "720p", {}, (960, 960)),
+    ("3:4", "480p", {}, (480, 640)),
+    ("4:3", "720p", {}, (960, 720)),
+    ("9:16", "720p", {"width": 512, "height": 768}, (512, 768)),
+])
+async def test_submit_ref2va_size_reaches_all_dimension_nodes(tmp_path, ratio, resolution, explicit, expected):
+    registry = get_workflow_registry()
+    selected = registry.select(MODEL, output_type="video", has_reference=True)
+    data = deepcopy(selected.data)
+    info = _info()
+    # The built-in workflow has no separate latent node; also cover a template variant with one.
+    data["prompt"]["850"] = {"class_type": "EmptyMiniMaxH3LatentAV", "inputs": {"width": 864, "height": 480}}
+    info["EmptyMiniMaxH3LatentAV"] = {"input": {"required": {"width": ["INT", {}], "height": ["INT", {}]}}}
+
+    class Fake(_FakeComfy):
+        def handler(self, request):
+            if request.url.path == "/object_info":
+                return httpx.Response(200, json=info)
+            return super().handler(request)
+
+    fake = Fake()
+    adapter = ComfyUIProviderAdapter(transport=httpx.MockTransport(fake.handler), poll_interval=0)
+    (tmp_path / "generated").mkdir()
+    (tmp_path / "generated" / "r.png").write_bytes(_png())
+    request = ProviderRequest(operation_id="size", capability="video", model_id=MODEL, idempotency_key="size",
+                              parameters={"prompt": "shot", "reference_images": ["/static/generated/r.png"],
+                                          "aspect_ratio": ratio, "resolution": resolution, **explicit})
+    with patch("app.services.storage.STATIC_ROOT", tmp_path), patch.object(
+        registry, "select", return_value=replace(selected, data=data),
+    ):
+        await adapter.submit(_conn(), request)
+
+    submitted = fake.submitted[0]["prompt"]
+    for node in ("20", "850"):
+        values = submitted[node]["inputs"]
+        assert (values["width"], values["height"]) == expected
