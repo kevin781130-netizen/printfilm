@@ -124,6 +124,8 @@ async def enqueue_generation(db, user, *, tool_id: str, prompt: str, params: dic
                                       workflow_id=params.get("workflow_id"))
         if pinned:
             params = {**params, "workflow_id": pinned}
+    from app.services.fl2va_runtime import apply_manifest_route
+    params = apply_manifest_route(tool_id, params, files)  # server-chosen only; client-supplied manifest ids are dropped
     row = ToolRun(user_id=user.id, tool_id=tool_id, kind=kind, status="queued", prompt=prompt.strip(),
                   params={**params, "file_paths": [str(p) for p in files]})
     db.add(row)
