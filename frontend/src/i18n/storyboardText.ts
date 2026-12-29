@@ -5,6 +5,7 @@ export const storyboardEnglish: Record<string, string> = {
   '镜号': 'Shot number', '旁白': 'Narration', '画面描述': 'Visual description', '时长秒': 'Duration (seconds)', '状态': 'Status', '镜头标题': 'Shot title',
   '加载失败': 'Failed to load', '生成中…': 'Generating…', '去风格页生成分镜': 'Generate storyboard on the style page', '确认分镜，生成参考图画面': 'Confirm storyboard and generate reference images', '使用图片，逐镜生成视频': 'Generate shot videos from images', '继续生成': 'Continue generation',
   '主题解析': 'Topic analysis', '分镜脚本': 'Storyboard script', '镜头拼接': 'Join shot videos', '成片渲染': 'Render final video',
+  '送出视频生成失败': 'Failed to submit video generation', '视频生成中…': 'Generating videos…', '按核准分镜送出视频生成': 'Send approved shots for video generation', '停止后续镜头': 'Stop remaining shots', '镜头': 'Shot',
   '继续生成失败': 'Failed to continue generation', '合成失败': 'Composition failed', '推倒重做': 'Start over',
   '将清空当前分镜与素材，重新拆分镜（生成后仍可先确认再继续）。': 'This will clear the current storyboard and media and create a new storyboard. You can review it before continuing.',
   '确认重做': 'Confirm restart', '再想想': 'Go back', '重做失败': 'Failed to restart', '删除项目': 'Delete project',

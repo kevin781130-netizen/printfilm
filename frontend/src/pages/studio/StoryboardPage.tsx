@@ -5,6 +5,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, defaultsFromTemplate } from '../../api'
 import type { Project, Shot, Template } from '../../api'
+import { runStudioTool, pollStudioToolTask } from '../../api/tools'
+import { dispatchShotVideos, eligibleShots } from '../../lib/shotVideoDispatch'
+import type { ShotVideoState } from '../../lib/shotVideoDispatch'
 import { approveScript, browserApprovalStorage, generateGate, readApproval, shotOverviewRows } from '../../lib/previewApproval'
 import AppShell from '../../components/layout/AppShell'
 import Stepper from '../../components/ui/Stepper'
@@ -340,6 +343,41 @@ export default function StoryboardPage() {
       title: project.title,
       bust: project.updated_at,
     })
+  }
+
+  /** 核准后送出：逐镜走后端派发（t2v + 后端映射 manifest），轮询并把视频地址回填到对应镜头。 */
+  const [shotVideos, setShotVideos] = useState<Record<number, ShotVideoState>>({})
+  const [videoDispatching, setVideoDispatching] = useState(false)
+  const videoAbort = useRef({ aborted: false })
+  const taskKey = project ? `filmprint.shotVideoTasks.v1.${project.id}` : ''
+  function readTaskIds(): Record<number, string> {
+    try { return JSON.parse(window.localStorage.getItem(taskKey) || '{}') as Record<number, string> } catch { return {} }
+  }
+  async function sendShotVideos() {
+    if (!project || gate.blocked || videoDispatching) return
+    videoAbort.current = { aborted: false }
+    setVideoDispatching(true)
+    setError('')
+    try {
+      await dispatchShotVideos(project.shots, { ratio: project.output_ratio || '16:9', resolution: '480p' }, {
+        run: runStudioTool, poll: pollStudioToolTask, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        signal: videoAbort.current, resume: readTaskIds(),
+        onUpdate: (s) => {
+          setShotVideos((prev) => ({ ...prev, [s.shotId]: s }))
+          try {
+            const ids = readTaskIds()
+            if (s.taskId && (s.phase === 'running' || s.phase === 'timeout')) ids[s.shotId] = s.taskId
+            else delete ids[s.shotId]
+            window.localStorage.setItem(taskKey, JSON.stringify(ids))
+          } catch { /* 无痕模式等：仅失去续查，不影响本次 */ }
+        },
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : st("送出视频生成失败"))
+      await handleBillingError(err, nav)
+    } finally {
+      setVideoDispatching(false)
+    }
   }
 
   async function continueGenerate() {
@@ -1094,6 +1132,23 @@ title={st("用当前镜头重新拼接")}
                       {st("确认通过")}</button>
                   </>
                 )}
+              </div>
+            ) : null}
+            {needsScriptConfirm && approval && project.shots.length > 0 ? (
+              <div className="pf-video-dispatch" data-testid="shot-video-dispatch" style={{ margin: '0 0 1rem' }}>
+                <button type="button" className="pf-btn pf-btn-lime pf-btn-sm" disabled={videoDispatching || gate.blocked || eligibleShots(project.shots).length === 0} onClick={() => void sendShotVideos()}>
+                  {videoDispatching ? st("视频生成中…") : st("按核准分镜送出视频生成")}</button>
+                {videoDispatching ? (
+                  <button type="button" className="pf-btn pf-btn-outline pf-btn-sm" style={{ marginLeft: '0.5rem' }} onClick={() => { videoAbort.current.aborted = true }}>{st("停止后续镜头")}</button>
+                ) : null}
+                <ul className="pf-muted" style={{ listStyle: 'none', padding: 0, margin: '0.5rem 0 0' }}>
+                  {Object.values(shotVideos).sort((a, b) => a.shotNo - b.shotNo).map((v) => (
+                    <li key={v.shotId} data-testid={`shot-video-${v.shotNo}`}>
+                      {st("镜头")} {v.shotNo}：{v.phase}{v.error ? ` — ${v.error}` : ''}
+                      {v.url ? <video src={api.assetUrl(v.url)} controls preload="metadata" style={{ display: 'block', maxWidth: '20rem' }} /> : null}
+                    </li>
+                  ))}
+                </ul>
               </div>
             ) : null}
             {project.shots.length === 0 ? null : (
