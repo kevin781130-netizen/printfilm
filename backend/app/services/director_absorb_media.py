@@ -10,6 +10,7 @@ import tempfile
 import threading
 from fractions import Fraction
 from pathlib import Path
+from typing import Sequence
 from urllib.parse import quote
 
 from app.services import cutpilot_handoff as handoff
@@ -119,6 +120,37 @@ def _dialogue_cues(shot, shot_id, start, span):
     return cues
 
 
+def _replace_published(source: Path, target: Path) -> None:
+    """W4207：單檔替換（可注入，供測試模擬發布失敗）。"""
+    source.replace(target)
+
+
+def _publish_with_rollback(pairs: Sequence[tuple[Path, Path]]) -> None:
+    """W4207：發布多檔——先備份舊檔；任一檔替換失敗即完整回滾還原所有舊檔，不留半套。"""
+    backups: list[Path] = []
+    done: list[tuple[Path, Path | None]] = []
+    try:
+        for source, target in pairs:
+            backup: Path | None = None
+            if target.is_file():
+                backup = target.with_name(target.name + ".bak")
+                shutil.copyfile(target, backup)
+                backups.append(backup)
+            try:
+                _replace_published(source, target)
+            except OSError:
+                for done_target, done_backup in reversed(done):
+                    if done_backup is not None:
+                        shutil.copyfile(done_backup, done_target)
+                    else:
+                        done_target.unlink(missing_ok=True)
+                raise
+            done.append((target, backup))
+    finally:
+        for backup in backups:
+            backup.unlink(missing_ok=True)
+
+
 def export_master(root: Path, project_id: int):
     status = state.status(root, project_id)
     master = state.assembled_path(root, project_id)
@@ -172,9 +204,14 @@ def export_master(root: Path, project_id: int):
         # W4203：在同一 _EXPORT_LOCK＋暫存目錄內抽「真正的最後一幀」；母帶／handoff／end_frame 全部
         # 成功後才一起原子發布，任一失敗則暫存整体丢弃（不留下半套新產物、舊 handoff 不被覆寫）。
         end_staged = _extract_end_frame(staged, Path(staging), frame_count)
-        staged.replace(folder / staged.name)
-        manifest.replace(folder / manifest.name)
-        end_staged.replace(folder / "episode_end_frame.png")
+        # W4207：發布三檔（母帶、handoff、end_frame）——先備份舊檔，任一替換失敗即完整回滾，
+        # 還原所有舊檔不留半套（失败以 MediaUnavailable fail-closed）。
+        try:
+            _publish_with_rollback([(staged, folder / staged.name),
+                                    (manifest, folder / manifest.name),
+                                    (end_staged, folder / "episode_end_frame.png")])
+        except OSError as exc:
+            raise MediaUnavailable(f"master export publish failed (rolled back): {exc}") from exc
     return {"master_video_url": state.static_url(project_id, "master", master.name),
             "handoff_url": state.static_url(project_id, "master", handoff.HANDOFF_NAME),
             "end_frame_url": state.static_url(project_id, "master", "episode_end_frame.png"),

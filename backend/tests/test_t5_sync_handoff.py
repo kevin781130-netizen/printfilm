@@ -134,6 +134,63 @@ def test_prepare_dialogue_wav_multi_role_offsets(tmp_path):
         assert (audio_dir / f"shot_001_role{role}.wav").read_bytes() == originals[role], "original untouched"
 
 
+@need_ffmpeg
+def test_prepare_dialogue_wav_preserves_mid_speech_pause(tmp_path):
+    """W4207：修剪只修最開頭＋最尾端；句中 400ms 停頓必須保留，絕不砍句中。"""
+    wav = tmp_path / "mid.wav"
+    subprocess.run([FFMPEG, "-y",
+                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=0.4",
+                    "-f", "lavfi", "-i", "sine=frequency=440:r=44100:d=0.5",
+                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=0.4",
+                    "-f", "lavfi", "-i", "sine=frequency=660:r=44100:d=0.5",
+                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=0.4",
+                    "-filter_complex", "[0:a][1:a][2:a][3:a][4:a]concat=n=5:v=0:a=1[out]",
+                    "-map", "[out]", "-c:a", "pcm_s16le", str(wav)], check=True, capture_output=True)
+    assert abs(_dur(wav) - 2.2) < 0.15
+    out = tmp_path / "mid_trim.wav"
+    asm.prepare_dialogue_wav(FFMPEG, wav, audio_offset_ms=0, trim_dialogue_silence=True, dest=out)
+    # 首尾各修掉約 0.35s（保留 0.05s 安全尾音）→ 總長約 1.5s；若砍句中則會更短或停頓消失。
+    assert 1.2 < _dur(out) < 1.7, f"head/tail trim wrong: {_dur(out)}"
+    r = subprocess.run([FFMPEG, "-i", str(out), "-af", "silencedetect=noise=-45dB:d=0.3",
+                        "-f", "null", "-"], capture_output=True, text=True)
+    starts = [float(m) for m in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
+    ends = [float(m) for m in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    dur = _dur(out)
+    mids = [(s, e) for s, e in zip(starts, ends) if s > 0.02 and e < dur - 0.02]
+    assert mids, f"mid-speech 400ms pause was cut: {r.stderr[-200:]}"
+    assert any(e - s >= 0.3 for s, e in mids), f"mid pause too short: {mids}"
+
+
+@need_ffmpeg
+def test_multi_role_concat_then_single_offset_not_doubled(tmp_path):
+    """W4207：多角色台詞先串接再統一套一次偏移；+300ms 只套一次（雙倍會多出 0.3s）。"""
+    audio_dir = tmp_path / "audio"
+    audio_dir.mkdir()
+    r1 = audio_dir / "shot_001_role1.wav"
+    r2 = audio_dir / "shot_001_role2.wav"
+    _silence_then_tone(r1, silence=0.0, tone=1.0)
+    _silence_then_tone(r2, silence=0.0, tone=1.0)
+    joined = tmp_path / "joined.wav"
+    asm.concat_dialogue_wavs(FFMPEG, [r1, r2], joined)
+    assert abs(_dur(joined) - 2.0) < 0.2, f"concat duration wrong: {_dur(joined)}"
+    once = asm.prepare_dialogue_wav(FFMPEG, joined, audio_offset_ms=300,
+                                    trim_dialogue_silence=False, dest=tmp_path / "once.wav")
+    assert once.is_file() and _has_audio(once)
+    assert abs(_dur(once) - 2.3) < 0.15, f"offset must apply exactly once: {_dur(once)}"
+
+
+@need_ffmpeg
+def test_prepare_dialogue_wav_dest_equal_src_raises_and_keeps_original(tmp_path):
+    """W4207：dest==src 拒絕（ValueError），原檔絕不刪除或覆寫。"""
+    wav = tmp_path / "same.wav"
+    _silence_then_tone(wav, silence=0.5, tone=0.5)
+    before = wav.read_bytes()
+    with pytest.raises(ValueError):
+        asm.prepare_dialogue_wav(FFMPEG, wav, audio_offset_ms=0, trim_dialogue_silence=True, dest=wav)
+    assert wav.is_file(), "original must not be deleted"
+    assert wav.read_bytes() == before, "original must not be overwritten"
+
+
 def test_assemble_in_accepts_new_fields():
     from app.api.director_workflow import AssembleIn
     body = AssembleIn(project_id=1, mode="short_drama", expected_shots=[1],
@@ -222,6 +279,45 @@ def test_export_master_frame_failure_keeps_old_handoff(tmp_path, monkeypatch):
         absorb_media.export_master(tmp_path, 2)  # 第二次抽幀失敗
     assert handoff.read_bytes() == old_handoff, "old handoff preserved on frame failure"
     assert (folder / "master" / "episode_end_frame.png").read_bytes() == old_end, "old end frame preserved"
+
+
+@need_ffmpeg
+def test_export_master_publish_failure_rolls_back_all(tmp_path, monkeypatch):
+    """W4207：末幀替換失敗時完整回滾——舊母帶與舊 handoff 完好保留，不留半套、不留備份殘檔。"""
+    from app.services import director_state as state
+    from app.services import director_absorb_media as absorb_media
+    from app.services import cutpilot_handoff as handoff_mod
+    folder = state.project_dir(tmp_path, 2)
+    folder.mkdir(parents=True)
+    shot = folder / "shot_001.mp4"
+    subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=32x32:r=24:d=1",
+                    "-c:v", "libx264", str(shot)], check=True, capture_output=True)
+    shutil.copyfile(shot, folder / "assembled.mp4")
+    state.save_workspace(tmp_path, 2, {"no_subtitles": True,
+                                      "shots": [{"shot_no": 1, "dialogues": [{"role_slot": 1, "text": "Hi"}]}]})
+    absorb_media.export_master(tmp_path, 2)  # 第一次成功：舊母帶／舊 handoff／舊末幀既存
+    master_dir = folder / "master"
+    old_master = (master_dir / "assembled.mp4").read_bytes()
+    old_handoff = (master_dir / handoff_mod.HANDOFF_NAME).read_bytes()
+    old_end = (master_dir / "episode_end_frame.png").read_bytes()
+    # 換掉母帶來源（藍色），第二次發布若只成功兩檔就会留下半套。
+    subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=c=blue:s=32x32:r=24:d=1",
+                    "-c:v", "libx264", str(folder / "assembled.mp4")], check=True, capture_output=True)
+
+    real = absorb_media._replace_published
+
+    def failing(source, target):
+        if target.name == "episode_end_frame.png":
+            raise OSError("simulated publish failure")
+        real(source, target)
+
+    monkeypatch.setattr(absorb_media, "_replace_published", failing)
+    with pytest.raises(absorb_media.MediaUnavailable):
+        absorb_media.export_master(tmp_path, 2)
+    assert (master_dir / "assembled.mp4").read_bytes() == old_master, "old master restored after rollback"
+    assert (master_dir / handoff_mod.HANDOFF_NAME).read_bytes() == old_handoff, "old handoff restored after rollback"
+    assert (master_dir / "episode_end_frame.png").read_bytes() == old_end, "old end frame intact"
+    assert not list(master_dir.glob("*.bak")), "no backup leftovers"
 
 
 @need_ffmpeg
