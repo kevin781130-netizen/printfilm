@@ -182,6 +182,8 @@ export default function DirectorConsolePage() {
   const shotLoadRef = useRef<'pending' | 'loaded' | 'empty' | 'error'>('pending')
   const dirStatusRef = useRef<DirectorStatus | null>(null)
   const [assembleStatus, setAssembleStatus] = useState<'idle' | 'loading' | 'failed' | 'done'>('idle')
+  // W4241：卡點組裝降級簡短提示（舊後端不支援 music_only/shot_durations 時顯示）。
+  const [assembleNote, setAssembleNote] = useState<string | null>(null)
   const [plan, setPlan] = useState<DirectorPlanResult | null>(null)
   const [planStatus, setPlanStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
   const [models, setModels] = useState<ModelOverview>(DEFAULT_MODEL_OVERVIEW)
@@ -299,6 +301,7 @@ export default function DirectorConsolePage() {
     const expected = shots.filter((s) => s.selected).map((s) => s.shot_no)
     setBarOpen(true)
     setAssembleStatus('loading')
+    setAssembleNote(null)
     // W4237：MV 卡點鎖原曲組裝——music_only＋主音軌＋各鏡秒數，100% 鎖死完整原曲；
     // 舊後端不收 music_only／shot_durations（422）時由 assembleDirector 平滑降級回 MV 原行為。
     if (outputMode === 'mv' && musicUrl.startsWith('/static/')) {
@@ -308,6 +311,10 @@ export default function DirectorConsolePage() {
         audio_mode: 'music_only', music_url: musicUrl.trim(),
         shot_durations: chosen.map((s) => Math.round(s.durationSec * 1000) / 1000),
       })
+        .then((res) => {
+          // W4241：降級時顯示簡短提示，告知卡點組裝已降級回音樂主導。
+          if (res?.degraded) setAssembleNote('卡點組裝已降級：後端不支援 music_only／shot_durations，改用音樂主導（lead），原曲音軌仍鎖定。')
+        })
         .then(() => fetchDirectorStatus(projectId))
         .then((v) => { setDirStatus(v); setAssembleStatus('done') })
         .catch(() => setAssembleStatus('failed'))
@@ -1002,8 +1009,9 @@ export default function DirectorConsolePage() {
         <main className="dc-body" aria-label={view === 'mv' ? 'AI MV 工作區' : 'AI 短劇工作區'}>
           <section className="pf-card dc-adv-panel" aria-label="進階設定" hidden={!advOpen} data-testid="advanced-panel">
             <GateStatusPanel title="確認腳本與分鏡" blockers={step1Blockers(gate)} />
-            {/* W4217：三視圖舊面板（會打 /api/drama/assets）僅當進階展開時才掛載。 */}
-            {advOpen && <TurnaroundPreviewPanel
+            {/* W4217：三視圖舊面板（會打 /api/drama/assets）僅當進階展開時才掛載。
+                W4241：MV 頁絕不掛載——避免 MV 展開進階還打 /api/drama/assets。 */}
+            {advOpen && outputMode !== 'mv' && <TurnaroundPreviewPanel
               projectId={projectId}
               locked={locked}
               onToggleLock={() => setLocked((value) => !value)}
@@ -1142,6 +1150,7 @@ export default function DirectorConsolePage() {
           batchNote={batch?.text}
           batchError={batch?.error}
           assembleStatus={assembleStatus}
+          assembleNote={assembleNote}
           canAssemble={!musicUrl.startsWith("blob:") && shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
           expanded={barOpen}
           onToggleExpanded={() => setBarOpen((v) => !v)}

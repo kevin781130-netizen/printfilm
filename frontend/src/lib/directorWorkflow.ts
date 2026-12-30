@@ -178,6 +178,11 @@ export function buildPlanRequest(input: {
       const finalRefs = mvKey && !refs.includes(mvKey) ? [...refs, mvKey] : refs
       const singing = input.mvAnchors?.shotTypeOf?.(shot) === 'singing'
       const finalChars = singing && mvSinger && !characterRefs.includes(mvSinger) ? [...characterRefs, mvSinger] : characterRefs
+      // W4241：MV 模式下 🎬 視覺空鏡（非對唱）不派發對唱音軌——audio_refs 過濾掉 mv_shot_*.wav，只送純畫面。
+      const audioRefs = own ? own.audioRefs : []
+      const finalAudio = input.mvAnchors !== undefined && !singing
+        ? audioRefs.filter((u) => !/mv_shot_\d+\.wav$/i.test(u.split(/[?#]/)[0]))
+        : audioRefs
       return {
         shot_no: shot.shot_no,
         prompt: input.promptFor?.(shot) || shot.visual || shot.narration,
@@ -192,7 +197,7 @@ export function buildPlanRequest(input: {
         ...(shot.shotSize ? { shot_size: SHOT_SIZES[shot.shotSize] } : {}),
         ...(shot.cameraAngle ? { camera_angle: angleWord(shot.cameraAngle) } : {}),
         ...(shot.cameraMovement ? { camera_move: moveWord(shot.cameraMovement) } : {}),
-        ...(own?.audioRefs.length ? { audio_refs: own.audioRefs } : {}),
+        ...(finalAudio.length ? { audio_refs: finalAudio } : {}),
         ...(own?.videoRefs.length ? { video_refs: own.videoRefs } : {}),
         ...(hasSceneRef ? { has_scene_ref: true } : {}),
         ...emotionsOf(input.dialoguesFor?.(shot)),

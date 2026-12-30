@@ -40,27 +40,44 @@ export async function fetchDirectorStatus(projectId: number): Promise<DirectorSt
 
 /** 依 shot_no 串接成片，並依模式（短劇 bed／MV lead）混入配樂；musicUrl 需為 /static/ 位址。
  * W4221：422 時只拿掉後端不收的 no_subtitles，audio_mode 與 audio_offset_ms 完整保留（T5 微調偏移真正生效）。
- * W4237：MV 卡點組裝附 shot_durations；舊後端不收 music_only／shot_durations（二次 422）時，
- * 平滑降級為 MV 原行為（audio_mode "lead"＋music_url），絕不硬闖。 */
-export async function assembleDirector(body: { project_id: number; mode: string; expected_shots: number[]; music_url?: string; audio_mode?: string; no_subtitles?: boolean; audio_offset_ms?: number; shot_durations?: number[] }): Promise<{ music: 'bed' | 'lead'; url: string | null }> {
+ * W4237：MV 卡點組裝附 shot_durations；舊後端不支援時平滑降級回 MV 原行為。
+ * W4241：MV 首送不含 no_subtitles，遇 422 不原樣重送——僅當錯誤明確指出不支援
+ * music_only／shot_durations／extra_forbidden 時才降級回 lead（degraded:true 供 UI 提示）；
+ * 真實資料錯誤（缺片 409／非法參數 422 值錯／其他）直接拋出不吞掉。 */
+export async function assembleDirector(body: { project_id: number; mode: string; expected_shots: number[]; music_url?: string; audio_mode?: string; no_subtitles?: boolean; audio_offset_ms?: number; shot_durations?: number[] }): Promise<{ music: 'bed' | 'lead'; url: string | null; degraded?: boolean }> {
   const send = (payload: typeof body) => request<{ music: 'bed' | 'lead'; url: string | null }>('/api/director-workflow/assemble', { method: 'POST', body: JSON.stringify(payload) })
+  // W4241：僅錯誤明確指出舊後端不支援 music_only／shot_durations／多余欄位（extra_forbidden）時才降級。
+  const isUnsupportedMusicLock = (cause: unknown): boolean => {
+    const detail = (cause as { detail?: unknown })?.detail
+    const text = typeof detail === 'string' ? detail : JSON.stringify(detail ?? (cause as { message?: string })?.message ?? '')
+    return /extra_forbidden|music_only/i.test(text)
+  }
+  const degrade = async (cause: unknown, payload: typeof body) => {
+    if ((cause as { status?: number })?.status === 422 && payload.shot_durations !== undefined && isUnsupportedMusicLock(cause)) {
+      const { shot_durations: _sd, ...rest } = payload
+      void _sd
+      const result = await send({ ...rest, audio_mode: 'lead' })
+      return { ...result, degraded: true }
+    }
+    throw cause
+  }
   try {
     return await send(body)
   } catch (cause) {
     if ((cause as { status?: number })?.status !== 422) throw cause
-    const { no_subtitles: _n, ...rest } = body
-    void _n
-    try {
-      return await send(rest)
-    } catch (cause2) {
-      // W4237：舊後端不認得 music_only／shot_durations → 降級回 MV 原配樂行為（保留 music_url）。
-      if ((cause2 as { status?: number })?.status === 422 && rest.shot_durations !== undefined) {
-        const { shot_durations: _sd, ...rest2 } = rest
-        void _sd
-        return send({ ...rest2, audio_mode: 'lead' })
+    // W4221：短劇首送含 no_subtitles（舊後端不收）——拿掉它重送一次；仍 422 才進入降級檢查。
+    if (body.no_subtitles !== undefined) {
+      const { no_subtitles: _n, ...rest } = body
+      void _n
+      try {
+        return await send(rest)
+      } catch (cause2) {
+        if ((cause2 as { status?: number })?.status === 422) return degrade(cause2, rest)
+        throw cause2
       }
-      throw cause2
     }
+    // W4241：MV 首送不含 no_subtitles——不原樣重送；僅錯誤明確指出不支援時降級。
+    return degrade(cause, body)
   }
 }
 

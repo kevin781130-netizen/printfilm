@@ -16,6 +16,8 @@ export type WorkspaceShot = {
   shot_size?: string; camera_angle?: string; camera_move?: string
   selected: boolean; confirmed: boolean; inherit_prev: boolean
   seed?: number; seed_locked: boolean; scene_slot: 0 | 1 | 2 | 3; include_reverse: boolean; skill_prompt?: string
+  /** W4241：MV 鏡 metadata（🎤/🎬 與時間碼）；重整不遺失。非 MV 鏡無此欄位。 */
+  mv?: { shot_type: 'singing' | 'broll'; section: string; energy: string; start_s: number; end_s: number }
 }
 export type WorkspaceSnapshot = {
   version: 1
@@ -68,6 +70,8 @@ export function buildWorkspaceSnapshot(s: WorkspaceState): WorkspaceSnapshot {
       ...(Number.isSafeInteger(s.seeds[x.id]) ? { seed: s.seeds[x.id] } : {}), seed_locked: Number.isSafeInteger(s.seeds[x.id]),
       scene_slot: s.shotScenes[x.id]?.slot ?? 0, include_reverse: !!s.shotScenes[x.id]?.reverse,
       ...(s.skillPrompts[x.id] ? { skill_prompt: s.skillPrompts[x.id] } : {}),
+      // W4241：MV 鏡 metadata 持久化（🎤/🎬 與時間碼），重整不遺失。
+      ...(x.mv ? { mv: { shot_type: x.mv.shotType, section: x.mv.section, energy: x.mv.energy, start_s: x.mv.startSec, end_s: x.mv.endSec } } : {}),
     })),
     dialogues: Object.fromEntries(Object.entries(s.dialogues).filter(([id]) => shotIds.has(id)).map(([id, lines]) => [id, lines
       .filter((l) => [1, 2, 3].includes(l.roleSlot))
@@ -131,9 +135,16 @@ export function parseWorkspace(raw: unknown, voiceFor: (slot: 1 | 2 | 3) => stri
     noToId.set(shotNo, id)
     const shotSize = asShotSize(s.shot_size); const cameraAngle = asCameraAngle(s.camera_angle); const cameraMovement = asCameraMovement(s.camera_move)
     const dur = Number(s.duration_s)
+    // W4241：還原 MV 鏡 metadata（🎤/🎬 與時間碼）；缺欄位／非法 → 不還原（向後相容）。
+    const mvRaw = obj(s.mv)
+    const mv = mvRaw && (mvRaw.shot_type === 'singing' || mvRaw.shot_type === 'broll')
+      && Number.isFinite(Number(mvRaw.start_s)) && Number.isFinite(Number(mvRaw.end_s))
+      ? { section: str(mvRaw.section), energy: str(mvRaw.energy), shotType: mvRaw.shot_type as 'singing' | 'broll', startSec: Number(mvRaw.start_s), endSec: Number(mvRaw.end_s) }
+      : null
     shots.push({
       id, shot_no: shotNo, narration: str(s.narration), visual: '', durationSec: Number.isFinite(dur) && dur > 0 ? dur : 5, selected: s.selected !== false,
       ...(shotSize ? { shotSize } : {}), ...(cameraAngle ? { cameraAngle } : {}), ...(cameraMovement ? { cameraMovement } : {}),
+      ...(mv ? { mv } : {}),
       manualFields: [shotSize && 'shotSize', cameraAngle && 'cameraAngle', cameraMovement && 'cameraMovement'].filter(Boolean) as string[],
     })
     if (s.confirmed === true) confirmed[id] = true

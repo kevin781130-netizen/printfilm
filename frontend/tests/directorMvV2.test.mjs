@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { buildPlanRequest } from '../src/lib/directorWorkflow.ts'
+import { buildWorkspaceSnapshot, parseWorkspace } from '../src/lib/directorV11.ts'
 
 let act, createElement
 const rootDir = fileURLToPath(new URL('..', import.meta.url))
@@ -57,6 +59,7 @@ const statusBody = { generated: [1, 2, 3, 4], assembled_url: null, assembled_sta
 function router(calls) {
   return async (url, init) => {
     const u = String(url)
+    if (u.includes('/drama/assets')) { calls.dramaAssets = (calls.dramaAssets ?? 0) + 1; return Response.json({ assets: [] }) }
     if (u.includes('/director-workflow/status/')) return Response.json(statusBody)
     if (u.includes('/mv-analyze')) return Response.json({ duration_s: 16, bpm: 120, bpm_source: 'detected', intro_s: 0, verse_s: 4, chorus_s: 8, outro_s: 12 })
     if (u.includes('/mv-auto-shots')) {
@@ -171,5 +174,152 @@ test('W4237 ④ MV 組裝送 music_only＋music_url＋shot_durations', async () 
     assert.deepEqual(calls.assemble?.expected_shots, [1, 2, 3, 4])
     assert.deepEqual(calls.assemble?.shot_durations, [4, 4, 4, 4])
     assert.equal(calls.assemble?.no_subtitles, undefined, 'MV 組裝不送 no_subtitles')
+  } finally { await h.cleanup() }
+})
+
+// ───────── W4241 返修測試 ─────────
+
+// ① MV 頁進階區絕不掛 TurnaroundPreviewPanel（不打 /api/drama/assets）。
+test('W4241 ① MV 頁展開進階不打 /api/drama/assets', async () => {
+  const calls = {}
+  const h = await harness(router(calls))
+  try {
+    await mountPage(h, 'mv')
+    await wait()
+    await click(h.dom, document.querySelector('[data-testid="advanced-toggle"]'))
+    await wait(200)
+    const panel = document.querySelector('[data-testid="advanced-panel"]')
+    assert.ok(panel && !panel.hidden, '進階區已展開')
+    assert.equal(calls.dramaAssets, undefined, 'MV 頁不得打 /api/drama/assets')
+  } finally { await h.cleanup() }
+})
+
+// ② 🎬 視覺空鏡不派發對唱音軌；workspace 快照持久化並還原 MV metadata。
+test('W4241 ② broll 鏡音軌過濾＋workspace 還原 MV metadata', async () => {
+  const mkShot = (no, mvType) => ({
+    id: `s${no}`, shot_no: no, narration: `n${no}`, visual: '', durationSec: 4, selected: true,
+    mv: { section: 'verse', energy: 'medium', shotType: mvType, startSec: 0, endSec: 4 },
+  })
+  const mkAudio = (no, url, label) => ({ id: `a${no}`, kind: 'audio', url, origin: 'manual', label })
+  const singing = mkShot(1, 'singing')
+  const broll = mkShot(2, 'broll')
+  const shotMedia = {
+    s1: [mkAudio(1, '/static/generated/director/p35/audio/mv_shot_001.wav', '對唱段 1'), mkAudio(2, '/static/sfx.wav', '音效')],
+    s2: [mkAudio(3, '/static/generated/director/p35/audio/mv_shot_002.wav', '對唱段 2'), mkAudio(4, '/static/sfx.wav', '音效')],
+  }
+  const base = {
+    mode: 'mv', refCap: 12, selectedModels: ['h3'], allowedModels: ['h3'],
+    characterRefs: [], extraRefs: [], shotMedia,
+  }
+  // MV 模式：🎤 保留對唱音軌；🎬 過濾 mv_shot_*.wav（只留其他音訊）。
+  const plan = buildPlanRequest({
+    ...base, shots: [singing, broll],
+    mvAnchors: { shotTypeOf: (sh) => sh.mv?.shotType },
+  })
+  assert.ok(plan)
+  const byNo = new Map(plan.shots.map((s) => [s.shot_no, s]))
+  assert.deepEqual(byNo.get(1).audio_refs,
+    ['/static/generated/director/p35/audio/mv_shot_001.wav', '/static/sfx.wav'], '🎤 對唱鏡保留對唱音軌')
+  assert.deepEqual(byNo.get(2).audio_refs, ['/static/sfx.wav'], '🎬 視覺空鏡過濾對唱切片，只送純畫面音訊')
+  // 向後相容：未附 mvAnchors（短劇）音軌完全不變。
+  const plain = buildPlanRequest({ ...base, shots: [singing, broll] })
+  assert.ok(plain)
+  const plainByNo = new Map(plain.shots.map((s) => [s.shot_no, s]))
+  assert.deepEqual(plainByNo.get(2).audio_refs,
+    ['/static/generated/director/p35/audio/mv_shot_002.wav', '/static/sfx.wav'], '短劇模式音軌不變')
+  // workspace 快照：MV metadata 持久化並還原，重整不遺失。
+  const mvShot = { id: 'mv-1', shot_no: 1, narration: 'n', visual: '', durationSec: 4, selected: true,
+    mv: { section: 'chorus', energy: 'high', shotType: 'singing', startSec: 4, endSec: 8 } }
+  const snapshot = buildWorkspaceSnapshot({
+    idea: '', shots: [mvShot], dialogues: {}, confirmed: {}, inherit: {}, seeds: {}, skillPrompts: {},
+    shotScenes: {}, cast: [], scenes: [], shotMedia: {}, noSubtitles: true,
+    musicUrl: '/static/s.mp3', musicName: '', aspectRatio: '9:16', resolution: '480p',
+  })
+  const restored = parseWorkspace(JSON.parse(JSON.stringify(snapshot)), () => 'voice-x')
+  assert.ok(restored)
+  assert.deepEqual(restored.shots[0].mv,
+    { section: 'chorus', energy: 'high', shotType: 'singing', startSec: 4, endSec: 8 }, 'MV metadata 重整不遺失')
+})
+
+// ③ MV 組裝 422：僅錯誤明確指出不支援時降級回 lead 並顯示提示；真實資料錯誤直接拋不吞。
+test('W4241 ③ MV 組裝不支援時降級回 lead＋UI 提示；值錯不吞', async () => {
+  const calls = { assembleBodies: [] }
+  const oldBackendReject = new Response(JSON.stringify({
+    detail: [
+      { type: 'literal_error', loc: ['body', 'audio_mode'], msg: "Input should be 'bed', 'lead', 'original' or 'mute'", input: 'music_only' },
+      { type: 'extra_forbidden', loc: ['body', 'shot_durations'], msg: 'Extra inputs are not permitted' },
+    ],
+  }), { status: 422 })
+  const h = await harness(async (url, init) => {
+    const u = String(url)
+    if (u.includes('/drama/assets')) { calls.dramaAssets = (calls.dramaAssets ?? 0) + 1; return Response.json({ assets: [] }) }
+    if (u.includes('/director-workflow/status/')) return Response.json(statusBody)
+    if (u.includes('/mv-analyze')) return Response.json({ duration_s: 16, bpm: 120, bpm_source: 'detected', intro_s: 0, verse_s: 4, chorus_s: 8, outro_s: 12 })
+    if (u.includes('/mv-auto-shots')) {
+      calls.autoShots = JSON.parse(init.body)
+      return Response.json({ duration_s: 16, bpm: 120, bpm_source: 'hint', sections: { intro_s: 0, verse_s: 4, chorus_s: 8, outro_s: 12 }, shots: MV_SHOTS })
+    }
+    if (u.includes('/director-workflow/assemble')) {
+      calls.assembleBodies.push(JSON.parse(init.body))
+      if (calls.assembleBodies.length === 1) return oldBackendReject
+      if (calls.assembleBodies.length === 2 && calls.assembleBodies[1].audio_mode === 'lead') {
+        return Response.json({ music: 'lead', url: '/static/generated/director/p35/assembled.mp4' })
+      }
+      return new Response('{}', { status: 404 })
+    }
+    if (u.includes('/director-workflow/upload/')) return Response.json({ url: '/static/generated/director/p35/uploads/song.mp3', kind: 'audio', name: 'song.mp3' })
+    if (u.includes('/loras')) return Response.json({ loras: [] })
+    return new Response('{}', { status: 404 })
+  })
+  try {
+    await mountPage(h, 'mv')
+    await wait()
+    await uploadMusic(h)
+    await click(h.dom, document.querySelector('[data-testid="mv-auto-shots-btn"]'))
+    await wait(150)
+    await click(h.dom, document.querySelector('[data-testid="assemble"]'))
+    await wait(300)
+    assert.equal(calls.assembleBodies.length, 2, '首送不原樣重送：僅一次降級重送')
+    assert.equal(calls.assembleBodies[0].audio_mode, 'music_only')
+    assert.equal(calls.assembleBodies[0].no_subtitles, undefined, 'MV 首送不含 no_subtitles')
+    assert.deepEqual(calls.assembleBodies[0].shot_durations, [4, 4, 4, 4])
+    assert.equal(calls.assembleBodies[1].audio_mode, 'lead', '降級回音樂主導')
+    assert.equal(calls.assembleBodies[1].shot_durations, undefined, '降級拿掉 shot_durations')
+    assert.equal(calls.assembleBodies[1].music_url, '/static/generated/director/p35/uploads/song.mp3', 'music_url 保留')
+    const note = document.querySelector('[data-testid="assemble-note"]')
+    assert.ok(note && /降級/.test(note.textContent ?? ''), 'UI 顯示降級提示')
+  } finally { await h.cleanup() }
+})
+
+test('W4241 ③b 真實資料錯誤（422 值錯）直接拋不吞不降級', async () => {
+  const calls = { assembleBodies: [] }
+  const h = await harness(async (url, init) => {
+    const u = String(url)
+    if (u.includes('/drama/assets')) { calls.dramaAssets = (calls.dramaAssets ?? 0) + 1; return Response.json({ assets: [] }) }
+    if (u.includes('/director-workflow/status/')) return Response.json(statusBody)
+    if (u.includes('/mv-analyze')) return Response.json({ duration_s: 16, bpm: 120, bpm_source: 'detected', intro_s: 0, verse_s: 4, chorus_s: 8, outro_s: 12 })
+    if (u.includes('/mv-auto-shots')) {
+      return Response.json({ duration_s: 16, bpm: 120, bpm_source: 'hint', sections: { intro_s: 0, verse_s: 4, chorus_s: 8, outro_s: 12 }, shots: MV_SHOTS })
+    }
+    if (u.includes('/director-workflow/assemble')) {
+      calls.assembleBodies.push(JSON.parse(init.body))
+      return new Response(JSON.stringify({
+        detail: [{ type: 'greater_than_equal', loc: ['body', 'shot_durations', 0], msg: 'Input should be greater than or equal to 0.5', input: 0.2 }],
+      }), { status: 422 })
+    }
+    if (u.includes('/director-workflow/upload/')) return Response.json({ url: '/static/generated/director/p35/uploads/song.mp3', kind: 'audio', name: 'song.mp3' })
+    if (u.includes('/loras')) return Response.json({ loras: [] })
+    return new Response('{}', { status: 404 })
+  })
+  try {
+    await mountPage(h, 'mv')
+    await wait()
+    await uploadMusic(h)
+    await click(h.dom, document.querySelector('[data-testid="mv-auto-shots-btn"]'))
+    await wait(150)
+    await click(h.dom, document.querySelector('[data-testid="assemble"]'))
+    await wait(300)
+    assert.equal(calls.assembleBodies.length, 1, '值錯不重送不降級')
+    assert.equal(document.querySelector('[data-testid="assemble-note"]'), null, '值錯不顯示降級提示')
   } finally { await h.cleanup() }
 })
