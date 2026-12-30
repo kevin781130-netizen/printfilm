@@ -258,6 +258,14 @@ async def _load_startup_model_settings() -> None:
         await load_model_settings_cache(db)
 
 
+async def _seed_h3_base_models() -> None:
+    """W4254 M1：啟動即冪等寫入 3 顆 H3 主模型邏輯模型並啟用 local-comfyui-video 渠道。"""
+    from app.services.h3_base_models import ensure_base_models_seeded
+
+    async with AsyncSessionLocal() as db:
+        await ensure_base_models_seeded(db)
+
+
 @app.on_event("startup")
 async def on_startup() -> None:
     """限时完成数据库和附属服务。任何一步失败或超时都继续监听，避免健康检查把预发判死。"""
@@ -301,6 +309,8 @@ async def on_startup() -> None:
     await run_step("数据库启动", run_database_startup_steps(database_steps, dispose=engine.dispose), 60)
     if seed_steps:
         await run_step("模板与管理员初始化", run_database_startup_steps(seed_steps, dispose=engine.dispose), 600)
+    # W4254 M1：3 顆 H3 主模型邏輯模型＋local-comfyui-video 渠道啟動即種入（冪等，失敗不擋啟動）。
+    await run_step("H3 主模型种子", _seed_h3_base_models(), 30)
     try:
         from app.services import oss as oss_svc
 

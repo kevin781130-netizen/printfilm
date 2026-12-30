@@ -206,6 +206,16 @@ def _seedance_logical_meta(upstream: str) -> tuple[str, str]:
     return "seedance-2.5", "Seedance 2.5"
 
 
+def _seedance_family(upstream: str) -> bool:
+    """僅 seedance 系接入點 id 才配 Seedance  friendly 別名。
+
+    W4254：flat overlay 可能把 settings.model_video 污染成區域模型 id（如 h3-handtie-v2-turbo）；
+    若不限定，_seedance_logical_meta 的預設分支會造出假 seedance-2.5 別名並吞掉同上游的 raw 邏輯模型。
+    """
+    mid = (upstream or "").strip().lower()
+    return "seedance" in mid or "260628" in mid or "260128" in mid
+
+
 def _append_seedance_alias(
     alias_models: list[LogicalModel],
     *,
@@ -214,6 +224,8 @@ def _append_seedance_alias(
     name: str,
     bindings_for_upstream,
 ) -> None:
+    if not _seedance_family(upstream):
+        return
     if any(model.id == logical_id for model in alias_models):
         return
     bindings = bindings_for_upstream(upstream)

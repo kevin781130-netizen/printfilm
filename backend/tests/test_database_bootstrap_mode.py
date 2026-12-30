@@ -35,6 +35,7 @@ def _isolated_startup(monkeypatch, bootstrap_enabled):
             "init_db", "_apply_schema_patches", "_load_startup_model_settings",
             "seed_templates", "bootstrap_admins", "seed_agent_skills", "start_task_runtime",
             "start_app_services", "apply_marketplace_switch", "run_startup_gpu_lease_recovery", "_restore_engine_selection",
+            "_seed_h3_base_models",
         )
     }
     oss = ModuleType("app.services.oss")
@@ -69,6 +70,8 @@ async def test_mode_controls_mutations_but_always_loads_cache_and_starts_runtime
     oss.ensure_browser_cors.assert_called_once()
     for name in ("init_db", "_apply_schema_patches", "seed_templates", "bootstrap_admins", "seed_agent_skills"):
         assert callbacks[name].await_count == int(enabled), name
+    # W4254 M1：3 顆 H3 主模型種子在兩種模式都啟動（bootstrap 模式無論）
+    callbacks["_seed_h3_base_models"].assert_awaited_once()
 
 
 async def test_existing_database_mode_still_starts_after_model_cache_failure(monkeypatch):
