@@ -101,3 +101,16 @@ export async function uploadDirectorFile(projectId: number | null, file: File): 
   }
   return URL.createObjectURL(file)
 }
+
+/** W4160：導演寫稿 SKILL（.md）——目前生效的、可切換清單。後端尚未提供時拋錯（404），呼叫端退回內建預設。 */
+export function fetchDirectorSkill(): Promise<unknown> {
+  return request<unknown>('/api/director-workflow/skill')
+}
+export function selectDirectorSkill(name: string): Promise<unknown> {
+  return request<unknown>('/api/director-workflow/skill/select', { method: 'POST', body: JSON.stringify({ name }) })
+}
+export function uploadDirectorSkill(file: File): Promise<unknown> {
+  const form = new FormData()
+  form.append('file', file)
+  return request<unknown>('/api/director-workflow/skill/upload', { method: 'POST', body: form })
+}

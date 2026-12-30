@@ -3,7 +3,6 @@ import { OUTPUT_MODES, type OutputMode } from '../../lib/directorWorkflow'
 import { CheckCircle2, Dices, Lock, Plus, RotateCcw, Trash2, Wand2 } from 'lucide-react'
 import ShotDialogue, { type DialogueRow } from './ShotDialogue'
 import type { RoleSlot } from '../../lib/directorV5'
-import type { VoicePreview } from './useVoicePreview'
 import type { DirectorShot } from '../../lib/directorConsole'
 import {
   CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, asCameraAngle, asCameraMovement, asShotSize, type BeatTable,
@@ -26,7 +25,6 @@ type Props = {
   onRemove: (id: string) => void
   onAdd: () => void
   onMedia: (id: string, items: MediaItem[]) => void
-  preview: VoicePreview
   castCount: number
   defaultVoice: (slot: RoleSlot) => string
   dialogues: Readonly<Record<string, DialogueRow[]>>
@@ -53,7 +51,7 @@ type Props = {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, preview, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, h3Prompts, onFormat, onFormatAll, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote }: Props) {
+export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, h3Prompts, onFormat, onFormatAll, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   const beatReady = beats.status === 'ready'
   return (
@@ -86,7 +84,7 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
             </div>
             <textarea className="dc-card-text" rows={2} value={shot.narration} aria-label={`鏡 ${shot.shot_no} 畫面腳本`} onChange={(e) => onNarration(shot.id, e.target.value)} />
             {h3Prompts[shot.id] && <details className="dc-h3-prompt" data-testid="h3-prompt"><summary>H3 導演提示詞</summary><pre>{h3Prompts[shot.id]}</pre></details>}
-            {!musicVideo && <ShotDialogue shotId={shot.id} shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice} preview={preview}
+            {!musicVideo && <ShotDialogue shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice}
               onLines={(lines) => onDialogues(shot.id, lines)} onCommit={(i) => onCommitLine(shot.id, i)} />}
             <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} />
             <div className="dc-caps" aria-label={`鏡頭 ${shot.shot_no} 鏡位參數`}>

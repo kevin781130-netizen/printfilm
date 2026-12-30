@@ -621,7 +621,7 @@ export default function DirectorConsolePage() {
     let local = false
     try {
       if (projectId == null) throw new Error('no project')
-      url = await createDialogueAudio(projectId, { shot_no: shot.shot_no, role_slot: line.roleSlot, text: line.text.trim(), voice: line.voice })
+      url = await createDialogueAudio(projectId, { shot_no: shot.shot_no, role_slot: line.roleSlot, text: line.text.trim(), voice: defaultVoice(line.roleSlot) })
     } catch {
       url = URL.createObjectURL(new Blob([placeholderWav(Math.min(8, Math.max(0.5, line.text.trim().length * 0.25)))], { type: 'audio/wav' }))
       local = true
@@ -737,7 +737,6 @@ export default function DirectorConsolePage() {
             onRemove={onRemoveShot}
             onAdd={onAddShot}
             onMedia={onMedia}
-            preview={preview}
             castCount={castRefs.length}
             defaultVoice={defaultVoice}
             dialogues={dialogues}

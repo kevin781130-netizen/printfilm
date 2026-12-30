@@ -219,3 +219,38 @@ test('V5 頁面：底部列只剩字幕、全片配樂、確認進度、組裝�
     assert.ok(document.querySelector('[data-testid="advanced-panel"] [data-testid="plan-shots"]'), '乾跑在進階')
   } finally { await h.cleanup() }
 })
+
+test('W4160 台詞極簡：每條只有 角色＋台詞＋確定，無聲線下拉與試聽；沿用頂部角色卡鎖定聲線送出', async () => {
+  const calls = []
+  const h = await harness(status((url, init) => {
+    calls.push([url, init?.body])
+    if (url.includes('/director-workflow/dialogue-audio/35')) return Response.json({ url: '/static/generated/director/p35/dlg3.wav' })
+    return new Response('{}', { status: 404 })
+  }))
+  try {
+    await mountPage(h)
+    const voiceSel = document.querySelector('[data-testid="cast-card"] select[aria-label$="音色"]')
+    assert.ok(voiceSel, '聲線在頂部角色卡選')
+    const picked = [...voiceSel.options].map((o) => o.value).find((v) => v)
+    await setValue(h.dom, voiceSel, picked, 'change')
+    const card = document.querySelector('[data-testid="shot-card"]')
+    await click(h.dom, card.querySelector('[data-testid="add-line"]'))
+    const line = card.querySelector('[data-testid="dialogue-line"]')
+    assert.equal(line.querySelectorAll('select').length, 1, '只剩說話角色下拉')
+    assert.equal(line.querySelector('select[aria-label="聲線"]'), null)
+    assert.equal(line.querySelector('button[aria-label="試聽"]'), null)
+    assert.match(line.textContent, /沿用角色 1 鎖定聲線/)
+    await setValue(h.dom, line.querySelector('[data-testid="line-text"]'), '歡迎光臨')
+    await click(h.dom, line.querySelector('[data-testid="line-commit"]'))
+    await wait()
+    const body = JSON.parse(calls.find(([u]) => u.includes('dialogue-audio'))[1])
+    assert.equal(body.voice, picked, '用角色 1 在頂部鎖定的聲線')
+    // 角色卡改聲線後，已存在的台詞確定時取用最新鎖定聲線
+    const other = [...voiceSel.options].map((o) => o.value).filter((v) => v && v !== picked)[0]
+    await setValue(h.dom, voiceSel, other, 'change')
+    await click(h.dom, line.querySelector('[data-testid="line-commit"]'))
+    await wait()
+    const sends = calls.filter(([u]) => u.includes('dialogue-audio'))
+    assert.equal(JSON.parse(sends[sends.length - 1][1]).voice, other)
+  } finally { await h.cleanup() }
+})
