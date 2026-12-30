@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 import { Lock, Music2, Pause, Plus, X } from 'lucide-react'
 import { addMedia, removeMedia, type MediaItem, type MediaKind } from '../../lib/shotMedia'
 import { mediaRows, quotaLine } from '../../lib/directorV4'
+import { dialogueBadge } from '../../lib/directorV5'
 
 type Props = {
   pick?: PickDirectorFile
@@ -58,6 +59,7 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
               <li key={it.id} className={`dc-tile${it.origin === 'character_auto' ? ' is-auto' : ''}`} data-kind={it.kind}>
                 <Thumb item={it} />
                 {it.origin === 'character_auto' && <span className="dc-tile-badge" data-testid="auto-badge">鎖臉</span>}
+                {it.dialogueSlot && <span className="dc-tile-badge is-role" data-testid="role-badge">{dialogueBadge(items, it)}</span>}
                 <button type="button" className="dc-tile-x" aria-label={`移除 ${it.label}`} onClick={() => { setError(null); onChange(removeMedia(items, it.id)) }}><X size={11} aria-hidden /></button>
               </li>
             ))}
@@ -69,6 +71,7 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
               </LocalFile>
             </li>
           </ul>
+          {row.kind === 'video' && <small className="dc-row-hint">影片 1 可放 Blender 白模走位（預留）</small>}
         </div>
       ))}
       {items.some((it) => it.url.startsWith('blob:')) && <p className="dc-hint">未上傳的檔案僅供本機預覽。</p>}

@@ -66,6 +66,13 @@ export async function fetchTtsPreview(text: string, voice: string): Promise<Blob
   return blob
 }
 
+/** 獨立台詞合成：回傳 /static/ 音檔位址；後端沒有此端點或失敗時拋錯，由呼叫端降級本機占位。 */
+export async function createDialogueAudio(projectId: number, body: { shot_no: number; role_slot: number; text: string; voice: string }): Promise<string> {
+  const result = await request<{ url?: string }>(`/api/director-workflow/dialogue-audio/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(body) })
+  if (typeof result.url !== 'string' || !result.url.startsWith('/static/')) throw new Error('dialogue audio url missing')
+  return result.url
+}
+
 export async function uploadDirectorFile(projectId: number | null, file: File): Promise<string> {
   if (projectId) {
     const form = new FormData()

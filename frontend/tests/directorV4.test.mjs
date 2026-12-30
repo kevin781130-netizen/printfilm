@@ -225,7 +225,7 @@ test('V4 頁面：每鏡有試聽台詞、重生成此鏡、確認此鏡；確�
     const cards = [...document.querySelectorAll('[data-testid="shot-card"]')]
     assert.ok(cards.length >= 1)
     for (const c of cards) {
-      assert.ok(c.querySelector('[data-testid="preview-line"]'), '試聽台詞')
+      assert.ok(c.querySelector('[data-testid="add-line"]'), 'V5：試聽移到獨立台詞區')
       assert.ok(c.querySelector('[data-testid="regen-shot"]'), '重生成此鏡')
       assert.ok(c.querySelector('[data-testid="confirm-shot"]'), '確認此鏡')
     }

@@ -161,7 +161,7 @@ test('H3 頁面：腳本預填 4 參數；手動改過的欄位在重寫腳本�
   } finally { await h.cleanup() }
 })
 
-test('H3 頁面：前置抽屜可折成單行摘要；底部列預設鎖定無字幕並有四種聲音模式', async () => {
+test('H3 頁面：前置抽屜可折成單行摘要；底部列預設鎖定無字幕且無打架聲音按鈕', async () => {
   const h = await harness(fetchStatus)
   try {
     await mountPage(h)
@@ -173,9 +173,10 @@ test('H3 頁面：前置抽屜可折成單行摘要；底部列預設鎖定無�
     assert.match(document.querySelector('[data-testid="prep-summary"]').textContent, /腳本 \d+ 鏡/)
     const bar = document.querySelector('[data-testid="global-bar"]')
     assert.equal(bar.querySelector('[data-testid="no-subtitles"] button').getAttribute('aria-pressed') === 'true', true)
-    for (const label of ['配樂墊底', '音樂主導', '保留原聲', '靜音']) assert.ok(bar.textContent.includes(label), label)
-    assert.ok(bar.querySelector('[data-testid="plan-shots"]') && bar.querySelector('[data-testid="assemble"]'))
-    assert.equal(bar.querySelector('[data-testid="bar-more"]').hidden, true, '音檔／乾跑預設收起，底部不塞輸入框')
+    // W4155 V5：底部只留 字幕二選一＋全片配樂＋確認進度＋組裝／預覽，不再有打架的聲音模式。
+    for (const label of ['配樂墊底', '音樂主導', '保留原聲', '靜音', '旁白音色', '音檔／乾跑']) assert.ok(!bar.textContent.includes(label), label)
+    assert.ok(bar.querySelector('[data-testid="bgm-pick"]') && bar.querySelector('[data-testid="assemble"]'))
+    assert.equal(bar.querySelector('[data-testid="plan-shots"]'), null, '乾跑移到進階')
     assert.equal(document.querySelector('[data-testid="bar-panel"]'), null, '播放器區預設收起')
     await click(h.dom, document.querySelector('[data-testid="bar-toggle"]'))
     assert.ok(document.querySelector('[data-testid="bar-panel"]'))
