@@ -49,6 +49,7 @@ export const DEFAULT_MODEL_OVERVIEW: ModelOverview = {
         { id: 'h3-singularity-v3-ref2va', name: 'H3 SingularityV3（真實風 Ref2VA）', available: true, note: 'int8，真實風' },
         { id: 'h3-handtie-v2-turbo', name: 'H3 Handtie V2 Turbo（8 步）', available: true, note: 'int8，8 步 turbo' },
         { id: 'h3-sakura-hybrid', name: 'H3 Sakura Hybrid（2D 動漫）', available: true, note: 'bf16，2D 動漫風' },
+        { id: 'h3-redmix-a2a-nsfw', name: 'RedCraft H3 A2A-RED (NSFW)', available: true, note: 'int8，8 步 Lightning8' },
       ],
     },
     {

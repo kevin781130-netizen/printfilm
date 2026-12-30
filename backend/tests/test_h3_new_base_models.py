@@ -78,3 +78,33 @@ def test_missing_model_files(tmp_path):
     assert {m.filename for m in BASE_MODELS} == set(missing_model_files(tmp_path))
     (tmp_path / BASE_MODELS[0].filename).write_bytes(b"x")
     assert BASE_MODELS[0].filename not in missing_model_files(tmp_path)
+
+
+# ---- W4256：第 4 顆 RedCraft H3 A2A-RED (NSFW) ----
+def test_redmix_is_listed_with_expected_filename():
+    m = next((x for x in BASE_MODELS if x.model_id == "h3-redmix-a2a-nsfw"), None)
+    assert m is not None, "h3-redmix-a2a-nsfw 未列入 BASE_MODELS"
+    assert m.label == "RedCraft H3 A2A-RED (NSFW)"
+    assert m.filename == "REDMix-MiniMaxH3-A2Ab1-pruned-int8-convrot-ComfyMCP.safetensors"
+
+
+def test_redmix_defaults_to_8_steps_and_serves_own_id():
+    t = get_workflow_registry().select("h3-redmix-a2a-nsfw", output_type="video", has_reference=True)
+    assert t.data["parameters"]["steps"]["default"] == 8  # Lightning8
+    assert t.data["served_model_ids"] == ["h3-redmix-a2a-nsfw"]
+
+
+def test_frontend_video_menu_matches_backend():
+    """前端 DEFAULT_MODEL_OVERVIEW 的 video 清單與後端 ModelCatalog 一致（id 與 label）。"""
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "modelOptions.ts"
+    text = src.read_text(encoding="utf-8")
+    cat = ModelCatalog()
+    backend = {o["id"]: o["name"] for o in cat.list_options("video")}
+    for m in BASE_MODELS:
+        line = next((ln for ln in text.splitlines() if f"id: '{m.model_id}'" in ln), "")
+        assert line, f"前端缺少 {m.model_id}"
+        assert m.label in line, f"前端 {m.model_id} 名稱與後端不一致"
+    assert "h3-redmix-a2a-nsfw" in backend  # 後端清單含第 4 顆
