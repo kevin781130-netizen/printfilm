@@ -71,6 +71,7 @@ import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
+import { useGpuConfirm, regenErrorText } from './GpuConfirm'
 import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, fetchDirectorSkill, fetchDirectorWorkspace, saveDirectorWorkspace, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelection, effectiveSelections } from '../../lib/modelOptions'
 import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
@@ -107,6 +108,7 @@ export default function DirectorConsolePage() {
   const [confirmedShots, setConfirmedShots] = useState<Record<string, boolean>>({})
   const [regenId, setRegenId] = useState<string | null>(null)
   const [regenNote, setRegenNote] = useState<{ id: string; text: string; error: boolean } | null>(null)
+  const [askGpu, gpuConfirmNode] = useGpuConfirm()
   // FE-1：後端鏡頭載入狀態；本機編輯後 dirty=true 標「未存檔」（本版不新增存檔 API）。
   const [backendLoaded, setBackendLoaded] = useState(false)
   const [beats, setBeats] = useState<BeatTable>({ status: 'not_built', revision: 0, beats: [] })
@@ -240,8 +242,9 @@ export default function DirectorConsolePage() {
     if (projectId == null || batch?.busy) return
     const body = buildBatchRenderBody(planRequestFor(shots))
     if (!body) { setBatch({ busy: false, text: '沒有可用的影片模型，無法批次出片。', error: true }); return }
-    if (!window.confirm(`背景批次出片會依序使用 GPU 生成 ${body.shots.length} 鏡，確定嗎？`)) return
-    const pid = projectId
+    void askGpu(`背景批次出片會依序使用 GPU 生成 ${body.shots.length} 鏡。`).then((ok) => { if (ok) startBatch(body, projectId) })
+  }
+  const startBatch = (body: NonNullable<ReturnType<typeof buildBatchRenderBody>>, pid: number) => {
     const show = (job: BatchJob) => {
       setShots((cur) => applyBatchResults(cur, job.results))
       setBatch({ busy: !isBatchFinal(job), text: batchNote(job), error: job.status === 'failed' })
@@ -289,14 +292,17 @@ export default function DirectorConsolePage() {
     if (!shot || projectId == null || regenId) return
     const body = buildSingleShotRender(planRequestFor([{ ...shot, selected: true }]), shot.shot_no)
     if (!body) { setRegenNote({ id, text: '沒有可用的影片模型，無法重生成。', error: true }); return }
-    if (!window.confirm(`重生成鏡 ${shot.shot_no} 會使用 GPU（只送這一鏡），確定嗎？`)) return
+    void askGpu(`重生成鏡 ${shot.shot_no}（只送這一鏡）。`).then((ok) => { if (ok) startRegen(id, body) })
+  }
+  const startRegen = (id: string, body: NonNullable<ReturnType<typeof buildSingleShotRender>>) => {
+    if (projectId == null) return
     setRegenId(id)
     setRegenNote(null)
     setConfirmedShots((cur) => ({ ...cur, [id]: false }))
     renderDirectorShots(body)
       .then(() => fetchDirectorStatus(projectId))
       .then((v) => { setDirStatus(v); setRegenNote({ id, text: '已重生成，請檢查後確認。', error: false }) })
-      .catch(() => setRegenNote({ id, text: '重生成失敗，請稍後再試。', error: true }))
+      .catch((e) => setRegenNote({ id, text: regenErrorText(e), error: true }))
       .finally(() => setRegenId(null))
   }
   const runPlan = () => {
@@ -1045,6 +1051,7 @@ export default function DirectorConsolePage() {
         </GlobalBar>
         </>}
       </div>
+      {gpuConfirmNode}
     </AppShell>
   )
 }

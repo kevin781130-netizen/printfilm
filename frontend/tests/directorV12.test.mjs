@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { answerGpuConfirm } from './helpers/gpuConfirm.mjs'
 import {
   parseMvAnalysis, mvNote, buildBatchRenderBody, parseBatchJob, isBatchFinal, batchNote, applyBatchResults,
   parseActors, actorBodyFromCast, applyActorToCast, exportErrorText, parseExportMaster,
@@ -241,7 +242,7 @@ test('V12 背景批次出片：GPU 確認 → batch-render（confirm_gpu）→ �
   }))
   try {
     let asked = 0
-    h.dom.window.confirm = () => { asked += 1; return asked > 1 }
+    answerGpuConfirm(h.dom, () => { asked += 1; return asked > 1 })
     await mountPage(h)
     const go = document.querySelector('[data-testid="batch-render"]')
     const bar = document.querySelector('[data-testid="global-bar"]')

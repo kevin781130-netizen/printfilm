@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { answerGpuConfirm } from './helpers/gpuConfirm.mjs'
 import { buildSingleShotRender, confirmProgress, mediaRows, quotaLine } from '../src/lib/directorV4.ts'
 import { createVoicePreview } from '../src/lib/voicePreview.ts'
 
@@ -248,7 +249,7 @@ test('V4 頁面：重生成此鏡取消 GPU 確認就不送請求', async () => 
   })
   try {
     let asked = 0
-    h.dom.window.confirm = () => { asked += 1; return false }
+    answerGpuConfirm(h.dom, () => { asked += 1; return false })
     await mountPage(h)
     await click(h.dom, document.querySelector('[data-testid="regen-shot"]'))
     assert.equal(asked, 1)
@@ -266,7 +267,7 @@ test('V4 頁面：確認 GPU 後重生成只送該單鏡＋confirm_gpu，並重�
   })
   try {
     let asked = 0
-    h.dom.window.confirm = () => { asked += 1; return true }
+    answerGpuConfirm(h.dom, () => { asked += 1; return true })
     await mountPage(h)
     const card = document.querySelector('[data-testid="shot-card"]')
     await click(h.dom, card.querySelector('[data-testid="confirm-shot"]'))

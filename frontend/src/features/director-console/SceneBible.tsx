@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Plus, Sparkles, X } from 'lucide-react'
 import { generateDirectorScene } from '../../api/directorWorkflow'
 import { LIGHTINGS, SCENE_ANGLES, applyGeneratedScene, buildSceneGenBody, type SceneAngle, type SceneSlot } from '../../lib/directorV10'
+import { useGpuConfirm } from './GpuConfirm'
 import LocalFile, { type PickDirectorFile } from './LocalFile'
 
 type Props = { projectId: number | null; pick: PickDirectorFile; scenes: SceneSlot[]; onScenes: (next: SceneSlot[]) => void }
@@ -16,9 +17,13 @@ export default function SceneBible({ projectId, pick, scenes, onScenes }: Props)
   const [refUrl, setRefUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
+  const [askGpu, gpuNode] = useGpuConfirm()
   const run = () => {
     if (projectId == null || !desc.trim() || !name.trim() || busy) return
-    if (!window.confirm(`生成場景 ${slot} 無人空景會使用 GPU，確定嗎？`)) return
+    void askGpu(`生成場景 ${slot} 無人空景（${angle === 'main' ? '主景' : '反打角'}）。`).then((ok) => { if (ok) start() })
+  }
+  const start = () => {
+    if (projectId == null) return
     setBusy(true)
     setNote(null)
     generateDirectorScene(projectId, buildSceneGenBody({ slot, name, desc, lighting, angle, refUrl }))
@@ -97,6 +102,7 @@ export default function SceneBible({ projectId, pick, scenes, onScenes }: Props)
           </div>
         ))}
       </div>
+      {gpuNode}
     </div>
   )
 }

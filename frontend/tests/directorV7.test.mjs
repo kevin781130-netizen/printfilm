@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { answerGpuConfirm } from './helpers/gpuConfirm.mjs'
 import { CAST_VOICES, EMOTIONS, castVoice, asEmotion, withoutV7Fields } from '../src/lib/directorV7.ts'
 import { parseGeneratedScript } from '../src/lib/directorV6.ts'
 import { formatH3ShotPrompt } from '../src/lib/directorV5.ts'
@@ -218,7 +219,7 @@ test('V7 重生成：render 先帶鏡位＋情緒，422 降級拿掉鏡位情緒
     return new Response('{}', { status: 404 })
   }))
   try {
-    h.dom.window.confirm = () => true
+    answerGpuConfirm(h.dom, () => true)
     await mountPage(h)
     const card = document.querySelector('[data-testid="shot-card"]')
     const before = card.querySelector('.dc-card-text').value

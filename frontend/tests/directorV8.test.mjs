@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { answerGpuConfirm } from './helpers/gpuConfirm.mjs'
 
 import { syncCameraPrefixToScript, effectiveShotPrompt, emotionLabels } from '../src/lib/directorV8.ts'
 import { buildPlanRequest } from '../src/lib/directorWorkflow.ts'
@@ -116,7 +117,7 @@ test('V8 自動拆鏡後自動逐句合成台詞塞進音訊 1/2，render 帶 au
     return new Response('{}', { status: 404 })
   }))
   try {
-    h.dom.window.confirm = () => true
+    answerGpuConfirm(h.dom, () => true)
     await mountPage(h)
     await setValue(h.dom, document.querySelector('#dc-script'), '便利店重逢')
     await click(h.dom, document.querySelector('[data-testid="auto-shot"]'))

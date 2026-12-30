@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Sparkles, X } from 'lucide-react'
 import { generateDirectorCharacter } from '../../api/directorWorkflow'
 import { buildCharGenBody, charGenMode, parseGeneratedCharacter, type GeneratedCharacter } from '../../lib/directorV9'
+import { useGpuConfirm } from './GpuConfirm'
 import LocalFile, { type PickDirectorFile } from './LocalFile'
 
 /** W4170：角色鎖臉前的「生成角色三視圖」：選槽＋名稱＋外觀描述 → GPU 確認 → 回填該角色頭肩與三視圖。預設收合。 */
@@ -12,9 +13,13 @@ export default function CharGen({ projectId, onDone, pick }: { projectId: number
   const [refUrl, setRefUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
+  const [askGpu, gpuNode] = useGpuConfirm()
   const run = () => {
     if (projectId == null || !desc.trim() || busy) return
-    if (!window.confirm(`生成角色 ${slot} 三視圖會使用 GPU，確定嗎？`)) return
+    void askGpu(`生成角色 ${slot} 三視圖（2304×1536＋1024×1024）。`).then((ok) => { if (ok) start() })
+  }
+  const start = () => {
+    if (projectId == null) return
     setBusy(true)
     setNote(null)
     generateDirectorCharacter(projectId, buildCharGenBody({ slot, name, desc, refUrl }))
@@ -58,6 +63,7 @@ export default function CharGen({ projectId, onDone, pick }: { projectId: number
       </button>
       {note && <small className={note.error ? 'dc-note is-error' : 'dc-note'} role="status" data-testid="chargen-note">{note.text}</small>}
       </div>
+      {gpuNode}
     </details>
   )
 }
