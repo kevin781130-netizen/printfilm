@@ -1277,3 +1277,27 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-card-scene select { font: inherit; font-size: 12px; padding: 2px 4px; max-width: 120px; }
 .dc-card-reverse { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .dc-tile-badge.is-scene { background: #b26a00; color: #fff; }
+
+/* W4184 V12 吸收：演員庫、白模清單、批次備註、母帶連結、外部 API 卡 */
+.dc-mini-btn { padding: 2px 8px; font-size: 12px; border: 1px solid var(--dc-line, #3a3f4b); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; white-space: nowrap; }
+.dc-mini-btn:disabled { opacity: .5; cursor: default; }
+.dc-actor-list, .dc-blocking-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; max-height: 220px; overflow: auto; }
+.dc-actor-list li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.dc-actor-list strong { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-blocking-list button { width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-batch-note { font-size: 12px; opacity: .85; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-export-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 12px; }
+.dc-episode-dl { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dc-ext-api { margin-top: 12px; }
+.dc-ext-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 10px; align-items: center; margin-top: 8px; }
+.dc-ext-grid input, .dc-ext-grid select { min-width: 0; }
+.dc-cast-save { margin-top: 4px; }
+/* 「帶入白模」放在 64px 標籤欄內：改直排避免溢出蓋到素材格 */
+.dc-strip-row[data-kind='video'] .dc-row-label { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.dc-row-label .dc-mini-btn { padding: 1px 4px; font-size: 11px; font-weight: 600; max-width: 64px; }
+.dc-strip-row > .dc-blocking-list, .dc-strip-row > [data-testid='blocking-note'] { grid-column: 2; }
+.dc-actor-list img { width: 40px; height: 40px; flex: 0 0 40px; object-fit: cover; border-radius: 8px; border: 1px solid var(--dc-line); }
+.dc-actor-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.dc-actor-meta small { font-size: 11px; color: var(--dc-sub); }
+.dc-actor-list select { width: auto; min-width: 0; font-size: 12px; }
+.dc-actor-list .dc-tile-x.is-inline { position: static; }

@@ -2,6 +2,7 @@ import { Cpu, Film, Image as ImageIcon, Mic } from 'lucide-react'
 import type { ModelOverview } from '../../lib/modelOptions'
 import { setLoraWeight, toggleLora, type DirectorSettings, type LoraPick } from '../../lib/directorV6'
 import SkillCard from './SkillCard'
+import ExtApiCard from './ExtApiCard'
 import { ModelCapabilityField, type ModelPanelStatus } from './ModelSettingsPanel'
 
 type LoraState = { image: string[]; video: string[]; status: 'loading' | 'ready' | 'error' }
@@ -78,6 +79,7 @@ export default function ModelsPage({ overview, status, error, onSelect, onToggle
           {field('upscale', '超分')}
         </article>
         <SkillCard />
+        <ExtApiCard />
       </div>
     </section>
   )

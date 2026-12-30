@@ -1,6 +1,6 @@
 import LocalFile, { type PickDirectorFile } from './LocalFile'
 import type { ReactNode } from 'react'
-import { ChevronDown, ChevronUp, Film, Music, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Film, Layers, Music, X } from 'lucide-react'
 
 type Props = {
   pick: PickDirectorFile
@@ -10,6 +10,11 @@ type Props = {
   onMusicUrl: (v: string) => void
   musicName?: string
   onAssemble: () => void
+  /** W4184：長劇背景批次出片（組裝成片左側）＋行內進度。 */
+  onBatch?: () => void
+  batchBusy?: boolean
+  batchNote?: string | null
+  batchError?: boolean
   assembleStatus: 'idle' | 'loading' | 'failed' | 'done'
   canAssemble: boolean
   expanded: boolean
@@ -41,6 +46,8 @@ export default function GlobalBar(p: Props) {
         </div>
         <div className="dc-bar-actions">
           {p.confirmLabel && <span className={p.confirmComplete ? 'dc-confirm-progress is-ok' : 'dc-confirm-progress'} data-testid="confirm-progress" title={p.confirmComplete ? '全部鏡頭已確認，可以組裝' : '建議逐鏡確認後再組裝'}>{p.confirmLabel}</span>}
+          {p.batchNote && <span className={p.batchError ? 'dc-batch-note is-error' : 'dc-batch-note'} role="status" data-testid="batch-note">{p.batchNote}</span>}
+          {p.onBatch && <button type="button" className="pf-btn pf-btn-ghost" onClick={p.onBatch} disabled={p.batchBusy} data-testid="batch-render"><Layers size={16} aria-hidden /> {p.batchBusy ? '批次出片中…' : '背景批次出片'}</button>}
           <button type="button" className="pf-btn pf-btn-lime" onClick={p.onAssemble} disabled={!p.canAssemble || p.assembleStatus === 'loading'} data-testid="assemble"><Film size={16} aria-hidden /> {p.assembleStatus === 'loading' ? '組裝中…' : '組裝成片'}</button>
           <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={p.expanded} onClick={p.onToggleExpanded} data-testid="bar-toggle">
             {p.expanded ? <>收起 <ChevronDown size={16} aria-hidden /></> : <>成片預覽 <ChevronUp size={16} aria-hidden /></>}

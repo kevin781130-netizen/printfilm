@@ -1,4 +1,5 @@
 import type { PickDirectorFile } from './LocalFile'
+import type { BlockingClip } from '../../lib/directorV12'
 import type { SceneSlot, ShotScene } from '../../lib/directorV10'
 import { OUTPUT_MODES, type OutputMode } from '../../lib/directorWorkflow'
 import { CheckCircle2, Dices, Lock, Plus, RotateCcw, Trash2 } from 'lucide-react'
@@ -15,6 +16,8 @@ import { FOLLOW_BLOCKOUT, FOLLOW_BLOCKOUT_LABEL, FOLLOW_HINT, blockoutFollowedFi
 type GrammarPatch = Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>
 
 type Props = {
+  /** W4184：影片列「帶入白模」讀取本專案白模產物。 */
+  fetchBlocking?: () => Promise<BlockingClip[]>
   /** W4176：每鏡綁定場景（0＝無場景）與可用場景（有主景才可選）。 */
   sceneOf?: (id: string) => ShotScene
   scenes?: readonly SceneSlot[]
@@ -59,7 +62,7 @@ type Props = {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
+export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
@@ -109,7 +112,7 @@ export default function ShotStage({ sceneOf, scenes, onScene, shots, media, onGr
             )}
             {!musicVideo && <ShotDialogue shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice}
               onLines={(lines) => onDialogues(shot.id, lines)} onCommit={(i) => onCommitLine(shot.id, i)} />}
-            <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} />
+            <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} fetchBlocking={fetchBlocking} />
             {(() => {
               const items = media[shot.id] ?? []
               const followed = blockoutFollowedFields(shot, items)

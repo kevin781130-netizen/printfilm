@@ -1,4 +1,5 @@
 import LocalFile, { type PickDirectorFile } from './LocalFile'
+import { placeBlockingClip, type BlockingClip } from '../../lib/directorV12'
 import { useRef, useState } from 'react'
 import { Lock, Music2, Pause, Plus, X } from 'lucide-react'
 import { addMedia, removeMedia, type MediaItem, type MediaKind } from '../../lib/shotMedia'
@@ -10,6 +11,8 @@ type Props = {
   shotNo: number
   items: MediaItem[]
   onChange: (items: MediaItem[]) => void
+  /** W4184：讀取本專案 Blender 白模產物（影片列「帶入白模」）。 */
+  fetchBlocking?: () => Promise<BlockingClip[]>
 }
 
 const shortName = (url: string) => (url.split('?')[0].split('/').pop() || url).replace(/\.[a-z0-9]+$/i, '').slice(0, 8)
@@ -35,8 +38,23 @@ function Thumb({ item }: { item: MediaItem }) {
 }
 
 /** 單鏡素材：圖片／音訊／影片三排，已放縮圖往右排，緊貼右邊一格 + 直接開本機選檔；單排或合計滿額時 + 鎖死變灰。 */
-export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOnly }: Props) {
+export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOnly, fetchBlocking }: Props) {
   const [error, setError] = useState<string | null>(null)
+  const [clips, setClips] = useState<BlockingClip[] | null>(null)
+  const [blockNote, setBlockNote] = useState<string | null>(null)
+  const loadBlocking = () => {
+    if (!fetchBlocking) return
+    setBlockNote(null)
+    setClips(null)
+    fetchBlocking().then((list) => { if (list.length) setClips(list); else setBlockNote('尚無 Blender 白模產物') }).catch(() => setBlockNote('讀取白模產物失敗，請稍後再試'))
+  }
+  const applyClip = (clip: BlockingClip) => {
+    const res = placeBlockingClip(itemsRef.current, clip)
+    setClips(null)
+    if (!res.ok) { setError(res.reason ?? null); return }
+    setError(null)
+    onChange(res.items)
+  }
   const itemsRef = useRef(items)
   itemsRef.current = items
 
@@ -53,7 +71,9 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
       <p className="dc-strip-quota" data-testid={`media-quota-${shotNo}`}>{quotaLine(items)}</p>
       {mediaRows(items).map((row) => (
         <div key={row.kind} className="dc-strip-row" data-kind={row.kind} data-testid={`media-row-${shotNo}-${row.kind}`}>
-          <span className="dc-row-label">{row.label} {row.count}/{row.limit}</span>
+          <span className="dc-row-label">{row.label} {row.count}/{row.limit}
+            {row.kind === 'video' && fetchBlocking && <button type="button" className="dc-mini-btn" data-testid="blocking-pick" onClick={loadBlocking}>帶入白模</button>}
+          </span>
           <ul className="dc-strip-tiles" aria-label={`鏡 ${shotNo} ${row.label}`}>
             {row.items.map((it) => (
               <li key={it.id} className={`dc-tile${it.origin === 'character_auto' ? ' is-auto' : ''}`} data-kind={it.kind}>
@@ -72,7 +92,11 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
               </LocalFile>
             </li>
           </ul>
-          {row.kind === 'video' && <small className="dc-row-hint">影片 1 可放 Blender 白模走位（預留）</small>}
+          {row.kind === 'video' && clips && <ul className="dc-blocking-list" aria-label={`鏡 ${shotNo} 白模產物`}>
+            {clips.map((c) => <li key={c.url}><button type="button" className="dc-chip" data-testid="blocking-clip" title={c.url} onClick={() => applyClip(c)}>{c.name}</button></li>)}
+          </ul>}
+          {row.kind === 'video' && blockNote && <small className="dc-note" role="status" data-testid="blocking-note">{blockNote}</small>}
+          {row.kind === 'video' && !clips && !blockNote && <small className="dc-row-hint">影片 1 可放 Blender 白模走位</small>}
         </div>
       ))}
       {items.some((it) => it.url.startsWith('blob:')) && <p className="dc-hint">未上傳的檔案僅供本機預覽。</p>}
