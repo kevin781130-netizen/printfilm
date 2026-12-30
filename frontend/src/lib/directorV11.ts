@@ -154,7 +154,7 @@ export function parseWorkspace(raw: unknown, voiceFor: (slot: 1 | 2 | 3) => stri
       })
   }
   const cast = Array.isArray(w.cast) ? w.cast.map(obj).filter((c): c is Record<string, unknown> => !!c && !!str(c.id)).slice(0, 3)
-    .map((c) => ({ id: str(c.id), name: str(c.name) || str(c.id), head: keepOrEmpty(c.head), sheet: keepOrEmpty(c.sheet), enabled: c.enabled !== false, ...(str(c.voice) ? { voice: str(c.voice) } : {}) })) : null
+    .map((c) => ({ id: str(c.id), name: str(c.name) || str(c.id), head: keepOrEmpty(c.head), sheet: keepOrEmpty(c.sheet), enabled: c.enabled !== false, ...(str(c.voice) ? { voice: str(c.voice) } : {}), ...(c.voiceLocked === true ? { voiceLocked: true } : {}) })) : null
   const scenes = Array.isArray(w.scenes) ? ([1, 2, 3] as const).map((n) => {
     const c = w.scenes ? (w.scenes as unknown[]).map(obj).find((x) => x && Number(x.slot) === n) : null
     return { slot: n, name: str(c?.name), lighting: str(c?.lighting) || '自然日景', main: keepOrEmpty(c?.main), reverse: keepOrEmpty(c?.reverse) }

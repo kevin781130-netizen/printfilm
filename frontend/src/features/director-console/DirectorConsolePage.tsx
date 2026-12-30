@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import ModelsPage from './ModelsPage'
 import StrataGenerate from './StrataGenerate'
-import { asEmotion, castVoice } from '../../lib/directorV7'
+import { asEmotion } from '../../lib/directorV7'
+import { engineKey, parseVoiceList, reconcileCastVoices, resolveVoice, voiceLabel, voicesForEngine, type Voice } from '../../lib/directorVoices'
 import { effectiveShotPrompt, skillPromptsOf, syncCameraPrefixToScript } from '../../lib/directorV8'
 import { parseSkillState } from '../../lib/directorSkill'
 import { VIEW_LABELS, applyGeneratedScript, loadSettings, parseGeneratedScript, parseLoraList, parseView, randomSeed, settingsKey, type DirectorSettings, type DirectorView } from '../../lib/directorV6'
@@ -72,7 +73,7 @@ import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
 import { useGpuConfirm, regenErrorText } from './GpuConfirm'
-import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, fetchDirectorSkill, fetchDirectorWorkspace, saveDirectorWorkspace, type DirectorPlanResult } from '../../api/directorWorkflow'
+import { fetchTtsVoices, assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, fetchDirectorSkill, fetchDirectorWorkspace, saveDirectorWorkspace, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelection, effectiveSelections } from '../../lib/modelOptions'
 import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
@@ -177,6 +178,23 @@ export default function DirectorConsolePage() {
   const ttsCap = models.capabilities.find((c) => c.capability === 'tts')
   const ttsEngine = ttsCap ? effectiveSelection(ttsCap).id : null
   const preview = useVoicePreview(ttsEngine)
+  // W4191：聲線清單跟著 TTS 引擎換。先放內建表（source=pending），後端回應後完全改用後端清單；後端沒有／離線則定案用內建表。
+  const [voiceList, setVoiceList] = useState<{ engine: string; voices: Voice[]; source: 'pending' | 'backend' | 'fallback' }>(() => ({ engine: engineKey(ttsEngine), voices: voicesForEngine(ttsEngine), source: 'pending' }))
+  const voices = voiceList.voices
+  const [voiceNote, setVoiceNote] = useState<string | null>(null)
+  // 模型設定讀取結束（成功或失敗）前，ttsEngine 只是預設值，不能拿它的清單去改角色聲線。
+  const [modelsSettled, setModelsSettled] = useState(false)
+  useEffect(() => {
+    const engine = engineKey(ttsEngine)
+    setVoiceList({ engine, voices: voicesForEngine(ttsEngine), source: 'pending' })
+    if (!ttsEngine) { setVoiceList({ engine, voices: voicesForEngine(ttsEngine), source: 'fallback' }); return }
+    const ctl = new AbortController()
+    fetchTtsVoices(ttsEngine, ctl.signal)
+      .then((raw) => parseVoiceList(raw))
+      .catch(() => null)
+      .then((list) => { if (!ctl.signal.aborted) setVoiceList({ engine, voices: list ?? voicesForEngine(ttsEngine), source: list ? 'backend' : 'fallback' }) })
+    return () => ctl.abort()
+  }, [ttsEngine])
   const [modelStatus, setModelStatus] = useState<ModelPanelStatus>('fallback')
   const [modelError, setModelError] = useState<string | null>(null)
 
@@ -435,16 +453,19 @@ export default function DirectorConsolePage() {
     if (!projectId) return
     let cancelled = false
     setModelStatus('loading')
+    setModelsSettled(false)
     void fetchModelOptions(projectId)
       .then((overview) => {
         if (cancelled) return
         setModels(overview)
         setModelStatus('ready')
+        setModelsSettled(true)
       })
       .catch(() => {
         if (cancelled) return
         setModels(DEFAULT_MODEL_OVERVIEW)
         setModelStatus('fallback')
+        setModelsSettled(true)
       })
     return () => {
       cancelled = true
@@ -707,7 +728,7 @@ export default function DirectorConsolePage() {
     let live = true
     void fetchDirectorWorkspace(projectId).then((raw) => {
       if (!live) return
-      const r = parseWorkspace(raw, (slot) => castVoice(undefined, slot))
+      const r = parseWorkspace(raw, (slot) => resolveVoice(undefined, voices, slot))
       if (r) applyWorkspace(r)
       setHydrated(projectId)
     })
@@ -740,7 +761,17 @@ export default function DirectorConsolePage() {
   const confirm = confirmProgress(shots, confirmedShots)
   const castRefs: CastRef[] = cast.filter((c) => c.enabled).map((c, i) => ({ slot: i + 1, name: `角色 ${i + 1}`, urls: [c.head, c.sheet].filter(Boolean) }))
   // W4161：台詞聲線一律取頂部角色卡鎖定的純聲線（沒選＝該角色預設），不再有旁白聲線。
-  const defaultVoice = (slot: RoleSlot) => { const c = cast.filter((x) => x.enabled)[slot - 1]; return castVoice(c?.voice, c ? cast.indexOf(c) + 1 : slot) }
+  const defaultVoice = (slot: RoleSlot) => { const c = cast.filter((x) => x.enabled)[slot - 1]; return resolveVoice(c?.voice, voices, c ? cast.indexOf(c) + 1 : slot) }
+  /** W4191：台詞列顯示「沿用角色 N（已鎖定）：聲線名稱」。 */
+  const voiceInfo = (slot: RoleSlot) => { const c = cast.filter((x) => x.enabled)[slot - 1]; return { label: voiceLabel(defaultVoice(slot), voices), locked: !!c?.voiceLocked } }
+  // W4191：聲線清單定案後，聲線不在新清單的角色換成第一項並解除鎖定。
+  useEffect(() => {
+    if (!modelsSettled || voiceList.source === 'pending' || voiceList.engine !== engineKey(ttsEngine)) return
+    const r = reconcileCastVoices(cast, voiceList.voices)
+    if (!r.changed.length) return
+    setCast(r.cast)
+    setVoiceNote(`語音模型已換，${r.changed.join('、')} 的聲線改成「${voiceList.voices[0].label}」，原鎖定已解除。`)
+  }, [voiceList, cast, modelsSettled, ttsEngine])
   function h3ForShot(shot: DirectorShot) {
     return formatH3ShotPrompt({
       shotNo: shot.shot_no, narration: shot.narration, media: shotMedia[shot.id] ?? [], cast: castRefs,
@@ -768,14 +799,16 @@ export default function DirectorConsolePage() {
         const r = applyGeneratedScript(gen, defaultVoice)
         editShots(r.shots)
         setScript(r.script)
-        setShotMedia({})
+        // W4191：拆完若已有啟用且有圖的角色，順手貼合一次（跳過空鏡、守上限）。
+        const fit = castUrls.length ? fitCharacterRefs({}, r.shots, castUrls) : null
+        setShotMedia(fit ? fit.media : {})
         setInherit({})
             setSeeds({})
         setConfirmedShots({})
         setDialogues(r.dialogues)
         setSkillPrompts(skillPromptsOf(raw, r.shots))
         setShotScenes(Object.fromEntries(Object.entries(sceneSlotsOf(raw, r.shots)).map(([id, slot]) => [id, { slot, reverse: false }])))
-        const head = `已自動拆成 ${r.shots.length} 鏡，畫面腳本、台詞情緒與鏡位都已填入`
+        const head = `已自動拆成 ${r.shots.length} 鏡，畫面腳本、台詞情緒與鏡位都已填入${fit?.fittedShots ? `，已自動貼合角色圖 ${fit.fittedShots} 鏡` : ''}`
         setStrataNote({ text: `${head}，可直接微調。`, error: false })
         if (outputMode !== 'mv') void autoFillDialogueAudio(r.shots, r.dialogues, head)
       })
@@ -919,6 +952,8 @@ export default function DirectorConsolePage() {
                 onRemove={(id) => setCast((cur) => removeCast(cur, id))}
                 preview={preview}
                 onSaveActor={saveActor}
+                voices={voices}
+                voiceNote={voiceNote}
               />
               </>
             }
@@ -940,6 +975,7 @@ export default function DirectorConsolePage() {
             onMedia={onMedia}
             castCount={castRefs.length}
             defaultVoice={defaultVoice}
+            voiceInfo={voiceInfo}
             dialogues={dialogues}
             onDialogues={(id, lines) => setDialogues((cur) => ({ ...cur, [id]: lines }))}
             onCommitLine={(id, i) => void commitLine(id, i)}

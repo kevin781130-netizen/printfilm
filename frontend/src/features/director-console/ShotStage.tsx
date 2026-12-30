@@ -38,6 +38,7 @@ type Props = {
   onMedia: (id: string, items: MediaItem[]) => void
   castCount: number
   defaultVoice: (slot: RoleSlot) => string
+  voiceInfo?: (slot: RoleSlot) => { label: string; locked: boolean }
   dialogues: Readonly<Record<string, DialogueRow[]>>
   onDialogues: (id: string, lines: DialogueRow[]) => void
   onCommitLine: (id: string, index: number) => void
@@ -62,7 +63,7 @@ type Props = {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
+export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, voiceInfo, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
@@ -110,7 +111,7 @@ export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, sho
                 <pre className="dc-skill-prompt" data-testid="skill-prompt">{promptFor(shot)}</pre>
               </details>
             )}
-            {!musicVideo && <ShotDialogue shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice}
+            {!musicVideo && <ShotDialogue shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice} voiceInfo={voiceInfo}
               onLines={(lines) => onDialogues(shot.id, lines)} onCommit={(i) => onCommitLine(shot.id, i)} />}
             <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} fetchBlocking={fetchBlocking} />
             {(() => {

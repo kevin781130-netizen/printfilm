@@ -4,7 +4,7 @@ import { mergeParsedShots } from './shotMedia.ts'
 import type { BeatTable } from './shotGrammar.ts'
 
 export const MAX_CAST = 3
-export type CastSlot = { id: string; name: string; head: string; sheet: string; enabled: boolean; voice?: string }
+export type CastSlot = { id: string; name: string; head: string; sheet: string; enabled: boolean; voice?: string; voiceLocked?: boolean }
 
 const okUrl = (u: unknown): u is string => typeof u === 'string' && u.startsWith('/static/')
 

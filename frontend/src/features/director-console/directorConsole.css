@@ -1319,3 +1319,14 @@ body:has(.dc-page) .pf-wx-fab-root {
 /* W4189 音訊格：徽章不擋點擊，整格可點 */
 .dc-tile-badge { pointer-events: none; }
 .dc-tile-audio { width: 100%; height: 100%; border: 0; background: transparent; cursor: pointer; justify-content: center; }
+
+/* W4191 聲線鎖定 */
+.dc-voice-lock { gap: 4px; }
+.dc-voice-lock.is-locked { border-color: #16a34a; background: #dcfce7; color: #166534; font-weight: 800; }
+.dc-cast-voice select:disabled { background: #f3f4f6; color: #374151; cursor: not-allowed; }
+.dc-line-voice { flex-basis: 100%; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #6b7280; }
+.dc-line-voice.is-locked { color: #166534; font-weight: 700; }
+.dc-voice-note { flex-basis: 100%; }
+/* 聲線列：下拉獨占一行（長聲線名不截斷），試聽與鎖定在下一行，角色卡維持原寬並排 */
+.dc-cast-voice { flex-wrap: wrap; max-width: 196px; }
+.dc-cast-voice select { flex: 1 1 100%; width: 100%; font-size: 12px; text-overflow: ellipsis; }

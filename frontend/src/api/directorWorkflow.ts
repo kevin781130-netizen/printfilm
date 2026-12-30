@@ -143,3 +143,8 @@ export function uploadDirectorSkill(file: File): Promise<unknown> {
   form.append('file', file)
   return request<unknown>('/api/director-workflow/skill/upload', { method: 'POST', body: form })
 }
+
+/** W4191：該 TTS 引擎支援的聲線（後端 W4190）。回原始 JSON，由 parseVoiceList 驗格式。 */
+export function fetchTtsVoices(engine: string, signal?: AbortSignal): Promise<unknown> {
+  return request(`/api/director-workflow/tts-voices?engine=${encodeURIComponent(engine)}`, { signal })
+}
