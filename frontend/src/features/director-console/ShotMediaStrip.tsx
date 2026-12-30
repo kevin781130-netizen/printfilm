@@ -2,9 +2,10 @@ import LocalFile, { type PickDirectorFile } from './LocalFile'
 import { placeBlockingClip, type BlockingClip } from '../../lib/directorV12'
 import { useRef, useState } from 'react'
 import { Lock, Pause, Play, Plus, X } from 'lucide-react'
-import { addMedia, removeMedia, type MediaItem, type MediaKind } from '../../lib/shotMedia'
+import { addMedia, removeMedia, MEDIA_KIND_LABELS, type MediaItem, type MediaKind } from '../../lib/shotMedia'
 import { mediaRows, quotaLine } from '../../lib/directorV4'
 import { dialogueBadge } from '../../lib/directorV5'
+import type { MediaLibraryItem } from '../../api/drama'
 
 type Props = {
   pick?: PickDirectorFile
@@ -13,6 +14,8 @@ type Props = {
   onChange: (items: MediaItem[]) => void
   /** W4184：讀取本專案 Blender 白模產物（影片列「帶入白模」）。 */
   fetchBlocking?: () => Promise<BlockingClip[]>
+  /** W4219 漫劇 P4：僅在有傳入時顯示「既有素材」按鈕；點擊才打 GET /api/drama/library-assets（預設零請求）。 */
+  fetchLibraryAssets?: () => Promise<MediaLibraryItem[]>
 }
 
 const shortName = (url: string) => (url.split('?')[0].split('/').pop() || url).replace(/\.[a-z0-9]+$/i, '').slice(0, 8)
@@ -51,10 +54,26 @@ function Thumb({ item }: { item: MediaItem }) {
 }
 
 /** 單鏡素材：圖片／音訊／影片三排，已放縮圖往右排，緊貼右邊一格 + 直接開本機選檔；單排或合計滿額時 + 鎖死變灰。 */
-export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOnly, fetchBlocking }: Props) {
+export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOnly, fetchBlocking, fetchLibraryAssets }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [clips, setClips] = useState<BlockingClip[] | null>(null)
   const [blockNote, setBlockNote] = useState<string | null>(null)
+  // W4219 漫劇 P4：既有素材——點擊才載入（預設零請求）；404／空清單友善提示；加入遵守 9/3/3 與 12 上限。
+  const [libAssets, setLibAssets] = useState<MediaLibraryItem[] | null>(null)
+  const [libNote, setLibNote] = useState<string | null>(null)
+  const loadLibrary = () => {
+    if (!fetchLibraryAssets) return
+    setLibNote(null)
+    setLibAssets(null)
+    fetchLibraryAssets()
+      .then((list) => { if (list.length) setLibAssets(list); else setLibNote('尚無既有資產') })
+      .catch(() => setLibNote('尚無既有資產'))
+  }
+  const applyLibraryAsset = (asset: MediaLibraryItem) => {
+    const url = asset.url || asset.cover || ''
+    if (!url) { setError('這個素材沒有可用位址'); return }
+    push(asset.media_kind, url, asset.name || '既有素材')
+  }
   const loadBlocking = () => {
     if (!fetchBlocking) return
     setBlockNote(null)
@@ -81,7 +100,9 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
 
   return (
     <div className="dc-strip" data-testid={`media-strip-${shotNo}`}>
-      <p className="dc-strip-quota" data-testid={`media-quota-${shotNo}`}>{quotaLine(items)}</p>
+      <p className="dc-strip-quota" data-testid={`media-quota-${shotNo}`}>{quotaLine(items)}
+        {fetchLibraryAssets && <button type="button" className="dc-mini-btn" data-testid="library-pick" onClick={loadLibrary}>既有素材</button>}
+      </p>
       {mediaRows(items).map((row) => (
         <div key={row.kind} className="dc-strip-row" data-kind={row.kind} data-testid={`media-row-${shotNo}-${row.kind}`}>
           <span className="dc-row-label">{row.label} {row.count}/{row.limit}
@@ -112,6 +133,14 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
           {row.kind === 'video' && !clips && !blockNote && <small className="dc-row-hint">影片 1 可放 Blender 白模走位</small>}
         </div>
       ))}
+      {libAssets && <ul className="dc-library-list" aria-label={`鏡 ${shotNo} 既有素材`} data-testid="library-list">
+        {libAssets.map((a) => <li key={a.key}>
+          <button type="button" className="dc-chip" data-testid="library-asset" title={`${MEDIA_KIND_LABELS[a.media_kind] ?? a.media_kind} ${a.name ?? ''}`} onClick={() => applyLibraryAsset(a)}>
+            ＋{MEDIA_KIND_LABELS[a.media_kind] ?? a.media_kind} {a.name || '素材'}
+          </button>
+        </li>)}
+      </ul>}
+      {libNote && <small className="dc-note" role="status" data-testid="library-note">{libNote}</small>}
       {items.some((it) => it.url.startsWith('blob:')) && <p className="dc-hint">未上傳的檔案僅供本機預覽。</p>}
       {error && <p className="dc-note is-error" role="alert">{error}</p>}
     </div>

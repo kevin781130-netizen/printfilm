@@ -1,10 +1,17 @@
 /** W4184：導演台 V12 吸收的 5 項後端能力（/api/director-workflow/*，見 backend/app/api/director_absorb.py）。 */
 import { createJsonRequester } from './client'
 import { parseActors, parseBatchJob, parseBlockingClips, parseExportMaster, parseMvAnalysis, type Actor, type BatchJob, type BlockingClip, type ExportMaster, type MvAnalysis } from '../lib/directorV12'
+import { dramaApi, type MediaLibraryItem } from './drama'
 
 const request = createJsonRequester()
 const pid = (n: number) => encodeURIComponent(String(n))
 const shape = () => new Error('後端回應格式不符')
+
+/** W4219 漫劇 P4：既有資產目錄（唯讀 GET /api/drama/library-assets）；僅點擊「既有素材」時才打。 */
+export async function fetchDirectorLibraryAssets(): Promise<MediaLibraryItem[]> {
+  const page = await dramaApi.listLibraryAssets({ type: 'all', page: 1, pageSize: 12 })
+  return Array.isArray(page.items) ? page.items : []
+}
 
 export async function analyzeMvAudio(audioUrl: string, bpmHint?: number): Promise<MvAnalysis> {
   const body = { audio_url: audioUrl, ...(bpmHint && bpmHint >= 30 && bpmHint <= 300 ? { bpm_hint: bpmHint } : {}) }

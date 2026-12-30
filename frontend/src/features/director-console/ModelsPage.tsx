@@ -1,6 +1,7 @@
 import { Cpu, Film, Image as ImageIcon, Mic } from 'lucide-react'
 import type { ModelOverview } from '../../lib/modelOptions'
 import { setLoraWeight, toggleLora, type DirectorSettings, type LoraPick } from '../../lib/directorV6'
+import { DRAMA_RES_OPTIONS, type DramaAspectRatio, type DramaResolution } from '../../lib/dramaProjectOutputSettings'
 import SkillCard from './SkillCard'
 import ExtApiCard from './ExtApiCard'
 import { ModelCapabilityField, type ModelPanelStatus } from './ModelSettingsPanel'
@@ -70,6 +71,23 @@ export default function ModelsPage({ overview, status, error, onSelect, onToggle
         <article className="dc-model-card">
           <h2><Film size={18} aria-hidden /> 影片模型（可複選）</h2>
           {field('video', '主影片模型')}
+          {/* W4219 漫劇 P1：輸出畫幅與解析度（複用漫劇純函式；隨 DirectorSettings 持久化，重整不遺失）。 */}
+          <div className="dc-adv-actions">
+            <label className="dc-field">輸出畫幅
+              <select data-testid="output-ratio" value={settings.aspectRatio} aria-label="輸出畫幅"
+                onChange={(e) => onSettings({ ...settings, aspectRatio: e.target.value as DramaAspectRatio })}>
+                <option value="9:16">9:16 豎屏短劇</option>
+                <option value="16:9">16:9 橫屏</option>
+                <option value="1:1">1:1 方屏</option>
+              </select>
+            </label>
+            <label className="dc-field">解析度
+              <select data-testid="output-resolution" value={settings.resolution} aria-label="解析度"
+                onChange={(e) => onSettings({ ...settings, resolution: e.target.value as DramaResolution })}>
+                {DRAMA_RES_OPTIONS.map((res) => <option key={res} value={res}>{res}</option>)}
+              </select>
+            </label>
+          </div>
           <LoraPicker kind="video" names={loras.video} picked={settings.videoLoras} status={loras.status} onChange={(videoLoras) => onSettings({ ...settings, videoLoras })} />
         </article>
         <article className="dc-model-card">

@@ -6,6 +6,7 @@ import { asCameraAngle, asCameraMovement, asShotSize, type CameraAngle, type Cam
 import { prefillShotParams } from './shotMedia.ts'
 import type { RoleSlot } from './directorV5.ts'
 import { asEmotion, type Emotion } from './directorV7.ts'
+import { pickDramaAspectRatio, pickDramaResolution, type DramaAspectRatio, type DramaResolution } from './dramaProjectOutputSettings.ts'
 
 export type DirectorView = 'drama' | 'mv' | 'models'
 export const VIEW_LABELS: Record<DirectorView, string> = { drama: 'AI 短劇', mv: 'AI MV', models: '模型自選設定' }
@@ -16,8 +17,9 @@ export function parseView(search: string): DirectorView {
 }
 
 export type LoraPick = { name: string; weight: number }
-export type DirectorSettings = { textBaseUrl: string; textModel: string; imageLoras: LoraPick[]; videoLoras: LoraPick[] }
-export const DEFAULT_SETTINGS: DirectorSettings = { textBaseUrl: 'http://127.0.0.1:1234/v1', textModel: '', imageLoras: [], videoLoras: [] }
+// W4219 漫劇 P1：輸出畫幅與解析度（複用 dramaProjectOutputSettings 純函式；隨 DirectorSettings 持久化）。
+export type DirectorSettings = { textBaseUrl: string; textModel: string; imageLoras: LoraPick[]; videoLoras: LoraPick[]; aspectRatio: DramaAspectRatio; resolution: DramaResolution }
+export const DEFAULT_SETTINGS: DirectorSettings = { textBaseUrl: 'http://127.0.0.1:1234/v1', textModel: '', imageLoras: [], videoLoras: [], aspectRatio: '9:16', resolution: '480p' }
 
 /** LoRA 強度夾在 0～2，取 0.05 刻度；非數字回 1。 */
 export function clampWeight(w: number): number {
@@ -64,6 +66,8 @@ export function loadSettings(store: Pick<Storage, 'getItem'> | null | undefined,
       textModel: typeof r.textModel === 'string' ? r.textModel : '',
       imageLoras: cleanLoras(r.imageLoras),
       videoLoras: cleanLoras(r.videoLoras),
+      aspectRatio: pickDramaAspectRatio({ aspect_ratio: r.aspectRatio }),
+      resolution: pickDramaResolution({ resolution: r.resolution }),
     }
   } catch { return DEFAULT_SETTINGS }
 }
