@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.services.h3_base_models import BASE_MODELS
+from app.services.h3_base_models import BASE_MODELS, IMAGE_BASE_MODELS
 from app.services.tts_engine_registry import DEFAULT_REGISTRY, TtsEngineRegistry
 from app.services.tts_production_gate import TtsGateError, assert_no_sapi
 from app.services.upscale_stage_protocol import registered_upscale_families
@@ -51,7 +51,10 @@ class ModelOption:
 
 _DEFAULT_OPTIONS: dict[str, tuple[ModelOption, ...]] = {
     "llm": (ModelOption("openai-compatible-router", "OpenAI 相容（邏輯模型路由）"),),
-    "image": (ModelOption("minimax-h3-image", "MiniMax-H3 Image（三視圖預設）"),),
+    "image": (
+        ModelOption("minimax-h3-image", "MiniMax-H3 Image（三視圖預設）"),
+        *(ModelOption(m.model_id, m.label, note=m.note) for m in IMAGE_BASE_MODELS),  # W4264：新三視圖底模可自選
+    ),
     "video": (
         ModelOption("minimax-h3-ref2va", "MiniMax-H3 Ref2VA"),
         ModelOption("minimax-h3-fl2va", "MiniMax-H3 FL2VA"),

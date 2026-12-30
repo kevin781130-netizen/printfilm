@@ -39,7 +39,15 @@ export const DEFAULT_MODEL_OVERVIEW: ModelOverview = {
   revision: 0,
   capabilities: [
     { capability: 'llm', selected: null, options: [{ id: 'openai-compatible-router', name: 'OpenAI 相容（邏輯模型路由）', available: true, note: '' }] },
-    { capability: 'image', selected: null, options: [{ id: 'minimax-h3-image', name: 'MiniMax-H3 Image（三視圖預設）', available: true, note: '' }] },
+    {
+      capability: 'image',
+      selected: null,
+      options: [
+        { id: 'minimax-h3-image', name: 'MiniMax-H3 Image（三視圖預設）', available: true, note: '' },
+        { id: 'fineview-h3i-v2', name: 'FineView H3I v2.0（寫實三視圖）', available: true, note: 'int8，寫實三視圖主力' },
+        { id: 'aisha-qwen-21-nsfw', name: 'Aisha Qwen 2.1（動漫／NSFW）', available: true, note: 'int8，動漫／NSFW 三視圖主力' },
+      ],
+    },
     {
       capability: 'video',
       selected: null,

@@ -22,7 +22,7 @@
   },
   "reference_media": [{"param": "reference_images", "node": "45", "input": "image", "required": true, "label": "參考圖 1"}],
   "lora_anchors": [{"id": "model", "kind": "model_only", "model": ["29", 0], "label": "Diffusion 模型（僅 MODEL）"}],
-  "lora_policy": {"mode": "declared", "compatible_loras": ["minimax_h3_pdmd_2nfe_comfyui.safetensors", "h3_character_swap_v1.5.safetensors"]},
+  "lora_policy": {"mode": "declared", "compatible_loras": ["minimax_h3_pdmd_2nfe_comfyui.safetensors", "h3_character_swap_v1.5.safetensors", "H3_Image_Fidelity_E10.safetensors", "superdetail_h3_v2.safetensors"]},
   "outputs": [{"node": "9", "kind": "image"}],
   "prompt": {
     "29": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_image_pruned_w4a8.safetensors", "weight_dtype": "default"}},

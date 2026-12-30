@@ -1,0 +1,230 @@
+{
+  "schema_version": 1,
+  "workflow_id": "aisha-qwen-21-nsfw.t2i",
+  "version": "1.0.0",
+  "name": "Aisha Qwen 2.1 文生圖（動漫／NSFW 三視圖）",
+  "runtime": "comfyui",
+  "task_category": "text_to_image",
+  "output_type": "image",
+  "model_family": "qwen-image-21",
+  "served_model_ids": [
+    "aisha-qwen-21-nsfw"
+  ],
+  "source": "W4264：Qwen Image 2.1 Turbo 文生圖（TextEncodeQwenImage21 精準節點，object_info 8188 實測存在）；未於 GPU 實跑驗證",
+  "required_models": [
+    {
+      "node": "1",
+      "input": "unet_name",
+      "role": "diffusion_model",
+      "folder": "diffusion_models"
+    },
+    {
+      "node": "2",
+      "input": "clip_name",
+      "role": "text_encoder",
+      "folder": "text_encoders"
+    },
+    {
+      "node": "3",
+      "input": "vae_name",
+      "role": "image_vae",
+      "folder": "vae"
+    }
+  ],
+  "parameters": {
+    "prompt": {
+      "type": "string",
+      "label": "提示詞",
+      "required": true,
+      "targets": [
+        [
+          "4",
+          "prompt"
+        ]
+      ],
+      "max_length": 7000
+    },
+    "seed": {
+      "type": "seed",
+      "label": "Seed",
+      "targets": [
+        [
+          "6",
+          "seed"
+        ]
+      ]
+    },
+    "steps": {
+      "type": "int",
+      "label": "步數",
+      "default": 8,
+      "min": 1,
+      "max": 60,
+      "advanced": true,
+      "targets": [
+        [
+          "6",
+          "steps"
+        ]
+      ]
+    },
+    "cfg": {
+      "type": "float",
+      "label": "CFG",
+      "default": 1.0,
+      "min": 1.0,
+      "max": 10.0,
+      "advanced": true,
+      "targets": [
+        [
+          "6",
+          "cfg"
+        ]
+      ]
+    },
+    "width": {
+      "type": "int",
+      "label": "寬",
+      "default": 1024,
+      "min": 512,
+      "max": 3104,
+      "multiple_of": 32,
+      "targets": [
+        [
+          "5",
+          "width"
+        ]
+      ]
+    },
+    "height": {
+      "type": "int",
+      "label": "高",
+      "default": 1024,
+      "min": 512,
+      "max": 3104,
+      "multiple_of": 32,
+      "targets": [
+        [
+          "5",
+          "height"
+        ]
+      ]
+    }
+  },
+  "reference_media": [],
+  "lora_anchors": [
+    {
+      "id": "model",
+      "kind": "model_only",
+      "model": [
+        "1",
+        0
+      ],
+      "label": "Diffusion 模型"
+    }
+  ],
+  "outputs": [
+    {
+      "node": "8",
+      "kind": "image"
+    }
+  ],
+  "prompt": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "Aisha_qwen_image_2.1_turbo_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "2": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3.5_9b_int8_convrot.safetensors",
+        "type": "qwen_image",
+        "device": "default"
+      }
+    },
+    "3": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+      }
+    },
+    "4": {
+      "class_type": "TextEncodeQwenImage21",
+      "inputs": {
+        "clip": [
+          "2",
+          0
+        ],
+        "prompt": "",
+        "negative_prompt": "",
+        "resolution": 1024,
+        "images": []
+      }
+    },
+    "5": {
+      "class_type": "EmptyQwenImageLayeredLatentImage",
+      "inputs": {
+        "width": 1024,
+        "height": 1024,
+        "layers": 1,
+        "batch_size": 1
+      }
+    },
+    "6": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "seed": 0,
+        "steps": 8,
+        "cfg": 1.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "positive": [
+          "4",
+          0
+        ],
+        "negative": [
+          "4",
+          1
+        ],
+        "latent_image": [
+          "5",
+          0
+        ],
+        "denoise": 1.0
+      }
+    },
+    "7": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "6",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ]
+      }
+    },
+    "8": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "7",
+          0
+        ],
+        "filename_prefix": "filmprint/aisha_t2i"
+      }
+    }
+  },
+  "verification": {
+    "status": "UNVERIFIED"
+  }
+}

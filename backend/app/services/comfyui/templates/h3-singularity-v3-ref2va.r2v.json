@@ -156,6 +156,7 @@
    "kind": "video"
   }
  ],
+ "lora_policy": {"mode": "declared", "compatible_loras": ["mvmt_h3_lora_v1_500.safetensors", "MMH3-Realism-V2-HyperFlow-ref2va.safetensors", "H3_Cinematic_V2.0.safetensors", "Motion_Repair_V2.safetensors"]},
  "verification": {
   "status": "UNVERIFIED"
  },
