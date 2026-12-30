@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createServer as createNetServer } from 'node:net'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -7,6 +8,16 @@ import { createServer } from 'vite'
 import { getLegalDoc, LEGAL_DOCS } from '../src/lib/legalDocuments.ts'
 
 const root = new URL('../', import.meta.url)
+
+// W4285：Vite 8 的 startServer 把 port 0 当未指定（!configPort）而回落默认 5173，
+// 与常驻 dev server 冲突时本测试必败。先取一个空闲临时埠再交给 Vite。
+async function findFreePort() {
+  const probe = createNetServer()
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const { port } = probe.address()
+  await new Promise((resolve) => probe.close(resolve))
+  return port
+}
 
 async function text(path) {
   return readFile(new URL(path, root), 'utf8')
@@ -126,14 +137,28 @@ test('构建配置不再提供独立 Legal HTML', async () => {
 })
 
 test('Vite 对 Legal 路径返回 React 应用入口而不是独立文档', async (t) => {
-  const server = await createServer({
-    root: fileURLToPath(root),
-    configFile: fileURLToPath(new URL('vite.config.ts', root)),
-    logLevel: 'error',
-    server: { host: '127.0.0.1', port: Number(process.env.PRINTFILM_TEST_PORT || 0), strictPort: true },
-  })
+  // W4285：全量並行跑時，臨時埠可能在探測與綁定之間被其他程序占用——失敗就換埠重試。
+  let server
+  let lastError
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = await createServer({
+      root: fileURLToPath(root),
+      configFile: fileURLToPath(new URL('vite.config.ts', root)),
+      logLevel: 'error',
+      server: { host: '127.0.0.1', port: Number(process.env.PRINTFILM_TEST_PORT || await findFreePort()), strictPort: true },
+    })
+    try {
+      await candidate.listen()
+      server = candidate
+      lastError = null
+      break
+    } catch (err) {
+      lastError = err
+      await candidate.close()
+    }
+  }
+  assert.ok(server, `Vite listen 重試後仍失敗：${lastError?.message ?? lastError}`)
   t.after(async () => { await server.close() })
-  await server.listen()
   const address = server.httpServer?.address()
   assert.ok(address && typeof address === 'object')
 

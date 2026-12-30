@@ -707,7 +707,9 @@ async def tts_voices(engine: str | None = None, user: Any = Depends(get_current_
     catalog = _TTS_VOICE_CATALOGS.get(engine_id)
     if catalog is None:
         raise HTTPException(status_code=400, detail="Unsupported TTS engine")
-    return {"engine": engine_id, "voices": [{"id": voice_id, "label": label} for voice_id, label in catalog.items()]}
+    available = await _tts_local_available(engine_id)
+    return {"engine": engine_id, "available": available,
+            "voices": [{"id": voice_id, "label": label} for voice_id, label in catalog.items()]}
 
 
 class TtsPreviewIn(BaseModel):
@@ -740,6 +742,46 @@ def _tts_base_url() -> str:
     if urlparse(base).hostname not in ("127.0.0.1", "localhost"):
         raise HTTPException(status_code=503, detail="LOCAL_QWEN3_TTS_BASE_URL 僅允許 127.0.0.1/localhost")
     return base.rstrip("/")
+
+
+TTS_PROBE_TIMEOUT_S = 1.5
+
+
+async def _tts_probe(host: str, port: int) -> bool:
+    """TCP connect 探測本機 TTS 端點；失敗或逾時回 False（測試可 monkeypatch）。"""
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=TTS_PROBE_TIMEOUT_S)
+        writer.close()
+        return True
+    except (OSError, asyncio.TimeoutError):
+        return False
+
+
+def _tts_engine_endpoint(engine_id: str) -> tuple[str, int] | None:
+    """引擎的本機端點(host, port)；edge-tts 為雲端（None＝免探測）；未設定或非本機回 None。"""
+    if engine_id == "edge-tts":
+        return None
+    if engine_id == "indextts2":
+        base = os.environ.get("LOCAL_INDEXTTS2_BASE_URL", "").strip().rstrip("/")
+        if not base:
+            return None
+        endpoint = urlparse(base)
+        if endpoint.scheme not in ("http", "https") or endpoint.hostname not in ("127.0.0.1", "localhost", "::1"):
+            return None
+        return endpoint.hostname, endpoint.port or (443 if endpoint.scheme == "https" else 80)
+    base = os.environ.get("LOCAL_QWEN3_TTS_BASE_URL", "").strip() or TTS_DEFAULT_BASE
+    endpoint = urlparse(base)
+    if endpoint.scheme not in ("http", "https") or endpoint.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    return endpoint.hostname, endpoint.port or 80
+
+
+async def _tts_local_available(engine_id: str) -> bool:
+    """W4285：誠實回報 TTS 可用性——本機引擎探測端點；雲端引擎（edge-tts）免探測。"""
+    endpoint = _tts_engine_endpoint(engine_id)
+    if endpoint is None:
+        return engine_id == "edge-tts"
+    return await _tts_probe(*endpoint)
 
 
 def _tts_http_post(base: str, payload: dict[str, Any]) -> bytes:

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
-import { FALLBACK_VOICES, engineKey, voicesForEngine, parseVoiceList, resolveVoice, reconcileCastVoices, voiceLabel } from '../src/lib/directorVoices.ts'
+import { FALLBACK_VOICES, engineKey, voicesForEngine, parseVoiceList, parseTtsAvailable, resolveVoice, reconcileCastVoices, voiceLabel } from '../src/lib/directorVoices.ts'
 import { buildWorkspaceSnapshot, parseWorkspace } from '../src/lib/directorV11.ts'
 
 test('engineKey：qwen3_tts／qwen3-tts、edge_tts／edge-tts、indextts2 正規化；未知與空值退 qwen3', () => {
@@ -234,5 +234,34 @@ test('頁面：還原已鎖定的 Edge 聲線時，模型設定晚到也不會�
     assert.equal(sel.value, 'zh-TW-YunJheNeural', '聲線保留')
     assert.equal(sel.disabled, true, '仍鎖定')
     assert.equal(document.querySelector('[data-testid="voice-note"]'), null, '沒有誤報換聲線')
+  } finally { await h.cleanup() }
+})
+
+test('parseTtsAvailable：available:false→false；缺欄位或 true→true（舊後端相容）', () => {
+  assert.equal(parseTtsAvailable({ engine: 'qwen3-tts', voices: [{ id: 'a' }], available: false }), false)
+  assert.equal(parseTtsAvailable({ engine: 'qwen3-tts', voices: [{ id: 'a' }], available: true }), true)
+  assert.equal(parseTtsAvailable({ engine: 'qwen3-tts', voices: [{ id: 'a' }] }), true, '舊後端無 available 欄位：不誤判離線')
+  assert.equal(parseTtsAvailable(null), true)
+})
+
+test('頁面：TTS 未啟動（available:false）→ 聲線下拉顯示「TTS 未啟動」並停用，試聽與鎖定停用', async () => {
+  const h = await harness(status(async (url) => {
+    if (url.includes('/model-options')) return Response.json(modelBody(['qwen3_tts']))
+    if (url.includes('/tts-voices')) return Response.json({ engine: 'qwen3-tts', voices: [{ id: 'Vivian', label: '知性女聲（Vivian）' }], available: false })
+    return new Response('{}', { status: 404 })
+  }))
+  try {
+    await mountPage(h)
+    await wait(200)
+    const card = document.querySelector('[data-testid="cast-card"]')
+    assert.ok(card, '有角色卡')
+    const sel = card.querySelector('.dc-cast-voice select')
+    assert.equal(sel.disabled, true, 'TTS 未啟動時下拉停用')
+    assert.equal([...sel.options].map((o) => o.textContent).join('|'), 'TTS 未啟動', '下拉只顯示「TTS 未啟動」')
+    assert.match(document.querySelector('[data-testid="tts-offline-note"]').textContent, /TTS 未啟動/, '誠實提示')
+    const lock = card.querySelector('[data-testid="lock-voice"]')
+    assert.equal(lock.disabled, true, '鎖定停用')
+    const preview = card.querySelector('[data-testid="preview-voice"]')
+    assert.ok(!preview || preview.disabled === true, '試聽停用')
   } finally { await h.cleanup() }
 })

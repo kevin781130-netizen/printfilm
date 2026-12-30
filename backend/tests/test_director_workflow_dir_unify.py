@@ -580,3 +580,28 @@ def test_edge_synthesis_legacy_and_native_ids_reach_communicate(monkeypatch):
     for voice, _ in legacy_and_native:
         assert dw._edge_tts_synth("test", voice, "") == b"wav"
     assert speakers == [expected for _, expected in legacy_and_native]
+
+
+def test_tts_voices_available_probe(tmp_path, monkeypatch):
+    """W4285：tts-voices 誠實回報本機 TTS 端點是否已啟動——靜態目錄不再假裝可用。"""
+    import socket
+
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    url = "/api/director-workflow/tts-voices"
+    # 封閉埠 → available False（8190 未跑的正解）
+    monkeypatch.setenv("LOCAL_QWEN3_TTS_BASE_URL", "http://127.0.0.1:1")
+    assert client.get(url).json()["available"] is False
+    # 開放埠 → True
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    try:
+        monkeypatch.setenv("LOCAL_QWEN3_TTS_BASE_URL", f"http://127.0.0.1:{srv.getsockname()[1]}")
+        assert client.get(url).json()["available"] is True
+    finally:
+        srv.close()
+    # edge-tts 為雲端服務，免本機探測 → True
+    assert client.get(url, params={"engine": "edge-tts"}).json()["available"] is True
+    # indextts2 未設定本機服務 → False
+    monkeypatch.delenv("LOCAL_INDEXTTS2_BASE_URL", raising=False)
+    assert client.get(url, params={"engine": "indextts2"}).json()["available"] is False

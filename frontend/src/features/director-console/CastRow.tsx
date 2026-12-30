@@ -21,6 +21,8 @@ type Props = {
   voices?: readonly Voice[]
   /** W4191：換引擎後聲線被自動改掉時的提示。 */
   voiceNote?: string | null
+  /** W4285：本機 TTS 是否已啟動；未啟動時聲線下拉顯示「TTS 未啟動」，試聽與鎖定停用。 */
+  ttsOnline?: boolean
 }
 
 function Slot({ label, url, onUrl, pick }: { label: string; url: string; onUrl: (v: string) => void; pick: PickDirectorFile }) {
@@ -36,7 +38,7 @@ function Slot({ label, url, onUrl, pick }: { label: string; url: string; onUrl: 
 }
 
 /** 最多 3 位角色：每位「頭肩鎖臉＋全身三視圖」2 張縮圖，可勾選是否參與一鍵貼合。 */
-export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick, singer, preview, onSaveActor, voices = voicesForEngine(null), voiceNote }: Props) {
+export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick, singer, preview, onSaveActor, voices = voicesForEngine(null), voiceNote, ttsOnline = true }: Props) {
   const [saved, setSaved] = useState<Record<string, string>>({})
   const castVoice = (voice: string | undefined, slot: number) => resolveVoice(voice, voices, slot)
   return (
@@ -53,19 +55,22 @@ export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick
             <Slot pick={pick} label="三視圖" url={c.sheet} onUrl={(v) => onField(c.id, { sheet: v })} />
           </div>
           {!singer && c.enabled && <div className="dc-cast-voice">
-            <select aria-label={`${c.name} 聲線`} value={castVoice(c.voice, idx + 1)} disabled={!!c.voiceLocked} onChange={e => onField(c.id, { voice: e.target.value })}>
-              {voices.map(v => <option value={v.id} key={v.id}>{v.label}</option>)}
+            <select aria-label={`${c.name} 聲線`} value={ttsOnline ? castVoice(c.voice, idx + 1) : ''} disabled={!!c.voiceLocked || !ttsOnline} onChange={e => onField(c.id, { voice: e.target.value })}>
+              {ttsOnline
+                ? voices.map(v => <option value={v.id} key={v.id}>{v.label}</option>)
+                : <option value="">TTS 未啟動</option>}
             </select>
-            {preview && <button type="button" className="dc-chip" data-testid="preview-voice" aria-pressed={preview.playing === c.id} aria-label={`試聽 ${c.name} 音色`}
+            {preview && <button type="button" className="dc-chip" data-testid="preview-voice" aria-pressed={preview.playing === c.id} aria-label={`試聽 ${c.name} 音色`} disabled={!ttsOnline}
               onClick={() => void preview.toggle(c.id, `我是${c.name}，這是我的聲音。`, castVoice(c.voice, idx + 1))}>
               {preview.playing === c.id ? <><Square size={13} aria-hidden /> 停止</> : <><Volume2 size={14} aria-hidden /> 試聽</>}
             </button>}
-            <button type="button" className={c.voiceLocked ? 'dc-chip dc-voice-lock is-locked' : 'dc-chip dc-voice-lock'} data-testid="lock-voice" aria-pressed={!!c.voiceLocked}
+            <button type="button" className={c.voiceLocked ? 'dc-chip dc-voice-lock is-locked' : 'dc-chip dc-voice-lock'} data-testid="lock-voice" aria-pressed={!!c.voiceLocked} disabled={!ttsOnline}
               aria-label={c.voiceLocked ? `解除 ${c.name} 聲線鎖定` : `鎖定 ${c.name} 聲線`}
               onClick={() => onField(c.id, c.voiceLocked ? { voiceLocked: false } : { voice: castVoice(c.voice, idx + 1), voiceLocked: true })}>
               {c.voiceLocked ? <><Lock size={12} aria-hidden /> 已鎖定</> : <><LockOpen size={12} aria-hidden /> 鎖定聲線</>}
             </button>
           </div>}
+          {!ttsOnline && !singer && c.enabled && <small className="dc-note" role="status" data-testid="tts-offline-note">TTS 未啟動：無法試聽與鎖定聲線</small>}
           {onSaveActor && (() => {
             const body = actorBodyFromCast(c, castVoice(c.voice, idx + 1))
             if (!body) return null

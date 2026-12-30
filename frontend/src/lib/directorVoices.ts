@@ -53,6 +53,11 @@ export function parseVoiceList(raw: unknown): Voice[] | null {
   return out.length ? out : null
 }
 
+/** W4285：後端回應 → TTS 是否已啟動；available:false→false，缺欄位（舊後端）或 true→true。 */
+export function parseTtsAvailable(raw: unknown): boolean {
+  return (raw as { available?: unknown })?.available === false ? false : true
+}
+
 /** 角色實際使用的聲線：在清單內照用；否則退該角色預設（若在清單內），再不行用清單第一項。 */
 export function resolveVoice(voice: string | undefined, voices: readonly Voice[], slot: number): string {
   if (voice && voices.some((v) => v.id === voice)) return voice

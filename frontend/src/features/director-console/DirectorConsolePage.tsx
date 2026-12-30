@@ -7,7 +7,7 @@ import { Link, useLocation, useParams } from 'react-router-dom'
 import ModelsPage from './ModelsPage'
 import StrataGenerate from './StrataGenerate'
 import { asEmotion } from '../../lib/directorV7'
-import { engineKey, parseVoiceList, reconcileCastVoices, resolveVoice, voiceLabel, voicesForEngine, type Voice } from '../../lib/directorVoices'
+import { engineKey, parseTtsAvailable, parseVoiceList, reconcileCastVoices, resolveVoice, voiceLabel, voicesForEngine, type Voice } from '../../lib/directorVoices'
 import { effectiveShotPrompt, skillPromptsOf, syncCameraPrefixToScript } from '../../lib/directorV8'
 import { parseSkillState } from '../../lib/directorSkill'
 import { VIEW_LABELS, applyGeneratedScript, loadSettings, parseGeneratedScript, parseLoraList, parseView, randomSeed, settingsKey, type DirectorSettings, type DirectorView } from '../../lib/directorV6'
@@ -192,20 +192,21 @@ export default function DirectorConsolePage() {
   const ttsEngine = ttsCap ? effectiveSelection(ttsCap).id : null
   const preview = useVoicePreview(ttsEngine)
   // W4191：聲線清單跟著 TTS 引擎換。先放內建表（source=pending），後端回應後完全改用後端清單；後端沒有／離線則定案用內建表。
-  const [voiceList, setVoiceList] = useState<{ engine: string; voices: Voice[]; source: 'pending' | 'backend' | 'fallback' }>(() => ({ engine: engineKey(ttsEngine), voices: voicesForEngine(ttsEngine), source: 'pending' }))
+  // W4285：available 誠實反映本機 TTS 是否啟動；未啟動時聲線下拉與試聽／鎖定停用。
+  const [voiceList, setVoiceList] = useState<{ engine: string; voices: Voice[]; source: 'pending' | 'backend' | 'fallback'; available: boolean }>(() => ({ engine: engineKey(ttsEngine), voices: voicesForEngine(ttsEngine), source: 'pending', available: true }))
   const voices = voiceList.voices
   const [voiceNote, setVoiceNote] = useState<string | null>(null)
   // 模型設定讀取結束（成功或失敗）前，ttsEngine 只是預設值，不能拿它的清單去改角色聲線。
   const [modelsSettled, setModelsSettled] = useState(false)
   useEffect(() => {
     const engine = engineKey(ttsEngine)
-    setVoiceList({ engine, voices: voicesForEngine(ttsEngine), source: 'pending' })
-    if (!ttsEngine) { setVoiceList({ engine, voices: voicesForEngine(ttsEngine), source: 'fallback' }); return }
+    setVoiceList({ engine, voices: voicesForEngine(ttsEngine), source: 'pending', available: true })
+    if (!ttsEngine) { setVoiceList({ engine, voices: voicesForEngine(ttsEngine), source: 'fallback', available: true }); return }
     const ctl = new AbortController()
     fetchTtsVoices(ttsEngine, ctl.signal)
-      .then((raw) => parseVoiceList(raw))
+      .then((raw) => ({ list: parseVoiceList(raw), available: parseTtsAvailable(raw) }))
       .catch(() => null)
-      .then((list) => { if (!ctl.signal.aborted) setVoiceList({ engine, voices: list ?? voicesForEngine(ttsEngine), source: list ? 'backend' : 'fallback' }) })
+      .then((r) => { if (!ctl.signal.aborted) setVoiceList({ engine, voices: r?.list ?? voicesForEngine(ttsEngine), source: r?.list ? 'backend' : 'fallback', available: r?.available ?? true }) })
     return () => ctl.abort()
   }, [ttsEngine])
   const [modelStatus, setModelStatus] = useState<ModelPanelStatus>('fallback')
@@ -1099,6 +1100,7 @@ export default function DirectorConsolePage() {
                 onSaveActor={saveActor}
                 voices={voices}
                 voiceNote={voiceNote}
+                ttsOnline={voiceList.available}
               />
               </>
             )}
