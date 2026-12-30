@@ -2,7 +2,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ChevronRight, CircleHelp, Clapperboard, CodeXml, CreditCard, House,
-  Menu, Plus, Store,
+  Film, Menu, Plus, Store,
   Video, Workflow, X,
 } from 'lucide-react'
 import { api } from '../../api'
@@ -13,7 +13,7 @@ import { USER_UPDATED_EVENT } from '../../lib/userEvents'
 import { loadSessionUser } from '../../lib/sessionUser'
 import { isLocalSoloMode, localSoloUser } from '../../lib/solo'
 import { CODE_VIDEO_PATH } from '../../lib/siteLinks'
-import { HOME_NAV, CREATION_NAV, RESOURCE_NAV, PERSONAL_NAV, resolveNavActive, type NavActive } from '../../lib/siteNavigation'
+import { HOME_NAV, DIRECTOR_NAV, CREATION_NAV, RESOURCE_NAV, PERSONAL_NAV, resolveNavActive, type NavActive } from '../../lib/siteNavigation'
 import { useI18n } from '../../i18n'
 import LanguageSwitch from './LanguageSwitch'
 import AccountMenu from './AccountMenu'
@@ -23,10 +23,11 @@ import { useMarketplace } from '../../features/marketplace/hooks'
 export type { NavActive } from '../../lib/siteNavigation'
 
 type Props = { active?: NavActive }
-type NavItem = typeof HOME_NAV | (typeof CREATION_NAV)[number] | (typeof RESOURCE_NAV)[number]
+type NavItem = typeof HOME_NAV | typeof DIRECTOR_NAV | (typeof CREATION_NAV)[number] | (typeof RESOURCE_NAV)[number]
 
 const NAV_ICONS = {
   home: House,
+  director: Film,
   drama: Clapperboard,
   canvas: Workflow,
   kepu: Video,
@@ -49,7 +50,7 @@ export default function SiteNav({ active }: Props) {
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const current = resolveNavActive(location.pathname, active)
   const inMarketplace = location.pathname === '/marketplace' || location.pathname.startsWith('/marketplace/')
-  const currentItem = [HOME_NAV, ...CREATION_NAV, ...RESOURCE_NAV, ...PERSONAL_NAV].find((item) => item.key === current)
+  const currentItem = [HOME_NAV, DIRECTOR_NAV, ...CREATION_NAV, ...RESOURCE_NAV, ...PERSONAL_NAV].find((item) => item.key === current)
   const currentLabel = inMarketplace ? (locale === 'en' ? 'Marketplace' : '数字资产市场') : currentItem ? t(currentItem.label) : current ? t(`nav.${current === 'settings' ? 'profile' : current}`) : t('nav.home')
 
   /** 产品菜单与头像菜单互斥，回调保持稳定以免重复移动焦点。 */
@@ -213,6 +214,7 @@ export default function SiteNav({ active }: Props) {
       <div className="pf-topbar-brand" onClick={() => selectTeam(null)}><BrandMark /></div>
       <nav className="pf-topbar-links" aria-label={t('nav.main')}>
         {renderLink(HOME_NAV)}
+        {renderLink(DIRECTOR_NAV)}
         {CREATION_NAV.map((item) => renderLink(item))}
         {renderMarketplace()}
         {renderCodeVideo()}
@@ -231,7 +233,7 @@ export default function SiteNav({ active }: Props) {
       <section ref={menuRef} id="pf-topbar-menu" className="pf-topbar-menu" role="dialog" aria-modal="true" aria-label={t('nav.mobileNav')}>
         <div className="pf-topbar-menu-heading"><div><span>{t('nav.main')}</span><strong>{currentLabel}</strong></div><button ref={closeButtonRef} type="button" className="pf-topbar-menu-close" aria-label={t('nav.closeMenu')} onClick={() => setMenuOpen(false)}><X size={20} aria-hidden /></button></div>
         <nav aria-label={t('nav.main')}>
-          <div className="pf-topbar-menu-home">{renderLink(HOME_NAV, true)}</div>
+          <div className="pf-topbar-menu-home">{renderLink(HOME_NAV, true)}{renderLink(DIRECTOR_NAV, true)}</div>
           <div className="pf-topbar-menu-group"><span>{t('nav.creation')}</span><div>{CREATION_NAV.map((item) => renderLink(item, true))}</div></div>
           <div className="pf-topbar-menu-group"><div>{renderMarketplace(true)}{renderCodeVideo(true)}{RESOURCE_NAV.map((item) => renderLink(item, true))}</div></div>
         </nav>

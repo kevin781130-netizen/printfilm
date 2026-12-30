@@ -1,10 +1,13 @@
 /** 导航入口：公开产品位于顶栏，个人资源收进头像菜单。 */
 import { SHORT_VIDEO_LIST_PATH } from './shortVideoRoutes.ts'
 
-export type NavActive = 'home' | 'canvas' | 'drama' | 'kepu' | 'video' | 'image' | 'audio' | 'assets' | 'pricing' | 'templates' | 'studio' | 'history' | 'team' | 'tasks' | 'help' | 'settings'
+export type NavActive = 'home' | 'director' | 'canvas' | 'drama' | 'kepu' | 'video' | 'image' | 'audio' | 'assets' | 'pricing' | 'templates' | 'studio' | 'history' | 'team' | 'tasks' | 'help' | 'settings'
 
 /** 首页是全站总览入口，独立于具体创作产品分组。 */
 export const HOME_NAV = { key: 'home', path: '/', label: 'nav.home' } as const
+
+/** 導演台是主入口，緊接在首頁之後；/director 會導向最近使用的導演台專案。 */
+export const DIRECTOR_NAV = { key: 'director', path: '/director', label: 'nav.director' } as const
 
 export const CREATION_NAV = [
   { key: 'drama', path: '/drama', label: 'nav.drama' },
@@ -26,6 +29,7 @@ export function resolveNavActive(pathname: string, active?: NavActive): NavActiv
   if (active === 'studio' || active === 'templates' || active === 'history') return 'kepu'
   if (active && active !== 'home') return active
   const within = (base: string) => pathname === base || pathname.startsWith(`${base}/`)
+  if (within('/director') || /^\/drama\/projects\/[^/]+\/director-console(\/|$)/.test(pathname)) return 'director'
   if (within('/canvas')) return 'canvas'
   if (within('/teams') || within('/team-invitations')) return 'team'
   if (within('/drama/assets') || within('/assets')) return 'assets'

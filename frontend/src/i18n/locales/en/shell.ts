@@ -47,6 +47,7 @@ export const enShell = {
   },
   nav: {
     home: 'Home',
+    director: 'Director',
     drama: 'Drama',
     canvas: 'Free canvas',
     creation: 'CREATE',
