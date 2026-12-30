@@ -1,4 +1,4 @@
-"""W4252：3 顆新 H3 主模型接線（template／專案選單／邏輯模型）——無 GPU、無 DB。"""
+"""W4252：4 顆新 H3 主模型接線（template／專案選單／邏輯模型）——無 GPU、無 DB。"""
 from __future__ import annotations
 
 import copy
@@ -111,7 +111,9 @@ def test_missing_model_files_detects_truncated_download(tmp_path, monkeypatch):
 
     from app.services import h3_base_models as hbm
 
-    small = tuple(replace(m, expected_bytes=1024) for m in hbm.BASE_MODELS)
+    # 只有 expected_bytes 有值的模型（singularity/handtie/redmix）驗截檔
+    sized = [m for m in hbm.BASE_MODELS if m.expected_bytes is not None]
+    small = tuple(replace(m, expected_bytes=1024) for m in sized)
     monkeypatch.setattr(hbm, "BASE_MODELS", small)
     sing = small[0]
     assert sing.expected_bytes == 1024
@@ -140,7 +142,7 @@ async def _seed_engine(tmp_path):
 
 
 async def test_startup_seed_writes_models_and_enables_channel(tmp_path):
-    """M1①③：種子冪等寫入 logical_models；DB 查詢證實 3 顆出現、渠道啟用；快照可見。"""
+    """M1①③：種子冪等寫入 logical_models；DB 查詢證實 4 顆出現、渠道啟用；快照可見。"""
     from app.models_settings import AppSettings, SystemModelChannelRow
     from app.services.h3_base_models import LOCAL_VIDEO_CHANNEL, ensure_base_models_seeded
     from app.services.model_settings import get_routing_snapshot
@@ -153,14 +155,14 @@ async def test_startup_seed_writes_models_and_enables_channel(tmp_path):
         second = await ensure_base_models_seeded(db)
         assert second["added"] == [] and second["channel_changed"] is False, "第二次種子必須無變化"
 
-        # DB 查詢證實：渠道已啟用、模型清單含 3 顆、能力映射 video
+        # DB 查詢證實：渠道已啟用、模型清單含 4 顆、能力映射 video
         row = await db.get(SystemModelChannelRow, LOCAL_VIDEO_CHANNEL)
         assert row is not None and bool(row.enabled)
         assert {m.model_id for m in BASE_MODELS} <= set(row.models or [])
         assert row.protocol == "comfyui"
         caps = (row.advanced_config or {}).get("model_capabilities") or {}
         assert all(caps.get(m.model_id) == "video" for m in BASE_MODELS)
-        # DB 查詢證實：3 顆邏輯模型寫入 config_json
+        # DB 查詢證實：4 顆邏輯模型寫入 config_json
         app_row = await db.get(AppSettings, "default")
         stored = (app_row.config_json or {}).get("logical_models") or []
         assert {item["id"] for item in stored} >= {m.model_id for m in BASE_MODELS}
@@ -259,7 +261,8 @@ def test_image_templates_not_matched_by_ref2va_family_branch():
     ref2va_ids = {t.workflow_id for t in registry.templates()
                   if (t.data or {}).get("model_family") == "minimax-h3-ref2va"}
     assert ref2va_ids == {"minimax-h3-ref2va.r2v", "h3-singularity-v3-ref2va.r2v",
-                          "h3-handtie-v2-turbo.r2v", "h3-sakura-hybrid.r2v"}
+                          "h3-handtie-v2-turbo.r2v", "h3-sakura-hybrid.r2v",
+                          "h3-redmix-a2a-nsfw.r2v"}
     for workflow_id in ("minimax-h3-image.t2i", "minimax-h3-image.edit"):
         t = registry.get(workflow_id)
         assert (t.data or {}).get("model_family") == "minimax-h3-image"
@@ -274,3 +277,33 @@ def test_original_ref2va_template_behavior_unchanged():
     out = _ref2va_dimensions(deepcopy(data), {"resolution": "720p", "aspect_ratio": "16:9"}, {})
     targets = [list(t) for t in out["parameters"]["width"]["targets"]]
     assert ["20", "width"] in targets and ["20", "height"] in [list(t) for t in out["parameters"]["height"]["targets"]]
+
+
+# ---- W4256：第 4 顆 RedCraft H3 A2A-RED (NSFW) ----
+def test_redmix_is_listed_with_expected_filename():
+    m = next((x for x in BASE_MODELS if x.model_id == "h3-redmix-a2a-nsfw"), None)
+    assert m is not None, "h3-redmix-a2a-nsfw 未列入 BASE_MODELS"
+    assert m.label == "RedCraft H3 A2A-RED (NSFW)"
+    assert m.filename == "REDMix-MiniMaxH3-A2Ab1-pruned-int8-convrot-ComfyMCP.safetensors"
+
+
+def test_redmix_defaults_to_8_steps_and_serves_own_id():
+    t = get_workflow_registry().select("h3-redmix-a2a-nsfw", output_type="video", has_reference=True)
+    assert t.data["parameters"]["steps"]["default"] == 8  # Lightning8
+    assert t.data["served_model_ids"] == ["h3-redmix-a2a-nsfw"]
+
+
+def test_frontend_video_menu_matches_backend():
+    """前端 DEFAULT_MODEL_OVERVIEW 的 video 清單與後端 ModelCatalog 一致（id 與 label）。"""
+    import re
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "modelOptions.ts"
+    text = src.read_text(encoding="utf-8")
+    cat = ModelCatalog()
+    backend = {o["id"]: o["name"] for o in cat.list_options("video")}
+    for m in BASE_MODELS:
+        line = next((ln for ln in text.splitlines() if f"id: '{m.model_id}'" in ln), "")
+        assert line, f"前端缺少 {m.model_id}"
+        assert m.label in line, f"前端 {m.model_id} 名稱與後端不一致"
+    assert "h3-redmix-a2a-nsfw" in backend  # 後端清單含第 4 顆

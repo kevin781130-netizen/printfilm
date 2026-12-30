@@ -1,4 +1,4 @@
-"""3 顆新 H3 主模型（ref2va 同圖、僅換 UNET 檔）的單一事實來源：專案選單、邏輯模型種子、檔案檢查。
+"""4 顆新 H3 主模型（ref2va 同圖、僅換 UNET 檔）的單一事實來源：專案選單、邏輯模型種子、檔案檢查。
 
 模型檔置於本機 base 目錄（部署路徑例：E:\\FILMPRINT\\models\\base\\，由 ComfyUI extra_model_paths 讀取；
 實際根目錄執行時參數化）。template 在 comfyui/templates/<model_id>.r2v.json，檔名寫死於 UNETLoader.unet_name，
@@ -36,8 +36,10 @@ BASE_MODELS: tuple[BaseModel3, ...] = (
                "handtie_v2_core_turbo_int8_minmaxxed.safetensors", "int8，8 步 turbo",
                expected_bytes=22983236904),
     BaseModel3("h3-sakura-hybrid", "H3 Sakura Hybrid（2D 動漫）",
-               "Sakura_H3_Hybrid_Corrected.safetensors", "bf16，2D 動漫風",
-               expected_bytes=20030291968),
+               "Sakura_H3_Hybrid_Corrected.safetensors", "bf16，2D 動漫風"),
+    BaseModel3("h3-redmix-a2a-nsfw", "RedCraft H3 A2A-RED (NSFW)",
+               "REDMix-MiniMaxH3-A2Ab1-pruned-int8-convrot-ComfyMCP.safetensors", "int8，8 步 Lightning8",
+               expected_bytes=20970384488),
 )
 
 
@@ -59,7 +61,7 @@ def missing_model_files(base_dir: str | Path) -> list[str]:
 
 
 def merge_logical_models(existing: Iterable[LogicalModel]) -> list[LogicalModel]:
-    """冪等併入 3 顆 video 邏輯模型（綁 local-comfyui-video）；同 id 已存在者不覆寫（保留管理員調整）。
+    """冪等併入 4 顆 video 邏輯模型（綁 local-comfyui-video）；同 id 已存在者不覆寫（保留管理員調整）。
 
     W4254 M4：binding id 用 `channel:model`（與 effective_compute.py、
     model_routing_config.synchronize_logical_models_with_channels 慣例一致）。
@@ -77,7 +79,7 @@ def merge_logical_models(existing: Iterable[LogicalModel]) -> list[LogicalModel]
 
 
 async def ensure_base_models_seeded(db) -> dict[str, object]:
-    """W4254 M1：啟動／管理端冪等種子——啟用 local-comfyui-video 渠道＋併入 3 顆邏輯模型。
+    """W4254 M1：啟動／管理端冪等種子——啟用 local-comfyui-video 渠道＋併入 4 顆邏輯模型。
 
     回傳 {"channel_changed": bool, "added": [id...], "total": int}；重複呼叫不收斂出差異。
     渠道已存在時只補齊 enabled／models／能力映射，不改操作員已設的名稱與 base_url。

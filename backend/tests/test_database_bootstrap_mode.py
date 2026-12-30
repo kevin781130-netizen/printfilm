@@ -70,7 +70,7 @@ async def test_mode_controls_mutations_but_always_loads_cache_and_starts_runtime
     oss.ensure_browser_cors.assert_called_once()
     for name in ("init_db", "_apply_schema_patches", "seed_templates", "bootstrap_admins", "seed_agent_skills"):
         assert callbacks[name].await_count == int(enabled), name
-    # W4254 M1：3 顆 H3 主模型種子在兩種模式都啟動（bootstrap 模式無論）
+    # W4254 M1：4 顆 H3 主模型種子在兩種模式都啟動（bootstrap 模式無論）
     callbacks["_seed_h3_base_models"].assert_awaited_once()
 
 
