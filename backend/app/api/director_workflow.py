@@ -10,10 +10,10 @@ import re
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -268,3 +268,73 @@ async def upload_asset(project_id: int, user: Any = Depends(get_current_user),
     name = f"{uuid.uuid4().hex}_{_safe_upload_name(original)}"
     director_state.write_atomic(up_dir / name, bytes(data))
     return {"url": director_state.static_url(project_id, "uploads", name), "kind": kind, "name": original}
+
+
+# ---- W4152：本機 Qwen3-TTS 試聽代理（極薄轉發；fail-closed，不噴 traceback）----
+TTS_DEFAULT_BASE = "http://127.0.0.1:8190"
+TTS_TIMEOUT_S = 120.0
+TTS_VOICES = frozenset({"Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee"})
+# 前端常用中文標籤 → Qwen3-TTS 支援音色（未知音色一律退回 Uncle_Fu）。
+_TTS_VOICE_ALIASES = {
+    "沉穩男聲": "Uncle_Fu", "冷靜旁白": "Uncle_Fu",
+    "知性女聲": "Vivian", "溫柔女聲": "Serena",
+    "北京男聲": "Dylan", "四川男聲": "Eric",
+}
+
+
+class TtsPreviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=500)
+    voice: str = "Uncle_Fu"
+    language: str = "Chinese"
+
+
+def _resolve_tts_voice(voice: str) -> str:
+    """前端中文標籤／已知音色 ID（大小寫不敏感）→ Qwen3-TTS 音色；未知退回 Uncle_Fu。"""
+    v = str(voice or "").strip()
+    if v in TTS_VOICES:
+        return v
+    mapped = _TTS_VOICE_ALIASES.get(v)
+    if mapped is not None:
+        return mapped
+    lowered = v.lower()
+    for known in TTS_VOICES:
+        if lowered == known.lower():
+            return known
+    return "Uncle_Fu"
+
+
+def _tts_base_url() -> str:
+    """LOCAL_QWEN3_TTS_BASE_URL（預設 127.0.0.1:8190）；僅允許本機，否則 503。"""
+    base = os.environ.get("LOCAL_QWEN3_TTS_BASE_URL", "").strip() or TTS_DEFAULT_BASE
+    if urlparse(base).hostname not in ("127.0.0.1", "localhost"):
+        raise HTTPException(status_code=503, detail="LOCAL_QWEN3_TTS_BASE_URL 僅允許 127.0.0.1/localhost")
+    return base.rstrip("/")
+
+
+def _tts_http_post(base: str, payload: dict[str, Any]) -> bytes:
+    """預設 HTTP 傳輸（測試可注入 _TTS_POST 取代）：POST /v1/audio/speech（response_format=wav）。"""
+    import httpx
+
+    r = httpx.post(base + "/v1/audio/speech", json=payload, timeout=TTS_TIMEOUT_S)
+    r.raise_for_status()
+    return r.content
+
+
+_TTS_POST: Callable[[str, dict[str, Any]], bytes] = _tts_http_post
+
+
+@router.post("/tts-preview", summary="本機 Qwen3-TTS 試聽（代理本機語音合成，fail-closed）")
+async def tts_preview(body: TtsPreviewIn, user: Any = Depends(get_current_user)) -> Response:
+    base = _tts_base_url()
+    payload = {"model": "qwen3-tts", "input": body.text, "voice": _resolve_tts_voice(body.voice),
+               "language": body.language, "response_format": "wav"}
+    try:
+        wav = _TTS_POST(base, payload)
+    except HTTPException:
+        raise
+    except Exception:  # 逾時／連線拒絕／上游 4xx-5xx：fail-closed，不外洩堆疊
+        raise HTTPException(status_code=502, detail="本機 TTS 合成失敗或逾時")
+    if not wav:
+        raise HTTPException(status_code=502, detail="本機 TTS 回傳空音訊")
+    return Response(content=wav, media_type="audio/wav")

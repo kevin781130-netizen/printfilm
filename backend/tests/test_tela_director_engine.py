@@ -271,3 +271,71 @@ def test_client_factory_cli_mode_switch(monkeypatch):
     monkeypatch.delenv("FILMPRINT_TELA_BASE_URL", raising=False)
     with pytest.raises(Exception):
         dw._client_factory()
+
+
+# ---- W4152：本機 Qwen3-TTS 試聽代理（fail-closed）----
+def test_tts_preview_voice_mapping():
+    assert dw._resolve_tts_voice("沉穩男聲") == "Uncle_Fu"
+    assert dw._resolve_tts_voice("冷靜旁白") == "Uncle_Fu"
+    assert dw._resolve_tts_voice("知性女聲") == "Vivian"
+    assert dw._resolve_tts_voice("溫柔女聲") == "Serena"
+    assert dw._resolve_tts_voice("北京男聲") == "Dylan"
+    assert dw._resolve_tts_voice("四川男聲") == "Eric"
+    assert dw._resolve_tts_voice("Vivian") == "Vivian"        # 已知 ID 直收
+    assert dw._resolve_tts_voice("uncle_fu") == "Uncle_Fu"    # 大小寫不敏感
+    assert dw._resolve_tts_voice("mystery-voice") == "Uncle_Fu"  # 未知退回
+    assert dw._resolve_tts_voice("") == "Uncle_Fu"
+
+
+def test_tts_preview_proxies_wav_with_mapped_voice(monkeypatch):
+    monkeypatch.delenv("LOCAL_QWEN3_TTS_BASE_URL", raising=False)
+    captured = {}
+
+    def fake_post(base, payload):
+        captured.update(base=base, payload=payload)
+        return b"RIFF-fake-wav"
+
+    monkeypatch.setattr(dw, "_TTS_POST", fake_post)
+    r = _client().post("/api/director-workflow/tts-preview",
+                       json={"text": "你好世界", "voice": "知性女聲", "language": "Chinese"})
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("audio/wav")
+    assert r.content == b"RIFF-fake-wav"
+    assert captured["base"] == "http://127.0.0.1:8190"  # 預設本機上游
+    p = captured["payload"]
+    assert p["voice"] == "Vivian" and p["input"] == "你好世界"
+    assert p["response_format"] == "wav" and p["language"] == "Chinese"
+
+
+def test_tts_preview_default_voice_is_uncle_fu(monkeypatch):
+    monkeypatch.delenv("LOCAL_QWEN3_TTS_BASE_URL", raising=False)
+    captured = {}
+    monkeypatch.setattr(dw, "_TTS_POST", lambda base, payload: captured.update(payload=payload) or b"x" * 2048)
+    r = _client().post("/api/director-workflow/tts-preview", json={"text": "hi"})
+    assert r.status_code == 200
+    assert captured["payload"]["voice"] == "Uncle_Fu"
+
+
+def test_tts_preview_fail_closed_502_on_upstream_error(monkeypatch):
+    monkeypatch.delenv("LOCAL_QWEN3_TTS_BASE_URL", raising=False)
+
+    def boom(base, payload):
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(dw, "_TTS_POST", boom)
+    r = _client().post("/api/director-workflow/tts-preview", json={"text": "hi"})
+    assert r.status_code == 502
+    assert "Traceback" not in r.text  # fail-closed，不噴堆疊
+
+
+def test_tts_preview_rejects_non_local_base(monkeypatch):
+    monkeypatch.setenv("LOCAL_QWEN3_TTS_BASE_URL", "http://evil.example.com:8190")
+    r = _client().post("/api/director-workflow/tts-preview", json={"text": "hi"})
+    assert r.status_code == 503
+
+
+def test_tts_preview_validation():
+    c = _client()
+    assert c.post("/api/director-workflow/tts-preview", json={"text": ""}).status_code == 422
+    assert c.post("/api/director-workflow/tts-preview", json={"text": "x" * 501}).status_code == 422
+    assert c.post("/api/director-workflow/tts-preview", json={"text": "hi", "evil": 1}).status_code == 422
