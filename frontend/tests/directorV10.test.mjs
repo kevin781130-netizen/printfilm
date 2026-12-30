@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { answerGpuConfirm } from './helpers/gpuConfirm.mjs'
 import { emptyScenes, scenesFromStatus, applyGeneratedScene, buildSceneGenBody, placeSceneMedia, sceneSlotsOf, SCENE_GUARD } from '../src/lib/directorV10.ts'
 import { formatH3ShotPrompt } from '../src/lib/directorV5.ts'
 import { mediaToPlanRefs } from '../src/lib/shotMedia.ts'
@@ -175,7 +176,7 @@ test('V10 生成無人空景：GPU 確認後送 generate-scene（文生圖），
   }))
   try {
     let n = 0
-    h.dom.window.confirm = () => (n += 1) > 1
+    answerGpuConfirm(h.dom, () => (n += 1) > 1)
     await mountPage(h)
     await click(h.dom, document.querySelector('[data-testid="tab-scenes"]'))
     const g = document.querySelector('[data-testid="scenegen"]')
@@ -206,7 +207,7 @@ test('V10 分鏡選場景 1：場景圖自動放圖片列尾端（場景徽章�
     return new Response('{}', { status: 404 })
   }))
   try {
-    h.dom.window.confirm = () => true
+    answerGpuConfirm(h.dom, () => true)
     await mountPage(h)
     await click(h.dom, document.querySelector('[data-testid="fit-all"]'))
     // 空鏡不貼角色圖：取已貼上角色鎖臉的那一鏡

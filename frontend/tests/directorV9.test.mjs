@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { answerGpuConfirm } from './helpers/gpuConfirm.mjs'
 import { applyGeneratedCharacter, parseGeneratedCharacter } from '../src/lib/directorV9.ts'
 
 test('parseGeneratedCharacter：只收 /static、角色槽 1～3', () => {
@@ -86,7 +87,7 @@ test('V9 生成角色三視圖：預設收合、GPU 確認後送 generate-charac
   }))
   try {
     let asked = 0
-    h.dom.window.confirm = () => { asked += 1; return asked > 1 }
+    answerGpuConfirm(h.dom, () => { asked += 1; return asked > 1 })
     await mountPage(h)
     const box = document.querySelector('[data-testid="chargen"]')
     assert.ok(box && box.tagName === 'DETAILS' && !box.open, '預設收合')
@@ -115,7 +116,7 @@ test('V9 生成角色三視圖：預設收合、GPU 確認後送 generate-charac
 test('V9 生成失敗：顯示提示、不動角色卡；沒填描述按鈕停用', async () => {
   const h = await harness(status((url) => url.includes('/generate-character/') ? new Response('{"detail":"boom"}', { status: 503 }) : new Response('{}', { status: 404 })))
   try {
-    h.dom.window.confirm = () => true
+    answerGpuConfirm(h.dom, () => true)
     await mountPage(h)
     const box = document.querySelector('[data-testid="chargen"]')
     const before = document.querySelectorAll('[data-testid="cast-card"]').length
@@ -144,7 +145,7 @@ test('V9 鏡卡：只剩鏡頭大小／機位角度／運鏡 3 枚下拉，沒�
 test('V9 後端回 200 但格式不對（非 /static）：視為失敗、不動角色卡', async () => {
   const h = await harness(status((url) => url.includes('/generate-character/') ? Response.json({ role_slot: 1, head_url: 'http://evil/x.png' }) : new Response('{}', { status: 404 })))
   try {
-    h.dom.window.confirm = () => true
+    answerGpuConfirm(h.dom, () => true)
     await mountPage(h)
     const box = document.querySelector('[data-testid="chargen"]')
     const before = [...document.querySelectorAll('[data-testid="cast-card"] img')].length

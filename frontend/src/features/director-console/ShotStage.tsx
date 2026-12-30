@@ -155,7 +155,7 @@ export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, sho
                 {confirmed[shot.id] ? '取消確認' : '確認此鏡'}
               </button>
               {confirmed[shot.id] && <span className="dc-ok-badge" data-testid="confirmed-badge"><CheckCircle2 size={14} aria-hidden /> 已確認</span>}
-              {regenNote?.id === shot.id && <small className={regenNote.error ? 'dc-note is-error' : 'dc-note'} role="status">{regenNote.text}</small>}
+              {regenNote?.id === shot.id && <small className={regenNote.error ? 'dc-note is-error' : 'dc-note'} role="status" data-testid="regen-note">{regenNote.text}</small>}
             </div>
           </li>
         ))}

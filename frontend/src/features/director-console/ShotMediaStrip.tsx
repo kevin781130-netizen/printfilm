@@ -1,7 +1,7 @@
 import LocalFile, { type PickDirectorFile } from './LocalFile'
 import { placeBlockingClip, type BlockingClip } from '../../lib/directorV12'
 import { useRef, useState } from 'react'
-import { Lock, Music2, Pause, Plus, X } from 'lucide-react'
+import { Lock, Pause, Play, Plus, X } from 'lucide-react'
 import { addMedia, removeMedia, type MediaItem, type MediaKind } from '../../lib/shotMedia'
 import { mediaRows, quotaLine } from '../../lib/directorV4'
 import { dialogueBadge } from '../../lib/directorV5'
@@ -18,15 +18,28 @@ type Props = {
 const shortName = (url: string) => (url.split('?')[0].split('/').pop() || url).replace(/\.[a-z0-9]+$/i, '').slice(0, 8)
 const localOnly: PickDirectorFile = async (file) => URL.createObjectURL(file)
 
+/** W4189：同一時間只播一格音訊；播新的一格前先停掉正在播的那格。 */
+let nowPlaying: HTMLAudioElement | null = null
+
 function AudioTile({ item }: { item: MediaItem }) {
   const ref = useRef<HTMLAudioElement>(null)
   const [on, setOn] = useState(false)
+  const toggle = () => {
+    const a = ref.current
+    if (!a) return
+    if (on) { a.pause(); return }
+    if (nowPlaying && nowPlaying !== a) nowPlaying.pause()
+    nowPlaying = a
+    void a.play()?.catch(() => setOn(false))
+  }
   return (
-    <button type="button" className="dc-tile-audio" aria-label={`試聽 ${item.label}`} aria-pressed={on}
-      onClick={() => { const a = ref.current; if (!a) return; if (on) { a.pause(); setOn(false) } else { void a.play()?.catch(() => setOn(false)); setOn(true) } }}>
-      {on ? <Pause size={16} aria-hidden /> : <Music2 size={16} aria-hidden />}
+    <button type="button" className="dc-tile-audio" aria-label={`${on ? '暫停' : '播放'} ${item.label}`} aria-pressed={on} onClick={toggle}>
+      {on ? <Pause size={18} aria-hidden /> : <Play size={18} aria-hidden />}
       <small>{item.label || shortName(item.url)}</small>
-      <audio ref={ref} src={item.url} preload="none" onEnded={() => setOn(false)} />
+      <audio ref={ref} src={item.url} preload="none"
+        onPlay={() => setOn(true)}
+        onPause={() => { setOn(false); if (nowPlaying === ref.current) nowPlaying = null }}
+        onEnded={() => { setOn(false); if (nowPlaying === ref.current) nowPlaying = null }} />
     </button>
   )
 }

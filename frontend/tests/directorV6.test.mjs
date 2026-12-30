@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { answerGpuConfirm } from './helpers/gpuConfirm.mjs'
 import { parseView, clampWeight, toggleLora, setLoraWeight, parseLoraList, parseGeneratedScript, applyGeneratedScript, loadSettings, DEFAULT_SETTINGS } from '../src/lib/directorV6.ts'
 import { formatH3ShotPrompt } from '../src/lib/directorV5.ts'
 import { buildPlanRequest, withoutNewFields } from '../src/lib/directorWorkflow.ts'
@@ -226,7 +227,7 @@ test('V6 單鏡重生成：送 H3 prompt（含鏡位）＋鎖定 seed＋影片 l
   }))
   try {
     localStorage.setItem('pf-director-settings:35', JSON.stringify({ videoLoras: [{ name: 'film_grain', weight: 0.6 }] }))
-    h.dom.window.confirm = () => true
+    answerGpuConfirm(h.dom, () => true)
     await mountPage(h)
     const card = document.querySelector('[data-testid="shot-card"]')
     await click(h.dom, card.querySelector('[data-testid="seed-toggle"]'))
