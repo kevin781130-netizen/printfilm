@@ -304,3 +304,37 @@ def test_plan_endpoint_character_refs_count_toward_ref_cap(monkeypatch, tmp_path
 def test_closeup_dest_for_stat_failure_returns_none(tmp_path):
     """W4229 ③：場景檔不存在（stat 失敗）→ closeup_dest_for 回 None，絕不中斷出片。"""
     assert crop.closeup_dest_for(tmp_path / "p1" / "scene1_main.png") is None
+
+
+def test_plan_endpoint_mixed_media_drops_scene_no_crop(monkeypatch, tmp_path):
+    """W4231 ①：混合影音 10 張圖（圖片上限 min(ref_cap,9)=9）→ 尾端場景圖被裁掉 → 絕不裁切。"""
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    p1 = tmp_path / "generated" / "director" / "p1"
+    _scene_png(p1 / "scene1_main.png", 64, 64)
+    for i in range(9):
+        (tmp_path / f"r{i}.png").write_bytes(b"x")
+    (tmp_path / "a.wav").write_bytes(b"x")
+    refs = [f"/static/r{i}.png" for i in range(9)] + ["/static/generated/director/p1/scene1_main.png"]
+    r = _client().post("/api/director-workflow/plan", json={
+        "mode": "short_drama", "ref_cap": 12, "models": ["a"], "allowed_models": ["a"],
+        "shots": [{"shot_no": 1, "prompt": "p", "duration_s": 5,
+                   "refs": refs, "audio_refs": ["/static/a.wav"],
+                   "shot_size": "特寫", "has_scene_ref": True}]})
+    assert r.status_code == 200, r.text
+    assert not (p1 / "scenes").exists(), "混合影音 10 張圖：圖片上限 9 裁掉尾端場景圖 → 絕不裁切"
+
+
+def test_plan_endpoint_pure_images_16_drops_scene_no_crop(monkeypatch, tmp_path):
+    """W4231 ②：純圖 16 張（圖片上限 min(ref_cap,15)=15，即使 ref_cap=16）→ 尾端場景圖被裁掉 → 絕不裁切。"""
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    p1 = tmp_path / "generated" / "director" / "p1"
+    _scene_png(p1 / "scene1_main.png", 64, 64)
+    for i in range(15):
+        (tmp_path / f"r{i}.png").write_bytes(b"x")
+    refs = [f"/static/r{i}.png" for i in range(15)] + ["/static/generated/director/p1/scene1_main.png"]
+    r = _client().post("/api/director-workflow/plan", json={
+        "mode": "short_drama", "ref_cap": 16, "models": ["a"], "allowed_models": ["a"],
+        "shots": [{"shot_no": 1, "prompt": "p", "duration_s": 5,
+                   "refs": refs, "shot_size": "特寫", "has_scene_ref": True}]})
+    assert r.status_code == 200, r.text
+    assert not (p1 / "scenes").exists(), "純圖 16 張：圖片上限 15 裁掉尾端場景圖 → 絕不裁切"
