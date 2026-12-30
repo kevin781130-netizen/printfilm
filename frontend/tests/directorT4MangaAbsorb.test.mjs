@@ -314,7 +314,7 @@ test('W4223 ④：libraryAssetMedia 只收真實副檔名——影片 .mp4/.mov/
     const absorb = await h.server.ssrLoadModule('/src/api/directorAbsorb.ts')
     assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/v.mp4' }), { kind: 'video', url: '/static/v.mp4' })
     assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/v.MOV' }), { kind: 'video', url: '/static/v.MOV' }, '大小寫與 .mov')
-    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/v.webm?t=1' }), { kind: 'video', url: '/static/v.webm?t=1' }, '帶查詢參數仍收')
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/v.webm?t=1' }), { kind: 'video', url: '/static/v.webm' }, '帶查詢參數仍收、回傳純路徑（W4227）')
     assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'audio', url: '/static/a.wav' }), { kind: 'audio', url: '/static/a.wav' })
     assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'audio', url: '/static/a.mp3' }), { kind: 'audio', url: '/static/a.mp3' })
     assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'audio', url: '/static/a.m4a' }), { kind: 'audio', url: '/static/a.m4a' })
@@ -324,6 +324,26 @@ test('W4223 ④：libraryAssetMedia 只收真實副檔名——影片 .mp4/.mov/
     // 聲稱影片但 url 是 PNG（非影片副檔名）→ 不進影片列。
     assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/cover.png', cover: '/static/cover.png' }), { kind: 'image', url: '/static/cover.png' })
     assert.equal(absorb.libraryAssetMedia({ media_kind: 'video', url: null, cover: null }), null, '無任何位址回 null')
+  } finally { await h.cleanup() }
+})
+
+test('W4227：libraryAssetMedia 只取路徑部分判副檔名——?name=clip.mp4 與 #sample.mp3 不誤判、合法影片附 ?t=1 回傳純路徑', async () => {
+  const h = await harness()
+  try {
+    const absorb = await h.server.ssrLoadModule('/src/api/directorAbsorb.ts')
+    // ① cover.png?name=clip.mp4 → 路徑是 .png，不誤判成影片；回傳純路徑。
+    const a = absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/cover.png?name=clip.mp4', cover: null })
+    assert.ok(a)
+    assert.notEqual(a.kind, 'video', '?name=clip.mp4 不誤判成影片')
+    assert.equal(a.url, '/static/cover.png', '回傳去除 ?query 的純路徑')
+    // ② cover.png#sample.mp3 → 路徑是 .png，不誤判成音訊；回傳純路徑。
+    const b = absorb.libraryAssetMedia({ media_kind: 'audio', url: '/static/cover.png#sample.mp3', cover: null })
+    assert.ok(b)
+    assert.notEqual(b.kind, 'audio', '#sample.mp3 不誤判成音訊')
+    assert.equal(b.url, '/static/cover.png', '回傳去除 #hash 的純路徑')
+    // ③ 合法影片附 ?t=1 → 仍收影片，但回傳去除 ?t=1 的純路徑（後端 resolve_static_ref 100% 可解析）。
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/v.mp4?t=1', cover: null }),
+      { kind: 'video', url: '/static/v.mp4' }, '合法影片附 ?t=1 回傳純路徑')
   } finally { await h.cleanup() }
 })
 
