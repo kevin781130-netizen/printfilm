@@ -1,4 +1,4 @@
-"""T1 根治鏡 2 掉白底護欄（W4195）：有場景圖時併入防白底負向詞＋場景鎖定句；無場景圖不亂加。零 GPU。"""
+"""T1 根治鏡 2 掉白底護欄（W4195／W4201 返修）：依明確標記 has_scene_ref 決定是否加防白底負向詞＋場景鎖定句。零 GPU。"""
 from __future__ import annotations
 
 import pytest
@@ -12,9 +12,16 @@ def _shot(**kw):
     return base
 
 
-def test_scene_image_two_refs_adds_white_bg_negative_and_lock():
-    """兩張以上圖片參考＝角色圖＋場景圖：負向詞併入防白底，prompt 加場景鎖定句。"""
-    plan = t.build_shot_request(_shot(character_refs=["c1.png"], refs=["scene.png"]), mode="short_drama")
+def test_pure_character_two_refs_without_marker_does_not_trigger():
+    """W4201 反例：純角色 2 圖、has_scene_ref=False（預設）→ 不誤觸發防白底。"""
+    plan = t.build_shot_request(_shot(character_refs=["c1.png", "c2.png"]), mode="short_drama")
+    assert "white background" not in plan.body.get("negative_prompt", "")
+    assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
+
+
+def test_single_scene_image_with_marker_triggers():
+    """W4201：單張真場景圖＋has_scene_ref=True → 觸發（消除單圖漏判）。"""
+    plan = t.build_shot_request(_shot(refs=["scene.png"], has_scene_ref=True), mode="short_drama")
     neg = plan.body.get("negative_prompt", "")
     assert "white background" in neg and "plain background" in neg and "studio backdrop" in neg
     assert "solid gray background" in neg and "empty white wall" in neg
@@ -22,24 +29,23 @@ def test_scene_image_two_refs_adds_white_bg_negative_and_lock():
     assert "近景或特寫" in plan.body["prompt"]
 
 
-def test_single_ref_no_scene_keyword_does_not_add_white_bg():
-    """僅一張參考圖且 prompt 未提場景定稿：不亂加防白底負向詞。"""
-    plan = t.build_shot_request(_shot(character_refs=["c1.png"]), mode="short_drama")
-    neg = plan.body.get("negative_prompt", "")
-    assert "white background" not in neg
-    assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
-
-
-def test_scene_keyword_in_prompt_triggers_guard():
-    """prompt 提到場景定稿空景即觸發護欄（即使只有一張圖）。"""
-    plan = t.build_shot_request(_shot(prompt="場景定稿空景，人物走入", character_refs=["c1.png"]), mode="short_drama")
+def test_marker_with_character_and_scene_refs_triggers():
+    """角色圖＋場景圖且 has_scene_ref=True → 觸發。"""
+    plan = t.build_shot_request(_shot(character_refs=["c1.png"], refs=["scene.png"], has_scene_ref=True), mode="short_drama")
     assert "white background" in plan.body.get("negative_prompt", "")
     assert "嚴禁純白或灰白素底背景" in plan.body["prompt"]
 
 
+def test_marker_without_any_image_ref_does_not_trigger():
+    """has_scene_ref=True 但實際沒有任何圖片參考 → 不觸發（image_refs 須非空）。"""
+    plan = t.build_shot_request(_shot(has_scene_ref=True), mode="short_drama")
+    assert "white background" not in plan.body.get("negative_prompt", "")
+    assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
+
+
 def test_merge_negative_dedupes_no_subtitles_and_white_bg():
     """防白底詞與防字幕詞安全合併：去重、不重複 token。"""
-    plan = t.build_shot_request(_shot(character_refs=["c1.png"], refs=["scene.png"]), mode="short_drama")
+    plan = t.build_shot_request(_shot(character_refs=["c1.png"], refs=["scene.png"], has_scene_ref=True), mode="short_drama")
     neg = plan.body.get("negative_prompt", "")
     assert neg.count("white background") == 1
     assert "subtitles" in neg  # no_subtitles 預設開啟仍保留
@@ -54,7 +60,7 @@ def test_merge_negative_helper_orders_and_dedupes():
 
 @pytest.mark.parametrize("value", ["white background", "WHITE BACKGROUND", "  white background  "])
 def test_white_bg_keywords_are_case_normalised_in_negative(value):
-    plan = t.build_shot_request(_shot(character_refs=["c1.png"], refs=["scene.png"]), mode="short_drama")
+    plan = t.build_shot_request(_shot(character_refs=["c1.png"], refs=["scene.png"], has_scene_ref=True), mode="short_drama")
     assert "white background" in plan.body["negative_prompt"].lower()
 
 

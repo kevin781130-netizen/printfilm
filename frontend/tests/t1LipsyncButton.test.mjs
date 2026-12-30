@@ -1,4 +1,4 @@
-// W4195 對嘴精修按鈕：僅該鏡已有影片＋音訊時顯示；預設不自動跑；走頁內 GpuConfirm。
+// W4201 返修：對嘴精修按鈕改依「該鏡實際有成片 videoUrl 且有音訊」顯示；走頁內 GpuConfirm 呼叫新端點。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +22,7 @@ async function harness() {
   const { createRoot } = await import('react-dom/client')
   const { createServer } = await import('vite')
   const react = (await import('@vitejs/plugin-react')).default
-  const server = await createServer({ configFile: false, root: rootDir, plugins: [react()], cacheDir: '.tmp/vite-t1-tests', server: { middlewareMode: true, hmr: false, ws: false, watch: null } })
+  const server = await createServer({ configFile: false, root: rootDir, plugins: [react()], cacheDir: '.tmp/vite-t1r-tests', server: { middlewareMode: true, hmr: false, ws: false, watch: null } })
   const root = createRoot(document.querySelector('#root'))
   const cleanup = async () => {
     await act(async () => root.unmount())
@@ -33,17 +33,17 @@ async function harness() {
   return { dom, server, root, cleanup }
 }
 
-const shot = (id, no) => ({ id, shot_no: no, narration: `鏡${no}`, visual: '', durationSec: 5, selected: true })
+const shot = (id, no, videoUrl) => ({ id, shot_no: no, narration: `鏡${no}`, visual: '', durationSec: 5, selected: true, videoUrl })
 const beats = { status: 'not_built', revision: 0, beats: [] }
-const vidItem = { id: 'v1', kind: 'video', url: '/static/v.mp4', origin: 'manual', label: '影' }
 const audItem = { id: 'a1', kind: 'audio', url: '/static/a.wav', origin: 'manual', label: '音', dialogueSlot: 1 }
+const vidItem = { id: 'v1', kind: 'video', url: '/static/v.mp4', origin: 'manual', label: '影' }
 
-async function renderStage(h, { media, onLipsync }) {
+async function renderStage(h, { media, videoUrl, onLipsync }) {
   const { default: ShotStage } = await h.server.ssrLoadModule('/src/features/director-console/ShotStage.tsx')
   const noop = () => {}
   const props = {
     pick: () => Promise.resolve('/static/x.png'), mode: 'short_drama',
-    shots: [shot('s1', 1)], media: { s1: media }, beats,
+    shots: [shot('s1', 1, videoUrl)], media: { s1: media }, beats,
     onGrammar: noop, onDuration: noop, onNarration: noop, onToggle: noop, onRemove: noop,
     onAdd: noop, onMedia: noop, castCount: 1, defaultVoice: () => 'v',
     dialogues: { s1: [] }, onDialogues: noop, onCommitLine: noop,
@@ -55,11 +55,11 @@ async function renderStage(h, { media, onLipsync }) {
   await act(async () => { await new Promise((r) => setTimeout(r, 30)) })
 }
 
-test('W4195 對嘴精修：有影片＋音訊時顯示按鈕；呼叫 onLipsync', async () => {
+test('W4201 對嘴精修：有成片 videoUrl 且有音訊→顯示按鈕；呼叫 onLipsync', async () => {
   const h = await harness()
   try {
     const called = []
-    await renderStage(h, { media: [vidItem, audItem], onLipsync: (id) => called.push(id) })
+    await renderStage(h, { media: [audItem], videoUrl: '/static/shot.mp4', onLipsync: (id) => called.push(id) })
     const btn = document.querySelector('[data-testid="lipsync-refine"]')
     assert.ok(btn, '按鈕出現')
     assert.match(btn.textContent, /對嘴精修/)
@@ -68,23 +68,23 @@ test('W4195 對嘴精修：有影片＋音訊時顯示按鈕；呼叫 onLipsync'
   } finally { await h.cleanup() }
 })
 
-test('W4195 對嘴精修：只有影片無音訊→不顯示；只有音訊無影片→不顯示', async () => {
+test('W4201 對嘴精修：有 videoUrl 但無音訊→不顯示；有音訊但無 videoUrl→不顯示', async () => {
   const h1 = await harness()
   try {
-    await renderStage(h1, { media: [vidItem], onLipsync: () => {} })
-    assert.equal(document.querySelector('[data-testid="lipsync-refine"]'), null, '無音訊不顯示')
+    await renderStage(h1, { media: [vidItem], videoUrl: '/static/shot.mp4', onLipsync: () => {} })
+    assert.equal(document.querySelector('[data-testid="lipsync-refine"]'), null, '無音訊不顯示（即使有影片素材）')
   } finally { await h1.cleanup() }
   const h2 = await harness()
   try {
-    await renderStage(h2, { media: [audItem], onLipsync: () => {} })
-    assert.equal(document.querySelector('[data-testid="lipsync-refine"]'), null, '無影片不顯示')
+    await renderStage(h2, { media: [audItem], videoUrl: null, onLipsync: () => {} })
+    assert.equal(document.querySelector('[data-testid="lipsync-refine"]'), null, '無成片 videoUrl 不顯示（即使有音訊）')
   } finally { await h2.cleanup() }
 })
 
-test('W4195 對嘴精修：未傳 onLipsync 時即使有影片＋音訊也不顯示（誠實不假裝）', async () => {
+test('W4201 對嘴精修：未傳 onLipsync 時即使有成片＋音訊也不顯示（誠實不假裝）', async () => {
   const h = await harness()
   try {
-    await renderStage(h, { media: [vidItem, audItem], onLipsync: undefined })
+    await renderStage(h, { media: [audItem], videoUrl: '/static/shot.mp4', onLipsync: undefined })
     assert.equal(document.querySelector('[data-testid="lipsync-refine"]'), null)
   } finally { await h.cleanup() }
 })

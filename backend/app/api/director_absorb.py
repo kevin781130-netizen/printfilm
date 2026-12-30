@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.concurrency import run_in_threadpool
@@ -30,6 +30,41 @@ _batch_lock = threading.Lock()
 _batch_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="director-batch")
 _batch_jobs: dict[str, tuple[int, int, dict[str, Any]]] = {}
 _actor_lock = threading.Lock()
+# W4201：可注入的對嘴精修 runner——讀成片＋台詞 wav，寫回成片；未安裝時 None（端點回 503 中文提示）。
+_LIPSYNC_RUNNER: Callable[[Path, Sequence[Path]], Path] | None = None
+
+
+class LipsyncShotIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shot_no: int = Field(ge=1, le=200)
+    confirm_gpu: bool = False
+
+
+@router.post("/lipsync-shot/{project_id}")
+async def lipsync_shot(project_id: int, body: LipsyncShotIn, user: Any = Depends(get_current_user),
+                       db: AsyncSession = Depends(get_db)):
+    """真實導演台單鏡對嘴精修：驗 owner＋confirm_gpu，讀 shot_NNN.mp4 與 audio/shot_NNN_role*.wav，
+    呼叫可注入 _LIPSYNC_RUNNER 寫回 shot_NNN.mp4；未裝 runner 回 503 中文提示（不假裝成功）。"""
+    await workflow._authorize(user, db, project_id)
+    if not body.confirm_gpu:
+        raise HTTPException(400, "對嘴精修需要 confirm_gpu=true")
+    root = STATIC_ROOT.resolve()
+    video = director_state.resolve_shot_path(root, project_id, body.shot_no)
+    if not video.is_file():
+        raise HTTPException(409, f"鏡 {body.shot_no} 尚未有成片，無法對嘴精修。")
+    if _LIPSYNC_RUNNER is None:
+        raise HTTPException(503, "對嘴精修服務尚未接線（未安裝 runner）；請稍後再試或聯絡管理員。")
+    audio_dir = director_state.project_dir(root, project_id) / "audio"
+    audios = sorted(audio_dir.glob(f"shot_{body.shot_no:03d}_role*.wav"))
+    try:
+        refined = await run_in_threadpool(_LIPSYNC_RUNNER, video, audios)
+    except Exception:
+        logger.exception("Lipsync shot %s of project %s failed", body.shot_no, project_id)
+        raise HTTPException(502, "對嘴精修處理失敗。") from None
+    if not Path(refined).is_file():
+        raise HTTPException(502, "對嘴精修沒有寫回成片。")
+    return {"shot_no": body.shot_no, "audio_count": len(audios),
+            "url": f"{director_state._URL.format(pid=int(project_id))}/shot_{body.shot_no:03d}.mp4"}
 
 
 class MvAnalyzeIn(BaseModel):

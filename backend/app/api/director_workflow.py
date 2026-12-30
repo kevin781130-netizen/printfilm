@@ -66,6 +66,8 @@ class ShotIn(BaseModel):
     camera_angle: str = ""
     camera_move: str = ""
     emotions: list[str] = Field(default_factory=list, max_length=10)
+    # W4201：明確場景標記——有場景定稿圖時前端送 true；build_shot_request 據此加防白底護欄。
+    has_scene_ref: bool = False
 
 
 class PlanIn(BaseModel):

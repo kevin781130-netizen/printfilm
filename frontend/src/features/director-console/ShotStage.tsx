@@ -147,7 +147,7 @@ export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, sho
               <button type="button" className="dc-chip" data-testid="regen-shot" disabled={regenId !== null} onClick={() => onRegen(shot.id)}>
                 <RotateCcw size={14} aria-hidden /> {regenId === shot.id ? '重生成中…' : '重生成此鏡'}
               </button>
-              {onLipsync && (media[shot.id] ?? []).some((it) => it.kind === 'video') && (media[shot.id] ?? []).some((it) => it.kind === 'audio') && (
+              {onLipsync && !!shot.videoUrl && (media[shot.id] ?? []).some((it) => it.kind === 'audio') && (
                 <button type="button" className="dc-chip" data-testid="lipsync-refine" onClick={() => onLipsync(shot.id)}>
                   <Mic size={14} aria-hidden /> 對嘴精修
                 </button>

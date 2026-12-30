@@ -80,7 +80,7 @@ import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotPar
 import { DEMO_SCRIPT_LINES, addCast, bindScriptToShots, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
 import { useVoicePreview } from './useVoicePreview'
 import { buildSingleShotRender, confirmProgress } from '../../lib/directorV4'
-import { triggerLipsync } from '../../api/lipsync'
+import { lipsyncShot } from '../../api/directorWorkflow'
 import { formatH3ShotPrompt, placeDialogueAudio, placeholderWav, type CastRef, type RoleSlot } from '../../lib/directorV5'
 import type { DialogueRow } from './ShotDialogue'
 import { type ModelPanelStatus } from './ModelSettingsPanel'
@@ -324,19 +324,16 @@ export default function DirectorConsolePage() {
       .catch((e) => setRegenNote({ id, text: regenErrorText(e), error: true }))
       .finally(() => setRegenId(null))
   }
-  // W4195：選配對嘴精修——僅該鏡已有影片＋音訊時由 ShotStage 顯示；預設不自動跑，先走頁內 GpuConfirm。
+  // W4201：選配對嘴精修——該鏡實際有成片 videoUrl 且有音訊時由 ShotStage 顯示；先走頁內 GpuConfirm，
+  // 再呼叫真實導演台單鏡對嘴端點，完成後刷新狀態（不假裝成功；未裝 runner 由後端回 503 中文提示）。
   const runLipsync = (id: string) => {
     const shot = shots.find((row) => row.id === id)
-    if (!shot || projectId == null) return
-    const items = shotMedia[id] ?? []
-    const audioItems = items.filter((it) => it.kind === 'audio')
-    const lines = (dialogues[id] ?? []).filter((r) => r.text.trim())
-    const req = lines.map((r, i) => ({ speaker_id: `role${r.roleSlot}`, text: r.text.trim(), start_ms: i * 1000, end_ms: (i + 1) * 1000 }))
-    const trackId = audioItems.length ? String(audioItems[0].dialogueSlot ?? audioItems[0].id) : ''
+    if (!shot || projectId == null || !shot.videoUrl) return
     void askGpu(`對嘴精修鏡 ${shot.shot_no}（使用本機 GPU，僅送這一鏡）。`).then((ok) => {
       if (!ok) return
-      triggerLipsync(projectId, id, { dialogues: req, audio_track_id: trackId })
-        .then((res) => setRegenNote({ id, text: `對嘴精修完成：${res.output_count} 個產物。`, error: false }))
+      lipsyncShot(projectId, shot.shot_no)
+        .then(() => fetchDirectorStatus(projectId))
+        .then((v) => { setDirStatus(v); setRegenNote({ id, text: '對嘴精修完成，已刷新狀態。', error: false }) })
         .catch((e) => setRegenNote({ id, text: e instanceof Error ? `對嘴精修：${e.message}` : '對嘴精修失敗，請稍後再試。', error: true }))
     })
   }
