@@ -1,6 +1,6 @@
 import { Link, useLocation } from 'react-router-dom'
 import { useEffect, useRef, useState } from 'react'
-import { Clapperboard, ChevronRight, Menu, SlidersHorizontal, Video, X } from 'lucide-react'
+import { Clapperboard, ChevronRight, House, Menu, SlidersHorizontal, Video, X } from 'lucide-react'
 import BrandMark from '../BrandMark'
 import { LOCAL_NAV, resolveLocalNavActive, type NavActive } from '../../lib/siteNavigation'
 import { useI18n } from '../../i18n'
@@ -10,7 +10,7 @@ export type { NavActive } from '../../lib/siteNavigation'
 
 type Props = { active?: NavActive }
 
-const NAV_ICONS = { drama: Clapperboard, mv: Video, models: SlidersHorizontal }
+const NAV_ICONS = { home: House, drama: Clapperboard, mv: Video, models: SlidersHorizontal }
 
 /** 本機導演台精簡頂欄：品牌＋AI 短劇／AI MV／模型自選設定＋語言切換（無商業入口、無帳號選單、不發商業請求）。 */
 export default function SiteNav(_props: Props) {

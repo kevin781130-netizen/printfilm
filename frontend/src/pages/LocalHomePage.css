@@ -1,0 +1,28 @@
+.lh-page { max-width: 1120px; margin: 0 auto; padding: 56px 24px 64px; color: #14171c; }
+.lh-head h1 { margin: 0 0 8px; font-size: 34px; font-weight: 800; letter-spacing: -.01em; }
+.lh-head p { margin: 0 0 32px; font-size: 16px; color: #4a5160; }
+.lh-primary { display: grid; gap: 12px; margin-bottom: 20px; }
+.lh-card { display: flex; align-items: center; gap: 16px; padding: 22px 24px; border: 1px solid #d9dde5; border-radius: 16px; background: #fff; color: inherit; text-decoration: none; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.lh-card:hover { border-color: #2a3fcf; box-shadow: 0 8px 24px rgba(42, 63, 207, .14); transform: translateY(-2px); }
+.lh-card:focus-visible { outline: 3px solid #2a3fcf; outline-offset: 2px; }
+.lh-icon { flex: none; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 12px; background: #eef1fe; color: #2a3fcf; }
+.lh-body { display: grid; gap: 4px; min-width: 0; flex: 1; }
+.lh-body strong { font-size: 19px; font-weight: 750; }
+.lh-body span { font-size: 14px; line-height: 1.5; color: #4a5160; }
+.lh-go { flex: none; color: #2a3fcf; }
+.lh-card--primary { padding: 32px 32px; background: #1f2f9e; border-color: #1f2f9e; color: #fff; }
+.lh-card--primary:hover { border-color: #c8f31d; box-shadow: 0 10px 30px rgba(31, 47, 158, .35); }
+.lh-card--primary .lh-icon { width: 64px; height: 64px; background: #c8f31d; color: #14171c; }
+.lh-card--primary .lh-body strong { font-size: 28px; }
+.lh-card--primary .lh-body span { font-size: 16px; color: #e3e8ff; }
+.lh-card--primary .lh-go { color: #c8f31d; }
+.lh-quick { display: flex; flex-wrap: wrap; gap: 10px; }
+.lh-quick a { padding: 8px 16px; border-radius: 999px; border: 1px solid #c3c9d6; background: #fff; color: #1f2f9e; font-size: 14px; font-weight: 650; text-decoration: none; }
+.lh-quick a:hover { background: #1f2f9e; border-color: #1f2f9e; color: #fff; }
+.lh-quick a:focus-visible { outline: 3px solid #2a3fcf; outline-offset: 2px; }
+.lh-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.lh-grid .lh-card { flex-direction: column; align-items: flex-start; min-height: 168px; }
+.lh-grid .lh-body { flex: 1; }
+.lh-grid .lh-go { align-self: flex-end; }
+@media (max-width: 980px) { .lh-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .lh-page { padding: 32px 16px 40px; } .lh-grid { grid-template-columns: 1fr; } .lh-card--primary { padding: 24px 20px; } }
