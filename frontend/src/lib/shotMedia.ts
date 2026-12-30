@@ -8,7 +8,7 @@ import type { BeatTable, CameraAngle, CameraMovement, ShotSize } from './shotGra
 export type MediaKind = 'image' | 'audio' | 'video'
 /** character_auto＝一鍵貼合寫入的角色鎖臉槽；manual＝導演手動加入（永不被貼合覆蓋）。 */
 export type MediaOrigin = 'character_auto' | 'manual'
-export type MediaItem = { id: string; kind: MediaKind; url: string; origin: MediaOrigin; label: string }
+export type MediaItem = { id: string; kind: MediaKind; url: string; origin: MediaOrigin; label: string; /** W4155：獨立台詞產生的音訊，對應角色 1/2/3。 */ dialogueSlot?: 1 | 2 | 3 }
 export type ShotMediaMap = Record<string, MediaItem[]>
 
 export const MEDIA_LIMITS = { image: 9, audio: 3, video: 3, total: 12 } as const

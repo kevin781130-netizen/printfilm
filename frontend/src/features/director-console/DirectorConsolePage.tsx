@@ -1,3 +1,4 @@
+import { TTS_VOICES } from '../printfilm-studio/canvas/ttsVoices'
 import { EpisodeSidebar, MusicWorkbench } from './DirectorV3Panels'
 import { acceptDirectorFile } from './LocalFile'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -57,13 +58,15 @@ import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
-import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, type DirectorPlanResult } from '../../api/directorWorkflow'
+import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelections } from '../../lib/modelOptions'
-import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, type AudioMode, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
+import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
 import { DEMO_SCRIPT_LINES, addCast, bindScriptToShots, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
 import { useVoicePreview } from './useVoicePreview'
 import { buildSingleShotRender, confirmProgress } from '../../lib/directorV4'
+import { formatH3ShotPrompt, placeDialogueAudio, placeholderWav, type CastRef, type RoleSlot } from '../../lib/directorV5'
+import type { DialogueRow } from './ShotDialogue'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -117,8 +120,10 @@ export default function DirectorConsolePage() {
   // 字幕模式：預設本層自動上字幕；false = 輸出無字幕純淨片（交給 CutPilot）。
   const [noSubtitles, setNoSubtitles] = useState(true)
   const burnSubtitles = !noSubtitles
-  const [audioModeRaw, setAudioModeRaw] = useState<AudioMode | null>(null)
-  const [voiceTrack, setVoiceTrack] = useState('')
+  const [dialogues, setDialogues] = useState<Record<string, DialogueRow[]>>({})
+  const [inherit, setInherit] = useState<Record<string, boolean>>({})
+  const [h3Prompts, setH3Prompts] = useState<Record<string, string>>({})
+  const [musicName, setMusicName] = useState('')
   // 逐鏡白模覆寫（鏡頭 id → use／skip）；未覆寫者依自動評估。
   const [blockingOverrides, setBlockingOverrides] = useState<Record<string, BlockingDecision>>({})
   const [modelOpen, setModelOpen] = useState(false)
@@ -238,7 +243,6 @@ export default function DirectorConsolePage() {
   }
   const changeMode = (mode: OutputMode) => {
     setOutputMode(mode)
-    setAudioModeRaw(null)
     setShots((current) => applyModeRhythm(current, mode))
     try { localStorage.setItem(`pf-output-mode:${projectId}`, mode) } catch { /* ignore */ }
   }
@@ -264,8 +268,10 @@ export default function DirectorConsolePage() {
     setBatchRunning(false)
     setBatchPlan(null)
     setNoSubtitles(true)
-    setAudioModeRaw(null)
-    setVoiceTrack('')
+    setDialogues({})
+    setInherit({})
+    setH3Prompts({})
+    setMusicName('')
     setBlockingOverrides({})
     setModels(DEFAULT_MODEL_OVERVIEW)
     setModelStatus('fallback')
@@ -527,7 +533,8 @@ export default function DirectorConsolePage() {
       })
   }
 
-  const audioMode = normalizeAudioMode(audioModeRaw, outputMode)
+  // V5：聲音模式不再由底部按鈕切換，依產出模式固定（短劇＝配樂墊底、MV＝音樂主導）。
+  const audioMode = normalizeAudioMode(null, outputMode)
   const effectiveCharacterRefs = dirStatus?.character_refs?.length ? dirStatus.character_refs : characterRefs
   const refsKey = effectiveCharacterRefs.join('|')
   useEffect(() => {
@@ -539,6 +546,41 @@ export default function DirectorConsolePage() {
   const lockedCount = turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length
   const sourceNote = backendLoaded ? ' ｜ 後端鏡頭' : statusShots ? ' ｜ 成果鏡頭（production 不可用）' : backendError ? ' ｜ 後端鏡頭載入失敗，顯示本機範例' : ' ｜ 本機範例'
   const confirm = confirmProgress(shots, confirmedShots)
+  const castRefs: CastRef[] = cast.filter((c) => c.enabled).map((c, i) => ({ slot: i + 1, name: `角色 ${i + 1}`, urls: [c.head, c.sheet].filter(Boolean) }))
+  const defaultVoice = (slot: RoleSlot) => cast.filter((c) => c.enabled)[slot - 1]?.voice || voice
+  const h3For = (id: string) => {
+    const shot = shots.find((row) => row.id === id)
+    if (!shot) return ''
+    return formatH3ShotPrompt({ shotNo: shot.shot_no, narration: shot.narration, media: shotMedia[id] ?? [], cast: castRefs, dialogues: dialogues[id] ?? [], inheritPrev: !!inherit[id] && shot.shot_no > 1 })
+  }
+  const setLine = (id: string, index: number, patch: Partial<DialogueRow>) =>
+    setDialogues((cur) => ({ ...cur, [id]: (cur[id] ?? []).map((l, j) => (j === index ? { ...l, ...patch } : l)) }))
+  const commitLine = async (id: string, index: number) => {
+    const shot = shots.find((row) => row.id === id)
+    const line = dialogues[id]?.[index]
+    if (!shot || !line || !line.text.trim()) return
+    setLine(id, index, { busy: true, note: undefined, error: false })
+    let url: string
+    let local = false
+    try {
+      if (projectId == null) throw new Error('no project')
+      url = await createDialogueAudio(projectId, { shot_no: shot.shot_no, role_slot: line.roleSlot, text: line.text.trim(), voice: line.voice })
+    } catch {
+      url = URL.createObjectURL(new Blob([placeholderWav(Math.min(8, Math.max(0.5, line.text.trim().length * 0.25)))], { type: 'audio/wav' }))
+      local = true
+    }
+    const item = { id: `dlg-${id}-${line.roleSlot}-${Date.now().toString(36)}`, kind: 'audio' as const, url, origin: 'manual' as const, label: `角色${line.roleSlot}台詞`, dialogueSlot: line.roleSlot }
+    let reason: string | undefined
+    setShotMedia((cur) => {
+      const res = placeDialogueAudio(cur[id] ?? [], item)
+      if (!res.ok) { reason = res.reason; return cur }
+      return { ...cur, [id]: res.items }
+    })
+    setLine(id, index, reason
+      ? { busy: false, note: reason, error: true }
+      : { busy: false, note: local ? '已加入音訊（本機占位，後端台詞合成未接）' : '已加入音訊', error: false })
+    setConfirmedShots((cur) => ({ ...cur, [id]: false }))
+  }
   const prepSummary = `腳本 ${active.length} 鏡 ${formatDuration(totalDuration(active))} ｜ 角色 ${cast.filter((c) => c.enabled).length} 位／${castUrls.length} 張${sourceNote}${dirty ? ' ｜ 未存檔' : ''}`
 
   return (
@@ -591,6 +633,11 @@ export default function DirectorConsolePage() {
                 if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
               }}
             />
+            <div className="dc-adv-actions">
+              <button type="button" className="pf-btn pf-btn-ghost" onClick={() => editShots(applyModeRhythm(shots, outputMode))} data-testid="apply-rhythm">套用 {OUTPUT_MODES[outputMode].minSec}–{OUTPUT_MODES[outputMode].maxSec} 秒節奏</button>
+              <button type="button" className="pf-btn pf-btn-ghost" onClick={runPlan} disabled={planStatus === 'loading'} data-testid="plan-shots">{planStatus === 'loading' ? '規劃中…' : '乾跑預覽（不用 GPU）'}</button>
+              <label className="dc-adv-voice">預設旁白聲線 <select value={voice} onChange={(e) => setVoice(e.target.value)}>{TTS_VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}</select></label>
+            </div>
             <CastLockPanel refCap={refCap} onRefCap={changeRefCap} refmod={refmod} onRefmod={setRefmod} lockedRefCount={castUrls.length} />
             <BeatTablePanel beats={beats} shots={shots} />
           </section>
@@ -639,7 +686,16 @@ export default function DirectorConsolePage() {
             onAdd={onAddShot}
             onMedia={onMedia}
             preview={preview}
-            voice={voice}
+            castCount={castRefs.length}
+            defaultVoice={defaultVoice}
+            dialogues={dialogues}
+            onDialogues={(id, lines) => setDialogues((cur) => ({ ...cur, [id]: lines }))}
+            onCommitLine={(id, i) => void commitLine(id, i)}
+            h3Prompts={h3Prompts}
+            onFormat={(id) => setH3Prompts((cur) => ({ ...cur, [id]: h3For(id) }))}
+            onFormatAll={() => setH3Prompts(Object.fromEntries(shots.map((row) => [row.id, h3For(row.id)])))}
+            inherit={inherit}
+            onInherit={(id) => setInherit((cur) => ({ ...cur, [id]: !cur[id] }))}
             confirmed={confirmedShots}
             onConfirm={(id) => setConfirmedShots((cur) => ({ ...cur, [id]: !cur[id] }))}
             onRegen={runRegen}
@@ -652,20 +708,11 @@ export default function DirectorConsolePage() {
 
         <GlobalBar
           pick={pickFile}
-          voice={voice}
-          onVoice={setVoice}
-          mode={outputMode}
           noSubtitles={noSubtitles}
           onNoSubtitles={setNoSubtitles}
-          audioMode={audioMode}
-          onAudioMode={setAudioModeRaw}
           musicUrl={musicUrl}
-          onMusicUrl={setMusicUrl}
-          voiceTrack={voiceTrack}
-          onVoiceTrack={setVoiceTrack}
-          onApplyRhythm={() => editShots(applyModeRhythm(shots, outputMode))}
-          onPlan={runPlan}
-          planStatus={planStatus}
+          onMusicUrl={(url) => { setMusicUrl(url); if (!url) setMusicName('') }}
+          musicName={musicName}
           onAssemble={runAssemble}
           assembleStatus={assembleStatus}
           canAssemble={!musicUrl.startsWith("blob:") && shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
