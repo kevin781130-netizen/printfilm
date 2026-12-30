@@ -196,7 +196,7 @@ test('DirectorSplit puts editing on the left and the preview/confirm panel on th
   })
 })
 
-test('page step 1: script editor on the left, summary + gate confirm on the right', async () => {
+test('page step 1: script editor + summary + gate confirm on the left, storyboard on the right', async () => {
   await withDom(async ({ dom, doc, root, act, createElement, server }) => {
     const { default: Page } = await server.ssrLoadModule('/src/features/director-console/DirectorConsolePage.tsx')
     const { I18nProvider } = await server.ssrLoadModule('/src/i18n/context.tsx')
@@ -208,15 +208,16 @@ test('page step 1: script editor on the left, summary + gate confirm on the righ
     assert.ok(left && right, 'both panes must render')
     assert.ok(left.querySelector('textarea'), '腳本編輯在左側')
     assert.deepStrictEqual(right.querySelector('textarea'), null)
-    assert.ok(right.querySelector('[data-testid="step1-summary"]'), '分鏡預覽在右側')
-    const confirm = [...right.querySelectorAll('button')].find((b) => /^確認.{1,3}與分鏡$/.test(b.textContent.trim()))
-    assert.ok(confirm, '確認鈕在右側')
-    assert.deepStrictEqual(left.querySelector('[data-gate-ok]'), null)
+    assert.ok(left.querySelector('[data-testid="step1-summary"]'), '分鏡摘要在左側')
+    assert.ok(right.querySelector('.dc-shot-thumb') || right.textContent.includes('分鏡選擇'), '分鏡卡在右側')
+    const confirm = [...left.querySelectorAll('button')].find((b) => /^確認.{1,3}與分鏡$/.test(b.textContent.trim()))
+    assert.ok(confirm, '確認鈕在左側')
+    assert.ok(!right.querySelector('[data-gate-ok]'), '右側無閘門通過標記')
     const next = [...doc.querySelectorAll('button')].find((b) => b.textContent.trim() === '下一步')
-    assert.deepStrictEqual(next.disabled, true)
+    assert.deepStrictEqual(next.disabled, false, '分頁可自由切換')
     await act(async () => confirm.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
-    assert.ok(right.textContent.includes('腳本與分鏡已確認'))
-    assert.deepStrictEqual(next.disabled, true, '三視圖未鎖定仍擋下')
+    assert.ok(left.textContent.includes('腳本與分鏡已確認'))
+    assert.ok(left.textContent.includes('三視圖尚未通過並鎖定') || doc.body.textContent.includes('三視圖尚未通過並鎖定'), '三視圖未鎖定仍擋下')
   })
 })
 

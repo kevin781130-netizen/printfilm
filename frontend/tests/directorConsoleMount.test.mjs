@@ -161,8 +161,7 @@ test('後端載入回填前若已編輯（dirty），不覆蓋使用者內容', 
   try {
     await h.waitFor(() => Boolean(document.querySelector('#dc-script')), 'script textarea')
     // 先編輯：進分鏡步並切換一鏡勾選（editShots → dirty）。
-    const nextButton = [...document.querySelectorAll('button')].find((b) => b.textContent.includes('下一步'))
-    await act(async () => nextButton.click())
+    // 四分頁重設計：分鏡就在步驟 1（預設分頁），不需再按下一步。
     await h.waitFor(() => Boolean(document.querySelector('.dc-shot-thumb')), 'storyboard thumbs')
     await act(async () => document.querySelector('.dc-shot-thumb').click())
     await h.waitFor(() => h.text().includes('未存檔'), 'dirty marker')

@@ -190,7 +190,7 @@ export default function LipsyncFinalPreviewPanel({ shots, locked, voice, onVoice
   }
 
   return (
-    <section className="dc-grid" aria-label="成片預覽">
+    <section className="dc-stack" aria-label="成片預覽">
       <div className="pf-card dc-player">
         <div className="pf-section-head">
           <h2><Monitor size={18} aria-hidden /> 成片預覽</h2>

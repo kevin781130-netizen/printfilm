@@ -131,3 +131,47 @@ test('parseDirectorStatus accepts the backend shape and rejects anything malform
   assert.deepEqual(parseDirectorStatus({ generated: [1, 2], assembled_url: null, assembled_stale: false }), { generated: [1, 2], assembled_url: null, assembled_stale: false })
   for (const bad of [null, {}, { generated: 'x', assembled_url: null }, { generated: [0], assembled_url: null }, { generated: [1], assembled_url: 5 }]) assert.equal(parseDirectorStatus(bad), null)
 })
+
+import { AUDIO_MODES, WORKBENCH_TABS, normalizeAudioMode, withoutNewFields } from '../src/lib/directorWorkflow.ts'
+
+test('workbench has exactly four ordered tabs; audio modes are bed/lead/original/mute', () => {
+  assert.deepEqual(WORKBENCH_TABS.map((t) => t.key), ['script', 'cast', 'audio', 'output'])
+  assert.deepEqual(AUDIO_MODES.map((m) => m.key), ['bed', 'lead', 'original', 'mute'])
+  assert.ok(WORKBENCH_TABS.every((t) => t.label && !t.label.includes('指令碼')))
+})
+
+test('normalizeAudioMode follows the production mode by default and rejects unknown values', () => {
+  assert.equal(normalizeAudioMode(undefined, 'mv'), 'lead')
+  assert.equal(normalizeAudioMode(undefined, 'short_drama'), 'bed')
+  assert.equal(normalizeAudioMode('mute', 'mv'), 'mute')
+  assert.equal(normalizeAudioMode('loud', 'mv'), 'lead')
+})
+
+test('buildPlanRequest locks no-subtitles by default and carries the audio mode', () => {
+  const base = { shots: [shot('1', 5)], mode: 'mv', refCap: 12, selectedModels: ['a'], allowedModels: ['a'], characterRefs: [], extraRefs: [] }
+  const req = buildPlanRequest(base)
+  assert.equal(req.no_subtitles, true); assert.equal(req.audio_mode, 'lead')
+  const off = buildPlanRequest({ ...base, noSubtitles: false, audioMode: 'mute' })
+  assert.equal(off.no_subtitles, false); assert.equal(off.audio_mode, 'mute')
+})
+
+test('withoutNewFields drops only fields older backends reject', () => {
+  const req = buildPlanRequest({ shots: [shot('1', 5)], mode: 'mv', refCap: 12, selectedModels: ['a'], allowedModels: ['a'], characterRefs: [], extraRefs: [], projectId: 3 })
+  const old = withoutNewFields(req)
+  assert.equal('no_subtitles' in old, false); assert.equal('audio_mode' in old, false)
+  assert.equal(old.project_id, 3); assert.deepEqual(old.models, ['a'])
+})
+
+test('parseDirectorStatus keeps optional character_refs only when they are /static urls', () => {
+  const ok = parseDirectorStatus({ generated: [], assembled_url: null, character_refs: ['/static/a.png'] })
+  assert.deepEqual(ok.character_refs, ['/static/a.png'])
+  assert.equal(parseDirectorStatus({ generated: [], assembled_url: null }).character_refs, undefined)
+  assert.deepEqual(parseDirectorStatus({ generated: [], assembled_url: null, character_refs: ['http://x/y.png', '/static/b.png', 5] }).character_refs, ['/static/b.png'])
+})
+
+import { isProjectMissingError } from '../src/lib/directorWorkflow.ts'
+
+test('isProjectMissingError recognises not-found messages so the cast tab can show a guide instead of a red error', () => {
+  for (const m of ['漫剧项目不存在', '漫劇專案不存在', 'Project not found', '404 Not Found']) assert.equal(isProjectMissingError(m), true, m)
+  for (const m of ['三視圖讀取逾時（15 秒）', '', null, undefined]) assert.equal(isProjectMissingError(m), false, String(m))
+})

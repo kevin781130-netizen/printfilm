@@ -2,12 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import AppShell from '../../components/layout/AppShell'
-import Stepper from '../../components/ui/Stepper'
-import { cn } from '../../lib/cn'
 import {
   DEFAULT_DIRECTOR_VOICE,
-  DIRECTOR_STEPS,
-  canProceed,
   canStartBatch,
   createScopedRequestGuard,
   parseDirectorScript,
@@ -16,12 +12,10 @@ import {
   shotsToScriptText,
   step1Blockers,
   step2Blockers,
-  stepIndex,
   whiteboxConfirmed,
   withTurnaroundLock,
   withoutTurnaroundLock,
   type DirectorShot,
-  type DirectorStepKey,
   type GateState,
   type WhiteboxConfirmation,
 } from '../../lib/directorConsole'
@@ -56,12 +50,14 @@ import LipsyncPanel from './LipsyncPanel'
 import DirectorSplit from './DirectorSplit'
 import Step1SummaryPanel from './Step1SummaryPanel'
 import ShotAssessmentPanel from './ShotAssessmentPanel'
-import SubtitleModePanel from './SubtitleModePanel'
+import AudioSubtitlePanel from './AudioSubtitlePanel'
+import CastLockPanel from './CastLockPanel'
+import WorkbenchTabs from './WorkbenchTabs'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
 import { assembleDirector, fetchDirectorStatus, planDirectorShots, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelections } from '../../lib/modelOptions'
-import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, progressFromStatus, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
+import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, WORKBENCH_TABS, OUTPUT_MODES, type AudioMode, type WorkbenchTabKey, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -71,7 +67,7 @@ const SAMPLE_SCRIPT = '# 開場：台北夜空\n賽車駛過舊街,霓虹燈反�
 export default function DirectorConsolePage() {
   const { id, projectId: projectIdParam } = useParams()
   const projectId = Number(id ?? projectIdParam) || null
-  const [step, setStep] = useState<DirectorStepKey>('confirm')
+  const [view, setView] = useState<WorkbenchTabKey>('script')
   const [script, setScript] = useState(SAMPLE_SCRIPT)
   const [shots, setShots] = useState<DirectorShot[]>(() => parseDirectorScript(SAMPLE_SCRIPT))
   const [locked, setLocked] = useState(false)
@@ -103,7 +99,10 @@ export default function DirectorConsolePage() {
   const [batchPlan, setBatchPlan] = useState<BatchPlanSummary | null>(null)
   const batchGuard = useRef(createScopedRequestGuard())
   // 字幕模式：預設本層自動上字幕；false = 輸出無字幕純淨片（交給 CutPilot）。
-  const [burnSubtitles, setBurnSubtitles] = useState(true)
+  const [noSubtitles, setNoSubtitles] = useState(true)
+  const burnSubtitles = !noSubtitles
+  const [audioModeRaw, setAudioModeRaw] = useState<AudioMode | null>(null)
+  const [voiceTrack, setVoiceTrack] = useState('')
   // 逐鏡白模覆寫（鏡頭 id → use／skip）；未覆寫者依自動評估。
   const [blockingOverrides, setBlockingOverrides] = useState<Record<string, BlockingDecision>>({})
   const [modelOpen, setModelOpen] = useState(false)
@@ -174,7 +173,7 @@ export default function DirectorConsolePage() {
     if (projectId == null) return
     const expected = shots.filter((s) => s.selected).map((s) => s.shot_no)
     setAssembleStatus('loading')
-    assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, ...(musicUrl.trim() ? { music_url: musicUrl.trim() } : {}) })
+    assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, no_subtitles: noSubtitles, audio_mode: audioMode, ...(musicUrl.trim() ? { music_url: musicUrl.trim() } : {}) })
       .then(() => fetchDirectorStatus(projectId))
       .then((v) => { setDirStatus(v); setAssembleStatus('done') })
       .catch(() => setAssembleStatus('failed'))
@@ -186,7 +185,7 @@ export default function DirectorConsolePage() {
           shots, mode: outputMode, refCap,
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
-          characterRefs, extraRefs: [], projectId: projectId ?? undefined, refmod,
+          characterRefs: effectiveCharacterRefs, extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode,
         })
       : null
     if (!req) { setPlanStatus('failed'); return }
@@ -218,12 +217,14 @@ export default function DirectorConsolePage() {
     batchGuard.current.invalidate(projectId)
     setBatchRunning(false)
     setBatchPlan(null)
-    setBurnSubtitles(true)
+    setNoSubtitles(true)
+    setAudioModeRaw(null)
+    setVoiceTrack('')
     setBlockingOverrides({})
     setModels(DEFAULT_MODEL_OVERVIEW)
     setModelStatus('fallback')
     setModelError(null)
-    setStep('confirm')
+    setView('script')
   }, [projectId])
 
   const replaceBlockUrl = (url: string | null) => {
@@ -391,7 +392,7 @@ export default function DirectorConsolePage() {
 
   const active = selectedShots(shots)
   const blockingDecisions = useMemo(() => effectiveBlockingDecisions(shots, blockingOverrides), [shots, blockingOverrides])
-  const currentIndex = stepIndex(step)
+  const currentIndex = WORKBENCH_TABS.findIndex((t) => t.key === view)
   const gate: GateState = useMemo(
     () => ({
       shots,
@@ -405,7 +406,6 @@ export default function DirectorConsolePage() {
     }),
     [shots, turnaroundIds, turnaroundLocks, shotsConfirmedFp, whiteboxConfirmation, whiteboxRevision, blockCurrent, blockingDecisions],
   )
-  const blocked = useMemo(() => !canProceed(step, gate), [step, gate])
   const batchEnabled = canStartBatch(gate, batchRunning)
   // 確認內容一變動（鏡頭、鎖定、白模、字幕模式），已建立的任務紀錄即視為過期，需重新建立。
   useEffect(() => {
@@ -442,34 +442,48 @@ export default function DirectorConsolePage() {
   }
 
   const go = (delta: number) => {
-    const next = DIRECTOR_STEPS[currentIndex + delta]
-    if (next) setStep(next.key)
+    const next = WORKBENCH_TABS[currentIndex + delta]
+    if (next) setView(next.key)
+  }
+  const audioMode = normalizeAudioMode(audioModeRaw, outputMode)
+  const effectiveCharacterRefs = dirStatus?.character_refs?.length ? dirStatus.character_refs : characterRefs
+
+  const shotRows = shots.filter((row) => row.selected).map((row) => ({ shotNo: row.shot_no, title: row.narration, ready: dirStatus?.generated.includes(row.shot_no) ?? false }))
+  const lockedCount = turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length
+  const badges: Partial<Record<WorkbenchTabKey, string>> = {
+    script: `${active.length} 鏡`,
+    cast: effectiveCharacterRefs.length ? `${effectiveCharacterRefs.length} 張參考` : turnaroundIds.length ? `${lockedCount}/${turnaroundIds.length} 已鎖` : '',
+    audio: noSubtitles ? '無字幕' : '',
+    output: dirStatus?.assembled_url ? '已有成片' : progress.generatedCount ? `${progress.generatedCount}/${active.length}` : '',
   }
 
   return (
     <AppShell active={undefined} wide flush hideFooter>
       <div className="dc-page">
         <header className="dc-head">
-          <div>
+          <div className="dc-head-main">
             <p className="dc-kicker">導演台{projectId ? ` · 專案 #${projectId}` : ''}</p>
-            <h1>腳本、分鏡、三視圖與對嘴成片的單一工作區</h1>
+            <h1>導演工作台</h1>
           </div>
-          <Stepper
-            steps={DIRECTOR_STEPS.map((item) => ({ key: item.key, label: item.label }))}
-            current={currentIndex}
-          />
-        </header>
-
-        <main className="dc-body">
-          {step !== 'generate' && (
-            <div className="dc-model-bar">
-              <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={modelOpen} onClick={() => setModelOpen((v) => !v)}>
-                模型自選設定
-              </button>
+          <div className="dc-head-tools">
+            <div role="radiogroup" aria-label="產出模式" className="dc-mode-switch">
+              {(Object.keys(OUTPUT_MODES) as OutputMode[]).map((key) => (
+                <label key={key} className={outputMode === key ? 'is-active' : undefined}>
+                  <input type="radio" name="dc-output-mode" value={key} checked={outputMode === key} onChange={() => changeMode(key)} data-testid={`mode-${key}`} />
+                  {OUTPUT_MODES[key].label}
+                </label>
+              ))}
             </div>
-          )}
-          {step !== 'generate' && modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} />}
-          {step === 'confirm' && (
+            <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={modelOpen} onClick={() => setModelOpen((v) => !v)} data-testid="model-settings-toggle">
+              模型自選設定
+            </button>
+          </div>
+        </header>
+        <WorkbenchTabs value={view} onChange={setView} badges={badges} />
+
+        <main className="dc-body" id={`dc-panel-${view}`} role="tabpanel" aria-labelledby={`dc-tab-${view}`}>
+          {modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} />}
+          {view === 'script' && (
             <DirectorSplit
               left={
                 <>
@@ -483,71 +497,14 @@ export default function DirectorConsolePage() {
                     onChangeScript={editScript}
                     onChangeShots={editShots}
                   />
-                  <StoryboardStagePanel
-                    shots={shots}
-                    dirty={dirty}
-                    onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
-                    onDuration={(id, durationSec) => editShots(shots.map((row) => (row.id === id ? { ...row, durationSec } : row)))}
-                    beats={beats}
-                    onGrammar={(id, patch) => editShots(shots.map((row) => (row.id === id ? { ...row, ...patch } : row)))}
-                  />
-                </>
-              }
-              right={
-                <>
                   <Step1SummaryPanel
                     shots={shots}
                     confirmedFingerprintMatches={shotsConfirmedFp === shotsFingerprint(shots)}
                     characterCount={turnaroundIds.length}
-                    lockedCount={turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length}
-                  />
-                  <TurnaroundPreviewPanel
-                    projectId={projectId}
-                    locked={locked}
-                    onToggleLock={() => setLocked((value) => !value)}
-                    lockedAssetIds={Object.keys(turnaroundLocks)}
-                    onCharacterRefs={(pid, urls) => {
-                      if (pid === projectIdRef.current) setCharacterRefs(urls)
-                    }}
-                    onCharactersLoaded={(pid, ids) => {
-                      if (pid === projectIdRef.current) setTurnaroundIds(ids)
-                    }}
-                    onBackendLocked={(pid, assetId, hash) => {
-                      if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withTurnaroundLock(cur, assetId, hash))
-                    }}
-                    onTurnaroundInvalidated={(pid, assetId) => {
-                      if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
-                    }}
-                  />
-                  <WorkflowModePanel
-                    mode={outputMode}
-                    onMode={changeMode}
-                    refCap={refCap}
-                    onRefCap={changeRefCap}
-                    onApplyRhythm={() => editShots(applyModeRhythm(shots, outputMode))}
-                    onPlan={runPlan}
-                    planStatus={planStatus}
-                    plan={plan}
-                    progress={{
-                      characterCount: turnaroundIds.length,
-                      lockedCount: turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length,
-                      shotCount: shots.length,
-                      shotsConfirmed: shotsConfirmedFp === shotsFingerprint(shots),
-                      generatedCount: progress.generatedCount,
-                      assembled: progress.assembled,
-                    }}
-                    refmod={refmod}
-                    onRefmod={setRefmod}
-                    musicUrl={musicUrl}
-                    onMusicUrl={setMusicUrl}
-                    onAssemble={runAssemble}
-                    assembleStatus={assembleStatus}
-                    canAssemble={shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
-                    assembledUrl={dirStatus?.assembled_url ?? null}
-                    assembledStale={dirStatus?.assembled_stale ?? false}
+                    lockedCount={lockedCount}
                   />
                   <GateStatusPanel
-                    title="第一步確認"
+                    title="確認腳本與分鏡"
                     blockers={step1Blockers(gate)}
                     actionLabel="確認腳本與分鏡"
                     actionDisabled={shots.length === 0 || active.length === 0}
@@ -555,53 +512,94 @@ export default function DirectorConsolePage() {
                   />
                 </>
               }
+              right={
+                <StoryboardStagePanel
+                  shots={shots}
+                  dirty={dirty}
+                  onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
+                  onDuration={(id, durationSec) => editShots(shots.map((row) => (row.id === id ? { ...row, durationSec } : row)))}
+                  beats={beats}
+                  onGrammar={(id, patch) => editShots(shots.map((row) => (row.id === id ? { ...row, ...patch } : row)))}
+                />
+              }
             />
           )}
-          {step === 'whitebox' && (
+          {view === 'cast' && (
             <DirectorSplit
               left={
-                <ShotAssessmentPanel
-                  shots={active}
-                  decisions={blockingDecisions}
-                  onDecide={(shotId, decision) => setBlockingOverrides((cur) => ({ ...cur, [shotId]: decision }))}
+                <TurnaroundPreviewPanel
+                  projectId={projectId}
+                  locked={locked}
+                  onToggleLock={() => setLocked((value) => !value)}
+                  lockedAssetIds={Object.keys(turnaroundLocks)}
+                  statusRefs={dirStatus?.character_refs}
+                  onCharacterRefs={(pid, urls) => {
+                    if (pid === projectIdRef.current) setCharacterRefs(urls)
+                  }}
+                  onCharactersLoaded={(pid, ids) => {
+                    if (pid === projectIdRef.current) setTurnaroundIds(ids)
+                  }}
+                  onBackendLocked={(pid, assetId, hash) => {
+                    if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withTurnaroundLock(cur, assetId, hash))
+                  }}
+                  onTurnaroundInvalidated={(pid, assetId) => {
+                    if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
+                  }}
                 />
               }
               right={
-                <>
-                  <WhiteboxPreviewPanel
-                    shots={active}
-                    previewUrl={blockPreview?.url ?? null}
-                    previewCurrent={blockCurrent}
-                    status={blockStatus}
-                    errorText={blockError}
-                    confirmed={whiteboxConfirmed(gate)}
-                    confirmedMode={whiteboxNotNeeded(gate) ? 'skipped' : (whiteboxConfirmation?.mode ?? null)}
-                    onRegenerate={regenerateBlocking}
-                    onConfirm={() => {
-                      // 僅當預覽與目前分鏡一致才可確認（按鈕也已 disabled，這裡再守一次）。
-                      if (!blockCurrent) return
-                      setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'whitebox' })
-                    }}
-                    onConfirmSkip={() =>
-                      setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'skipped' })
-                    }
-                  />
-                  <GateStatusPanel title="第二步確認" blockers={step2Blockers(gate)} />
-                </>
+                <CastLockPanel
+                  refCap={refCap}
+                  onRefCap={changeRefCap}
+                  refmod={refmod}
+                  onRefmod={setRefmod}
+                  lockedRefCount={effectiveCharacterRefs.length}
+                />
               }
             />
           )}
-          {step === 'generate' && (
+          {view === 'audio' && (
+            <DirectorSplit
+              left={
+                <AudioSubtitlePanel
+                  noSubtitles={noSubtitles}
+                  onNoSubtitles={setNoSubtitles}
+                  audioMode={audioMode}
+                  onAudioMode={setAudioModeRaw}
+                  musicUrl={musicUrl}
+                  onMusicUrl={setMusicUrl}
+                  voiceTrack={voiceTrack}
+                  onVoiceTrack={setVoiceTrack}
+                />
+              }
+              right={<LipsyncFinalPreviewPanel shots={active} locked={locked} voice={voice} onVoiceChange={setVoice} />}
+            />
+          )}
+          {view === 'output' && (
             <DirectorSplit
               left={
                 <>
-                  <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} />
-                  <SubtitleModePanel burnSubtitles={burnSubtitles} onChange={setBurnSubtitles} />
-                  <LipsyncFinalPreviewPanel shots={active} locked={locked} voice={voice} onVoiceChange={setVoice} />
-                </>
-              }
-              right={
-                <>
+                  <WorkflowModePanel
+                    mode={outputMode}
+                    onApplyRhythm={() => editShots(applyModeRhythm(shots, outputMode))}
+                    onPlan={runPlan}
+                    planStatus={planStatus}
+                    plan={plan}
+                    progress={{
+                      characterCount: turnaroundIds.length,
+                      lockedCount,
+                      shotCount: shots.length,
+                      shotsConfirmed: shotsConfirmedFp === shotsFingerprint(shots),
+                      generatedCount: progress.generatedCount,
+                      assembled: progress.assembled,
+                    }}
+                    onAssemble={runAssemble}
+                    assembleStatus={assembleStatus}
+                    canAssemble={shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
+                    assembledUrl={dirStatus?.assembled_url ?? null}
+                    assembledStale={dirStatus?.assembled_stale ?? false}
+                    shotRows={shotRows}
+                  />
                   <BatchSummaryPanel
                     shots={active}
                     whiteboxMode={whiteboxConfirmation?.mode === 'whitebox' && !whiteboxNotNeeded(gate) ? 'approved' : 'skipped'}
@@ -617,20 +615,54 @@ export default function DirectorConsolePage() {
                     message={batchMessage}
                     onStart={onStartBatch}
                   />
+                </>
+              }
+              right={
+                <>
+                  <details className="pf-card dc-fold">
+                    <summary>白模走位預演（選用）</summary>
+                    <ShotAssessmentPanel
+                      shots={active}
+                      decisions={blockingDecisions}
+                      onDecide={(shotId, decision) => setBlockingOverrides((cur) => ({ ...cur, [shotId]: decision }))}
+                    />
+                    <WhiteboxPreviewPanel
+                      shots={active}
+                      previewUrl={blockPreview?.url ?? null}
+                      previewCurrent={blockCurrent}
+                      status={blockStatus}
+                      errorText={blockError}
+                      confirmed={whiteboxConfirmed(gate)}
+                      confirmedMode={whiteboxNotNeeded(gate) ? 'skipped' : (whiteboxConfirmation?.mode ?? null)}
+                      onRegenerate={regenerateBlocking}
+                      onConfirm={() => {
+                        // 僅當預覽與目前分鏡一致才可確認（按鈕也已 disabled，這裡再守一次）。
+                        if (!blockCurrent) return
+                        setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'whitebox' })
+                      }}
+                      onConfirmSkip={() =>
+                        setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'skipped' })
+                      }
+                    />
+                    <GateStatusPanel title="白模確認" blockers={step2Blockers(gate)} />
+                  </details>
                   <GpuApprovalPanel
                     projectId={projectId}
                     batchPlan={batchPlan}
                     videoModelId={models.capabilities.find((c) => c.capability === 'video')?.selected ?? null}
                   />
                   <OutputLayerPanel projectId={projectId} batchPlan={batchPlan} />
-                  <PipelineDashboardPanel projectId={projectId} />
-                  <DirectorHistoryPanel projectId={projectId} />
-                  <LipsyncPanel projectId={projectId} />
+                  <details className="pf-card dc-fold">
+                    <summary>管線儀表、歷史與對嘴</summary>
+                    <PipelineDashboardPanel projectId={projectId} />
+                    <DirectorHistoryPanel projectId={projectId} />
+                    <LipsyncPanel projectId={projectId} />
+                  </details>
                 </>
               }
             />
           )}
-          {(step === 'confirm' || step === 'generate') && <ConfirmationCardPanel projectId={projectId} />}
+          {(view === 'script' || view === 'output') && <ConfirmationCardPanel projectId={projectId} />}
         </main>
 
         <footer className="dc-foot">
@@ -643,12 +675,7 @@ export default function DirectorConsolePage() {
             {backendLoaded ? ' · 後端鏡頭' : ''}
             {dirty ? ' · 未存檔' : ''}
           </span>
-          <button
-            type="button"
-            className={cn('pf-btn pf-btn-lime', blocked && 'is-disabled')}
-            disabled={currentIndex === DIRECTOR_STEPS.length - 1 || blocked}
-            onClick={() => go(1)}
-          >
+          <button type="button" className="pf-btn pf-btn-lime" disabled={currentIndex === WORKBENCH_TABS.length - 1} onClick={() => go(1)}>
             下一步 <ChevronRight size={16} aria-hidden />
           </button>
         </footer>

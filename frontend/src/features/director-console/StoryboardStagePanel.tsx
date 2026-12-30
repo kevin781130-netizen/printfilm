@@ -23,7 +23,7 @@ const NOT_BUILT: BeatTable = { status: 'not_built', revision: 0, beats: [] }
 
 export default function StoryboardStagePanel({ shots, dirty, onToggle, onDuration, beats = NOT_BUILT, onGrammar }: Props) {
   return (
-    <section className="dc-grid" aria-label="分鏡選擇">
+    <section className="dc-stack" aria-label="分鏡選擇">
       <div className="pf-card dc-storyboard">
         <div className="pf-section-head">
           <h2><ImageIcon size={18} aria-hidden /> 分鏡選擇</h2>

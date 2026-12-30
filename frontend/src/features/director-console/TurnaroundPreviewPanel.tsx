@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { characterRefUrls } from '../../lib/directorWorkflow'
+import { characterRefUrls, isProjectMissingError } from '../../lib/directorWorkflow'
 import { createGenerationTracker } from '../../lib/directorConsole'
 import { AlertTriangle, RefreshCw, RotateCw, Scan, ShieldCheck } from 'lucide-react'
 import {
@@ -44,6 +44,8 @@ type Props = {
   onCharactersLoaded?: (projectId: number, assetIds: string[]) => void
   /** 已就緒的角色三視圖 /static 位址（鎖臉參考圖來源）。 */
   onCharacterRefs?: (projectId: number, urls: string[]) => void
+  /** 後端 status 回報的已鎖定角色參考圖（/static 位址）；專案沒有漫劇資產時改顯示這些。 */
+  statusRefs?: string[]
   /** 父層已知的已鎖定角色（顯示用）。 */
   lockedAssetIds?: readonly string[]
 }
@@ -65,7 +67,7 @@ function reasonText(slot: { reason: string | null }): string {
   return slot.reason ?? '後端未提供此視圖'
 }
 
-export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock, onBackendLocked, onTurnaroundInvalidated, onCharactersLoaded, onCharacterRefs, lockedAssetIds }: Props) {
+export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock, onBackendLocked, onTurnaroundInvalidated, onCharactersLoaded, onCharacterRefs, statusRefs, lockedAssetIds }: Props) {
   const [result, setResult] = useState<TurnaroundLoadResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -290,7 +292,7 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
   }
 
   return (
-    <section className="dc-grid" aria-label="三視圖預覽">
+    <section className="dc-stack" aria-label="三視圖預覽">
       <div className="pf-card dc-turnaround">
         <div className="pf-section-head">
           <h2><Scan size={18} aria-hidden /> 三視圖預覽</h2>
@@ -299,7 +301,26 @@ export default function TurnaroundPreviewPanel({ projectId, locked, onToggleLock
 
         {loading && <p className="dc-hint" role="status">載入中…</p>}
 
-        {error && (
+        {error && isProjectMissingError(error) && (
+          <div className="dc-guide" role="status" data-testid="turnaround-guide">
+            <strong>這個專案還沒有角色三視圖資產</strong>
+            <p>三視圖鎖臉需要先在漫劇資產庫建立角色。一般短片專案不會有這份資料，這不是錯誤。</p>
+            {statusRefs && statusRefs.length > 0 ? (
+              <>
+                <p>已鎖定的角色參考圖（來自成片流程）：</p>
+                <ul className="dc-ref-thumbs" aria-label="已鎖定角色參考圖">
+                  {statusRefs.map((url) => (
+                    <li key={url}><img src={url} alt="角色參考圖" loading="lazy" /></li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p>目前也沒有已鎖定的參考圖：請到資產庫新增角色，或直接在腳本中描述角色外觀。</p>
+            )}
+          </div>
+        )}
+
+        {error && !isProjectMissingError(error) && (
           <div className="dc-gap" role="alert">
             <AlertTriangle size={16} aria-hidden />
             <span>{error}</span>

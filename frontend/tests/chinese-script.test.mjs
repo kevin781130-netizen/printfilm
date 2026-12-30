@@ -140,3 +140,10 @@ test('first visit defaults to Chinese even when the browser language is English'
     else delete globalThis.navigator
   }
 })
+
+test('「脚本／腳本」不被譯成 IT 詞「指令碼」（劇本腳本，不是 script 指令）', () => {
+  for (const text of ['脚本', '腳本', '分镜脚本', '腳本與分鏡', '导演台脚本输入']) {
+    assert.ok(!convert(text).includes('指令碼'), `${text} → ${convert(text)}`)
+    assert.ok(convert(text).includes('腳本'), `${text} → ${convert(text)}`)
+  }
+})

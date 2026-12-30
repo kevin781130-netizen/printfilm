@@ -88,6 +88,9 @@ export type DirectorPlanRequest = {
   allowed_models: string[]
   shots: DirectorPlanShot[]
   project_id?: number
+  /** 鎖定無字幕：禁止畫面自動生成字幕與浮水印（預設 true）。 */
+  no_subtitles?: boolean
+  audio_mode?: AudioMode
 }
 
 /** 後端 /api/director-workflow/plan 請求：只送選用鏡頭（依序）、已選且可用的模型、夾好的參考上限。無模型或無鏡頭回 null。 */
@@ -101,6 +104,8 @@ export function buildPlanRequest(input: {
   extraRefs: readonly string[]
   projectId?: number
   refmod?: RefMod | null
+  noSubtitles?: boolean
+  audioMode?: AudioMode
 }): DirectorPlanRequest | null {
   const allowed = [...new Set(input.allowedModels)]
   const models = [...new Set(input.selectedModels)].filter((id) => allowed.includes(id))
@@ -114,6 +119,8 @@ export function buildPlanRequest(input: {
   return {
     ...(input.projectId ? { project_id: input.projectId } : {}),
     mode: input.mode,
+    no_subtitles: input.noSubtitles !== false,
+    audio_mode: normalizeAudioMode(input.audioMode, input.mode),
     ref_cap: cap,
     models,
     allowed_models: allowed,
@@ -151,6 +158,8 @@ export type DirectorStatus = {
   assembled_stale: boolean
   /** W4131 F1：各鏡可播位址（後端新增欄位；舊後端無此欄位＝undefined）。 */
   shots?: DirectorStatusShot[]
+  /** 後端新增：已鎖定角色參考圖（/static 位址）；舊後端無此欄位＝undefined。 */
+  character_refs?: string[]
 }
 
 /** W4131 F1：由 status 的 generated 清單＋各鏡 URL 建鏡頭卡（selected；無 URL 者不虛構預覽）。 */
@@ -193,5 +202,45 @@ export function parseDirectorStatus(raw: unknown): DirectorStatus | null {
     }
     shots = r.shots as DirectorStatusShot[]
   }
-  return { generated: r.generated as number[], assembled_url: r.assembled_url as string | null, assembled_stale: r.assembled_stale === true, ...(shots ? { shots } : {}) }
+  const charRefs = Array.isArray(r.character_refs) ? r.character_refs.filter((u): u is string => typeof u === 'string' && u.startsWith('/static/')) : undefined
+  return {
+    generated: r.generated as number[],
+    assembled_url: r.assembled_url as string | null,
+    assembled_stale: r.assembled_stale === true,
+    ...(shots ? { shots } : {}),
+    ...(charRefs ? { character_refs: charRefs } : {}),
+  }
+}
+
+export type AudioMode = 'bed' | 'lead' | 'original' | 'mute'
+export const AUDIO_MODES: { key: AudioMode; label: string; hint: string }[] = [
+  { key: 'bed', label: '配樂墊底', hint: '配樂音量低，讓旁白與對白清楚（短劇預設）。' },
+  { key: 'lead', label: '音樂主導', hint: '配樂為主，鏡頭踩拍（MV 預設）。' },
+  { key: 'original', label: '保留原聲', hint: '保留影片模型生成的原聲，不混入配樂。' },
+  { key: 'mute', label: '靜音', hint: '成片不帶任何音軌。' },
+]
+
+/** 音訊模式：沒指定或不認得時，依產出模式取預設（短劇＝墊底、MV＝音樂主導）。 */
+export function normalizeAudioMode(value: unknown, mode: OutputMode): AudioMode {
+  return AUDIO_MODES.some((m) => m.key === value) ? (value as AudioMode) : mode === 'mv' ? 'lead' : 'bed'
+}
+
+export type WorkbenchTabKey = 'script' | 'cast' | 'audio' | 'output'
+export const WORKBENCH_TABS: { key: WorkbenchTabKey; label: string }[] = [
+  { key: 'script', label: '腳本與分鏡' },
+  { key: 'cast', label: '角色三視圖鎖臉' },
+  { key: 'audio', label: '聲音・配樂・無字幕' },
+  { key: 'output', label: '出片與成片預覽' },
+]
+
+/** 舊後端的請求模型拒絕未知欄位（422）：重試時拿掉較新的欄位。 */
+export function withoutNewFields(req: DirectorPlanRequest): DirectorPlanRequest {
+  const { no_subtitles: _n, audio_mode: _a, ...rest } = req
+  void _n; void _a
+  return rest
+}
+
+/** 專案在舊漫劇表不存在（例如一般短片專案）：這種「讀不到」是正常情況，不當成紅框錯誤。 */
+export function isProjectMissingError(message: string | null | undefined): boolean {
+  return typeof message === 'string' && /不存在|not\s*found|404/i.test(message)
 }

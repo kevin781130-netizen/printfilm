@@ -28,7 +28,7 @@ export default function ScriptStagePanel({ value, shots, dirty, backendLoaded, b
   }
 
   return (
-    <section className="dc-grid" aria-label="腳本輸入">
+    <section className="dc-stack" aria-label="腳本輸入">
       <div className="pf-card dc-script-card">
         <div className="pf-section-head">
           <h2><Clapperboard size={18} aria-hidden /> 腳本輸入</h2>

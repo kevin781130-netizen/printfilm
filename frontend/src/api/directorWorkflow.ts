@@ -1,6 +1,6 @@
 /** 導演台工作流後端層（/api/director-workflow）。放 src/api/：功能目錄禁止直接寫入呼叫。 */
 import { createJsonRequester } from './client'
-import type { DirectorPlanRequest } from '../lib/directorWorkflow'
+import { withoutNewFields, type DirectorPlanRequest } from '../lib/directorWorkflow'
 
 const request = createJsonRequester()
 
@@ -12,8 +12,15 @@ export type DirectorPlanResult = {
 }
 
 /** dry-run：只回傳每鏡實際會送出的請求，不連引擎、不用 GPU。 */
-export function planDirectorShots(body: DirectorPlanRequest): Promise<DirectorPlanResult> {
-  return request<DirectorPlanResult>('/api/director-workflow/plan', { method: 'POST', body: JSON.stringify(body) })
+export async function planDirectorShots(body: DirectorPlanRequest): Promise<DirectorPlanResult> {
+  const send = (payload: DirectorPlanRequest) => request<DirectorPlanResult>('/api/director-workflow/plan', { method: 'POST', body: JSON.stringify(payload) })
+  try {
+    return await send(body)
+  } catch (cause) {
+    // 舊後端的請求模型不認得 no_subtitles／audio_mode（422）：拿掉新欄位重試一次，其餘錯誤照常拋出。
+    if ((cause as { status?: number })?.status === 422) return send(withoutNewFields(body))
+    throw cause
+  }
 }
 
 import { parseDirectorStatus, type DirectorStatus } from '../lib/directorWorkflow'
@@ -24,8 +31,18 @@ export async function fetchDirectorStatus(projectId: number): Promise<DirectorSt
 }
 
 /** 依 shot_no 串接成片，並依模式（短劇 bed／MV lead）混入配樂；musicUrl 需為 /static/ 位址。 */
-export function assembleDirector(body: { project_id: number; mode: string; expected_shots: number[]; music_url?: string }): Promise<{ music: 'bed' | 'lead'; url: string | null }> {
-  return request('/api/director-workflow/assemble', { method: 'POST', body: JSON.stringify(body) })
+export async function assembleDirector(body: { project_id: number; mode: string; expected_shots: number[]; music_url?: string; audio_mode?: string; no_subtitles?: boolean }): Promise<{ music: 'bed' | 'lead'; url: string | null }> {
+  const send = (payload: typeof body) => request<{ music: 'bed' | 'lead'; url: string | null }>('/api/director-workflow/assemble', { method: 'POST', body: JSON.stringify(payload) })
+  try {
+    return await send(body)
+  } catch (cause) {
+    if ((cause as { status?: number })?.status === 422) {
+      const { audio_mode: _a, no_subtitles: _n, ...rest } = body
+      void _a; void _n
+      return send(rest)
+    }
+    throw cause
+  }
 }
 
 /** 局部重繪（會用 GPU，必須 confirm_gpu=true；前端尚未提供遮罩繪製介面）。 */
