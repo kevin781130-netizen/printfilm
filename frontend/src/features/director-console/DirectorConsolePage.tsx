@@ -293,7 +293,10 @@ export default function DirectorConsolePage() {
     const expected = shots.filter((s) => s.selected).map((s) => s.shot_no)
     setBarOpen(true)
     setAssembleStatus('loading')
-    assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, no_subtitles: noSubtitles, audio_mode: audioMode, ...(musicUrl.startsWith('/static/') ? { music_url: musicUrl.trim() } : {}), ...(audioOffsetMs !== 0 ? { audio_offset_ms: audioOffsetMs } : {}) })
+    // W4221：短劇組裝的 audio_mode 依全片配樂是否選用——有選＝"bed"、未選＝"original"（保留原台詞音軌，T5 微調偏移才真正生效）；MV 維持原有行為。
+    const hasMusic = musicUrl.startsWith('/static/')
+    const assembleAudioMode = outputMode === 'short_drama' ? (hasMusic ? 'bed' : 'original') : audioMode
+    assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, no_subtitles: noSubtitles, audio_mode: assembleAudioMode, ...(hasMusic ? { music_url: musicUrl.trim() } : {}), ...(audioOffsetMs !== 0 ? { audio_offset_ms: audioOffsetMs } : {}) })
       .then(() => fetchDirectorStatus(projectId))
       .then((v) => { setDirStatus(v); setAssembleStatus('done') })
       .catch(() => setAssembleStatus('failed'))

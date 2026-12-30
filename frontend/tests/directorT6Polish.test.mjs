@@ -145,7 +145,7 @@ test('W4217 ② parseExportMaster 解析 end_frame_url（有則收、無則 unde
   } finally { await h.cleanup() }
 })
 
-test('W4217 ③：assemble 非零時送 audio_offset_ms；舊後端 422 時拿掉該欄位重試', async () => {
+test('W4217 ③＋W4221：assemble 非零時送 audio_offset_ms；422 只拿掉 no_subtitles、保留 audio_mode 與 audio_offset_ms', async () => {
   const bodies = []
   let first = true
   const h = await harness(async (url, init) => {
@@ -155,11 +155,70 @@ test('W4217 ③：assemble 非零時送 audio_offset_ms；舊後端 422 時拿�
   })
   try {
     const api = await h.server.ssrLoadModule('/src/api/directorWorkflow.ts')
-    const out = await api.assembleDirector({ project_id: 1, mode: 'short_drama', expected_shots: [1], audio_offset_ms: 80 })
+    const out = await api.assembleDirector({ project_id: 1, mode: 'short_drama', expected_shots: [1], no_subtitles: true, audio_mode: 'original', audio_offset_ms: 80 })
     assert.equal(out.url, '/static/p1/a.mp4')
     assert.equal(bodies[0].audio_offset_ms, 80, '非零時帶上 audio_offset_ms')
     assert.equal(bodies.length, 2, '422 後重試一次')
-    assert.equal(bodies[1].audio_offset_ms, undefined, '降級拿掉 audio_offset_ms')
+    assert.equal(bodies[1].no_subtitles, undefined, '降級拿掉 no_subtitles')
+    assert.equal(bodies[1].audio_mode, 'original', '降級保留 audio_mode（W4221）')
+    assert.equal(bodies[1].audio_offset_ms, 80, '降級保留 audio_offset_ms（W4221）')
     assert.equal(bodies[1].project_id, 1, '其餘欄位保留')
+  } finally { await h.cleanup() }
+})
+
+test('W4221：頁面組裝契約——無配樂送 original、422 只拿 no_subtitles 保留 audio_mode＋offset；有配樂送 bed', async () => {
+  const bodies = []
+  const h = await harness(async (url, init) => {
+    const u = String(url)
+    if (u.includes('/director-workflow/assemble')) {
+      const body = JSON.parse(init.body)
+      bodies.push(body)
+      if (body.no_subtitles !== undefined) return Response.json({ detail: 'unexpected field' }, { status: 422 })
+      return Response.json({ music: 'bed', url: '/static/p1/assembled.mp4' })
+    }
+    if (u.includes('/director-workflow/upload/')) return Response.json({ url: '/static/p1/bgm.wav' })
+    if (u.includes('/director-workflow/status/')) return Response.json(statusBody)
+    if (u.includes('/director-workflow/workspace/')) return Response.json(workspaceBody)
+    return new Response('{}', { status: 404 })
+  })
+  try {
+    await mountPage(h)
+    await click(h.dom, document.querySelector('[data-testid="advanced-toggle"]'))
+    await wait(120)
+    const offset = document.querySelector('[data-testid="dialogue-offset-ms"]')
+    assert.ok(offset, '展開進階後出現微調輸入框')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(h.dom.window.HTMLInputElement.prototype, 'value').set.call(offset, '80')
+      offset.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }))
+    })
+    await wait(60)
+    // 第一階段：未選全片配樂 → audio_mode 應為 original；後端拒 no_subtitles（422）→ 降級保留 audio_mode 與 audio_offset_ms。
+    await click(h.dom, document.querySelector('[data-testid="assemble"]'))
+    await wait(300)
+    assert.equal(bodies.length, 2, '422 後重試一次')
+    assert.equal(bodies[0].audio_mode, 'original', '未選配樂送 original')
+    assert.equal(bodies[0].audio_offset_ms, 80, '首送帶微調偏移')
+    assert.equal(bodies[0].no_subtitles, true, '首送帶 no_subtitles')
+    assert.equal(bodies[1].no_subtitles, undefined, '降級拿掉 no_subtitles')
+    assert.equal(bodies[1].audio_mode, 'original', '降級保留 audio_mode')
+    assert.equal(bodies[1].audio_offset_ms, 80, '降級保留 audio_offset_ms')
+    assert.equal(bodies[1].project_id, 1, '其餘欄位保留')
+    // 第二階段：選全片配樂 → audio_mode 應為 bed 並帶 music_url；降級同樣保留 offset。
+    const fileInput = document.querySelector('[data-testid="bgm-pick"] input[type="file"]')
+    assert.ok(fileInput, '配樂檔案輸入存在')
+    const file = new h.dom.window.File([new Uint8Array([1, 2])], 'bgm.wav', { type: 'audio/wav' })
+    Object.defineProperty(fileInput, 'files', { value: [file], configurable: true })
+    await act(async () => fileInput.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })))
+    await wait(200)
+    bodies.length = 0
+    await click(h.dom, document.querySelector('[data-testid="assemble"]'))
+    await wait(300)
+    assert.equal(bodies.length, 2, '422 後重試一次')
+    assert.equal(bodies[0].audio_mode, 'bed', '有選配樂送 bed')
+    assert.equal(bodies[0].music_url, '/static/p1/bgm.wav', '帶 music_url')
+    assert.equal(bodies[0].audio_offset_ms, 80, '仍帶微調偏移')
+    assert.equal(bodies[1].no_subtitles, undefined, '降級拿掉 no_subtitles')
+    assert.equal(bodies[1].audio_mode, 'bed', '降級保留 audio_mode')
+    assert.equal(bodies[1].audio_offset_ms, 80, '降級保留 audio_offset_ms')
   } finally { await h.cleanup() }
 })
