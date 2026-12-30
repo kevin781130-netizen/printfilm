@@ -84,7 +84,7 @@ export function workflowStages(p: WorkflowProgress): { key: WorkflowStageKey; la
 }
 
 export type RefMod = { name: string; strength: number }
-export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod; seed?: number; loras?: { name: string; weight: number }[]; shot_size?: string; camera_angle?: string; camera_move?: string; emotions?: string[]; audio_refs?: string[]; video_refs?: string[]; has_scene_ref?: boolean }
+export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod; seed?: number; loras?: { name: string; weight: number }[]; shot_size?: string; camera_angle?: string; camera_move?: string; emotions?: string[]; audio_refs?: string[]; video_refs?: string[]; has_scene_ref?: boolean; size?: string }
 export type DirectorPlanRequest = {
   mode: OutputMode
   ref_cap: number
@@ -104,6 +104,19 @@ const emotionsOf = (lines: readonly { roleSlot: number; text: string; emotion?: 
   return list.length ? { emotions: list } : {}
 }
 
+/** W4223：畫幅×解析度→引擎合法 size（H3/tela 的 ShotIn.size）。768p 無對應引擎層，就近取 720p 層；非法值回 9:16/480p 預設層。 */
+const ENGINE_SIZE_TABLE: Record<string, Record<string, string>> = {
+  '9:16': { '480p': '480x832', '720p': '576x1024', '1080p': '720x1280' },
+  '16:9': { '480p': '832x480', '720p': '1024x576', '1080p': '1280x720' },
+  '1:1': { '480p': '512x512', '720p': '768x768', '1080p': '1024x1024' },
+}
+export function engineSizeFor(aspectRatio: unknown, resolution: unknown): string {
+  const ratio = typeof aspectRatio === 'string' && Object.prototype.hasOwnProperty.call(ENGINE_SIZE_TABLE, aspectRatio) ? aspectRatio : '9:16'
+  const res = typeof resolution === 'string' ? resolution : ''
+  const tier = res === '768p' ? '720p' : Object.prototype.hasOwnProperty.call(ENGINE_SIZE_TABLE[ratio], res) ? res : '480p'
+  return ENGINE_SIZE_TABLE[ratio][tier]
+}
+
 export function buildPlanRequest(input: {
   shots: readonly DirectorShot[]
   mode: OutputMode
@@ -116,6 +129,9 @@ export function buildPlanRequest(input: {
   refmod?: RefMod | null
   noSubtitles?: boolean
   audioMode?: AudioMode
+  /** W4223：模型頁選定的畫幅與解析度；有提供時每鏡送引擎合法 size（ShotIn.size），未提供不送（向後相容）。 */
+  aspectRatio?: string
+  resolution?: string
   /** W4144：每鏡素材條（鏡頭 id → 素材）。有該鏡條目時，自動角色槽→character_refs、手動圖片→refs；沒有則沿用全域角色參考。 */
   shotMedia?: ShotMediaMap
   /** W4157：每鏡送出的完整提示詞（H3 格式化）；沒給就用畫面描述。 */
@@ -136,6 +152,8 @@ export function buildPlanRequest(input: {
   const refmod: RefMod | undefined = refmodName
     ? { name: refmodName, strength: Math.min(2, Math.max(0.1, Number(input.refmod?.strength) || 1)) }
     : undefined
+  // W4223：有提供畫幅／解析度時轉成引擎合法 size，隨每鏡送出（後端 ShotIn.size）。
+  const size = input.aspectRatio !== undefined || input.resolution !== undefined ? engineSizeFor(input.aspectRatio, input.resolution) : null
   return {
     ...(input.projectId ? { project_id: input.projectId } : {}),
     mode: input.mode,
@@ -154,6 +172,7 @@ export function buildPlanRequest(input: {
         duration_s: shot.durationSec,
         refs: own ? [...new Set([...own.refs, ...input.extraRefs])] : [...input.extraRefs],
         character_refs: own ? own.characterRefs : [...input.characterRefs],
+        ...(size ? { size } : {}),
         ...(refmod ? { refmod } : {}),
         ...(Number.isSafeInteger(input.seeds?.[shot.id]) ? { seed: input.seeds![shot.id] } : {}),
         ...(input.loras?.length ? { loras: input.loras.map((l) => ({ name: l.name, weight: l.weight })) } : {}),

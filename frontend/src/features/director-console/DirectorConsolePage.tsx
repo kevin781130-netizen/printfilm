@@ -302,6 +302,8 @@ export default function DirectorConsolePage() {
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
           characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
+          // W4223：模型頁選定的畫幅與解析度隨每鏡送引擎合法 size。
+          aspectRatio: settings.aspectRatio, resolution: settings.resolution,
           promptFor: promptForShot, seeds, loras: settings.videoLoras, dialoguesFor: (sh) => (outputMode === 'mv' ? [] : dialogues[sh.id] ?? []),
         })
       : null

@@ -1,4 +1,5 @@
 // W4219 T4 吸收漫劇：① 模型頁畫幅／解析度設定與持久化 ② ShotMediaStrip 既有素材按鈕（點擊才打、404 友善、守 9/3/3 與 12 上限）。零 GPU。
+// W4223 收口：③ 畫幅×解析度→引擎合法 size 實送每鏡 payload ④ 既有素材依真實副檔名分類（影片只收 .mp4/.mov/.webm、音訊只收 .wav/.mp3/.m4a/.ogg、PNG 封面只當圖片候選）。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -212,4 +213,154 @@ test('W4219 ②：守住 9 張圖片上限與 12 合計上限（滿額時給提�
     assert.equal(changes.length, 0, '合計 12 已滿：不加入')
     assert.match(document.querySelector('[role="alert"]')?.textContent ?? '', /上限 12|合計/, '給合計提示')
   } finally { await h2.cleanup() }
+})
+
+// ───────── W4223 ③：畫幅×解析度→引擎 size 實送每鏡 ─────────
+
+test('W4223 ③：engineSizeFor 九種組合＋768p 就近取 720p 層＋非法值回 9:16/480p', async () => {
+  const h = await harness()
+  try {
+    const wf = await h.server.ssrLoadModule('/src/lib/directorWorkflow.ts')
+    assert.equal(wf.engineSizeFor('9:16', '480p'), '480x832')
+    assert.equal(wf.engineSizeFor('9:16', '720p'), '576x1024')
+    assert.equal(wf.engineSizeFor('9:16', '1080p'), '720x1280')
+    assert.equal(wf.engineSizeFor('16:9', '480p'), '832x480')
+    assert.equal(wf.engineSizeFor('16:9', '720p'), '1024x576')
+    assert.equal(wf.engineSizeFor('16:9', '1080p'), '1280x720')
+    assert.equal(wf.engineSizeFor('1:1', '480p'), '512x512')
+    assert.equal(wf.engineSizeFor('1:1', '720p'), '768x768')
+    assert.equal(wf.engineSizeFor('1:1', '1080p'), '1024x1024')
+    assert.equal(wf.engineSizeFor('9:16', '768p'), '576x1024', '768p 就近取 720p 層')
+    assert.equal(wf.engineSizeFor('4:3', '9k'), '480x832', '非法畫幅與解析度回預設層')
+    assert.equal(wf.engineSizeFor(undefined, undefined), '480x832')
+  } finally { await h.cleanup() }
+})
+
+test('W4223 ③：buildPlanRequest 帶畫幅解析度時每鏡送 size；未帶時不送（向後相容）；render/batch 保留 size', async () => {
+  const h = await harness()
+  try {
+    const wf = await h.server.ssrLoadModule('/src/lib/directorWorkflow.ts')
+    const v4 = await h.server.ssrLoadModule('/src/lib/directorV4.ts')
+    const v12 = await h.server.ssrLoadModule('/src/lib/directorV12.ts')
+    const shot = { id: 's1', shot_no: 1, narration: '鏡 1', visual: '', durationSec: 5, selected: true }
+    const base = { shots: [shot], mode: 'short_drama', refCap: 6, selectedModels: ['minimax-h3-ref2va'], allowedModels: ['minimax-h3-ref2va'], characterRefs: [], extraRefs: [] }
+    const req = wf.buildPlanRequest({ ...base, aspectRatio: '16:9', resolution: '1080p' })
+    assert.ok(req, 'plan 請求建立')
+    assert.equal(req.shots.length, 1)
+    assert.equal(req.shots[0].size, '1280x720', '每鏡送正確 size')
+    const plain = wf.buildPlanRequest(base)
+    assert.ok(plain)
+    assert.equal('size' in plain.shots[0], false, '未帶畫幅解析度時不送 size')
+    const single = v4.buildSingleShotRender(req, 1)
+    assert.equal(single?.shots[0].size, '1280x720', '單鏡重繪保留 size')
+    const batch = v12.buildBatchRenderBody(req)
+    assert.equal(batch?.shots[0].size, '1280x720', '批次出片保留 size')
+  } finally { await h.cleanup() }
+})
+
+const statusBody = {
+  generated: [1], assembled_url: null, assembled_stale: false, character_refs: [],
+  shots: [{ shot_no: 1, url: '/static/generated/director/p1/shot_001.mp4' }],
+}
+const workspaceBody = {
+  workspace: {
+    version: 1, idea: '',
+    shots: [{ id: 'status-shot-1', shot_no: 1, narration: '鏡 1 雨夜街頭', duration_s: 5, selected: true }],
+    dialogues: {}, shotMedia: {}, noSubtitles: true, musicUrl: '', musicName: '',
+  },
+}
+
+async function mountPage(h) {
+  const { default: Page } = await h.server.ssrLoadModule('/src/features/director-console/DirectorConsolePage.tsx')
+  const { I18nProvider } = await h.server.ssrLoadModule('/src/i18n/index.ts')
+  const { MemoryRouter, Routes, Route } = await import('react-router-dom')
+  await act(async () => h.root.render(createElement(MemoryRouter, { initialEntries: ['/drama/projects/1/director-console'] },
+    createElement(I18nProvider, null, createElement(Routes, null, createElement(Route, { path: '/drama/projects/:projectId/director-console', element: createElement(Page) }))))))
+  await wait(250)
+}
+
+test('W4223 ③：頁面層——設定 16:9/1080p 後乾跑預覽，實際送出的每鏡 payload 帶 size 1280x720', async () => {
+  const bodies = []
+  const h = await harness(async (url, init) => {
+    const u = String(url)
+    if (u.includes('/director-workflow/plan')) {
+      bodies.push(JSON.parse(init.body))
+      return Response.json({ mode: 'short_drama', music: 'bed', models: ['minimax-h3-ref2va'], shots: [] })
+    }
+    if (u.includes('/director-workflow/status/')) return Response.json(statusBody)
+    if (u.includes('/director-workflow/workspace/')) return Response.json(workspaceBody)
+    return new Response('{}', { status: 404 })
+  })
+  try {
+    h.dom.window.localStorage.setItem('pf-director-settings:1', JSON.stringify({ aspectRatio: '16:9', resolution: '1080p' }))
+    await mountPage(h)
+    await click(h.dom, document.querySelector('[data-testid="advanced-toggle"]'))
+    await wait(120)
+    await click(h.dom, document.querySelector('[data-testid="plan-shots"]'))
+    await wait(250)
+    assert.equal(bodies.length, 1, '乾跑預覽送一次 plan')
+    assert.ok(bodies[0].shots.length >= 1, 'plan 內有鏡頭')
+    for (const shot of bodies[0].shots) {
+      assert.equal(shot.size, '1280x720', `鏡 ${shot.shot_no} 帶 16:9/1080p 的合法 size`)
+    }
+  } finally { await h.cleanup() }
+})
+
+// ───────── W4223 ④：既有素材依真實副檔名分類 ─────────
+
+test('W4223 ④：libraryAssetMedia 只收真實副檔名——影片 .mp4/.mov/.webm、音訊 .wav/.mp3/.m4a/.ogg、其餘走封面當圖片', async () => {
+  const h = await harness()
+  try {
+    const absorb = await h.server.ssrLoadModule('/src/api/directorAbsorb.ts')
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/v.mp4' }), { kind: 'video', url: '/static/v.mp4' })
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/v.MOV' }), { kind: 'video', url: '/static/v.MOV' }, '大小寫與 .mov')
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/v.webm?t=1' }), { kind: 'video', url: '/static/v.webm?t=1' }, '帶查詢參數仍收')
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'audio', url: '/static/a.wav' }), { kind: 'audio', url: '/static/a.wav' })
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'audio', url: '/static/a.mp3' }), { kind: 'audio', url: '/static/a.mp3' })
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'audio', url: '/static/a.m4a' }), { kind: 'audio', url: '/static/a.m4a' })
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'audio', url: '/static/a.ogg' }), { kind: 'audio', url: '/static/a.ogg' })
+    // 只有 PNG 封面、沒有影片 URL → 封面只當圖片候選。
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: null, cover: '/static/cover.png' }), { kind: 'image', url: '/static/cover.png' })
+    // 聲稱影片但 url 是 PNG（非影片副檔名）→ 不進影片列。
+    assert.deepEqual(absorb.libraryAssetMedia({ media_kind: 'video', url: '/static/cover.png', cover: '/static/cover.png' }), { kind: 'image', url: '/static/cover.png' })
+    assert.equal(absorb.libraryAssetMedia({ media_kind: 'video', url: null, cover: null }), null, '無任何位址回 null')
+  } finally { await h.cleanup() }
+})
+
+test('W4223 ④ 反例：只有 PNG 封面的影片草稿點加入 → 進圖片列而非影片列（video_refs 不收封面）', async () => {
+  const draft = { key: 'k-draft', id: 2, source_kind: 'drama', source_id: 2, type: 'all', asset_type: 'character', media_kind: 'video', name: '草稿', url: null, cover: '/static/lib/cover.png' }
+  const h = await harness()
+  try {
+    const { changes } = await renderStrip(h, { items: [], fetchLibraryAssets: async () => [draft] })
+    await click(h.dom, document.querySelector('[data-testid="library-pick"]'))
+    await wait(120)
+    await click(h.dom, document.querySelector('[data-testid="library-asset"]'))
+    await wait()
+    assert.equal(changes.length, 1, '加入一次')
+    assert.equal(changes[0][0].kind, 'image', '封面進圖片列')
+    assert.equal(changes[0][0].url, '/static/lib/cover.png')
+    assert.notEqual(changes[0][0].kind, 'video', '絕不進影片列（video_refs）')
+  } finally { await h.cleanup() }
+})
+
+test('W4223 ④ 正例：真實 .mp4 進影片列、.wav 進音訊列', async () => {
+  const video = { key: 'k-v', id: 3, source_kind: 'drama', source_id: 3, type: 'all', asset_type: 'character', media_kind: 'video', name: '實片', url: '/static/lib/real.mp4', cover: '/static/lib/real.png' }
+  const audio = { key: 'k-a', id: 4, source_kind: 'drama', source_id: 4, type: 'all', asset_type: 'voice', media_kind: 'audio', name: '語音', url: '/static/lib/voice.wav', cover: '/static/lib/voice.png' }
+  const h = await harness()
+  try {
+    const { changes } = await renderStrip(h, { items: [], fetchLibraryAssets: async () => [video, audio] })
+    await click(h.dom, document.querySelector('[data-testid="library-pick"]'))
+    await wait(120)
+    const buttons = [...document.querySelectorAll('[data-testid="library-asset"]')]
+    assert.equal(buttons.length, 2)
+    await click(h.dom, buttons[0])
+    await wait()
+    await click(h.dom, buttons[1])
+    await wait()
+    assert.equal(changes.length, 2, '兩筆都加入')
+    const kinds = changes.map((c) => c[c.length - 1].kind)
+    assert.ok(kinds.includes('video'), '.mp4 進影片列')
+    assert.ok(kinds.includes('audio'), '.wav 進音訊列')
+    assert.equal(changes.find((c) => c[c.length - 1].kind === 'video')[0].url, '/static/lib/real.mp4', '影片用真實 URL 而非封面')
+  } finally { await h.cleanup() }
 })

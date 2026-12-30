@@ -2,6 +2,7 @@
 import { createJsonRequester } from './client'
 import { parseActors, parseBatchJob, parseBlockingClips, parseExportMaster, parseMvAnalysis, type Actor, type BatchJob, type BlockingClip, type ExportMaster, type MvAnalysis } from '../lib/directorV12'
 import { dramaApi, type MediaLibraryItem } from './drama'
+import type { MediaKind } from '../lib/shotMedia'
 
 const request = createJsonRequester()
 const pid = (n: number) => encodeURIComponent(String(n))
@@ -11,6 +12,22 @@ const shape = () => new Error('後端回應格式不符')
 export async function fetchDirectorLibraryAssets(): Promise<MediaLibraryItem[]> {
   const page = await dramaApi.listLibraryAssets({ type: 'all', page: 1, pageSize: 12 })
   return Array.isArray(page.items) ? page.items : []
+}
+
+const VIDEO_URL_EXT = /\.(mp4|mov|webm)(\?|#|$)/i
+const AUDIO_URL_EXT = /\.(wav|mp3|m4a|ogg)(\?|#|$)/i
+const IMAGE_URL_EXT = /\.(png|jpe?g|webp|gif|bmp)(\?|#|$)/i
+
+/** W4223 漫劇 P4 修正：依真實 URL 副檔名分類既有素材——影片列只收 .mp4/.mov/.webm、音訊列只收 .wav/.mp3/.m4a/.ogg；
+ *  只有 PNG 封面、沒有影片 URL 的草稿，封面只當圖片候選，絕不塞進 video_refs。無任何可用位址回 null。 */
+export function libraryAssetMedia(asset: Pick<MediaLibraryItem, 'url' | 'cover'>): { kind: MediaKind; url: string } | null {
+  const url = typeof asset.url === 'string' ? asset.url.trim() : ''
+  if (url && VIDEO_URL_EXT.test(url)) return { kind: 'video', url }
+  if (url && AUDIO_URL_EXT.test(url)) return { kind: 'audio', url }
+  const cover = typeof asset.cover === 'string' ? asset.cover.trim() : ''
+  if (cover) return { kind: 'image', url: cover }
+  if (url && IMAGE_URL_EXT.test(url)) return { kind: 'image', url }
+  return null
 }
 
 export async function analyzeMvAudio(audioUrl: string, bpmHint?: number): Promise<MvAnalysis> {

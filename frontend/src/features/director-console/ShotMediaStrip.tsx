@@ -1,5 +1,6 @@
 import LocalFile, { type PickDirectorFile } from './LocalFile'
 import { placeBlockingClip, type BlockingClip } from '../../lib/directorV12'
+import { libraryAssetMedia } from '../../api/directorAbsorb'
 import { useRef, useState } from 'react'
 import { Lock, Pause, Play, Plus, X } from 'lucide-react'
 import { addMedia, removeMedia, MEDIA_KIND_LABELS, type MediaItem, type MediaKind } from '../../lib/shotMedia'
@@ -70,9 +71,11 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
       .catch(() => setLibNote('尚無既有資產'))
   }
   const applyLibraryAsset = (asset: MediaLibraryItem) => {
-    const url = asset.url || asset.cover || ''
-    if (!url) { setError('這個素材沒有可用位址'); return }
-    push(asset.media_kind, url, asset.name || '既有素材')
+    // W4223：依真實副檔名分類——影片列只收 .mp4/.mov/.webm、音訊列只收 .wav/.mp3/.m4a/.ogg；
+    // 只有 PNG 封面、沒有影片 URL 的草稿，封面只當圖片候選，絕不塞進 video_refs。
+    const picked = libraryAssetMedia(asset)
+    if (!picked) { setError('這個素材沒有可用位址'); return }
+    push(picked.kind, picked.url, asset.name || '既有素材')
   }
   const loadBlocking = () => {
     if (!fetchBlocking) return
