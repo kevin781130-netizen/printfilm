@@ -29,10 +29,10 @@ test('P2-3 配音介面不再外露開發備註 TODO 字串', () => {
   assert.match(panel, /音色由本機音色清單提供/)
 })
 
-test('P2-3 ConfirmationCardPanel 已掛載於導演台確認／成片步驟且唯讀（無寫入呼叫）', () => {
+test('P2-3 ConfirmationCardPanel 已掛載於導演台底部出片列展開區且唯讀（無寫入呼叫）', () => {
   const page = read('../src/features/director-console/DirectorConsolePage.tsx')
   assert.match(page, /import ConfirmationCardPanel from '\.\/ConfirmationCardPanel'/)
-  assert.match(page, /\(view === 'script' \|\| view === 'output'\) && <ConfirmationCardPanel projectId=\{projectId\} \/>/)
+  assert.match(page, /<ConfirmationCardPanel projectId=\{projectId\} \/>\s*<\/GlobalBar>/)
   const panel = read('../src/features/director-console/ConfirmationCardPanel.tsx')
   assert.match(panel, /aria-label="人類確認卡"/)
   assert.doesNotMatch(panel, /method:\s*['"`](POST|PUT|PATCH|DELETE)['"`]/)

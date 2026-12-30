@@ -1,4 +1,5 @@
 import type { DirectorShot } from './directorConsole'
+import { mediaToPlanRefs, type ShotMediaMap } from './shotMedia.ts'
 
 /** 導演台產出模式：AI 短劇（敘事為主）／AI MV（音樂驅動、剪輯更快）。 */
 export type OutputMode = 'short_drama' | 'mv'
@@ -106,6 +107,8 @@ export function buildPlanRequest(input: {
   refmod?: RefMod | null
   noSubtitles?: boolean
   audioMode?: AudioMode
+  /** W4144：每鏡素材條（鏡頭 id → 素材）。有該鏡條目時，自動角色槽→character_refs、手動圖片→refs；沒有則沿用全域角色參考。 */
+  shotMedia?: ShotMediaMap
 }): DirectorPlanRequest | null {
   const allowed = [...new Set(input.allowedModels)]
   const models = [...new Set(input.selectedModels)].filter((id) => allowed.includes(id))
@@ -124,14 +127,17 @@ export function buildPlanRequest(input: {
     ref_cap: cap,
     models,
     allowed_models: allowed,
-    shots: chosen.map((shot) => ({
-      shot_no: shot.shot_no,
-      prompt: shot.visual || shot.narration,
-      duration_s: shot.durationSec,
-      refs: [...input.extraRefs],
-      character_refs: [...input.characterRefs],
-      ...(refmod ? { refmod } : {}),
-    })),
+    shots: chosen.map((shot) => {
+      const own = input.shotMedia && Object.prototype.hasOwnProperty.call(input.shotMedia, shot.id) ? mediaToPlanRefs(input.shotMedia[shot.id]) : null
+      return {
+        shot_no: shot.shot_no,
+        prompt: shot.visual || shot.narration,
+        duration_s: shot.durationSec,
+        refs: own ? [...new Set([...own.refs, ...input.extraRefs])] : [...input.extraRefs],
+        character_refs: own ? own.characterRefs : [...input.characterRefs],
+        ...(refmod ? { refmod } : {}),
+      }
+    }),
   }
 }
 
@@ -202,7 +208,12 @@ export function parseDirectorStatus(raw: unknown): DirectorStatus | null {
     }
     shots = r.shots as DirectorStatusShot[]
   }
-  const charRefs = Array.isArray(r.character_refs) ? r.character_refs.filter((u): u is string => typeof u === 'string' && u.startsWith('/static/')) : undefined
+  // 後端 director_state.character_refs 回的是 [{label, url}]；舊版／測試也可能直接是字串位址，兩種都收。
+  const refUrl = (u: unknown): string | null => {
+    const v = typeof u === 'string' ? u : u && typeof u === 'object' ? (u as Record<string, unknown>).url : null
+    return typeof v === 'string' && v.startsWith('/static/') ? v : null
+  }
+  const charRefs = Array.isArray(r.character_refs) ? [...new Set(r.character_refs.map(refUrl).filter((u): u is string => u !== null))] : undefined
   return {
     generated: r.generated as number[],
     assembled_url: r.assembled_url as string | null,
