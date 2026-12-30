@@ -662,6 +662,7 @@ class H3FormatIn(BaseModel):
     has_blockout_video: bool = False
     inherit_prev_frame: bool = False
     no_subtitles: bool = True  # 產品無字幕鎖定預設開啟（對齊 W4140）
+    has_scene_image: bool = False  # W4195：有場景定稿圖時併入防白底場景鎖定句
 
 
 def _format_h3_prompt(body: H3FormatIn) -> str:
@@ -678,6 +679,8 @@ def _format_h3_prompt(body: H3FormatIn) -> str:
         parts.append("僅參考 <Video 1> 走位運鏡，完全忽略灰模材質，外觀嚴格取自參考圖片。")
     if body.inherit_prev_frame:
         parts.append("首幀承接前一鏡最後畫面，維持角色位置與光線連續。")
+    if body.has_scene_image:
+        parts.append(tela.SCENE_LOCK_GUARD)
     if body.no_subtitles:
         parts.append(tela.NO_SUBTITLE_GUARD)
     return " ".join(parts)

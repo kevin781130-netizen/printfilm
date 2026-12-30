@@ -2,7 +2,7 @@ import type { PickDirectorFile } from './LocalFile'
 import type { BlockingClip } from '../../lib/directorV12'
 import type { SceneSlot, ShotScene } from '../../lib/directorV10'
 import { OUTPUT_MODES, type OutputMode } from '../../lib/directorWorkflow'
-import { CheckCircle2, Dices, Lock, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { CheckCircle2, Dices, Lock, Mic, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import ShotDialogue, { type DialogueRow } from './ShotDialogue'
 import type { RoleSlot } from '../../lib/directorV5'
 import type { DirectorShot } from '../../lib/directorConsole'
@@ -58,12 +58,14 @@ type Props = {
   /** W4166：實際送進 /plan、/render 的生效提示詞（即時計算）與目前 SKILL 名稱。 */
   promptFor?: (shot: DirectorShot) => string
   skillName?: string
+  /** W4195：選配對嘴精修——僅該鏡已有影片＋音訊時顯示；預設不自動跑，走頁內 GpuConfirm。 */
+  onLipsync?: (id: string) => void
 }
 
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, voiceInfo, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
+export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, voiceInfo, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName, onLipsync }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
@@ -145,6 +147,11 @@ export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, sho
               <button type="button" className="dc-chip" data-testid="regen-shot" disabled={regenId !== null} onClick={() => onRegen(shot.id)}>
                 <RotateCcw size={14} aria-hidden /> {regenId === shot.id ? '重生成中…' : '重生成此鏡'}
               </button>
+              {onLipsync && (media[shot.id] ?? []).some((it) => it.kind === 'video') && (media[shot.id] ?? []).some((it) => it.kind === 'audio') && (
+                <button type="button" className="dc-chip" data-testid="lipsync-refine" onClick={() => onLipsync(shot.id)}>
+                  <Mic size={14} aria-hidden /> 對嘴精修
+                </button>
+              )}
               <span className={seeds[shot.id] !== undefined ? 'dc-seed is-locked' : 'dc-seed'}>
                 <button type="button" className="dc-chip" data-testid="seed-toggle" aria-pressed={seeds[shot.id] !== undefined} title={seeds[shot.id] !== undefined ? '點一下解鎖回隨機' : '點一下鎖定 Seed'} onClick={() => onSeedToggle(shot.id)}>
                   {seeds[shot.id] !== undefined ? <><Lock size={13} aria-hidden /> Seed</> : <><Dices size={14} aria-hidden /> 隨機 Seed</>}

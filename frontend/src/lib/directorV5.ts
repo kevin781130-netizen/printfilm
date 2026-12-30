@@ -3,7 +3,7 @@
  * 全部是純函式。
  */
 import { canAdd, type MediaItem } from './shotMedia.ts'
-import { SCENE_GUARD } from './directorV10.ts'
+import { SCENE_GUARD, SCENE_WHITE_BG_GUARD } from './directorV10.ts'
 import { asEmotion, emotionFace } from './directorV7.ts'
 import { angleWord, moveWord } from './directorV8.ts'
 import { SHOT_SIZES, type CameraAngle, type CameraMovement, type ShotSize } from './shotGrammar.ts'
@@ -63,6 +63,8 @@ export function formatH3ShotPrompt(input: H3ShotInput): string {
     const c = input.cast.find((x) => x.urls.includes(it.url))
     lines.push(`<Picture ${i + 1}>：${c ? `${c.name} 鎖臉參考${c.traits ? `（${c.traits}）` : ''}` : '場景／道具參考'}`)
   })
+  // W4195：有場景定稿圖時併入防白底護欄，讓「檢視生效 SKILL 提示詞」即時可見。
+  if (images.some((it) => it.origin === 'scene_auto')) lines.push(SCENE_WHITE_BG_GUARD)
   for (const d of input.dialogues) {
     if (!d.text.trim()) continue
     const c = input.cast.find((x) => x.slot === d.roleSlot)

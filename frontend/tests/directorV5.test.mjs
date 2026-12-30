@@ -68,6 +68,19 @@ test('formatH3ShotPrompt: 台詞角色沒放圖時仍綁角色名，不亂指 Pi
   assert.doesNotMatch(p, /<Picture/)
 })
 
+test('W4195 formatH3ShotPrompt: 有場景定稿圖時併入防白底護欄；無場景圖不寫', () => {
+  const scene = { id: 'sc1', kind: 'image', url: '/static/sc1.png', origin: 'scene_auto', label: '場景 1 雨夜街' }
+  const withScene = formatH3ShotPrompt({ shotNo: 2, narration: '近景特寫', media: [img(1, 'character_auto'), scene], cast, dialogues: [] })
+  assert.match(withScene, /嚴禁純白或灰白素底背景/)
+  assert.match(withScene, /近景或特寫/)
+  assert.match(withScene, /場景定稿圖的真實環境背景/)
+  const noScene = formatH3ShotPrompt({ shotNo: 2, narration: '近景特寫', media: [img(1, 'character_auto')], cast, dialogues: [] })
+  assert.doesNotMatch(noScene, /嚴禁純白或灰白素底背景/)
+  // 場景圖存在時護欄只寫一次（不隨 main+reverse 重複堆疊）
+  const twoScene = formatH3ShotPrompt({ shotNo: 2, narration: 'x', media: [scene, { ...scene, id: 'sc2', url: '/static/sc2.png' }], cast, dialogues: [] })
+  assert.equal(twoScene.split('嚴禁純白或灰白素底背景').length - 1, 1)
+})
+
 test('placeholderWav: 產出合法 RIFF/WAVE 標頭', () => {
   const b = placeholderWav(0.2)
   assert.equal(String.fromCharCode(...b.slice(0, 4)), 'RIFF')

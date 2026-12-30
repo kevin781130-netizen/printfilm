@@ -36,6 +36,11 @@ CLI_DEFAULT_MODELS = r"E:\FILMPRINT\models"
 CLI_DEFAULT_CHECKPOINT = "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors"
 CLI_DEFAULT_TOKENIZER = r"E:\FILMPRINT\ComfyUI\ComfyUI\comfy\text_encoders\qwen25_tokenizer"
 NO_SUBTITLES_NEGATIVE = "subtitles, captions, title card, text overlay, watermark, chinese characters, english letters"
+# W4195：有場景圖（角色圖＋場景圖）時併入防白底負向詞，根治近景／特寫掉回灰白素底、跳開場景。
+SCENE_WHITE_BG_NEGATIVE = "white background, plain background, solid gray background, studio backdrop, empty white wall"
+# W4195：場景鎖定句——近景／特寫仍須保留場景定稿圖的真實環境背景、色溫與淺景深散景。
+SCENE_LOCK_GUARD = "嚴禁純白或灰白素底背景；即使在近景或特寫構圖下，人物身後與肩部周圍仍必須保留場景定稿圖的真實環境背景、色溫與淺景深散景"
+_SCENE_KEYWORDS = ("場景定稿", "空景")
 CLI_DEFAULT_STEPS = 24
 _CHARACTER_PUBLISH_LOCK = threading.Lock()
 
@@ -83,6 +88,28 @@ def resolve_models(selected: Sequence[str], allowed: Sequence[str]) -> list[str]
     return ordered
 
 
+def _merge_negative(parts: Sequence[str]) -> str:
+    """把多段逗號分隔負向詞安全合併：去重（精確比對）、保序、以『, 』相連。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in parts:
+        for token in part.split(","):
+            cleaned = token.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                out.append(cleaned)
+    return ", ".join(out)
+
+
+def _scene_image_present(shot: Mapping[str, Any], prompt: str) -> bool:
+    """有場景圖判定：兩張以上圖片參考（角色圖＋場景圖），或 prompt 提到場景定稿空景。"""
+    chars = list(dict.fromkeys(str(r) for r in shot.get("character_refs") or []))
+    extras = [r for r in dict.fromkeys(str(r) for r in shot.get("refs") or []) if r not in chars]
+    if len(chars) + len(extras) >= 2:
+        return True
+    return any(keyword in prompt for keyword in _SCENE_KEYWORDS)
+
+
 def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF_DEFAULT, models: Sequence[str] = (),
                        no_subtitles: bool = True) -> ShotPlan:
     spec = MODES.get(mode)
@@ -105,6 +132,10 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         prompt = f"{prompt}（{'、'.join(bits)}）"
     if no_subtitles and "no subtitles" not in prompt.lower():
         prompt = f"{prompt}, {NO_SUBTITLE_GUARD}"
+    # W4195：有場景圖時併入場景鎖定句，根治近景／特寫掉回灰白素底、跳開場景。
+    scene_present = _scene_image_present(shot, prompt)
+    if scene_present:
+        prompt = f"{prompt}。{SCENE_LOCK_GUARD}"
     chars = list(dict.fromkeys(str(r) for r in shot.get("character_refs") or []))
     extras = [r for r in dict.fromkeys(str(r) for r in shot.get("refs") or []) if r not in chars]
     audio = list(dict.fromkeys(str(r) for r in shot.get("audio_refs") or []))
@@ -153,8 +184,13 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         raw = float(spec["min_s"])
     seconds = int(max(spec["min_s"], min(spec["max_s"], round(raw))))
     body: dict[str, Any] = {"prompt": prompt, "frames": seconds * FPS}
+    neg_parts: list[str] = []
     if no_subtitles:
-        body["negative_prompt"] = NO_SUBTITLES_NEGATIVE
+        neg_parts.append(NO_SUBTITLES_NEGATIVE)
+    if scene_present:
+        neg_parts.append(SCENE_WHITE_BG_NEGATIVE)
+    if neg_parts:
+        body["negative_prompt"] = _merge_negative(neg_parts)
     if refs:
         body["refs"] = refs
     if aud:

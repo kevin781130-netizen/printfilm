@@ -80,6 +80,7 @@ import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotPar
 import { DEMO_SCRIPT_LINES, addCast, bindScriptToShots, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
 import { useVoicePreview } from './useVoicePreview'
 import { buildSingleShotRender, confirmProgress } from '../../lib/directorV4'
+import { triggerLipsync } from '../../api/lipsync'
 import { formatH3ShotPrompt, placeDialogueAudio, placeholderWav, type CastRef, type RoleSlot } from '../../lib/directorV5'
 import type { DialogueRow } from './ShotDialogue'
 import { type ModelPanelStatus } from './ModelSettingsPanel'
@@ -322,6 +323,22 @@ export default function DirectorConsolePage() {
       .then((v) => { setDirStatus(v); setRegenNote({ id, text: '已重生成，請檢查後確認。', error: false }) })
       .catch((e) => setRegenNote({ id, text: regenErrorText(e), error: true }))
       .finally(() => setRegenId(null))
+  }
+  // W4195：選配對嘴精修——僅該鏡已有影片＋音訊時由 ShotStage 顯示；預設不自動跑，先走頁內 GpuConfirm。
+  const runLipsync = (id: string) => {
+    const shot = shots.find((row) => row.id === id)
+    if (!shot || projectId == null) return
+    const items = shotMedia[id] ?? []
+    const audioItems = items.filter((it) => it.kind === 'audio')
+    const lines = (dialogues[id] ?? []).filter((r) => r.text.trim())
+    const req = lines.map((r, i) => ({ speaker_id: `role${r.roleSlot}`, text: r.text.trim(), start_ms: i * 1000, end_ms: (i + 1) * 1000 }))
+    const trackId = audioItems.length ? String(audioItems[0].dialogueSlot ?? audioItems[0].id) : ''
+    void askGpu(`對嘴精修鏡 ${shot.shot_no}（使用本機 GPU，僅送這一鏡）。`).then((ok) => {
+      if (!ok) return
+      triggerLipsync(projectId, id, { dialogues: req, audio_track_id: trackId })
+        .then((res) => setRegenNote({ id, text: `對嘴精修完成：${res.output_count} 個產物。`, error: false }))
+        .catch((e) => setRegenNote({ id, text: e instanceof Error ? `對嘴精修：${e.message}` : '對嘴精修失敗，請稍後再試。', error: true }))
+    })
   }
   const runPlan = () => {
     const req = planRequestFor(shots)
@@ -988,6 +1005,7 @@ export default function DirectorConsolePage() {
             confirmed={confirmedShots}
             onConfirm={(id) => setConfirmedShots((cur) => ({ ...cur, [id]: !cur[id] }))}
             onRegen={runRegen}
+            onLipsync={runLipsync}
             regenId={regenId}
             regenNote={regenNote}
             scenes={scenes}
