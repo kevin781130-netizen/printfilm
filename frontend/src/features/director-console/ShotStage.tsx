@@ -43,12 +43,15 @@ type Props = {
   onRegen: (id: string) => void
   regenId: string | null
   regenNote: { id: string; text: string; error: boolean } | null
+  /** W4166：實際送進 /plan、/render 的生效提示詞（即時計算）與目前 SKILL 名稱。 */
+  promptFor?: (shot: DirectorShot) => string
+  skillName?: string
 }
 
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote }: Props) {
+export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   const beatReady = beats.status === 'ready'
   return (
@@ -78,6 +81,12 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
               {shot.shot_no > 1 && <label className="dc-inherit"><input type="checkbox" data-testid="inherit-prev" checked={!!inherit[shot.id]} onChange={() => onInherit(shot.id)} /> 繼承上鏡尾幀</label>}
             </div>
             <textarea className="dc-card-text" rows={2} value={shot.narration} aria-label={`鏡 ${shot.shot_no} 畫面腳本`} onChange={(e) => onNarration(shot.id, e.target.value)} />
+            {promptFor && (
+              <details className="dc-skill-fold" data-testid="skill-fold">
+                <summary>查看生效 SKILL 提示詞（目前：{skillName || '內建預設'}）</summary>
+                <pre className="dc-skill-prompt" data-testid="skill-prompt">{promptFor(shot)}</pre>
+              </details>
+            )}
             {!musicVideo && <ShotDialogue shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice}
               onLines={(lines) => onDialogues(shot.id, lines)} onCommit={(i) => onCommitLine(shot.id, i)} />}
             <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} />

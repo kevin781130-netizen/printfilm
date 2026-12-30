@@ -5,6 +5,8 @@ import { Link, useLocation, useParams } from 'react-router-dom'
 import ModelsPage from './ModelsPage'
 import StrataGenerate from './StrataGenerate'
 import { asEmotion, castVoice } from '../../lib/directorV7'
+import { effectiveShotPrompt, skillPromptsOf, syncCameraPrefixToScript } from '../../lib/directorV8'
+import { parseSkillState } from '../../lib/directorSkill'
 import { VIEW_LABELS, applyGeneratedScript, loadSettings, parseGeneratedScript, parseLoraList, parseView, randomSeed, settingsKey, type DirectorSettings, type DirectorView } from '../../lib/directorV6'
 import AppShell from '../../components/layout/AppShell'
 import {
@@ -61,7 +63,7 @@ import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
-import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, type DirectorPlanResult } from '../../api/directorWorkflow'
+import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, fetchDirectorSkill, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelections } from '../../lib/modelOptions'
 import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
@@ -135,6 +137,15 @@ export default function DirectorConsolePage() {
   const [loras, setLoras] = useState<{ image: string[]; video: string[]; status: 'loading' | 'ready' | 'error' }>({ image: [], video: [], status: 'loading' })
   const [strataBusy, setStrataBusy] = useState(false)
   const [strataNote, setStrataNote] = useState<{ text: string; error: boolean } | null>(null)
+  // W4166：生效 SKILL 名稱（後端 /skill）＋生稿回傳的每鏡 skill_prompt；自動合成台詞的世代（新一輪生稿作廢舊的）。
+  const [skillName, setSkillName] = useState('')
+  const [skillPrompts, setSkillPrompts] = useState<Record<string, string>>({})
+  const autoAudioGen = useRef(0)
+  useEffect(() => {
+    let live = true
+    fetchDirectorSkill().then((raw) => { if (live) setSkillName(parseSkillState(raw).active) }).catch(() => { if (live) setSkillName(parseSkillState(null).active) })
+    return () => { live = false }
+  }, [])
   const [outputMode, setOutputMode] = useState<OutputMode>('short_drama')
   const [refCap, setRefCap] = useState(MINIMAX_REF_DEFAULT)
   const [characterRefs, setCharacterRefs] = useState<string[]>([])
@@ -223,7 +234,7 @@ export default function DirectorConsolePage() {
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
           characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
-          promptFor: h3ForShot, seeds, loras: settings.videoLoras, dialoguesFor: (sh) => (outputMode === 'mv' ? [] : dialogues[sh.id] ?? []),
+          promptFor: promptForShot, seeds, loras: settings.videoLoras, dialoguesFor: (sh) => (outputMode === 'mv' ? [] : dialogues[sh.id] ?? []),
         })
       : null
   }
@@ -483,8 +494,17 @@ export default function DirectorConsolePage() {
     setScript(shotsToScriptText(next))
   }
   const patchShot = (id: string, patch: Partial<DirectorShot>) => editShots(shots.map((row) => (row.id === id ? { ...row, ...patch } : row)))
-  const onGrammar = (id: string, patch: Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>) =>
-    editShots(shots.map((row) => (row.id === id ? { ...markManual(row, Object.keys(patch)), ...patch } : row)))
+  // W4166：改鏡頭大小／機位／運鏡時即時替換畫面腳本開頭的鏡位前綴（不疊字、正文不動）；只改節拍不碰腳本。
+  const onGrammar = (id: string, patch: Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>) => {
+    const camera = ['shotSize', 'cameraAngle', 'cameraMovement'].some((k) => k in patch)
+    const next = shots.map((row) => {
+      if (row.id !== id) return row
+      const merged = { ...markManual(row, Object.keys(patch)), ...patch }
+      return camera ? { ...merged, narration: syncCameraPrefixToScript(row.narration, merged) } : merged
+    })
+    if (camera) syncScript(next)
+    else editShots(next)
+  }
   const onAddShot = () => syncScript(applyModeRhythm(addShot(shots), outputMode))
   const onRemoveShot = (id: string) => {
     syncScript(removeShot(shots, id))
@@ -574,6 +594,7 @@ export default function DirectorConsolePage() {
       camera: { shotSize: shot.shotSize, cameraAngle: shot.cameraAngle, cameraMovement: shot.cameraMovement },
     })
   }
+  const promptForShot = (shot: DirectorShot) => effectiveShotPrompt(h3ForShot(shot), { skillPrompt: skillPrompts[shot.id], noSubtitles })
   const setSettings = (next: DirectorSettings) => {
     setSettingsRaw(next)
     try { localStorage.setItem(settingsKey(projectId), JSON.stringify(next)) } catch { /* 無 localStorage：只在本次生效 */ }
@@ -597,7 +618,10 @@ export default function DirectorConsolePage() {
             setSeeds({})
         setConfirmedShots({})
         setDialogues(r.dialogues)
-        setStrataNote({ text: `已自動拆成 ${r.shots.length} 鏡，畫面腳本、台詞情緒與鏡位都已填入，可直接微調。`, error: false })
+        setSkillPrompts(skillPromptsOf(raw, r.shots))
+        const head = `已自動拆成 ${r.shots.length} 鏡，畫面腳本、台詞情緒與鏡位都已填入`
+        setStrataNote({ text: `${head}，可直接微調。`, error: false })
+        if (outputMode !== 'mv') void autoFillDialogueAudio(r.shots, r.dialogues, head)
       })
       .catch((e) => setStrataNote({ text: (e as Error)?.message === 'empty'
         ? '本地文字模型回傳內容無法拆成鏡頭，請換個說法再試；下方鏡頭卡仍可直接手動編輯。'
@@ -606,11 +630,8 @@ export default function DirectorConsolePage() {
   }
   const setLine = (id: string, index: number, patch: Partial<DialogueRow>) =>
     setDialogues((cur) => ({ ...cur, [id]: (cur[id] ?? []).map((l, j) => (j === index ? { ...l, ...patch } : l)) }))
-  const commitLine = async (id: string, index: number) => {
-    const shot = shots.find((row) => row.id === id)
-    const line = dialogues[id]?.[index]
-    if (!shot || !line || !line.text.trim()) return
-    setLine(id, index, { busy: true, note: undefined, error: false })
+  // 單句台詞 → dialogue-audio（頂部鎖定聲線＋該句情緒）；失敗退本機靜音占位（不送進 audio_refs）。
+  const synthLine = async (shot: DirectorShot, line: { roleSlot: RoleSlot; text: string; emotion?: string }) => {
     let url: string
     let local = false
     try {
@@ -620,13 +641,39 @@ export default function DirectorConsolePage() {
       url = URL.createObjectURL(new Blob([placeholderWav(Math.min(8, Math.max(0.5, line.text.trim().length * 0.25)))], { type: 'audio/wav' }))
       local = true
     }
-    const item = { id: `dlg-${id}-${line.roleSlot}-${Date.now().toString(36)}`, kind: 'audio' as const, url, origin: 'manual' as const, label: `角色${line.roleSlot}台詞`, dialogueSlot: line.roleSlot }
-    let reason: string | undefined
+    const item = { id: `dlg-${shot.id}-${line.roleSlot}-${Date.now().toString(36)}`, kind: 'audio' as const, url, origin: 'manual' as const, label: `角色${line.roleSlot}台詞`, dialogueSlot: line.roleSlot }
+    return { item, local }
+  }
+  const placeAudio = (id: string, item: MediaItem): Promise<string | undefined> => new Promise((resolve) => {
     setShotMedia((cur) => {
       const res = placeDialogueAudio(cur[id] ?? [], item)
-      if (!res.ok) { reason = res.reason; return cur }
-      return { ...cur, [id]: res.items }
+      queueMicrotask(() => resolve(res.ok ? undefined : res.reason))
+      return res.ok ? { ...cur, [id]: res.items } : cur
     })
+  })
+  // W4166：自動拆鏡後逐句合成（依序、不並發），完成就放進該鏡音訊 1/2/3 並顯示簡短進度。
+  const autoFillDialogueAudio = async (list: readonly DirectorShot[], lines: Record<string, readonly { roleSlot: RoleSlot; text: string; emotion?: string }[]>, head: string) => {
+    const jobs = list.flatMap((sh) => (lines[sh.id] ?? []).filter((l) => l.text.trim()).map((l) => [sh, l] as const))
+    if (!jobs.length) return
+    const gen = ++autoAudioGen.current
+    let done = 0
+    let local = 0
+    for (const [sh, l] of jobs) {
+      setStrataNote({ text: `${head}；台詞合成中 ${done}/${jobs.length}…`, error: false })
+      const res = await synthLine(sh, l)
+      if (gen !== autoAudioGen.current) return
+      if (!(await placeAudio(sh.id, res.item))) done += 1
+      if (res.local) local += 1
+    }
+    setStrataNote({ text: `${head}；台詞已入音訊 ${done}/${jobs.length}${local ? `（${local} 句後端未合成，先放本機占位，不會送去出片）` : ''}。`, error: false })
+  }
+  const commitLine = async (id: string, index: number) => {
+    const shot = shots.find((row) => row.id === id)
+    const line = dialogues[id]?.[index]
+    if (!shot || !line || !line.text.trim()) return
+    setLine(id, index, { busy: true, note: undefined, error: false })
+    const { item, local } = await synthLine(shot, line)
+    const reason = await placeAudio(id, item)
     setLine(id, index, reason
       ? { busy: false, note: reason, error: true }
       : { busy: false, note: local ? '已加入音訊（本機占位，後端台詞合成未接）' : '已加入音訊', error: false })
@@ -743,6 +790,8 @@ export default function DirectorConsolePage() {
             onRegen={runRegen}
             regenId={regenId}
             regenNote={regenNote}
+            promptFor={promptForShot}
+            skillName={skillName}
           />
         </main>
         <EpisodeSidebar key={`${projectId}:${outputMode}`} status={dirStatus} mode={outputMode} projectId={projectId} />

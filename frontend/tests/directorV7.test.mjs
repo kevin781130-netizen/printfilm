@@ -44,10 +44,11 @@ const base = { mode: 'short_drama', refCap: 6, selectedModels: ['m'], allowedMod
 test('buildPlanRequest: 每鏡帶 shot_size／camera_angle／camera_move／emotions', () => {
   const req = buildPlanRequest({ ...base, shots: [shot(1, { shotSize: 'close_up', cameraAngle: 'high', cameraMovement: 'pan' })], dialoguesFor: () => [{ roleSlot: 2, text: '走', emotion: '生氣' }, { roleSlot: 1, text: '', emotion: '開心' }] })
   const s = req.shots[0]
-  assert.equal(s.shot_size, 'close_up')
-  assert.equal(s.camera_angle, 'high')
-  assert.equal(s.camera_move, 'pan')
-  assert.deepEqual(s.emotions, [{ role_slot: 2, emotion: '生氣' }])
+  // W4166：後端 ShotIn 鏡位收中文、emotions 為 list[str]
+  assert.equal(s.shot_size, '特寫')
+  assert.equal(s.camera_angle, '俯角')
+  assert.equal(s.camera_move, '搖鏡')
+  assert.deepEqual(s.emotions, ['生氣'])
 })
 
 test('422 降級：withoutV7Fields 只拿掉鏡位與情緒、保留 loras/seed；withoutNewFields 全拿掉', () => {
@@ -58,7 +59,7 @@ test('422 降級：withoutV7Fields 只拿掉鏡位與情緒、保留 loras/seed�
   assert.ok(a.loras)
   const b = withoutNewFields(req).shots[0]
   assert.equal('shot_size' in b || 'loras' in b, false)
-  assert.equal(req.shots[0].shot_size, 'wide', '不改原物件')
+  assert.equal(req.shots[0].shot_size, '全景', '不改原物件')
 })
 
 // ───────── jsdom 實際渲染 ─────────
@@ -208,7 +209,7 @@ test('V7 角色卡：純聲線下拉（預設知性女聲）＋試聽', async ()
   } finally { await h.cleanup() }
 })
 
-test('V7 重生成：render 先帶鏡位＋情緒，422 降級拿掉鏡位情緒保留 seed；改鏡位不污染腳本框', async () => {
+test('V7 重生成：render 先帶鏡位＋情緒，422 降級拿掉鏡位情緒保留 seed；改鏡位只換腳本開頭前綴（W4166）', async () => {
   const bodies = []
   const h = await harness(status((url, init) => {
     if (url.includes('/render')) { const b = JSON.parse(init.body); bodies.push(b); return 'shot_size' in b.shots[0] ? unprocessable() : Response.json({ results: [] }) }
@@ -220,13 +221,15 @@ test('V7 重生成：render 先帶鏡位＋情緒，422 降級拿掉鏡位情緒
     const card = document.querySelector('[data-testid="shot-card"]')
     const before = card.querySelector('.dc-card-text').value
     await setValue(h.dom, card.querySelector('.dc-caps select'), 'close_up', 'change')
-    assert.equal(card.querySelector('.dc-card-text').value, before)
+    const after = card.querySelector('.dc-card-text').value
+    assert.ok(after.startsWith('特寫'), after)
+    assert.equal(after.replace(/^[^：]*：/, ''), before.replace(/^[^：]*：/, ''), '正文不動')
     await click(h.dom, card.querySelector('[data-testid="seed-toggle"]'))
     await setValue(h.dom, card.querySelector('[data-testid="seed-value"]'), '99')
     await click(h.dom, card.querySelector('[data-testid="regen-shot"]'))
     await wait()
     assert.equal(bodies.length, 2)
-    assert.equal(bodies[0].shots[0].shot_size, 'close_up')
+    assert.equal(bodies[0].shots[0].shot_size, '特寫')
     assert.match(bodies[0].shots[0].prompt, /鏡位：特寫/)
     assert.equal('shot_size' in bodies[1].shots[0], false)
     assert.equal(bodies[1].shots[0].seed, 99)

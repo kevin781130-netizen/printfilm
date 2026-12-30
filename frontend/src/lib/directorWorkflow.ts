@@ -1,4 +1,6 @@
-import { asEmotion, withoutV7Fields } from './directorV7.ts'
+import { withoutV7Fields } from './directorV7.ts'
+import { angleWord, emotionLabels, moveWord } from './directorV8.ts'
+import { SHOT_SIZES } from './shotGrammar.ts'
 import type { DirectorShot } from './directorConsole'
 import { mediaToPlanRefs, type ShotMediaMap } from './shotMedia.ts'
 
@@ -82,7 +84,7 @@ export function workflowStages(p: WorkflowProgress): { key: WorkflowStageKey; la
 }
 
 export type RefMod = { name: string; strength: number }
-export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod; seed?: number; loras?: { name: string; weight: number }[]; shot_size?: string; camera_angle?: string; camera_move?: string; emotions?: { role_slot: number; emotion: string }[] }
+export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod; seed?: number; loras?: { name: string; weight: number }[]; shot_size?: string; camera_angle?: string; camera_move?: string; emotions?: string[]; audio_refs?: string[]; video_refs?: string[] }
 export type DirectorPlanRequest = {
   mode: OutputMode
   ref_cap: number
@@ -97,7 +99,8 @@ export type DirectorPlanRequest = {
 
 /** 後端 /api/director-workflow/plan 請求：只送選用鏡頭（依序）、已選且可用的模型、夾好的參考上限。無模型或無鏡頭回 null。 */
 const emotionsOf = (lines: readonly { roleSlot: number; text: string; emotion?: string }[] | undefined) => {
-  const list = (lines ?? []).filter((l) => l.text.trim()).map((l) => ({ role_slot: l.roleSlot, emotion: asEmotion(l.emotion) }))
+  // W4166：後端 ShotIn.emotions 為 list[str]（V7 送物件會整包 422）。
+  const list = emotionLabels(lines)
   return list.length ? { emotions: list } : {}
 }
 
@@ -152,9 +155,12 @@ export function buildPlanRequest(input: {
         ...(refmod ? { refmod } : {}),
         ...(Number.isSafeInteger(input.seeds?.[shot.id]) ? { seed: input.seeds![shot.id] } : {}),
         ...(input.loras?.length ? { loras: input.loras.map((l) => ({ name: l.name, weight: l.weight })) } : {}),
-        ...(shot.shotSize ? { shot_size: shot.shotSize } : {}),
-        ...(shot.cameraAngle ? { camera_angle: shot.cameraAngle } : {}),
-        ...(shot.cameraMovement ? { camera_move: shot.cameraMovement } : {}),
+        // W4166：鏡位送中文（與 H3 prompt 同字），後端保底併入 prompt 時不會出現 close_up 這種鍵名。
+        ...(shot.shotSize ? { shot_size: SHOT_SIZES[shot.shotSize] } : {}),
+        ...(shot.cameraAngle ? { camera_angle: angleWord(shot.cameraAngle) } : {}),
+        ...(shot.cameraMovement ? { camera_move: moveWord(shot.cameraMovement) } : {}),
+        ...(own?.audioRefs.length ? { audio_refs: own.audioRefs } : {}),
+        ...(own?.videoRefs.length ? { video_refs: own.videoRefs } : {}),
         ...emotionsOf(input.dialoguesFor?.(shot)),
       }
     }),
