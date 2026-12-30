@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import uuid
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -227,3 +228,43 @@ async def inpaint(body: InpaintIn, user: Any = Depends(get_current_user), db: As
     except (tela.TelaRenderError, OSError) as exc:
         raise HTTPException(status_code=502, detail=f"局部重繪失敗：{exc}") from exc
     return {"url": f"/static/generated/director/p{body.project_id}/{name}"}
+
+
+# ---- W4150：本機素材上傳（圖片／音訊／影片白名單，原子寫入專案 uploads 目錄）----
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+_UPLOAD_KINDS = {
+    ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image",
+    ".mp3": "audio", ".wav": "audio", ".m4a": "audio", ".ogg": "audio",
+    ".mp4": "video", ".mov": "video", ".webm": "video",
+}
+_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _safe_upload_name(original: str) -> str:
+    """安全檔名：去路徑組件、非安全字元換底線、限制長度；空字串退回 'file'。"""
+    name = Path(original or "").name
+    name = _SAFE_NAME_RE.sub("_", name).strip("._") or "file"
+    return name[:120]
+
+
+@router.post("/upload/{project_id}", summary="上傳本機素材（副檔名白名單；原子寫入 p{pid}/uploads/）")
+async def upload_asset(project_id: int, user: Any = Depends(get_current_user),
+                       db: AsyncSession = Depends(get_db), file: UploadFile = File(...)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    original = str(file.filename or "")
+    kind = _UPLOAD_KINDS.get(Path(original).suffix.lower())
+    if kind is None:
+        raise HTTPException(status_code=400, detail=f"不支援的檔案類型：{Path(original).suffix or '(無副檔名)'}")
+    data = bytearray()
+    while chunk := await file.read(1024 * 1024):
+        data.extend(chunk)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="檔案超過 200MB 上限")
+    if not data:
+        raise HTTPException(status_code=400, detail="檔案是空的")
+    root = STATIC_ROOT.resolve()
+    up_dir = director_state.project_dir(root, project_id) / "uploads"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4().hex}_{_safe_upload_name(original)}"
+    director_state.write_atomic(up_dir / name, bytes(data))
+    return {"url": director_state.static_url(project_id, "uploads", name), "kind": kind, "name": original}

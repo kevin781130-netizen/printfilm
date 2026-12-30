@@ -116,6 +116,59 @@ def test_assemble_api_validates_audio_mode_and_voiceover(tmp_path, monkeypatch):
                                                            "voiceover_url": "/static/nope.wav"}).status_code == 400
 
 
+# ---- W4150：集數成片清單 ----
+def test_status_episodes(tmp_path):
+    d = tmp_path / "generated" / "director" / "p2"
+    d.mkdir(parents=True)
+    (d / "assembled.mp4").write_bytes(b"x")
+    (d / "episode_002.mp4").write_bytes(b"x")
+    (d / "episode_010.mp4").write_bytes(b"x")
+    assert state.status(tmp_path, 2)["episodes"] == [
+        {"episode_no": 1, "label": "第一集", "url": "/static/generated/director/p2/assembled.mp4"},
+        {"episode_no": 2, "label": "第二集", "url": "/static/generated/director/p2/episode_002.mp4"},
+        {"episode_no": 10, "label": "第十集", "url": "/static/generated/director/p2/episode_010.mp4"},
+    ]
+    # 無成片 → []
+    assert state.status(tmp_path, 3)["episodes"] == []
+    # 無 assembled.mp4 時 episode_001 即第一集
+    d4 = tmp_path / "generated" / "director" / "p4"
+    d4.mkdir(parents=True)
+    (d4 / "episode_001.mp4").write_bytes(b"x")
+    (d4 / "episode_002.mp4").write_bytes(b"x")
+    eps = state.status(tmp_path, 4)["episodes"]
+    assert [e["episode_no"] for e in eps] == [1, 2] and eps[0]["label"] == "第一集"
+
+
+# ---- W4150：本機素材上傳端點 ----
+def test_upload_endpoint_whitelist_kinds_and_storage(tmp_path, monkeypatch):
+    db = FakeDB(projects={2: GENERAL_PROJECT})
+    c = make_client(tmp_path, monkeypatch, db)
+    r = c.post("/api/director-workflow/upload/2", files={"file": ("my photo.PNG", b"\x89PNGdata", "image/png")})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["kind"] == "image" and d["name"] == "my photo.PNG"
+    assert d["url"].startswith("/static/generated/director/p2/uploads/")
+    up = tmp_path / "generated" / "director" / "p2" / "uploads"
+    stored = list(up.iterdir())
+    assert len(stored) == 1 and stored[0].name.endswith("_my_photo.PNG")  # 安全清理：空格→底線
+    assert c.post("/api/director-workflow/upload/2", files={"file": ("a.mp3", b"x", "audio/mpeg")}).json()["kind"] == "audio"
+    assert c.post("/api/director-workflow/upload/2", files={"file": ("a.webm", b"x", "video/webm")}).json()["kind"] == "video"
+
+
+def test_upload_endpoint_rejects_bad_ext_empty_and_oversize(tmp_path, monkeypatch):
+    db = FakeDB(projects={2: GENERAL_PROJECT})
+    c = make_client(tmp_path, monkeypatch, db)
+    assert c.post("/api/director-workflow/upload/2", files={"file": ("x.exe", b"x", "application/octet-stream")}).status_code == 400
+    assert c.post("/api/director-workflow/upload/2", files={"file": ("x.png", b"", "image/png")}).status_code == 400
+    monkeypatch.setattr(dw, "MAX_UPLOAD_BYTES", 10)
+    assert c.post("/api/director-workflow/upload/2", files={"file": ("x.png", b"y" * 20, "image/png")}).status_code == 413
+
+
+def test_upload_endpoint_requires_project_access(tmp_path, monkeypatch):
+    c = make_client(tmp_path, monkeypatch, FakeDB(projects={}))
+    assert c.post("/api/director-workflow/upload/2", files={"file": ("x.png", b"x", "image/png")}).status_code == 404
+
+
 def test_status_prefers_new_convention_shot(tmp_path):
     make_legacy_project(tmp_path)
     nd = tmp_path / "generated" / "director" / "p2"

@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
 
 _URL = "/static/generated/director/p{pid}"
+
+
+def static_url(project_id: int, *parts: str) -> str:
+    """專案目錄內的 /static/ 位址（W4150：上傳與集數共用）。"""
+    return "/".join([_URL.format(pid=int(project_id)), *(str(p) for p in parts)])
 
 
 def project_dir(root: Path, project_id: int) -> Path:
@@ -113,6 +119,60 @@ def character_refs(root: Path, project_id: int) -> list[dict[str, str]]:
     return [{"label": p.stem, "url": f"{_URL.format(pid=pid)}/{p.name}"} for p in (keyed or files)]
 
 
+_EPISODE_RE = re.compile(r"^episode_(\d+)\.mp4$")
+_CN_DIGITS = "零一二三四五六七八九"
+
+
+def _cn_num(n: int) -> str:
+    """1–9999 的中文數字（集數標籤用）。"""
+    d = _CN_DIGITS
+    if n < 10:
+        return d[n]
+    if n < 20:
+        return "十" + (d[n % 10] if n % 10 else "")
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return d[tens] + "十" + (d[ones] if ones else "")
+    if n < 1000:
+        hundreds, rem = divmod(n, 100)
+        head = d[hundreds] + "百"
+        if rem == 0:
+            return head
+        if rem < 10:
+            return head + "零" + d[rem]
+        return head + _cn_num(rem)
+    thousands, rem = divmod(n, 1000)
+    head = d[thousands] + "千"
+    if rem == 0:
+        return head
+    if rem < 100:
+        return head + "零" + _cn_num(rem)
+    return head + _cn_num(rem)
+
+
+def episodes(root: Path, project_id: int) -> list[dict[str, Any]]:
+    """W4150：集數成片清單。assembled.mp4 視為第一集；episode_NNN.mp4 依序編號
+    （episode_001 僅在無 assembled.mp4 時算第一集，避免第一集重複）。無成片回 []。"""
+    d = project_dir(root, project_id)
+    pid = int(project_id)
+    if not d.is_dir():
+        return []
+    eps: dict[int, str] = {}
+    for p in d.iterdir():
+        m = _EPISODE_RE.match(p.name) if p.is_file() else None
+        if m and int(m.group(1)) > 0:
+            eps[int(m.group(1))] = p.name
+    has_asm = assembled_path(root, project_id).is_file()
+    out: list[dict[str, Any]] = []
+    if has_asm:
+        out.append({"episode_no": 1, "label": "第一集", "url": static_url(pid, "assembled.mp4")})
+    for n in sorted(eps):
+        if n == 1 and has_asm:
+            continue  # assembled.mp4 已佔第一集
+        out.append({"episode_no": n, "label": f"第{_cn_num(n)}集", "url": static_url(pid, eps[n])})
+    return sorted(out, key=lambda e: e["episode_no"])
+
+
 def status(root: Path, project_id: int) -> dict[str, Any]:
     shots: dict[int, tuple[float, Path]] = {}
     for n, p in _scan_shot_files(root, project_id).items():
@@ -127,6 +187,7 @@ def status(root: Path, project_id: int) -> dict[str, Any]:
         "generated": sorted(shots),
         "shots": [{"shot_no": n, "url": _shot_url(root, project_id, path)} for n, (_, path) in sorted(shots.items())],
         "character_refs": character_refs(root, project_id),
+        "episodes": episodes(root, project_id),
         "assembled_url": asm_url if has_asm else None,
         "assembled_stale": stale,
     }
