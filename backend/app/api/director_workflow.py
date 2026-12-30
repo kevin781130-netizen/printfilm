@@ -16,7 +16,7 @@ import tempfile
 import uuid
 import wave
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
@@ -28,6 +28,7 @@ from app.api.director_core import _require_drama_project_access as require_proje
 from app.database import get_db
 from app.deps import get_current_user
 from app.services import director_assemble as asm
+from app.services import director_absorb_media as absorb
 from app.services import director_refs, director_scene_crop as scene_crop, director_skill, director_state
 from app.services import tela_serve_client as tela
 from app.services.storage import STATIC_ROOT
@@ -206,13 +207,17 @@ class AssembleIn(BaseModel):
     expected_shots: list[int] = Field(min_length=1, max_length=200)
     music_url: str | None = None
     # W4140：聲音模式與旁白（皆選填；未傳 audio_mode 時維持 mode 的原有配樂行為）。
-    audio_mode: Literal["bed", "lead", "original", "mute"] | None = None
+    # W4235：music_only＝MV 鎖原曲模式（完整原曲主音軌 100% 鎖定，不混模型雜音）。
+    audio_mode: Literal["bed", "lead", "original", "mute", "music_only"] | None = None
     voiceover_url: str | None = None
     # W4195：音畫微調與首尾靜音修剪（皆選填；預設完全向後相容）。
     audio_offset_ms: int = Field(default=0, ge=-500, le=500)
     trim_dialogue_silence: bool = True
     # W4225：選配輕量去閃爍（預設 False 完全向後相容）；開啟時組裝視訊濾鏡加入 deflicker=mode=pm:size=5。
     deflicker: bool = False
+    # W4235：MV 卡點組裝——每鏡精準裁切的影片秒數（0.5–15.0）；僅 music_only＋music_url 時可用，
+    # 長度必與鏡頭數相符；未傳時維持原行為。
+    shot_durations: list[Annotated[float, Field(ge=0.5, le=15.0)]] | None = None
 
 
 @router.post("/assemble", summary="依 shot_no 串接成片並依模式混入配樂")
@@ -239,6 +244,14 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
             voiceover = Path(director_refs.resolve_static_ref(body.voiceover_url, root))
         except tela.TelaRequestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # W4235：shot_durations 僅用於 music_only＋music_url 的 MV 鎖原曲組裝，長度必與鏡頭數相符。
+    if body.shot_durations is not None:
+        if body.audio_mode != "music_only" or music is None:
+            raise HTTPException(status_code=400,
+                                detail="shot_durations 僅用於 music_only 且附 music_url 的 MV 鎖原曲組裝")
+        if len(body.shot_durations) != len(expected):
+            raise HTTPException(status_code=400,
+                                detail=f"shot_durations 長度（{len(body.shot_durations)}）與鏡頭數（{len(expected)}）不符")
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise HTTPException(status_code=503, detail="找不到 ffmpeg")
@@ -249,10 +262,176 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
                                 music=music, role=role, ffmpeg=ffmpeg,
                                 audio_mode=body.audio_mode, voiceover=voiceover,
                                 audio_offset_ms=body.audio_offset_ms, trim_dialogue_silence=body.trim_dialogue_silence,
-                                deflicker=body.deflicker)
+                                deflicker=body.deflicker, shot_durations=body.shot_durations)
     except asm.AssembleError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"music": spec["music"], "url": director_state.status(root, body.project_id)["assembled_url"]}
+
+
+# ---- W4235：AI MV V2——拍點自動切鏡＋對唱原曲音段切片 ----
+
+class MvAutoShotsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    audio_url: str
+    bpm_hint: float | None = Field(default=None, ge=30, le=300)
+    density: Literal["slow", "normal", "fast"] = "normal"
+    max_shots: int = Field(default=24, ge=2, le=60)
+
+
+# 各密度每鏡目標小節數（×小節長 4*60/bpm）與夾限（秒）；None＝verse 交錯 2/1 小節。
+_MV_TARGET_BARS = {
+    "slow": {"intro": 2.0, "verse": 2.0, "chorus": 2.0, "outro": 2.0},
+    "normal": {"intro": 2.0, "verse": None, "chorus": 1.0, "outro": 2.0},
+    "fast": {"intro": 1.0, "verse": 1.0, "chorus": 0.5, "outro": 1.0},
+}
+_MV_CLAMP = {"slow": (3.0, 8.0), "normal": (2.0, 6.0), "fast": (1.5, 4.0)}
+_MV_ENERGY = {"intro": "low", "verse": "medium", "chorus": "high", "outro": "low"}
+_MV_HINT = {
+    ("intro", "broll"): "前奏氛圍空鏡，緩慢推進建立主視覺色調",
+    ("outro", "broll"): "尾奏收束空鏡，淡出主視覺",
+    ("verse", "singing"): "主歌歌手對唱視角，貼合歌詞情緒",
+    ("verse", "broll"): "主歌純視覺空鏡，延伸場景敘事",
+    ("chorus", "singing"): "副歌高能對唱，節奏緊湊貼合節拍",
+    ("chorus", "broll"): "副歌高能視覺快閃，貼合節拍剪點",
+}
+
+
+def _mv_cut_shots(analysis: dict[str, Any], density: str, max_shots: int) -> list[dict[str, Any]]:
+    """依 BPM 小節長切出連續不重疊、覆蓋整曲的分鏡清單（純確定性規則，零 GPU）。
+
+    intro/outro 一律 broll；verse/chorus 交替 singing/broll（起於 singing）。
+    段落邊界截斷的最後一鏡可能短於夾限下限（邊界所致），但必大於 0 且不超上限。
+    W4239：輸出精度（3 位小數）下剩餘尾端 ≤0.05 秒時直接併入上一鏡尾端，
+    確保每鏡 duration_s > 0、start_s < end_s、時間軸連續無零長度鏡頭。
+    """
+    duration = float(analysis["duration_s"])
+    bpm = float(analysis["bpm"])
+    bar = 4 * 60 / bpm
+    lo, hi = _MV_CLAMP[density]
+    spans = [("intro", 0.0, float(analysis["verse_s"])),
+             ("verse", float(analysis["verse_s"]), float(analysis["chorus_s"])),
+             ("chorus", float(analysis["chorus_s"]), float(analysis["outro_s"])),
+             ("outro", float(analysis["outro_s"]), duration)]
+    shots: list[dict[str, Any]] = []
+    for name, a, b in spans:
+        if b - a <= 1e-6 or len(shots) >= max_shots:
+            continue
+        idx = 0
+        t = a
+        while t < b - 1e-6 and len(shots) < max_shots:
+            # W4239：剩餘尾端在輸出精度下 ≤0.05 秒 → 併入上一鏡尾端，絕不產生零長度鏡頭。
+            if round(b - t, 3) <= 0.05:
+                if shots:
+                    prev = shots[-1]
+                    prev["end_s"] = round(b, 3)
+                    prev["duration_s"] = round(prev["end_s"] - prev["start_s"], 3)
+                t = b
+                break
+            if name == "verse" and density == "normal":
+                bars = 2.0 if idx % 2 == 0 else 1.0
+            else:
+                bars = _MV_TARGET_BARS[density][name]
+            target = min(max(bars * bar, lo), hi)
+            end = min(t + target, b)
+            if name in ("intro", "outro"):
+                shot_type = "broll"
+            else:
+                shot_type = "singing" if idx % 2 == 0 else "broll"
+            shots.append({"shot_no": len(shots) + 1,
+                          "start_s": round(t, 3), "end_s": round(end, 3),
+                          "duration_s": round(end - t, 3), "section": name,
+                          "energy": _MV_ENERGY[name], "shot_type": shot_type,
+                          "prompt_hint": _MV_HINT[(name, shot_type)]})
+            t = end
+            idx += 1
+    return shots
+
+
+@router.post("/mv-auto-shots", summary="MV 拍點自動切鏡（依 BPM 與密度切出對齊小節拍點的分鏡清單）")
+async def mv_auto_shots(body: MvAutoShotsIn, user: Any = Depends(get_current_user)) -> dict[str, Any]:
+    root = STATIC_ROOT.resolve()
+    try:
+        audio = Path(director_refs.resolve_static_ref(body.audio_url, root))
+    except tela.TelaRequestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    analysis = await run_in_threadpool(absorb.analyze_audio, audio, body.bpm_hint)
+    shots = _mv_cut_shots(analysis, body.density, body.max_shots)
+    return {"duration_s": analysis["duration_s"], "bpm": analysis["bpm"],
+            "bpm_source": analysis["bpm_source"],
+            "sections": {"intro_s": analysis["intro_s"], "verse_s": analysis["verse_s"],
+                         "chorus_s": analysis["chorus_s"], "outro_s": analysis["outro_s"]},
+            "shots": shots}
+
+
+def _wav_slice_ok(path: Path, expected_s: float) -> bool:
+    """切片成品必為 24kHz 單聲道 PCM WAV、實際音框數 >0 且時長吻合（誤差 ≤0.2 秒）。
+
+    W4239：0-frame 空 WAV 一律視為無效，絕不發布或回 200。
+    """
+    try:
+        with wave.open(str(path), "rb") as w:
+            if w.getnchannels() != 1 or w.getframerate() != 24000:
+                return False
+            if w.getnframes() <= 0:
+                return False
+            return abs(w.getnframes() / w.getframerate() - expected_s) <= 0.2
+    except (OSError, wave.Error):
+        return False
+
+
+class MvSliceVocalIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    audio_url: str
+    shot_no: int = Field(gt=0)
+    start_s: float = Field(ge=0)
+    end_s: float = Field(ge=0)
+
+
+@router.post("/mv-slice-vocal/{project_id}", summary="歌手對唱：FFmpeg 精準切片原曲音段（24kHz 單聲道 WAV）")
+async def mv_slice_vocal(project_id: int, body: MvSliceVocalIn,
+                         user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    span = body.end_s - body.start_s
+    if span <= 0:
+        raise HTTPException(status_code=400, detail="end_s 必須大於 start_s")
+    if span > 15.0:
+        raise HTTPException(status_code=400, detail="單段切片不得超過 15 秒")
+    root = STATIC_ROOT.resolve()
+    try:
+        src = Path(director_refs.resolve_static_ref(body.audio_url, root))
+    except tela.TelaRequestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="找不到 ffmpeg")
+    # W4239：切前先用 ffprobe 檢查來源音長——start_s 達或超過來源音長直接 400，絕不切出空段。
+    src_dur = asm._audio_seconds(ffmpeg, src)
+    if src_dur <= 0:
+        raise HTTPException(status_code=400, detail="來源音長讀取失敗")
+    if body.start_s >= src_dur:
+        raise HTTPException(status_code=400, detail=f"start_s 超過來源音長（{src_dur:.3f}s）")
+    audio_dir = director_state.project_dir(root, project_id) / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    name = f"mv_shot_{body.shot_no:03d}.wav"
+    dest = audio_dir / name
+    if not dest.resolve().is_relative_to(root):
+        raise HTTPException(status_code=400, detail="切片輸出越出 STATIC_ROOT")
+    fd, tmp_name = tempfile.mkstemp(dir=audio_dir, suffix=".part.wav")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    cmd = [ffmpeg, "-hide_banner", "-y", "-ss", f"{body.start_s:.6f}", "-i", str(src),
+           "-t", f"{span:.6f}", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(tmp)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(status_code=502, detail="切片失敗") from exc
+    if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 44 or not _wav_slice_ok(tmp, span):
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(status_code=502, detail="切片輸出無效")
+    tmp.replace(dest)  # 原子替換；同 shot_no 再切直接覆寫
+    return {"url": director_state.static_url(project_id, "audio", name),
+            "shot_no": body.shot_no, "duration_s": round(span, 3)}
 
 
 class WorkspaceIn(BaseModel):
