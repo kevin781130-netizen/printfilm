@@ -513,3 +513,98 @@ def test_generate_script_rejects_non_local_base_and_validation():
     assert c.post(url, json={"idea": "x", "shot_count": 0}).status_code == 422
     assert c.post(url, json={"idea": "x", "shot_count": 21}).status_code == 422
     assert c.post(url, json={"idea": "x", "evil": 1}).status_code == 422
+
+
+# ---- W4159：可替換 .md SKILL 模組 ----
+def test_skill_builtin_default_and_select(tmp_path):
+    from app.services import director_skill as ds
+    st = ds.get_active_skill(tmp_path)
+    assert st["active_name"] == ds.DEFAULT_SKILL_NAME and st["is_default"] is True
+    assert st["content"].strip()  # 內建內容非空
+    assert {"name": ds.DEFAULT_SKILL_NAME, "is_default": True} in st["available"]
+    # 上傳自訂 → 自動設為 active
+    saved = ds.save_uploaded_skill(tmp_path, "my_skill.MD", "自訂SKILL".encode("utf-8"))
+    assert saved["name"] == "my_skill.MD"
+    st2 = ds.get_active_skill(tmp_path)
+    assert st2["active_name"] == "my_skill.MD" and st2["is_default"] is False
+    assert st2["content"] == "自訂SKILL"
+    assert {"name": "my_skill.MD", "is_default": False} in st2["available"]
+    # select default 還原
+    ds.select_skill(tmp_path, "default")
+    st3 = ds.get_active_skill(tmp_path)
+    assert st3["active_name"] == ds.DEFAULT_SKILL_NAME and st3["is_default"] is True
+    # select 自訂（依名稱）
+    ds.select_skill(tmp_path, "my_skill.MD")
+    assert ds.get_active_skill(tmp_path)["active_name"] == "my_skill.MD"
+    # select 不存在 → ValueError
+    with pytest.raises(ValueError):
+        ds.select_skill(tmp_path, "nope.md")
+    # select 內建名稱 → 還原預設
+    ds.select_skill(tmp_path, ds.DEFAULT_SKILL_NAME)
+    assert ds.get_active_skill(tmp_path)["is_default"] is True
+
+
+def test_skill_save_validation_and_safety(tmp_path):
+    from app.services import director_skill as ds
+    with pytest.raises(ValueError):
+        ds.save_uploaded_skill(tmp_path, "x.txt", b"hi")            # 非 .md
+    with pytest.raises(ValueError):
+        ds.save_uploaded_skill(tmp_path, "x.md", b"")               # 空檔
+    with pytest.raises(ValueError):
+        ds.save_uploaded_skill(tmp_path, "x.md", b"x" * (256 * 1024 + 1))  # 超長
+    with pytest.raises(ValueError):
+        ds.save_uploaded_skill(tmp_path, "x.md", b"\xff\xfe")       # 非法 UTF-8
+    with pytest.raises(ValueError):
+        ds.save_uploaded_skill(tmp_path, "x.md", b"   ")            # 全空白
+    # 路徑穿越 → 清成 basename，不落外層
+    saved = ds.save_uploaded_skill(tmp_path, "../../evil.md", "# ok".encode())
+    assert saved["name"] == "evil.md"
+    assert not (tmp_path.parent / "evil.md").exists()
+    # 撞內建 default 名稱 → 加前綴，不覆寫內建
+    saved2 = ds.save_uploaded_skill(tmp_path, ds.DEFAULT_SKILL_NAME, "# c".encode())
+    assert saved2["name"] != ds.DEFAULT_SKILL_NAME and saved2["name"].startswith("custom_")
+
+
+def test_skill_endpoints(tmp_path, monkeypatch):
+    from app.services import director_skill as ds
+    monkeypatch.setattr(ds, "STATIC_ROOT", tmp_path)  # 端點用預設 dir = STATIC_ROOT/director_skills
+    c = _client()
+    r = c.get("/api/director-workflow/skill")
+    assert r.status_code == 200, r.text
+    assert r.json()["active_name"] == ds.DEFAULT_SKILL_NAME and r.json()["is_default"] is True
+    # 上傳 → 自動 active
+    r = c.post("/api/director-workflow/skill/upload",
+               files={"file": ("ep.md", "# ep".encode("utf-8"), "text/markdown")})
+    assert r.status_code == 200, r.text
+    assert c.get("/api/director-workflow/skill").json()["active_name"] == "ep.md"
+    # 非法上傳 → 400
+    assert c.post("/api/director-workflow/skill/upload",
+                  files={"file": ("x.exe", b"hi", "application/octet-stream")}).status_code == 400
+    assert c.post("/api/director-workflow/skill/upload",
+                  files={"file": ("x.md", b"", "text/markdown")}).status_code == 400
+    # select
+    assert c.post("/api/director-workflow/skill/select", json={"name": "default"}).status_code == 200
+    assert c.get("/api/director-workflow/skill").json()["is_default"] is True
+    assert c.post("/api/director-workflow/skill/select", json={"name": "missing.md"}).status_code == 404
+    assert c.post("/api/director-workflow/skill/select", json={"name": ""}).status_code == 422
+
+
+def test_generate_script_uses_active_skill_as_system_prompt(monkeypatch):
+    import json as _json
+    from app.services import director_skill as ds
+    captured = {}
+
+    def fake_post(url, payload):
+        captured.update(payload=payload)
+        content = '{"shots": [{"shot_no": 1, "duration_s": 5, "narration": "n", "dialogues": []}]}'
+        return _json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    monkeypatch.setattr(dw, "_TEXT_POST", fake_post)
+    monkeypatch.setattr(ds, "get_active_skill", lambda *a, **k: {
+        "active_name": "x.md", "is_default": False, "available": [], "content": "SKILL_MARK_CONTENT"})
+    monkeypatch.delenv("LOCAL_TEXT_BASE_URL", raising=False)
+    r = _client().post("/api/director-workflow/generate-script", json={"idea": "x"})
+    assert r.status_code == 200, r.text
+    messages = captured["payload"]["messages"]
+    assert messages[0]["role"] == "system" and "SKILL_MARK_CONTENT" in messages[0]["content"]
+    assert any("x" in str(m.get("content", "")) and m["role"] == "user" for m in messages)
