@@ -3,6 +3,7 @@ import { createJsonRequester, requestResponse } from './client'
 import type { RenderRequest } from '../lib/directorV4'
 import { withoutNewFields, type DirectorPlanRequest } from '../lib/directorWorkflow'
 import { withoutV7Fields } from '../lib/directorV7'
+import type { SceneGenBody } from '../lib/directorV10'
 
 const is422 = (cause: unknown) => (cause as { status?: number })?.status === 422
 /** W4161：依序送「完整 → 拿掉鏡位情緒 → 再拿掉舊後端不認得的欄位」，只有 422 才往下降級。 */
@@ -94,6 +95,11 @@ export function fetchDirectorLoras(): Promise<unknown> {
 /** W4170：AI 生成角色三視圖（2304×1536 全身三視圖＋1024×1024 頭肩鎖臉，使用 GPU，須 confirm_gpu）。 */
 export function generateDirectorCharacter(projectId: number, body: { role_slot: number; name: string; description: string; confirm_gpu: true; ref_image_url?: string }): Promise<unknown> {
   return request<unknown>(`/api/director-workflow/generate-character/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(body) })
+}
+
+/** W4176：生成場景定稿無人空景（主景／反打角＋光影；有 ref_image_url＝圖生圖），使用 GPU，須 confirm_gpu。 */
+export function generateDirectorScene(projectId: number, body: SceneGenBody): Promise<unknown> {
+  return request<unknown>(`/api/director-workflow/generate-scene/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(body) })
 }
 
 /** W4157：本機 Strata 一鍵生稿，回傳結構化 shots（畫面、台詞、鏡位）。 */

@@ -193,6 +193,8 @@ export type DirectorStatus = {
   shots?: DirectorStatusShot[]
   /** 後端新增：已鎖定角色參考圖（/static 位址）；舊後端無此欄位＝undefined。 */
   character_refs?: string[]
+  /** W4176：場景定稿檔 [{scene_slot, angle, url}]。 */
+  scene_refs?: { scene_slot: number; angle: string; url: string }[]
 }
 
 /** W4131 F1：由 status 的 generated 清單＋各鏡 URL 建鏡頭卡（selected；無 URL 者不虛構預覽）。 */
@@ -240,6 +242,9 @@ export function parseDirectorStatus(raw: unknown): DirectorStatus | null {
     const v = typeof u === 'string' ? u : u && typeof u === 'object' ? (u as Record<string, unknown>).url : null
     return typeof v === 'string' && v.startsWith('/static/') ? v : null
   }
+  const sceneRefs = Array.isArray(r.scene_refs)
+    ? r.scene_refs.filter((x): x is { scene_slot: number; angle: string; url: string } => !!x && typeof x === 'object' && typeof (x as Record<string, unknown>).url === 'string' && ((x as Record<string, unknown>).url as string).startsWith('/static/')).map((x) => ({ scene_slot: Number(x.scene_slot), angle: String(x.angle), url: x.url }))
+    : undefined
   const charRefs = Array.isArray(r.character_refs) ? [...new Set(r.character_refs.map(refUrl).filter((u): u is string => u !== null))] : undefined
   return {
     generated: r.generated as number[],
@@ -248,6 +253,7 @@ export function parseDirectorStatus(raw: unknown): DirectorStatus | null {
     assembled_stale: r.assembled_stale === true,
     ...(shots ? { shots } : {}),
     ...(charRefs ? { character_refs: charRefs } : {}),
+    ...(sceneRefs ? { scene_refs: sceneRefs } : {}),
   }
 }
 

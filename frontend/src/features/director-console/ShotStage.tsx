@@ -1,4 +1,5 @@
 import type { PickDirectorFile } from './LocalFile'
+import type { SceneSlot, ShotScene } from '../../lib/directorV10'
 import { OUTPUT_MODES, type OutputMode } from '../../lib/directorWorkflow'
 import { CheckCircle2, Dices, Lock, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import ShotDialogue, { type DialogueRow } from './ShotDialogue'
@@ -14,6 +15,10 @@ import { FOLLOW_BLOCKOUT, FOLLOW_BLOCKOUT_LABEL, FOLLOW_HINT, blockoutFollowedFi
 type GrammarPatch = Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>
 
 type Props = {
+  /** W4176：每鏡綁定場景（0＝無場景）與可用場景（有主景才可選）。 */
+  sceneOf?: (id: string) => ShotScene
+  scenes?: readonly SceneSlot[]
+  onScene?: (id: string, pick: ShotScene) => void
   pick: PickDirectorFile
   mode: OutputMode
   shots: DirectorShot[]
@@ -54,7 +59,7 @@ type Props = {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
+export default function ShotStage({ sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
@@ -74,6 +79,19 @@ export default function ShotStage({ shots, media, onGrammar, onCamera, onDuratio
                 <input type="number" min={minSec} max={maxSec} step={0.5} value={shot.durationSec} aria-label={`鏡 ${shot.shot_no} 秒數`} onChange={(e) => onDuration(shot.id, Math.min(maxSec, Math.max(minSec, Number(e.target.value) || 5)))} />
                 <span>秒</span>
               </label>
+              {scenes && onScene && sceneOf && (() => {
+                const pick = sceneOf(shot.id)
+                const cur = pick.slot ? scenes[pick.slot - 1] : undefined
+                return (
+                  <span className="dc-card-scene">
+                    <select data-testid="shot-scene" aria-label={`鏡 ${shot.shot_no} 場景`} value={pick.slot} onChange={(e) => onScene(shot.id, { slot: Number(e.target.value) as ShotScene['slot'], reverse: false })}>
+                      <option value={0}>無場景</option>
+                      {scenes.map((s) => <option key={s.slot} value={s.slot} disabled={!s.main}>場景 {s.slot}{s.main ? '' : '（未定稿）'}</option>)}
+                    </select>
+                    {cur?.reverse && <label className="dc-card-reverse"><input type="checkbox" data-testid="shot-scene-reverse" checked={pick.reverse} onChange={(e) => onScene(shot.id, { ...pick, reverse: e.target.checked })} /> 含反打角</label>}
+                  </span>
+                )
+              })()}
               <button type="button" className="dc-icon-btn" aria-label={`刪除鏡頭 ${shot.shot_no}`} data-testid="remove-shot" onClick={() => onRemove(shot.id)}>
                 <Trash2 size={16} aria-hidden />
               </button>
