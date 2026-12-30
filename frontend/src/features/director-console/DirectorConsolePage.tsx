@@ -224,11 +224,20 @@ export default function DirectorConsolePage() {
     setShots(prefillShotParams(parseDirectorScript(SAMPLE_SCRIPT)))
   }, [projectId])
 
-  // W4131 F1：production 鏡頭載入失敗／空清單時，用 status 的 generated＋各鏡 URL 建卡；已載入或使用者已編輯則不覆蓋。
-  const tryStatusShots = useCallback((v: DirectorStatus | null) => {
+  // W4131 F1：production 鏡頭載入失敗／空清單時，用 director-workflow/status 的 generated＋各鏡 URL 建卡；
+  // 失敗時改查 director-workflow status，範例只在專案完全無任何鏡頭時使用並標示「範例」。
+  const tryStatusShots = useCallback(async (v: DirectorStatus | null, fallback: boolean) => {
     if (v == null || dirtyRef.current || shotLoadRef.current === 'loaded') return
     const cards = shotsFromStatus(v)
-    if (!cards.length) return
+    if (!cards.length) {
+      // 完全無成果鏡時，顯示範例並標示
+      if (fallback) {
+        setShots(prefillShotParams(parseDirectorScript(SAMPLE_SCRIPT)))
+        setScript(SAMPLE_SCRIPT)
+        setStatusShots(true)
+      }
+      return
+    }
     if (cards.every((c) => isPlaceholderNarration(c.narration))) {
       // 後端只有「既有成果鏡 N」空殼標題：綁上《深夜便利店》示範腳本，讓自動拆鏡與預填一眼可見。
       const lines = DEMO_SCRIPT_LINES.slice(0, cards.length)
@@ -257,7 +266,7 @@ export default function DirectorConsolePage() {
         if (cancelled) return
         setDirStatus(v)
         dirStatusRef.current = v
-        tryStatusShots(v)
+        tryStatusShots(v, true) // true = show sample if no status shots on initial load
       })
       .catch(() => { if (!cancelled) setDirStatus(null) })
     return () => { cancelled = true }
@@ -619,7 +628,9 @@ export default function DirectorConsolePage() {
         if (controller.signal.aborted || dirtyRef.current) return
         if (!backendShots.length) {
           shotLoadRef.current = 'empty'
-          tryStatusShots(dirStatusRef.current) // W4131 F1：production 無鏡頭 → 改用成果鏡頭
+          // W4131 F1：production 空清單 → 改用 director-workflow status 成果鏡頭，
+          // 當無成果鏡時顯示範例並標示「範例」
+          tryStatusShots(dirStatusRef.current, true) // true = fallback to sample if no status shots
           return
         }
         shotLoadRef.current = 'loaded'
@@ -631,11 +642,13 @@ export default function DirectorConsolePage() {
         if (!controller.signal.aborted) {
           shotLoadRef.current = 'error'
           setBackendError(true)
-          tryStatusShots(dirStatusRef.current) // W4131 F1：production 載入失敗 → 改用成果鏡頭
+          // W4131 F1：production 載入失敗 → 改用 director-workflow status 成果鏡頭，
+          // 失敗時有 status 成果則顯示，無 status 時不自動顯示範例
+          tryStatusShots(dirStatusRef.current, false) // false = 失敗時不自動顯示範例
         }
       })
     return () => controller.abort()
-  }, [projectId, advOpen, tryStatusShots])
+  }, [projectId, advOpen, tryStatusShots, dirStatusRef.current])
 
   // H3-1：節拍表唯讀載入；失敗時 fail-closed 為「尚未建立」，並隨專案切換重置。
   // W4217：僅當進階展開時才打 production/status 舊路由。
