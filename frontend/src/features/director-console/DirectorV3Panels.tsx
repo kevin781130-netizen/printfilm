@@ -88,7 +88,7 @@ export function EpisodeSidebar({ status, mode, projectId }: { status: DirectorSt
         </button>}
       </span>}
       {current?.url && exp?.error && <small className="dc-note is-error" role="status" data-testid="export-note">{exp.error}</small>}
-      {current?.url && exp?.result && <span className="dc-export-links" data-testid="export-links"><a href={exp.result.master} download>母帶 MP4</a><a href={exp.result.handoff} download>cutpilot_handoff.json</a></span>}
+      {current?.url && exp?.result && <span className="dc-export-links" data-testid="export-links"><a href={exp.result.master} download>母帶 MP4</a><a href={exp.result.handoff} download>cutpilot_handoff.json</a>{exp.result.endFrame && <a href={exp.result.endFrame} download>下集首幀 PNG</a>}</span>}
       {folder && folder !== 'opening' && <small className={folder === 'error' ? 'dc-note is-error' : 'dc-note'}
         role="status" data-testid="folder-note">{folder === 'opened' ? '已開啟輸出資料夾' : '無法開啟輸出資料夾，請稍後再試。'}</small>}
       <button type="button" onClick={() => {

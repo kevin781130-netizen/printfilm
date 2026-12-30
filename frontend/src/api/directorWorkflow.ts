@@ -38,15 +38,16 @@ export async function fetchDirectorStatus(projectId: number): Promise<DirectorSt
   return parseDirectorStatus(await request<unknown>(`/api/director-workflow/status/${encodeURIComponent(String(projectId))}`))
 }
 
-/** 依 shot_no 串接成片，並依模式（短劇 bed／MV lead）混入配樂；musicUrl 需為 /static/ 位址。 */
-export async function assembleDirector(body: { project_id: number; mode: string; expected_shots: number[]; music_url?: string; audio_mode?: string; no_subtitles?: boolean }): Promise<{ music: 'bed' | 'lead'; url: string | null }> {
+/** 依 shot_no 串接成片，並依模式（短劇 bed／MV lead）混入配樂；musicUrl 需為 /static/ 位址。
+ * W4217：audio_offset_ms（台詞對嘴微調）非零時帶上；舊後端回 422 時自動拿掉該欄位重試。 */
+export async function assembleDirector(body: { project_id: number; mode: string; expected_shots: number[]; music_url?: string; audio_mode?: string; no_subtitles?: boolean; audio_offset_ms?: number }): Promise<{ music: 'bed' | 'lead'; url: string | null }> {
   const send = (payload: typeof body) => request<{ music: 'bed' | 'lead'; url: string | null }>('/api/director-workflow/assemble', { method: 'POST', body: JSON.stringify(payload) })
   try {
     return await send(body)
   } catch (cause) {
     if ((cause as { status?: number })?.status === 422) {
-      const { audio_mode: _a, no_subtitles: _n, ...rest } = body
-      void _a; void _n
+      const { audio_mode: _a, no_subtitles: _n, audio_offset_ms: _o, ...rest } = body
+      void _a; void _n; void _o
       return send(rest)
     }
     throw cause
