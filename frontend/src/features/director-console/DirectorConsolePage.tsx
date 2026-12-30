@@ -335,9 +335,14 @@ export default function DirectorConsolePage() {
         .then(() => fetchDirectorStatus(projectId))
         .then((v) => {
           setDirStatus(v)
-          // W4209：POST 成功後後端帶新版本號 videoUrl → 畫面預覽同步刷新（不假裝成功）。
-          const newUrl = (v?.shots ?? []).find((s) => s.shot_no === shot.shot_no)?.url ?? null
-          if (newUrl) setShots((cur) => cur.map((row) => (row.id === id ? { ...row, videoUrl: newUrl } : row)))
+          // W4209/W4213：刷新後同步更新畫面；並主動加 cache-busting（?t=，已有 ? 則 &t=），
+          // 即使後端 status 回傳相同純路徑，瀏覽器 <video> 也會立刻重載新成片（不動後端契約）。
+          const rawUrl = (v?.shots ?? []).find((s) => s.shot_no === shot.shot_no)?.url ?? null
+          if (rawUrl) {
+            const sep = rawUrl.includes('?') ? '&' : '?'
+            const newUrl = `${rawUrl}${sep}t=${Date.now()}`
+            setShots((cur) => cur.map((row) => (row.id === id ? { ...row, videoUrl: newUrl } : row)))
+          }
           setRegenNote({ id, text: '對嘴精修完成，已刷新狀態。', error: false })
         })
         .catch((e) => setRegenNote({ id, text: e instanceof Error ? `對嘴精修：${e.message}` : '對嘴精修失敗，請稍後再試。', error: true }))
@@ -757,7 +762,14 @@ export default function DirectorConsolePage() {
   }, [projectId])
   // status 晚到：還原後仍補上最新成果影片。
   useEffect(() => {
-    if (restoredRef.current && dirStatus?.shots?.length) setShots((cur) => withStatusVideos(cur, dirStatus.shots))
+    if (restoredRef.current && dirStatus?.shots?.length) {
+      setShots((cur) => cur.map((row) => {
+        const patched = withStatusVideos([row], dirStatus.shots)[0]
+        // W4213：該鏡已附快取打破參數（?t=）時，不被 status 的純路徑覆寫（對嘴後立刻重載新成片）。
+        if (row.videoUrl && patched.videoUrl && row.videoUrl.startsWith(`${patched.videoUrl}?`)) return row
+        return patched
+      }))
+    }
   }, [dirStatus])
   const snapshotJson = JSON.stringify(buildWorkspaceSnapshot({ idea: script, shots, dialogues, confirmed: confirmedShots, inherit, seeds, skillPrompts, shotScenes, cast, scenes, shotMedia, noSubtitles, musicUrl, musicName }))
   useEffect(() => {
