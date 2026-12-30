@@ -10,6 +10,7 @@ import tempfile
 import threading
 from fractions import Fraction
 from pathlib import Path
+from typing import Sequence
 from urllib.parse import quote
 
 from app.services import cutpilot_handoff as handoff
@@ -119,6 +120,63 @@ def _dialogue_cues(shot, shot_id, start, span):
     return cues
 
 
+def _replace_published(source: Path, target: Path) -> None:
+    """W4207：單檔替換（可注入，供測試模擬發布失敗）。"""
+    source.replace(target)
+
+
+def _backup_target(target: Path) -> Path | None:
+    """W4211／W4215：備份單一舊檔（可注入，供測試模擬備份失敗）；無舊檔回 None，回備份路徑。
+    寫到一半失敗（部分 .bak）時立刻 unlink 該半成品並重拋，絕不殘留不完整備份。"""
+    if not target.is_file():
+        return None
+    backup = target.with_name(target.name + ".bak")
+    try:
+        shutil.copyfile(target, backup)
+    except OSError:
+        backup.unlink(missing_ok=True)
+        raise
+    return backup
+
+
+def _publish_with_rollback(pairs: Sequence[tuple[Path, Path]]) -> None:
+    """W4207／W4211：兩階段發布，不留半套。
+
+    階段一：先完成全部現有舊檔的備份——若任一備份失敗，立刻清理所有已建 .bak
+    並拋 MediaUnavailable，絕不進入階段二替換原檔；
+    階段二：再逐檔替換——若任一替換失敗，完整從備份回滾所有已替換檔並清理 .bak。
+    """
+    backups: list[Path | None] = [None] * len(pairs)
+    # ---- 階段一：備份 ----
+    try:
+        for i, (_, target) in enumerate(pairs):
+            backups[i] = _backup_target(target)
+    except OSError as exc:
+        for backup in backups:
+            if backup is not None:
+                backup.unlink(missing_ok=True)
+        raise MediaUnavailable(f"export backup failed (no replacement performed): {exc}") from exc
+    # ---- 階段二：替換 ----
+    done: list[int] = []
+    try:
+        for i, (source, target) in enumerate(pairs):
+            try:
+                _replace_published(source, target)
+            except OSError as exc:
+                for j in reversed(done):
+                    old_target = pairs[j][1]
+                    if backups[j] is not None:
+                        shutil.copyfile(backups[j], old_target)
+                    else:
+                        old_target.unlink(missing_ok=True)
+                raise MediaUnavailable(f"export publish failed (rolled back): {exc}") from exc
+            done.append(i)
+    finally:
+        for backup in backups:
+            if backup is not None:
+                backup.unlink(missing_ok=True)
+
+
 def export_master(root: Path, project_id: int):
     status = state.status(root, project_id)
     master = state.assembled_path(root, project_id)
@@ -169,11 +227,45 @@ def export_master(root: Path, project_id: int):
             width=video["width"], height=video["height"], shots=shots, dialogue=cues,
         )
         manifest = handoff.write_cutpilot_handoff(Path(staging), doc)
-        staged.replace(folder / staged.name)
-        manifest.replace(folder / manifest.name)
+        # W4203：在同一 _EXPORT_LOCK＋暫存目錄內抽「真正的最後一幀」；母帶／handoff／end_frame 全部
+        # 成功後才一起原子發布，任一失敗則暫存整体丢弃（不留下半套新產物、舊 handoff 不被覆寫）。
+        end_staged = _extract_end_frame(staged, Path(staging), frame_count)
+        # W4207：發布三檔（母帶、handoff、end_frame）——先備份舊檔，任一替換失敗即完整回滾，
+        # 還原所有舊檔不留半套（失败以 MediaUnavailable fail-closed）。
+        try:
+            _publish_with_rollback([(staged, folder / staged.name),
+                                    (manifest, folder / manifest.name),
+                                    (end_staged, folder / "episode_end_frame.png")])
+        except OSError as exc:
+            raise MediaUnavailable(f"master export publish failed (rolled back): {exc}") from exc
     return {"master_video_url": state.static_url(project_id, "master", master.name),
             "handoff_url": state.static_url(project_id, "master", handoff.HANDOFF_NAME),
+            "end_frame_url": state.static_url(project_id, "master", "episode_end_frame.png"),
             "shot_count": len(shots)}
+
+
+def _extract_end_frame(master: Path, staging: Path, frame_count: int) -> Path:
+    """W4203：抽母帶「真正的最後一幀」（select=eq(n,last_idx)，last_idx=frame_count-1）到暫存目錄。
+    fail-closed：ffmpeg 缺失、執行失敗或無產出皆拋 MediaUnavailable（呼叫端不發布任何半套產物）。"""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise MediaUnavailable("ffmpeg not found for end-frame extraction")
+    last_idx = max(0, frame_count - 1)
+    target = staging / "episode_end_frame.png"
+    try:
+        result = subprocess.run(
+            [ffmpeg, "-hide_banner", "-y", "-i", str(master),
+             "-vf", f"select=eq(n\\,{last_idx})", "-fps_mode", "passthrough",
+             "-frames:v", "1", "-update", "1", str(target)],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        target.unlink(missing_ok=True)
+        raise MediaUnavailable("end-frame extraction failed") from exc
+    if result.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+        target.unlink(missing_ok=True)
+        raise MediaUnavailable("end-frame extraction produced no image")
+    return target
 
 
 def blocking_clips(root: Path, project_id: int, source: Path):

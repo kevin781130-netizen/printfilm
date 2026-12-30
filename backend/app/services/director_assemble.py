@@ -38,6 +38,104 @@ def _has_audio(ffmpeg: str, path: Path) -> bool:
     return "Audio:" in r.stderr
 
 
+def _audio_seconds(ffmpeg: str, path: Path) -> float:
+    """音軌時長（秒）；讀不到回 -1（用於偵測修剪後的異常空檔）。"""
+    exe = Path(ffmpeg)
+    ffprobe = exe.with_name("ffprobe" + exe.suffix)
+    try:
+        r = subprocess.run([str(ffprobe), "-v", "error", "-select_streams", "a:0",
+                            "-show_entries", "stream=duration", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, check=True, timeout=60)
+        return float(r.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return -1.0
+
+
+# W4195／W4203／W4207：台詞 wav 前處理——修剪只修「最開頭＋最尾端」，絕不砍句中停頓
+# （silenceremove 修頭→反轉→silenceremove 修原尾→反轉回来）；一律處理到暫存複本，絕不覆寫原 wav；
+# fail-closed：修剪後異常空檔自動回退原 wav（因此同一支 wav 反復組裝時偏移絕不累積）。
+SILENCE_TRIM_FILTER = ("silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,"
+                       "areverse,"
+                       "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,"
+                       "areverse")
+MAX_AUDIO_OFFSET_MS = 500
+
+
+def prepare_dialogue_wav(ffmpeg: str, wav: Path, *, audio_offset_ms: int = 0, trim_dialogue_silence: bool = True,
+                         dest: Path | None = None, workdir: Path | None = None) -> Path:
+    """修剪首尾死靜音並做音畫微調，產出到暫存複本；原 wav 完全不變（偏移絕不累積）。
+
+    - `audio_offset_ms > 0`：`adelay` 延後台詞對齊嘴型；`< 0`：`atrim=start` 提前台詞。
+    - `trim_dialogue_silence`：以 silenceremove 修剪首尾死靜音（各保留 0.05s 安全尾音）。
+    - 輸出位置：`dest` 优先；否则 `workdir/<stem>.processed.wav`；再否则原檔旁 `<stem>.processed.wav`。
+      任何情況都不原地覆寫 `wav`。
+    - 修剪後異常空檔（無音軌／過小／過短）自動回退原 wav（不留輸出檔）。
+    - 兩項皆預設不觸發（offset=0 且 trim=False）時直接回傳原 wav，完全不動檔。
+    """
+    wav = Path(wav)
+    # W4207：dest==src 一律拒絕（ValueError），絕不原地覆寫或刪除原檔。
+    if dest is not None and Path(dest).resolve() == wav.resolve():
+        raise ValueError("prepare_dialogue_wav：dest 與原 wav 相同，絕不原地覆寫或刪除原檔")
+    if audio_offset_ms == 0 and not trim_dialogue_silence:
+        return wav
+    if not -MAX_AUDIO_OFFSET_MS <= audio_offset_ms <= MAX_AUDIO_OFFSET_MS:
+        raise AssembleError(f"audio_offset_ms 需在 ±{MAX_AUDIO_OFFSET_MS}")
+    if dest is not None:
+        target = Path(dest)
+    elif workdir is not None:
+        target = Path(workdir) / f"{wav.stem}.processed.wav"
+    else:
+        target = wav.parent / f"{wav.stem}.processed.wav"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    filters: list[str] = []
+    if trim_dialogue_silence:
+        filters.append(SILENCE_TRIM_FILTER)
+    if audio_offset_ms > 0:
+        filters.append(f"adelay={audio_offset_ms}|{audio_offset_ms}")
+    elif audio_offset_ms < 0:
+        filters.append(f"atrim=start={abs(audio_offset_ms) / 1000:.3f}")
+    if not filters:
+        return wav
+    cmd = [ffmpeg, "-hide_banner", "-y", "-i", str(wav), "-af", ",".join(filters),
+           "-c:a", "pcm_s16le", str(target)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        target.unlink(missing_ok=True)
+        return wav
+    if r.returncode != 0 or not target.is_file() or target.stat().st_size <= 44 or not _has_audio(ffmpeg, target):
+        target.unlink(missing_ok=True)
+        return wav
+    if _audio_seconds(ffmpeg, target) <= 0.01:
+        target.unlink(missing_ok=True)
+        return wav
+    return target
+
+
+def concat_dialogue_wavs(ffmpeg: str, wavs: Sequence[Path], dest: Path) -> Path:
+    """W4207：多角色台詞先串接成單檔（統一取樣率／聲道）；之後統一套一次偏移，不重複累加。"""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ffmpeg, "-hide_banner", "-y"]
+    for w in wavs:
+        cmd += ["-i", str(w)]
+    chains = [
+        f"[{i}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a{i}]"
+        for i in range(len(wavs))
+    ]
+    chains.append("".join(f"[a{i}]" for i in range(len(wavs))) + f"concat=n={len(wavs)}:v=0:a=1[out]")
+    cmd += ["-filter_complex", ";".join(chains), "-map", "[out]", "-c:a", "pcm_s16le", str(dest)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        dest.unlink(missing_ok=True)
+        raise AssembleError("多角色台詞串接失敗") from exc
+    if r.returncode != 0 or not dest.is_file() or dest.stat().st_size <= 44:
+        dest.unlink(missing_ok=True)
+        raise AssembleError("多角色台詞串接失敗")
+    return dest
+
+
 def _video_duration(ffmpeg: str, path: Path) -> float:
     exe = Path(ffmpeg)
     ffprobe = exe.with_name("ffprobe" + exe.suffix)
@@ -65,9 +163,12 @@ def _canvas(ffmpeg: str, clip: Path) -> tuple[int, int]:
 
 
 def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None, role: str, ffmpeg: str,
-             timeout: int = 900, audio_mode: str | None = None, voiceover: Path | None = None) -> Path:
+             timeout: int = 900, audio_mode: str | None = None, voiceover: Path | None = None,
+             audio_offset_ms: int = 0, trim_dialogue_silence: bool = True) -> Path:
     if audio_mode is not None and audio_mode not in AUDIO_MODES:
         raise AssembleError(f"未知聲音模式：{audio_mode}")
+    if not -MAX_AUDIO_OFFSET_MS <= audio_offset_ms <= MAX_AUDIO_OFFSET_MS:
+        raise AssembleError(f"audio_offset_ms 需在 ±{MAX_AUDIO_OFFSET_MS}")
     if voiceover is not None and not Path(voiceover).is_file():
         raise AssembleError("旁白檔不存在")
     gain = music_gain(role)
@@ -104,21 +205,33 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
         idx += 1
     original_audio_inputs: list[list[int]] = []
     video_durations: list[float] = []
+    dialogue_tmp = None
     if audio_mode == "original":
         dialogue_dir = Path(out).parent / "audio"
+        if audio_offset_ms != 0 or trim_dialogue_silence:
+            dialogue_tmp = tempfile.TemporaryDirectory(prefix="director_dialogue_")
         for i, (shot_no, p) in enumerate(ordered):
             dur = max(1, round(_video_duration(ffmpeg, Path(p)) * FPS)) / FPS
             video_durations.append(dur)
             dialogue = [dialogue_dir / f"shot_{shot_no:03d}_role{role_slot}.wav"
                         for role_slot in (1, 2, 3)]
-            dialogue_inputs = []
-            for wav in dialogue:
-                if wav.is_file():
-                    cmd += ["-i", str(wav)]
-                    dialogue_inputs.append(idx)
-                    idx += 1
-            if dialogue_inputs:
-                original_audio_inputs.append(dialogue_inputs)
+            existing = [Path(w) for w in dialogue if w.is_file()]
+            if existing:
+                # W4203／W4207：處理到暫存複本（絕不覆寫原 wav；反復組裝偏移不累積）；
+                # 多角色先串接成單檔，再統一套一次 audio_offset_ms（不重複累加）。
+                use = existing[0]
+                if len(existing) > 1:
+                    if dialogue_tmp is None:
+                        dialogue_tmp = tempfile.TemporaryDirectory(prefix="director_dialogue_")
+                    use = concat_dialogue_wavs(ffmpeg, existing,
+                                               Path(dialogue_tmp.name) / f"shot_{shot_no:03d}_joined.wav")
+                if dialogue_tmp is not None:
+                    use = prepare_dialogue_wav(ffmpeg, use, audio_offset_ms=audio_offset_ms,
+                                              trim_dialogue_silence=trim_dialogue_silence,
+                                              workdir=Path(dialogue_tmp.name))
+                cmd += ["-i", str(use)]
+                original_audio_inputs.append([idx])
+                idx += 1
             elif _has_audio(ffmpeg, Path(p)):
                 original_audio_inputs.append([clip_idx[i]])
             else:
@@ -203,4 +316,6 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
         raise AssembleError("ffmpeg 組裝逾時") from exc
     finally:
         tmp.unlink(missing_ok=True)
+        if dialogue_tmp is not None:
+            dialogue_tmp.cleanup()
     return out
