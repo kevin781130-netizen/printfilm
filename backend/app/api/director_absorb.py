@@ -1,0 +1,189 @@
+"""Director endpoints over the existing workflow and local media services."""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api import blocking, director_workflow as workflow
+from app.database import get_db
+from app.deps import get_current_user
+from app.services import director_absorb_media as media
+from app.services import director_refs, director_state, tela_serve_client as tela
+from app.services.storage import STATIC_ROOT
+
+router = APIRouter(prefix="/director-workflow", tags=["director-workflow"])
+logger = logging.getLogger(__name__)
+_batch_lock = threading.Lock()
+_batch_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="director-batch")
+_batch_jobs: dict[str, tuple[int, int, dict[str, Any]]] = {}
+_actor_lock = threading.Lock()
+
+
+class MvAnalyzeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    audio_url: str = Field(min_length=1, max_length=2048)
+    bpm_hint: float | None = Field(default=None, ge=30, le=300)
+
+
+def _local_ref(url: str) -> str:
+    try:
+        return director_refs.resolve_static_ref(url, STATIC_ROOT)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(400, "Invalid or missing static media reference") from exc
+
+
+@router.post("/mv-analyze")
+async def mv_analyze(body: MvAnalyzeIn, user: Any = Depends(get_current_user)):
+    path = _local_ref(body.audio_url)
+    try:
+        return await run_in_threadpool(media.analyze_audio, path, body.bpm_hint)
+    except media.MediaUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, "Audio duration could not be read") from exc
+
+
+def _run_batch(job_id, root, project_id, plans, transport):
+    with _batch_lock:
+        job = _batch_jobs[job_id][2]
+        job["status"] = "running"
+    try:
+        for plan in plans:
+            with _batch_lock:
+                job["current_shot"] = plan.shot_no
+            data = tela.render_shot(transport, plan)
+            url = director_state.save_shot(root, project_id, plan.shot_no, data)
+            with _batch_lock:
+                job["results"].append({"shot_no": plan.shot_no, "url": url})
+                job["completed"] += 1
+    except Exception:
+        logger.exception("Director batch %s failed", job_id)
+        with _batch_lock:
+            job.update(status="failed", error=f"Shot {job['current_shot']} failed")
+    else:
+        with _batch_lock:
+            job.update(status="done", current_shot=None)
+
+
+@router.post("/batch-render/{project_id}", status_code=202)
+async def batch_render(project_id: int, body: workflow.PlanIn, user: Any = Depends(get_current_user),
+                       db: AsyncSession = Depends(get_db)):
+    await workflow._authorize(user, db, project_id)
+    if not body.confirm_gpu:
+        raise HTTPException(400, "Batch rendering requires confirm_gpu=true")
+    if body.project_id not in (None, project_id):
+        raise HTTPException(400, "Project ID does not match the route")
+    plans = sorted(workflow._plans(body), key=lambda item: item.shot_no)
+    if len({plan.shot_no for plan in plans}) != len(plans):
+        raise HTTPException(400, "Duplicate shot numbers")
+    transport = workflow._client_factory()
+    root = STATIC_ROOT.resolve()
+    job_id = uuid.uuid4().hex
+    queued = {"job_id": job_id, "status": "queued", "total": len(plans), "completed": 0,
+              "current_shot": None, "results": [], "error": None}
+    with _batch_lock:
+        if sum(row[2]["status"] in ("queued", "running") for row in _batch_jobs.values()) >= 8:
+            raise HTTPException(429, "Batch queue is full")
+        if len(_batch_jobs) >= 128:
+            oldest = next(key for key, row in _batch_jobs.items() if row[2]["status"] in ("done", "failed"))
+            del _batch_jobs[oldest]
+        _batch_jobs[job_id] = (user.id, project_id, deepcopy(queued))
+        _batch_worker.submit(_run_batch, job_id, root, project_id, plans, transport)
+    return queued
+
+
+@router.get("/batch-status/{job_id}")
+async def batch_status(job_id: str, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    with _batch_lock:
+        row = _batch_jobs.get(job_id)
+        if row is None or row[0] != user.id:
+            raise HTTPException(404, "Batch job not found")
+        project_id, snapshot = row[1], deepcopy(row[2])
+    await workflow._authorize(user, db, project_id)
+    return snapshot
+
+
+class ActorIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=64)
+    voice: str = Field(default="", max_length=128)
+    head_url: str = Field(min_length=1, max_length=2048)
+    sheet_url: str = Field(min_length=1, max_length=2048)
+
+
+def _actors(path):
+    try:
+        with path.open(encoding="utf-8") as stream:
+            return json.load(stream)
+    except FileNotFoundError:
+        return {}
+
+
+def _actor_store(user_id, *, actor=None, delete_id=None):
+    target = STATIC_ROOT / "actor_library" / "actors.json"
+    with _actor_lock:
+        records = _actors(target)
+        own = records.get(str(user_id), [])
+        if actor is None and delete_id is None:
+            return own
+        if delete_id is not None:
+            updated = [item for item in own if item["id"] != delete_id]
+            if len(updated) == len(own):
+                raise HTTPException(404, "Actor not found")
+        else:
+            if len(own) >= 200:
+                raise HTTPException(409, "Actor library is full")
+            updated = [*own, actor]
+        if updated:
+            records[str(user_id)] = updated
+        else:
+            records.pop(str(user_id), None)
+        director_state.write_atomic(target, json.dumps(records, ensure_ascii=False).encode("utf-8"))
+        return actor
+
+
+@router.get("/actor-library")
+async def list_actors(user: Any = Depends(get_current_user)):
+    return await run_in_threadpool(_actor_store, user.id)
+
+
+@router.post("/actor-library", status_code=201)
+async def save_actor(body: ActorIn, user: Any = Depends(get_current_user)):
+    _local_ref(body.head_url)
+    _local_ref(body.sheet_url)
+    actor = {"id": uuid.uuid4().hex, **body.model_dump()}
+    return await run_in_threadpool(_actor_store, user.id, actor=actor)
+
+
+@router.delete("/actor-library/{actor_id}", status_code=204)
+async def delete_actor(actor_id: str, user: Any = Depends(get_current_user)):
+    await run_in_threadpool(_actor_store, user.id, delete_id=actor_id)
+    return Response(status_code=204)
+
+
+@router.post("/export-master/{project_id}")
+async def export_master(project_id: int, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await workflow._authorize(user, db, project_id)
+    try:
+        return await run_in_threadpool(media.export_master, STATIC_ROOT.resolve(), project_id)
+    except media.MediaUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get("/blocking-clips/{project_id}")
+async def blocking_clips(project_id: int, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await workflow._authorize(user, db, project_id)
+    source = blocking.get_service().project_root(project_id)
+    return await run_in_threadpool(media.blocking_clips, STATIC_ROOT.resolve(), project_id, source)

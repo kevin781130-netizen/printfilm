@@ -268,6 +268,8 @@ class GuardedStaticFiles(StaticFiles):
 
     async def get_response(self, path: str, scope):
         normalized = path.replace("\\", "/")
+        if normalized.casefold().split("/", 1)[0].rstrip(" .") == "actor_library":
+            raise HTTPException(status_code=404)
         if _TOOLS_REL_RE.match(normalized.casefold()):
             raise HTTPException(status_code=404)  # 参考图暂存不对外提供；外部 Provider 只能用短效签名网址
         if normalized.casefold().startswith("generated/") and "studio_" in normalized.casefold():
