@@ -1,6 +1,6 @@
-import { CAST_VOICES, castVoice } from '../../lib/directorV7'
+import { resolveVoice, voicesForEngine, type Voice } from '../../lib/directorVoices'
 import LocalFile, { type PickDirectorFile } from './LocalFile'
-import { Plus, Square, Volume2, X } from 'lucide-react'
+import { Lock, LockOpen, Plus, Square, Volume2, X } from 'lucide-react'
 import type { VoicePreview } from './useVoicePreview'
 import { MAX_CAST, type CastSlot } from '../../lib/castSlots'
 import { useState } from 'react'
@@ -11,12 +11,16 @@ type Props = {
   pick: PickDirectorFile
   cast: CastSlot[]
   onToggle: (id: string, enabled: boolean) => void
-  onField: (id: string, patch: { head?: string; sheet?: string; voice?: string }) => void
+  onField: (id: string, patch: { head?: string; sheet?: string; voice?: string; voiceLocked?: boolean }) => void
   onAdd: () => void
   onRemove: (id: string) => void
   preview?: VoicePreview
   /** W4184：有名稱＋頭肩＋三視圖（/static）的角色卡可存進跨專案演員庫。 */
   onSaveActor?: (body: Omit<Actor, 'id'>) => Promise<unknown>
+  /** W4191：目前 TTS 引擎支援的聲線；沒給就用內建 Qwen3 表。 */
+  voices?: readonly Voice[]
+  /** W4191：換引擎後聲線被自動改掉時的提示。 */
+  voiceNote?: string | null
 }
 
 function Slot({ label, url, onUrl, pick }: { label: string; url: string; onUrl: (v: string) => void; pick: PickDirectorFile }) {
@@ -32,8 +36,9 @@ function Slot({ label, url, onUrl, pick }: { label: string; url: string; onUrl: 
 }
 
 /** 最多 3 位角色：每位「頭肩鎖臉＋全身三視圖」2 張縮圖，可勾選是否參與一鍵貼合。 */
-export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick, singer, preview, onSaveActor }: Props) {
+export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick, singer, preview, onSaveActor, voices = voicesForEngine(null), voiceNote }: Props) {
   const [saved, setSaved] = useState<Record<string, string>>({})
+  const castVoice = (voice: string | undefined, slot: number) => resolveVoice(voice, voices, slot)
   return (
     <div className="dc-cast-row" data-testid="cast-row">
       {cast.map((c, idx) => (
@@ -48,13 +53,18 @@ export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick
             <Slot pick={pick} label="三視圖" url={c.sheet} onUrl={(v) => onField(c.id, { sheet: v })} />
           </div>
           {!singer && c.enabled && <div className="dc-cast-voice">
-            <select aria-label={`${c.name} 聲線`} value={castVoice(c.voice, idx + 1)} onChange={e => onField(c.id, { voice: e.target.value })}>
-              {CAST_VOICES.map(v => <option value={v.id} key={v.id}>{v.label}</option>)}
+            <select aria-label={`${c.name} 聲線`} value={castVoice(c.voice, idx + 1)} disabled={!!c.voiceLocked} onChange={e => onField(c.id, { voice: e.target.value })}>
+              {voices.map(v => <option value={v.id} key={v.id}>{v.label}</option>)}
             </select>
             {preview && <button type="button" className="dc-chip" data-testid="preview-voice" aria-pressed={preview.playing === c.id} aria-label={`試聽 ${c.name} 音色`}
               onClick={() => void preview.toggle(c.id, `我是${c.name}，這是我的聲音。`, castVoice(c.voice, idx + 1))}>
               {preview.playing === c.id ? <><Square size={13} aria-hidden /> 停止</> : <><Volume2 size={14} aria-hidden /> 試聽</>}
             </button>}
+            <button type="button" className={c.voiceLocked ? 'dc-chip dc-voice-lock is-locked' : 'dc-chip dc-voice-lock'} data-testid="lock-voice" aria-pressed={!!c.voiceLocked}
+              aria-label={c.voiceLocked ? `解除 ${c.name} 聲線鎖定` : `鎖定 ${c.name} 聲線`}
+              onClick={() => onField(c.id, c.voiceLocked ? { voiceLocked: false } : { voice: castVoice(c.voice, idx + 1), voiceLocked: true })}>
+              {c.voiceLocked ? <><Lock size={12} aria-hidden /> 已鎖定</> : <><LockOpen size={12} aria-hidden /> 鎖定聲線</>}
+            </button>
           </div>}
           {onSaveActor && (() => {
             const body = actorBodyFromCast(c, castVoice(c.voice, idx + 1))
@@ -69,6 +79,7 @@ export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick
           })()}
         </div>
       ))}
+      {voiceNote && <small className="dc-note dc-voice-note" role="status" data-testid="voice-note">{voiceNote}</small>}
       {cast.length < MAX_CAST && (
         <button type="button" className="dc-cast-add" onClick={onAdd} data-testid="add-cast"><Plus size={18} aria-hidden /> 新增角色 ({cast.length}/{MAX_CAST})</button>
       )}
