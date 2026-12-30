@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react'
+import { FolderOpen } from 'lucide-react'
 import LocalFile, { type PickDirectorFile } from './LocalFile'
 import { episodeRows, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
-import { analyzeMvAudio, exportMaster } from '../../api/directorAbsorb'
+import { analyzeMvAudio, exportMaster, openDirectorOutputFolder } from '../../api/directorAbsorb'
 import { exportErrorText, mvNote, type ExportMaster } from '../../lib/directorV12'
 
 export function MusicWorkbench({ url, onUrl, pick }: { url: string; onUrl: (url: string) => void; pick: PickDirectorFile }) {
@@ -44,6 +45,17 @@ export function EpisodeSidebar({ status, mode, projectId }: { status: DirectorSt
   const [expanded, setExpanded] = useState(true)
   const [selected, setSelected] = useState<number | null>(null)
   const [exp, setExp] = useState<{ busy: boolean; result?: ExportMaster; error?: string } | null>(null)
+  const [folder, setFolder] = useState<'opening' | 'opened' | 'error' | null>(null)
+  const openFolder = async () => {
+    if (projectId == null || folder === 'opening') return
+    setFolder('opening')
+    try {
+      const result = await openDirectorOutputFolder(projectId)
+      setFolder(result.ok === true ? 'opened' : 'error')
+    } catch {
+      setFolder('error')
+    }
+  }
   const key = `pf-code-director-drafts:${projectId}:${mode}`
   const [drafts, setDrafts] = useState<number[]>(() => {
     try {
@@ -61,14 +73,24 @@ export function EpisodeSidebar({ status, mode, projectId }: { status: DirectorSt
         aria-pressed={row.number === current?.number} onClick={() => setSelected(row.number)}>
         {mode === 'mv' ? `版本 ${row.number}` : `第${({1:'一',2:'二',3:'三'} as Record<number,string>)[row.number] ?? row.number}集`}
       </button>)}</nav>
-      {current?.url ? <><video controls src={current.url} preload="metadata" aria-label="成品影片" />
-        <span className="dc-episode-dl"><a href={current.url} download>下載成品</a>
-          {projectId != null && <button type="button" className="dc-chip" data-testid="export-master" disabled={exp?.busy} onClick={() => {
-            setExp({ busy: true })
-            exportMaster(projectId).then((r) => setExp({ busy: false, result: r })).catch((e) => setExp({ busy: false, error: exportErrorText(e) }))
-          }}>{exp?.busy ? '匯出中…' : '匯出母帶交接包'}</button>}</span>
-        {exp?.error && <small className="dc-note is-error" role="status" data-testid="export-note">{exp.error}</small>}
-        {exp?.result && <span className="dc-export-links" data-testid="export-links"><a href={exp.result.master} download>母帶 MP4</a><a href={exp.result.handoff} download>cutpilot_handoff.json</a></span>}</> : <p>{current ? '本機草稿，尚無成品。' : '目前沒有成品。'}</p>}
+      {current?.url
+        ? <video controls src={current.url} preload="metadata" aria-label="成品影片" />
+        : <p>{current ? '本機草稿，尚無成品。' : '目前沒有成品。'}</p>}
+      {(current?.url || projectId != null) && <span className="dc-episode-dl">
+        {current?.url && <a href={current.url} download>下載成品</a>}
+        {current?.url && projectId != null && <button type="button" className="dc-chip" data-testid="export-master" disabled={exp?.busy} onClick={() => {
+          setExp({ busy: true })
+          exportMaster(projectId).then((r) => setExp({ busy: false, result: r })).catch((e) => setExp({ busy: false, error: exportErrorText(e) }))
+        }}>{exp?.busy ? '匯出中…' : '匯出母帶交接包'}</button>}
+        {projectId != null && <button type="button" className="dc-chip" data-testid="open-output-folder"
+          disabled={folder === 'opening'} onClick={openFolder}>
+          <FolderOpen size={15} aria-hidden="true" />{folder === 'opening' ? '開啟中…' : '開啟輸出資料夾'}
+        </button>}
+      </span>}
+      {current?.url && exp?.error && <small className="dc-note is-error" role="status" data-testid="export-note">{exp.error}</small>}
+      {current?.url && exp?.result && <span className="dc-export-links" data-testid="export-links"><a href={exp.result.master} download>母帶 MP4</a><a href={exp.result.handoff} download>cutpilot_handoff.json</a></span>}
+      {folder && folder !== 'opening' && <small className={folder === 'error' ? 'dc-note is-error' : 'dc-note'}
+        role="status" data-testid="folder-note">{folder === 'opened' ? '已開啟輸出資料夾' : '無法開啟輸出資料夾，請稍後再試。'}</small>}
       <button type="button" onClick={() => {
         const next = Math.max(0, ...rows.map(row => row.number)) + 1
         const updated = [...drafts, next]

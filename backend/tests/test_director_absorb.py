@@ -163,3 +163,31 @@ def test_director_extensions_are_mounted_on_main_app():
                for method in route.methods}
     assert {(PREFIX + route.path.removeprefix("/director-workflow"), method)
             for route in absorb.router.routes for method in route.methods} <= mounted
+
+
+def test_open_output_folder_checks_access_and_creates_project_directory(client, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(absorb, "_OPEN_FOLDER", opened.append, raising=False)
+    url = PREFIX + "/open-output-folder"
+    expected = workflow.director_state.project_dir(tmp_path, 2)
+    assert client.post(url + "/99").status_code == 404
+    assert not expected.exists() and not opened
+    response = client.post(url + "/2")
+    assert response.status_code == 200, response.text
+    assert expected.is_dir() and opened == [expected.resolve()]
+    assert response.json() == {"ok": True, "path": str(expected.resolve())}
+
+
+def test_open_output_folder_rejects_redirected_directory_and_handles_launch_failure(client, tmp_path, monkeypatch):
+    def fail(path):
+        raise OSError("internal launcher error")
+
+    url = PREFIX + "/open-output-folder/2"
+    with monkeypatch.context() as patch:
+        patch.setattr(workflow.director_state, "project_dir", lambda root, pid: root.parent / "outside")
+        patch.setattr(absorb, "_OPEN_FOLDER", lambda path: pytest.fail(f"opened {path}"), raising=False)
+        assert client.post(url).status_code == 400
+    monkeypatch.setattr(absorb, "_OPEN_FOLDER", fail, raising=False)
+    response = client.post(url)
+    assert response.status_code == 500
+    assert response.json()["detail"] == "無法開啟輸出資料夾，請確認檔案總管可用後再試。"

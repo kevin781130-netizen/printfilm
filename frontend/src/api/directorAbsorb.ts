@@ -45,3 +45,11 @@ export async function exportMaster(projectId: number): Promise<ExportMaster> {
 export async function fetchBlockingClips(projectId: number): Promise<BlockingClip[]> {
   return parseBlockingClips(await request<unknown>(`/api/director-workflow/blocking-clips/${pid(projectId)}`))
 }
+
+
+export async function openDirectorOutputFolder(projectId: number): Promise<{ ok: boolean; path: string }> {
+  return request<{ ok: boolean; path: string }>(
+    `/api/director-workflow/open-output-folder/${pid(projectId)}`,
+    { method: 'POST' },
+  )
+}

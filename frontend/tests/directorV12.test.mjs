@@ -309,3 +309,35 @@ test('V12 模型頁：外部影片 API 預留卡預設收合、標明僅本機�
     assert.ok(sent.every((b) => !b.includes('sk-secret-123')), 'API Key 不送後端')
   } finally { await h.cleanup() }
 })
+
+
+test('成品卡開啟輸出資料夾：送出專案 POST 並顯示成功與失敗提示', async () => {
+  let fail = false
+  const requests = []
+  const h = await harness(async (url, init) => {
+    url = String(url)
+    if (url.includes('/director-workflow/status/')) return json({ ...statusBody, assembled_url: '/static/p35/final.mp4' })
+    if (url.includes('/open-output-folder/')) {
+      requests.push([new URL(url, 'http://localhost').pathname, init.method])
+      return fail ? json({ detail: 'launch failed' }, 500) : json({ ok: true, path: 'D:/output/p35' })
+    }
+    return new Response('{}', { status: 404 })
+  })
+  try {
+    await mountPage(h)
+    const aside = document.querySelector('aside.dc-episode')
+    const button = aside.querySelector('[data-testid="open-output-folder"]')
+    assert.ok(button && button.parentNode.contains(aside.querySelector('[data-testid="export-master"]')))
+    await click(h.dom, button)
+    await wait()
+    assert.equal(aside.querySelector('[data-testid="folder-note"]').textContent, '已開啟輸出資料夾')
+    fail = true
+    await click(h.dom, button)
+    await wait()
+    assert.match(aside.querySelector('[data-testid="folder-note"]').textContent, /無法開啟輸出資料夾/)
+    assert.deepEqual(requests, [
+      ['/api/director-workflow/open-output-folder/35', 'POST'],
+      ['/api/director-workflow/open-output-folder/35', 'POST'],
+    ])
+  } finally { await h.cleanup() }
+})
