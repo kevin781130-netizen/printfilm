@@ -700,8 +700,8 @@ def test_cli_wires_audio_and_video_refs(tmp_path, count):
 
     def run(cmd, **kwargs):
         refs = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--ref"]
-        assert refs == ["face.png", "blocking.mp4"]
         expected = audios[0] if count == 1 else str(merged[0])
+        assert refs == ["face.png", "blocking.mp4", expected]
         assert cmd[cmd.index("--audio") + 1] == expected
         if merged:
             assert merged[0].is_file()
@@ -738,3 +738,17 @@ def test_cli_default_audio_merger_concatenates_pcm_in_order(tmp_path):
     transport.post("/v1/videos", {"prompt": "p", "audio_refs": sources})
     cmd = fake.calls[0]
     assert not Path(cmd[cmd.index("--audio") + 1]).exists()
+
+
+def test_cli_negative_prompt(tmp_path):
+    expected = "subtitles, captions, title card, text overlay, watermark, chinese characters, english letters"
+    body = t.build_shot_request(_shot(), mode="short_drama").body
+    assert body["negative_prompt"] == expected
+    assert "negative_prompt" not in t.build_shot_request(_shot(), mode="short_drama", no_subtitles=False).body
+    fake = _FakeRunner()
+
+    def run(cmd, **kwargs):
+        assert cmd[cmd.index("--prompt-neg") + 1] == expected
+        return fake(cmd, **kwargs)
+
+    t.CliTransport("tela.exe", runner=run, out_dir=str(tmp_path)).post("/v1/videos", body)

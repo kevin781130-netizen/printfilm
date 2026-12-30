@@ -10,11 +10,13 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
 REF_DEFAULT = 12
@@ -33,7 +35,9 @@ CLI_DEFAULT_EXE = r"D:\AI\wt-fp-rc1\engine\tela.exe"
 CLI_DEFAULT_MODELS = r"E:\FILMPRINT\models"
 CLI_DEFAULT_CHECKPOINT = "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors"
 CLI_DEFAULT_TOKENIZER = r"E:\FILMPRINT\ComfyUI\ComfyUI\comfy\text_encoders\qwen25_tokenizer"
+NO_SUBTITLES_NEGATIVE = "subtitles, captions, title card, text overlay, watermark, chinese characters, english letters"
 CLI_DEFAULT_STEPS = 24
+_CHARACTER_PUBLISH_LOCK = threading.Lock()
 
 # 與前端 directorWorkflow.ts 的 OUTPUT_MODES 對齊：短劇 5–15s、配樂墊底；MV 5–8s、音樂主導。
 MODES: dict[str, dict[str, Any]] = {
@@ -149,6 +153,8 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         raw = float(spec["min_s"])
     seconds = int(max(spec["min_s"], min(spec["max_s"], round(raw))))
     body: dict[str, Any] = {"prompt": prompt, "frames": seconds * FPS}
+    if no_subtitles:
+        body["negative_prompt"] = NO_SUBTITLES_NEGATIVE
     if refs:
         body["refs"] = refs
     if aud:
@@ -269,6 +275,8 @@ class CliTransport:
                "--frames", str(int(body.get("frames", 121))),
                "--steps", str(body.get("steps", self._steps)),
                "-o", out, "--preview", "off"]
+        if body.get("negative_prompt"):
+            cmd += ["--prompt-neg", str(body["negative_prompt"])]
         for r in [*(body.get("refs") or []), *(body.get("video_refs") or [])]:
             cmd += ["--ref", str(r)]
         for l in body.get("loras") or []:  # W4158：LoRA → --lora name:weight（空則不傳）
@@ -284,10 +292,10 @@ class CliTransport:
                 with tempfile.TemporaryDirectory(prefix="dialogue_", dir=self._out_dir) as directory:
                     merged = os.path.join(directory, "merged.wav")
                     self._audio_merger(audios, merged)
-                    p = self._runner([*cmd, "--audio", merged], capture_output=True)
+                    p = self._runner([*cmd, "--ref", merged, "--audio", merged], capture_output=True)
             else:
                 if audios:
-                    cmd += ["--audio", audios[0]]
+                    cmd += ["--ref", audios[0], "--audio", audios[0]]
                 p = self._runner(cmd, capture_output=True)
             rc = int(getattr(p, "returncode", 1))
             size = os.path.getsize(out) if os.path.isfile(out) else 0
@@ -381,3 +389,59 @@ def render_inpaint(transport: Transport, plan: InpaintPlan) -> bytes:
     if not data.startswith(_PNG_MAGIC):
         raise TelaRenderError("tela 回傳的不是 PNG")
     return data
+
+
+
+def _run_character_cli(cmd: list[str]) -> None:
+    # Use the shared Windows job runner so the GPU lock stays held until the
+    # Tela process tree exits, including on timeout.
+    script = (
+        "import sys, uuid; from gpu_job_runner import GpuJobRunner; "
+        "result = GpuJobRunner(sys.argv[1:], owner='filmprint-director', "
+        "task_id=uuid.uuid4().hex, ttl_sec=900, timeout=600, "
+        r"lock_path=r'D:\AI\cache\gpu.lock').run(); "
+        "sys.exit(0 if result['status'] == 'completed' and result['exit_code'] == 0 else 1)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script, *cmd],
+        cwd=r"D:\AI\STEPForge\gpu_mutex_v22",
+        capture_output=True,
+    )
+    if result.returncode:
+        raise TelaRenderError("Character render failed")
+
+
+def render_character(directory: Path, role_slot: int, name: str, description: str,
+                     *, runner: Callable[[list[str]], None] | None = None) -> None:
+    from PIL import Image
+
+    run = runner or _run_character_cli
+    common = [
+        os.environ.get("FILMPRINT_TELA_CLI_EXE", CLI_DEFAULT_EXE), "render",
+        "--models", os.environ.get("FILMPRINT_TELA_MODELS", CLI_DEFAULT_MODELS),
+        "--checkpoint", os.environ.get("FILMPRINT_TELA_CHARACTER_CHECKPOINT",
+                                      os.environ.get("FILMPRINT_TELA_CHECKPOINT", CLI_DEFAULT_CHECKPOINT)),
+        "--tokenizer", os.environ.get("FILMPRINT_TELA_TOKENIZER", CLI_DEFAULT_TOKENIZER),
+        "--frames", "1", "--steps", "6", "--preview", "off",
+        "--prompt-neg", NO_SUBTITLES_NEGATIVE,
+    ]
+    directory.mkdir(parents=True, exist_ok=True)
+    appearance = f"Character {name}. {description}"
+    with tempfile.TemporaryDirectory(prefix=".character_", dir=directory) as staging:
+        sheet = Path(staging) / f"role{role_slot}_sheet.png"
+        head = Path(staging) / f"role{role_slot}_head.png"
+        renders = [
+            (sheet, (2304, 1536), f"{appearance} Full-body turnaround of the same character, "
+             "three equal panels: front, profile, back. Neutral pose and background.", []),
+            (head, (1024, 1024), f"{appearance} Head-and-shoulders portrait of the same character "
+             "as the reference, facing forward with the face clearly visible.", ["--ref", str(sheet)]),
+        ]
+        for path, size, prompt, refs in renders:
+            run([*common, "--size", f"{size[0]}x{size[1]}", "--prompt", prompt, *refs, "-o", str(path)])
+            with Image.open(path) as image:
+                if image.format != "PNG" or image.size != size:
+                    raise TelaRenderError("Unexpected character image format or dimensions")
+                image.verify()
+        with _CHARACTER_PUBLISH_LOCK:
+            sheet.replace(directory / sheet.name)
+            head.replace(directory / head.name)

@@ -212,6 +212,31 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
     return {"music": spec["music"], "url": director_state.status(root, body.project_id)["assembled_url"]}
 
 
+class GenerateCharacterIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role_slot: int = Field(ge=1, le=3)
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=1000)
+    confirm_gpu: bool = False
+
+
+@router.post("/generate-character/{project_id}")
+async def generate_character(project_id: int, body: GenerateCharacterIn,
+                             user: Any = Depends(get_current_user),
+                             db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    if not body.confirm_gpu:
+        raise HTTPException(status_code=400, detail="Character generation requires confirm_gpu=true")
+    directory = director_state.project_dir(STATIC_ROOT.resolve(), project_id)
+    try:
+        await run_in_threadpool(tela.render_character, directory, body.role_slot, body.name, body.description)
+    except (OSError, SyntaxError, tela.TelaRenderError) as exc:
+        raise HTTPException(status_code=502, detail="Character generation failed") from exc
+    prefix = f"/static/generated/director/p{project_id}/role{body.role_slot}"
+    return {"role_slot": body.role_slot, "name": body.name,
+            "head_url": f"{prefix}_head.png", "sheet_url": f"{prefix}_sheet.png"}
+
+
 class InpaintIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: int = Field(gt=0)
@@ -408,7 +433,7 @@ async def dialogue_audio(project_id: int, body: DialogueAudioIn,
         raise HTTPException(status_code=502, detail="本機 TTS 合成失敗或逾時")
     if not wav:
         raise HTTPException(status_code=502, detail="本機 TTS 回傳空音訊")
-    if len(body.text) <= 30 and len(wav) > 600_000:
+    if len(body.text) <= 30 and len(wav) > 380_000:
         try:
             retry = _TTS_POST(base, payload)
         except Exception:

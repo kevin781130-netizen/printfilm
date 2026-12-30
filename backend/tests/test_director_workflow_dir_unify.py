@@ -306,7 +306,7 @@ def test_short_dialogue_retries_oversized_wav_once(tmp_path, monkeypatch, retry)
             stream.writeframes(b"\x00\x00" * samples)
         return buffer.getvalue()
 
-    long, short = wav(310000), wav(12000)
+    long, short = wav(297500), wav(12000)
     responses = {"short": short, "empty": b"", "invalid": b"not a WAV"}
     calls = iter([long, responses[retry]])
     monkeypatch.setattr(dw, "_TTS_POST", lambda *_: next(calls))
@@ -336,3 +336,40 @@ def test_generate_script_preserves_skill_prompt(tmp_path, monkeypatch):
     )
     assert response.status_code == 200, response.text
     assert [shot["skill_prompt"] for shot in response.json()["shots"]] == ["formal prompt", ""]
+
+
+def test_generate_character_requires_access_confirmation_and_two_renders(tmp_path, monkeypatch):
+    from PIL import Image
+
+    calls = []
+
+    def runner(cmd):
+        calls.append(cmd)
+        path = Path(cmd[cmd.index("-o") + 1])
+        size = tuple(map(int, cmd[cmd.index("--size") + 1].split("x")))
+        assert cmd[cmd.index("--frames") + 1] == "1"
+        assert cmd[cmd.index("--steps") + 1] == "6"
+        assert "subtitles, captions" in cmd[cmd.index("--prompt-neg") + 1]
+        Image.new("RGB", size).save(path)
+
+    monkeypatch.setattr(dw.tela, "_run_character_cli", runner, raising=False)
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    url = "/api/director-workflow/generate-character/2"
+    body = {"role_slot": 3, "name": "Ada", "description": "Dark hair"}
+    assert client.post(url, json=body).status_code == 400
+    assert client.post(url, json={**body, "extra": 1, "confirm_gpu": True}).status_code == 422
+    assert client.post(url.replace("/2", "/99"), json={**body, "confirm_gpu": True}).status_code == 404
+    assert not calls
+    response = client.post(url, json={**body, "confirm_gpu": True})
+    assert response.status_code == 200, response.text
+    assert len(calls) == 2
+    assert calls[0][calls[0].index("--size") + 1] == "2304x1536"
+    assert calls[1][calls[1].index("--size") + 1] == "1024x1024"
+    assert calls[1][calls[1].index("--ref") + 1] == calls[0][calls[0].index("-o") + 1]
+    prefix = "/static/generated/director/p2"
+    assert response.json() == {
+        "role_slot": 3, "name": "Ada", "head_url": f"{prefix}/role3_head.png",
+        "sheet_url": f"{prefix}/role3_sheet.png",
+    }
+    for key in ("head_url", "sheet_url"):
+        assert (tmp_path / response.json()[key].removeprefix("/static/")).is_file()

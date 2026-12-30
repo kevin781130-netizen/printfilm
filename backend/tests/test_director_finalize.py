@@ -330,3 +330,16 @@ def test_assemble_inputs_follow_shot_no_not_list_order(tmp_path, monkeypatch):
     monkeypatch.setattr(asm.subprocess, "run", spy)
     asm.assemble([(2, b), (1, a)], tmp_path / "o.mp4", music=None, role="bed", ffmpeg=FFMPEG)
     assert seen == [[str(a), str(b)]]
+
+
+@need_ffmpeg
+def test_original_preserves_last_video_with_short_audio(tmp_path):
+    first, last, out = [tmp_path / name for name in ("first.mp4", "last.mp4", "out.mp4")]
+    _clip(first)
+    subprocess.run(
+        [FFMPEG, "-y", "-f", "lavfi", "-i", "color=blue:s=320x240:d=2",
+         "-f", "lavfi", "-i", "sine=d=0.4", "-c:v", "libx264", "-c:a", "aac", str(last)],
+        check=True, capture_output=True,
+    )
+    asm.assemble([(1, first), (2, last)], out, music=None, role="bed", ffmpeg=FFMPEG, audio_mode="original")
+    assert asm._video_duration(FFMPEG, out) == pytest.approx(3, abs=0.05)

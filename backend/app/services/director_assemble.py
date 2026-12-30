@@ -9,6 +9,7 @@ voiceover（旁白）與背景（配樂或原聲）以 amix 混音，背景壓�
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -37,12 +38,21 @@ def _has_audio(ffmpeg: str, path: Path) -> bool:
     return "Audio:" in r.stderr
 
 
-def _duration(ffmpeg: str, path: Path) -> float:
-    r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True, timeout=60)
-    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
-    if not m:
-        raise AssembleError(f"讀不到時長：{path.name}")
-    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
+def _video_duration(ffmpeg: str, path: Path) -> float:
+    exe = Path(ffmpeg)
+    ffprobe = exe.with_name("ffprobe" + exe.suffix)
+    try:
+        result = subprocess.run(
+            [str(ffprobe), "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=duration", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, check=True, timeout=60,
+        )
+        duration = float(result.stdout.strip())
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("invalid video duration")
+        return duration
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise AssembleError(f"Cannot read video stream duration: {path.name}") from exc
 
 
 def _canvas(ffmpeg: str, clip: Path) -> tuple[int, int]:
@@ -93,10 +103,12 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
         clip_idx.append(idx)
         idx += 1
     silent_idx: dict[int, int] = {}
+    video_durations: list[float] = []
     if audio_mode == "original":
         for i, (_, p) in enumerate(ordered):
+            dur = max(1, round(_video_duration(ffmpeg, Path(p)) * FPS)) / FPS
+            video_durations.append(dur)
             if not _has_audio(ffmpeg, Path(p)):
-                dur = max(_duration(ffmpeg, Path(p)), 0.04)
                 cmd += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
                 silent_idx[i] = idx
                 idx += 1
@@ -108,7 +120,7 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
     ]
     if audio_mode == "original":
         for i in range(len(ordered)):
-            parts.append(f"[{silent_idx.get(i, clip_idx[i])}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a{i}]")
+            parts.append(f"[{silent_idx.get(i, clip_idx[i])}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad,atrim=duration={video_durations[i]:.9f}[a{i}]")
         seq = "".join(f"[v{i}][a{i}]" for i in range(len(ordered)))
         parts.append(f"{seq}concat=n={len(ordered)}:v=1:a=1[v][oa]")
     else:
@@ -141,6 +153,10 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
     elif vo is not None:
         final_audio = vo
 
+    if audio_mode == "original":
+        parts.append(f"{final_audio}atrim=duration={sum(video_durations):.9f}[original_audio]")
+        final_audio = "[original_audio]"
+
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=out.parent, suffix=".part.mp4")
@@ -148,7 +164,9 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
     tmp = Path(tmp_name)
     cmd += ["-filter_complex", ";".join(parts), "-map", "[v]"]
     if final_audio is not None:
-        cmd += ["-map", final_audio, "-c:a", "aac", "-shortest"]
+        cmd += ["-map", final_audio, "-c:a", "aac"]
+        if audio_mode != "original":
+            cmd.append("-shortest")
     cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
