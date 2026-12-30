@@ -60,7 +60,7 @@ import ShotStage from './ShotStage'
 import GlobalBar from './GlobalBar'
 import BeatTablePanel from './BeatTablePanel'
 import CharGen from './CharGen'
-import { applyGeneratedCharacter } from '../../lib/directorV9'
+import { applyCameraChoice, applyGeneratedCharacter, blockoutFollowedFields, cameraForPrompt, planShotCamera, syncNarrationForBlockout, type CameraField } from '../../lib/directorV9'
 import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
@@ -232,7 +232,7 @@ export default function DirectorConsolePage() {
     const video = models.capabilities.find((c) => c.capability === 'video')
     return video
       ? buildPlanRequest({
-          shots: list, mode: outputMode, refCap,
+          shots: list.map((row) => planShotCamera(row, shotMedia[row.id])), mode: outputMode, refCap,
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
           characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
@@ -521,7 +521,25 @@ export default function DirectorConsolePage() {
     if (res.skippedFull.length) parts.push(`${res.skippedFull.length} 鏡素材已滿，未貼入（單類上限 9／合計 12）`)
     setFitMessage(`${parts.join('，')}。手動加入的場景／道具圖不會被覆蓋。`)
   }
-  const onMedia = (id: string, items: MediaItem[]) => setShotMedia((cur) => ({ ...cur, [id]: items }))
+  // W4173：影片 1（白模）放入／移除時，鏡位下拉自動跟隨／恢復，並同步清掉／還原畫面腳本開頭的鏡位前綴。
+  const onMedia = (id: string, items: MediaItem[]) => {
+    const row = shots.find((r) => r.id === id)
+    const had = !!shotMedia[id]?.some((it) => it.kind === 'video')
+    const has = items.some((it) => it.kind === 'video')
+    setShotMedia((cur) => ({ ...cur, [id]: items }))
+    if (!row || had === has) return
+    const base = has ? row : { ...row, blockoutOverride: undefined }
+    syncScript(shots.map((r) => (r.id === id ? { ...base, narration: syncNarrationForBlockout(base, items) } : r)))
+  }
+  // W4173：有影片時下拉可選「跟隨白模」；選實際值＝該欄脫離跟隨並視為手動。
+  const onCamera = (id: string, field: CameraField, value: string) => {
+    const row = shots.find((r) => r.id === id)
+    if (!row) return
+    const items = shotMedia[id] ?? []
+    const patch = applyCameraChoice(row, items, field, value)
+    const merged = { ...(patch[field] !== undefined || value === '' ? markManual(row, [field]) : row), ...patch }
+    syncScript(shots.map((r) => (r.id === id ? { ...merged, narration: syncNarrationForBlockout(merged, items) } : r)))
+  }
 
   const active = selectedShots(shots)
   const blockingDecisions = useMemo(() => effectiveBlockingDecisions(shots, blockingOverrides), [shots, blockingOverrides])
@@ -593,7 +611,8 @@ export default function DirectorConsolePage() {
     return formatH3ShotPrompt({
       shotNo: shot.shot_no, narration: shot.narration, media: shotMedia[shot.id] ?? [], cast: castRefs,
       dialogues: outputMode === 'mv' ? [] : dialogues[shot.id] ?? [], inheritPrev: !!inherit[shot.id] && shot.shot_no > 1,
-      camera: { shotSize: shot.shotSize, cameraAngle: shot.cameraAngle, cameraMovement: shot.cameraMovement },
+      camera: cameraForPrompt(shot, shotMedia[shot.id]),
+      followBlockout: blockoutFollowedFields(shot, shotMedia[shot.id]).length === 3,
     })
   }
   const promptForShot = (shot: DirectorShot) => effectiveShotPrompt(h3ForShot(shot), { skillPrompt: skillPrompts[shot.id], noSubtitles })
@@ -752,7 +771,7 @@ export default function DirectorConsolePage() {
             onConfirm={() => { setShotsConfirmedFp(shotsFingerprint(shots)); setPrepOpen(false) }}
             cast={
               <>
-              {outputMode !== 'mv' && <CharGen projectId={projectId} onDone={(g) => setCast((cur) => applyGeneratedCharacter(cur, g))} />}
+              {outputMode !== 'mv' && <CharGen projectId={projectId} pick={pickFile} onDone={(g) => setCast((cur) => applyGeneratedCharacter(cur, g))} />}
               <CastRow
                 pick={pickFile}
                 singer={outputMode === "mv"}
@@ -773,6 +792,7 @@ export default function DirectorConsolePage() {
             media={shotMedia}
             beats={beats}
             onGrammar={onGrammar}
+            onCamera={onCamera}
             onDuration={(id, durationSec) => patchShot(id, { durationSec })}
             onNarration={onNarration}
             onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
