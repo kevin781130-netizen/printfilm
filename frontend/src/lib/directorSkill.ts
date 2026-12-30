@@ -18,11 +18,11 @@ export function skillLabel(s: SkillState): string {
 export function parseSkillState(raw: unknown): SkillState {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return defaultSkillState()
   const r = raw as Record<string, unknown>
-  const active = [r.active, r.current, r.name].find(okName) ?? DEFAULT_SKILL_NAME
+  const active = [r.active_name, r.active, r.current, r.name].find(okName) ?? DEFAULT_SKILL_NAME
   const list = [r.available, r.skills, r.files].find(Array.isArray) as unknown[] | undefined
   const names = (list ?? []).map((x) => (x && typeof x === 'object' ? (x as Record<string, unknown>).name : x)).filter(okName)
   const available = [...new Set([DEFAULT_SKILL_NAME, ...names, active])]
-  return { active, available, builtin: r.builtin === true || active === DEFAULT_SKILL_NAME, content: typeof r.content === 'string' ? r.content : typeof r.text === 'string' ? r.text : '' }
+  return { active, available, builtin: r.is_default === true || r.builtin === true || active === DEFAULT_SKILL_NAME, content: typeof r.content === 'string' ? r.content : typeof r.text === 'string' ? r.text : '' }
 }
 
 export function isValidSkillFile(f: { name: string; size: number }): { ok: boolean; reason?: string } {
