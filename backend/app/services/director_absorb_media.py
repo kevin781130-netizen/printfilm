@@ -169,36 +169,40 @@ def export_master(root: Path, project_id: int):
             width=video["width"], height=video["height"], shots=shots, dialogue=cues,
         )
         manifest = handoff.write_cutpilot_handoff(Path(staging), doc)
+        # W4203：在同一 _EXPORT_LOCK＋暫存目錄內抽「真正的最後一幀」；母帶／handoff／end_frame 全部
+        # 成功後才一起原子發布，任一失敗則暫存整体丢弃（不留下半套新產物、舊 handoff 不被覆寫）。
+        end_staged = _extract_end_frame(staged, Path(staging), frame_count)
         staged.replace(folder / staged.name)
         manifest.replace(folder / manifest.name)
-    # W4195：自動抽母帶最後一幀，原子存成 master/episode_end_frame.png。
-    end_frame_url = _extract_end_frame(folder / master.name, folder, project_id)
+        end_staged.replace(folder / "episode_end_frame.png")
     return {"master_video_url": state.static_url(project_id, "master", master.name),
             "handoff_url": state.static_url(project_id, "master", handoff.HANDOFF_NAME),
-            "end_frame_url": end_frame_url,
+            "end_frame_url": state.static_url(project_id, "master", "episode_end_frame.png"),
             "shot_count": len(shots)}
 
 
-def _extract_end_frame(master: Path, folder: Path, project_id: int) -> str:
-    """以 FFmpeg 抽母帶最後一幀（-sseof -0.1 -vframes 1）原子存成 episode_end_frame.png。fail-closed。"""
+def _extract_end_frame(master: Path, staging: Path, frame_count: int) -> Path:
+    """W4203：抽母帶「真正的最後一幀」（select=eq(n,last_idx)，last_idx=frame_count-1）到暫存目錄。
+    fail-closed：ffmpeg 缺失、執行失敗或無產出皆拋 MediaUnavailable（呼叫端不發布任何半套產物）。"""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise MediaUnavailable("ffmpeg not found for end-frame extraction")
-    tmp = folder / "episode_end_frame.part.png"
+    last_idx = max(0, frame_count - 1)
+    target = staging / "episode_end_frame.png"
     try:
         result = subprocess.run(
-            [ffmpeg, "-hide_banner", "-y", "-sseof", "-0.1", "-i", str(master),
-             "-vframes", "1", "-update", "1", str(tmp)],
+            [ffmpeg, "-hide_banner", "-y", "-i", str(master),
+             "-vf", f"select=eq(n\\,{last_idx})", "-fps_mode", "passthrough",
+             "-frames:v", "1", "-update", "1", str(target)],
             capture_output=True, text=True, timeout=120,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        tmp.unlink(missing_ok=True)
+        target.unlink(missing_ok=True)
         raise MediaUnavailable("end-frame extraction failed") from exc
-    if result.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
-        tmp.unlink(missing_ok=True)
+    if result.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+        target.unlink(missing_ok=True)
         raise MediaUnavailable("end-frame extraction produced no image")
-    tmp.replace(folder / "episode_end_frame.png")
-    return state.static_url(project_id, "master", "episode_end_frame.png")
+    return target
 
 
 def blocking_clips(root: Path, project_id: int, source: Path):
