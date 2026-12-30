@@ -1,7 +1,7 @@
 """本機 Qwen3-TTS 獨立 HTTP 服務（只綁 127.0.0.1:8190）。
 
   GET  /health
-  POST /v1/audio/speech   JSON {text, voice, language?, response_format?: "mp3"|"wav"}
+  POST /v1/audio/speech   JSON {text, voice, language?, response_format?: "mp3"|"wav", instruct?}
 
 環境變數：
   QWEN3_TTS_MODEL_DIR   模型目錄，預設 E:\\FILMPRINT\\models\\tts\\qwen3_tts\\Qwen3-TTS-12Hz-1.7B-CustomVoice
@@ -38,7 +38,7 @@ VOICE_LABELS = {
 class Engine(Protocol):
     def ready(self) -> bool: ...
     def loaded(self) -> bool: ...
-    def synthesize(self, text: str, voice: str, language: str) -> tuple[Any, int]: ...
+    def synthesize(self, text: str, voice: str, language: str, instruct: str | None = None) -> tuple[Any, int]: ...
     def release_if_idle(self) -> None: ...
 
 
@@ -78,12 +78,21 @@ class QwenEngine:
         dtype = torch.bfloat16 if device == "cuda" else torch.float32
         return Qwen3TTSModel.from_pretrained(self.model_dir, device_map=device, dtype=dtype)
 
-    def synthesize(self, text: str, voice: str, language: str) -> tuple[Any, int]:
+    def synthesize(self, text: str, voice: str, language: str, instruct: str | None = None) -> tuple[Any, int]:
+        """instruct（情緒語氣指示）非空時先帶入；舊版 qwen-tts 不支援該 kwarg（TypeError）時安全 fallback 不帶。"""
         with self._lock:
             if self._model is None:
                 self._model = self._load()
             self._last_used = time.monotonic()
-            wavs, sr = self._model.generate_custom_voice(text=text, language=language, speaker=voice)
+            kwargs: dict[str, Any] = {"text": text, "language": language, "speaker": voice}
+            instruct_arg = str(instruct).strip() if instruct else ""
+            if instruct_arg:
+                try:
+                    wavs, sr = self._model.generate_custom_voice(instruct=instruct_arg, **kwargs)
+                except TypeError:
+                    wavs, sr = self._model.generate_custom_voice(**kwargs)
+            else:
+                wavs, sr = self._model.generate_custom_voice(**kwargs)
             self._last_used = time.monotonic()
             return wavs[0], int(sr)
 
@@ -111,6 +120,7 @@ class SpeechRequest(BaseModel):
     voice: str = Field(default="Vivian", max_length=64)
     language: str = Field(default="Chinese", max_length=32)
     response_format: str = Field(default="mp3", pattern="^(mp3|wav)$")
+    instruct: str | None = Field(default=None, max_length=500)  # W4162：情緒語氣指示（選填）
 
 
 def _encode(wave: Any, sample_rate: int, fmt: str) -> tuple[bytes, str]:
@@ -150,7 +160,7 @@ def create_app(engine: Engine, *, encoder=_encode) -> FastAPI:
         if not engine.ready():
             raise HTTPException(status_code=503, detail="Qwen3-TTS 模型或 qwen-tts 套件不可用（pip install qwen-tts，並確認 QWEN3_TTS_MODEL_DIR）")
         try:
-            wave, sr = engine.synthesize(body.text, body.voice, body.language)
+            wave, sr = engine.synthesize(body.text, body.voice, body.language, body.instruct)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=f"Qwen3-TTS 合成失敗：{type(exc).__name__}: {exc}") from exc
         data, mime = encoder(wave, sr, body.response_format)
