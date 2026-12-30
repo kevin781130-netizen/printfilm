@@ -64,6 +64,28 @@ def test_ref_cap_keeping_scene_image_triggers():
     assert "嚴禁純白或灰白素底背景" in plan.body["prompt"]
 
 
+def test_prop_before_scene_with_ref_cap_one_does_not_trigger():
+    """W4209 反例：道具圖排在場景圖前、ref_cap=1 裁掉尾端場景圖 → 絕不誤加防白底詞。
+    精確條件＝原始 image_refs 的最後一張（orig_images[-1]）仍在最終 refs（len(orig_images) <= ref_cap）。"""
+    plan = t.build_shot_request(
+        _shot(character_refs=[], refs=["prop.png", "scene.png"], has_scene_ref=True),
+        mode="short_drama", ref_cap=1,
+    )
+    assert "white background" not in plan.body.get("negative_prompt", "")
+    assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
+    assert plan.dropped_refs == 1
+
+
+def test_prop_then_scene_with_ref_cap_two_triggers():
+    """W4209：ref_cap=2 保留尾端場景圖 → 正常觸發（即使道具圖排在前面）。"""
+    plan = t.build_shot_request(
+        _shot(character_refs=[], refs=["prop.png", "scene.png"], has_scene_ref=True),
+        mode="short_drama", ref_cap=2,
+    )
+    assert "white background" in plan.body.get("negative_prompt", "")
+    assert "嚴禁純白或灰白素底背景" in plan.body["prompt"]
+
+
 def test_merge_negative_dedupes_no_subtitles_and_white_bg():
     """防白底詞與防字幕詞安全合併：去重、不重複 token。"""
     plan = t.build_shot_request(_shot(character_refs=["c1.png"], refs=["scene.png"], has_scene_ref=True), mode="short_drama")

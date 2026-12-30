@@ -333,7 +333,13 @@ export default function DirectorConsolePage() {
       if (!ok) return
       lipsyncShot(projectId, shot.shot_no)
         .then(() => fetchDirectorStatus(projectId))
-        .then((v) => { setDirStatus(v); setRegenNote({ id, text: '對嘴精修完成，已刷新狀態。', error: false }) })
+        .then((v) => {
+          setDirStatus(v)
+          // W4209：POST 成功後後端帶新版本號 videoUrl → 畫面預覽同步刷新（不假裝成功）。
+          const newUrl = (v?.shots ?? []).find((s) => s.shot_no === shot.shot_no)?.url ?? null
+          if (newUrl) setShots((cur) => cur.map((row) => (row.id === id ? { ...row, videoUrl: newUrl } : row)))
+          setRegenNote({ id, text: '對嘴精修完成，已刷新狀態。', error: false })
+        })
         .catch((e) => setRegenNote({ id, text: e instanceof Error ? `對嘴精修：${e.message}` : '對嘴精修失敗，請稍後再試。', error: true }))
     })
   }

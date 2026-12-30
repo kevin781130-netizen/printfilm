@@ -76,10 +76,13 @@ def test_lipsync_shot_without_dialogue_audio_returns_400(client, tmp_path):
 def test_lipsync_shot_with_runner_writes_back_and_returns_url(client, tmp_path, monkeypatch):
     video = _make_shot(tmp_path, with_audio=True)
     calls = []
+    seen = {}
 
     def runner(v, audios):
+        seen["existed"] = v.is_file()
+        seen["is_official"] = v == video
         calls.append((v, list(audios)))
-        v.write_bytes(b"\x00refined-mp4" * 32)  # 寫回成片
+        v.write_bytes(b"\x00refined-mp4" * 32)  # 寫回交付的副本
         return v
 
     monkeypatch.setattr(absorb, "_LIPSYNC_RUNNER", runner)
@@ -88,12 +91,33 @@ def test_lipsync_shot_with_runner_writes_back_and_returns_url(client, tmp_path, 
     body = r.json()
     assert body["shot_no"] == 1 and body["audio_count"] == 1
     assert body["url"].endswith("/shot_001.mp4")
-    assert len(calls) == 1 and calls[0][0] == video and len(calls[0][1]) == 1
+    assert len(calls) == 1 and len(calls[0][1]) == 1
+    # W4209：runner 收到的是臨時目錄中已存在的隔離副本，不是正式成片本身。
+    assert seen["existed"] and not seen["is_official"]
+    assert calls[0][0] != video
     assert video.read_bytes().startswith(b"\x00refined-mp4")
 
 
+def test_lipsync_shot_runner_truncates_output_keeps_original(client, tmp_path, monkeypatch):
+    """W4209：runner 把輸出截成 0 bytes → 502，原正式成片完全完好（隔離副本受 protects）。"""
+    video = _make_shot(tmp_path, with_audio=True)
+    before = video.read_bytes()
+
+    def runner(v, audios):
+        out = v.with_name("truncated.mp4")
+        out.write_bytes(b"")  # 截空輸出
+        return out
+
+    monkeypatch.setattr(absorb, "_LIPSYNC_RUNNER", runner)
+    r = client.post(URL, json={"shot_no": 1, "confirm_gpu": True})
+    assert r.status_code == 502
+    assert "對嘴精修" in r.text
+    assert video.read_bytes() == before, "original finished video untouched"
+
+
 def test_lipsync_shot_runner_failure_returns_502(client, tmp_path, monkeypatch):
-    _make_shot(tmp_path, with_audio=True)
+    video = _make_shot(tmp_path, with_audio=True)
+    before = video.read_bytes()
 
     def runner(v, audios):
         raise RuntimeError("boom")
@@ -102,6 +126,7 @@ def test_lipsync_shot_runner_failure_returns_502(client, tmp_path, monkeypatch):
     r = client.post(URL, json={"shot_no": 1, "confirm_gpu": True})
     assert r.status_code == 502
     assert "對嘴精修" in r.text
+    assert video.read_bytes() == before, "original finished video untouched on runner failure"
 
 
 def test_lipsync_shot_runner_missing_output_returns_502_keeps_old_video(client, tmp_path, monkeypatch):

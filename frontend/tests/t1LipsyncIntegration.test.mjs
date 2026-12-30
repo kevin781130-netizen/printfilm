@@ -38,11 +38,16 @@ const click = (dom, el) => act(async () => el.dispatchEvent(new dom.window.Mouse
 const wait = (ms = 120) => act(async () => { await new Promise((r) => setTimeout(r, ms)) })
 const dialog = () => document.querySelector('[data-testid="gpu-confirm"]')
 
-// status：鏡 1 已有成片（供 withStatusVideos 回填 videoUrl）。
-const statusBody = {
+// status：鏡 1 已有成片（供 withStatusVideos 回填 videoUrl）；對嘴完成後升級為新版本號 v2。
+const statusBodyV1 = {
   generated: [1], assembled_url: null, assembled_stale: false,
   character_refs: [],
-  shots: [{ shot_no: 1, url: '/static/p1/shot_001.mp4' }],
+  shots: [{ shot_no: 1, url: '/static/p1/shot_001.mp4?v=1' }],
+}
+const statusBodyV2 = {
+  generated: [1], assembled_url: null, assembled_stale: false,
+  character_refs: [],
+  shots: [{ shot_no: 1, url: '/static/p1/shot_001.mp4?v=2' }],
 }
 // workspace：同一鏡 id 帶一條音訊素材（觸發對嘴精修按鈕的音訊條件）。
 const workspaceBody = {
@@ -69,12 +74,13 @@ async function mountPage(h) {
 function makeFetch() {
   const calls = []
   let statusCount = 0
+  let lipsyncDone = false
   const impl = async (url, init) => {
     const u = String(url)
     calls.push({ url: u, method: init?.method ?? 'GET', body: init?.body })
-    if (u.includes('/director-workflow/status/')) { statusCount += 1; return Response.json(statusBody) }
+    if (u.includes('/director-workflow/status/')) { statusCount += 1; return Response.json(lipsyncDone ? statusBodyV2 : statusBodyV1) }
     if (u.includes('/director-workflow/workspace/')) return Response.json(workspaceBody)
-    if (u.includes('/director-workflow/lipsync-shot/')) return Response.json({ shot_no: 1, url: '/static/p1/shot_001.mp4' })
+    if (u.includes('/director-workflow/lipsync-shot/')) { lipsyncDone = true; return Response.json({ shot_no: 1, url: '/static/p1/shot_001.mp4?v=2' }) }
     return new Response('{}', { status: 404 })
   }
   return { impl, calls, statusCount: () => statusCount }
@@ -101,10 +107,13 @@ test('W4205 整合：DirectorConsolePage 對嘴精修 → 頁內 GpuConfirm；�
     assert.equal(dialog(), null, '取消後關閉')
     assert.equal(f.calls.filter((c) => c.url.includes('/lipsync-shot/')).length, 0, '取消不送')
 
-    // 確定路徑：再點 → 確定 → POST /lipsync-shot/1（confirm_gpu=true）→ 刷新 status 回填。
+    // 確定路徑：再點 → 確定 → POST /lipsync-shot/1（confirm_gpu=true）→ 刷新 status 回填＋畫面更新新版本號。
     await click(h.dom, btn)
     assert.ok(dialog(), '再次點按钮弹確認框')
     const before = f.statusCount()
+    const videoBefore = document.querySelector('video.dc-shot-video')
+    assert.ok(videoBefore, '成片預覽影片存在（v1）')
+    assert.match(videoBefore.getAttribute('src') ?? '', /v=1/)
     await click(h.dom, dialog().querySelector('[data-testid="gpu-confirm-ok"]'))
     await wait(250)
     assert.equal(dialog(), null, '確定後關閉')
@@ -117,5 +126,9 @@ test('W4205 整合：DirectorConsolePage 對嘴精修 → 頁內 GpuConfirm；�
     const note = document.querySelector('[data-testid="regen-note"]')
     assert.ok(note, '結果回填提示出現')
     assert.match(note.textContent, /對嘴精修完成/)
+    // W4209：POST 成功回傳新版本號 videoUrl → 畫面預覽必須刷新到 v2。
+    const videoAfter = document.querySelector('video.dc-shot-video')
+    assert.ok(videoAfter, '刷新後仍有成片預覽')
+    assert.match(videoAfter.getAttribute('src') ?? '', /v=2/, `畫面未刷新到新版本號：${videoAfter.getAttribute('src')}`)
   } finally { await h.cleanup() }
 })

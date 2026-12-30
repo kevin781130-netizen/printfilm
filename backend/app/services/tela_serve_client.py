@@ -165,8 +165,11 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         refs_all = chars + extras
         refs = refs_all[:limit]
         dropped = max(0, len(refs_all) - limit)
-    # W4205：僅當截斷後尾端場景圖（非角色參考）真的仍在最終送出的 image_refs 裡，才併入場景鎖定句。
-    scene_survives = scene_present and any(r not in chars for r in refs)
+    # W4209：前端約定場景圖在原始 image_refs 最尾端；「場景圖是否在截斷後仍保留」的唯一精確條件＝
+    # 原始 image_refs 的最後一張（orig_images[-1]）仍在最終送出的 image_refs 中（向後相容分支等價於
+    # len(orig_images) <= ref_cap）。即使道具圖排在場景圖前，ref_cap 裁掉場景圖也絕不誤加防白底詞。
+    orig_images = chars + extras
+    scene_survives = scene_present and bool(orig_images) and orig_images[-1] in refs
     if scene_survives:
         prompt = f"{prompt}。{SCENE_LOCK_GUARD}"
     # W4158：LoRA 參數（name 必填、weight 0–2）；非空才進 body（空則維持既有預設）。
