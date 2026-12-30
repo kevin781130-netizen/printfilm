@@ -1,6 +1,6 @@
 import { Cpu, Film, Image as ImageIcon, Mic } from 'lucide-react'
 import type { ModelOverview } from '../../lib/modelOptions'
-import { setLoraWeight, toggleLora, type DirectorSettings, type LoraPick } from '../../lib/directorV6'
+import { loraPurpose, setLoraWeight, toggleLora, type DirectorSettings, type LoraPick } from '../../lib/directorV6'
 import { DRAMA_RES_OPTIONS, type DramaAspectRatio, type DramaResolution } from '../../lib/dramaProjectOutputSettings'
 import SkillCard from './SkillCard'
 import ExtApiCard from './ExtApiCard'
@@ -28,9 +28,10 @@ function LoraPicker({ kind, names, picked, status, onChange }: { kind: 'image' |
       {status !== 'loading' && !names.length && <p className="dc-hint">尚無可用{label}。{status === 'error' ? '後端 /loras 未回應，' : ''}放入 LoRA 檔後重新整理即可。</p>}
       {names.map((name) => {
         const on = picked.find((p) => p.name === name)
+        const purpose = loraPurpose(name)
         return (
           <div key={name} className={on ? 'dc-lora-row is-on' : 'dc-lora-row'}>
-            <label className="dc-lora-name"><input type="checkbox" checked={!!on} onChange={() => onChange(toggleLora(picked, name))} /> <span title={name}>{name}</span></label>
+            <label className="dc-lora-name"><input type="checkbox" checked={!!on} onChange={() => onChange(toggleLora(picked, name))} /> <span title={name}>{name}{purpose ? `（${purpose}）` : ''}</span></label>
             {on && <label className="dc-lora-weight">
               <input type="range" min={0} max={2} step={0.05} value={on.weight} aria-label={`${name} 強度`} onChange={(e) => onChange(setLoraWeight(picked, name, Number(e.target.value)))} />
               <output>{on.weight.toFixed(2)}</output>

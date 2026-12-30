@@ -123,3 +123,19 @@ export function applyGeneratedScript(gen: readonly GeneratedShot[], voiceFor: (s
 }
 
 export const randomSeed = () => Math.floor(Math.random() * 2_147_483_647)
+
+/** W4267：六顆常用 LoRA 的繁中用途文案（僅顯示用； LoRA 原名與實際傳輸 ID 不變）。 */
+export const LORA_LABELS: Record<string, string> = {
+  mvmt_h3_lora_v1_500: "讓人物動作更自然",
+  "MMH3-Realism-V2-HyperFlow-ref2va": "加強畫面寫實感",
+  "H3_Cinematic_V2.0": "加強電影感打光",
+  Motion_Repair_V2: "改善動作連貫性",
+  "H3_Image_Fidelity_E10": "加強三視圖人物一致性",
+  superdetail_h3_v2: "加強皮膚與布料細節",
+}
+
+/** 由 LoRA 檔名取用途文案（去 .safetensors 副檔名比對；無文案回空字串）。 */
+export function loraPurpose(name: string): string {
+  const stem = String(name || "").replace(/\.safetensors$/i, "")
+  return LORA_LABELS[stem] ?? ""
+}

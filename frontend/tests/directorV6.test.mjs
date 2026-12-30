@@ -4,7 +4,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { answerGpuConfirm } from './helpers/gpuConfirm.mjs'
-import { parseView, clampWeight, toggleLora, setLoraWeight, parseLoraList, parseGeneratedScript, applyGeneratedScript, loadSettings, DEFAULT_SETTINGS } from '../src/lib/directorV6.ts'
+import { parseView, clampWeight, toggleLora, setLoraWeight, parseLoraList, parseGeneratedScript, applyGeneratedScript, loadSettings, DEFAULT_SETTINGS, loraPurpose, LORA_LABELS } from '../src/lib/directorV6.ts'
 import { formatH3ShotPrompt } from '../src/lib/directorV5.ts'
 import { buildPlanRequest, withoutNewFields } from '../src/lib/directorWorkflow.ts'
 
@@ -275,4 +275,20 @@ test('V6 Strata 一鍵生稿：呼叫 generate-script 後填入鏡頭卡、台�
     await wait(150)
     assert.match(document.querySelector('[data-testid="auto-shot-note"]').textContent, /本地文字模型/)
   } finally { await h2.cleanup() }
+})
+
+// W4267：六顆 LoRA 繁中用途文案（顯示用；檔名＝ID 不變）
+test('loraPurpose maps the six known LoRA filenames to Traditional Chinese purposes', () => {
+  assert.equal(loraPurpose('mvmt_h3_lora_v1_500.safetensors'), '讓人物動作更自然')
+  assert.equal(loraPurpose('MMH3-Realism-V2-HyperFlow-ref2va.safetensors'), '加強畫面寫實感')
+  assert.equal(loraPurpose('H3_Cinematic_V2.0.safetensors'), '加強電影感打光')
+  assert.equal(loraPurpose('Motion_Repair_V2.safetensors'), '改善動作連貫性')
+  assert.equal(loraPurpose('H3_Image_Fidelity_E10.safetensors'), '加強三視圖人物一致性')
+  assert.equal(loraPurpose('superdetail_h3_v2.safetensors'), '加強皮膚與布料細節')
+  // 無 .safetensors 結尾也匹配（名稱可能不帶附檔名）
+  assert.equal(loraPurpose('mvmt_h3_lora_v1_500'), '讓人物動作更自然')
+  // 未知 LoRA／空值 → 空字串（顯示層不加文案）
+  assert.equal(loraPurpose('some_other_lora.safetensors'), '')
+  assert.equal(loraPurpose(''), '')
+  assert.equal(Object.keys(LORA_LABELS).length, 6)
 })
