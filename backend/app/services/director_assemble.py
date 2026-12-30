@@ -14,6 +14,11 @@ W4225 輕量去閃爍（deflicker，向後相容：預設 False 完全不改動�
 W4235 MV 卡點鎖原曲（music_only，向後相容：預設 None 完全不改動）：
 audio_mode="music_only" 且附 music 時，各鏡視訊依 shot_durations 逐毫秒精準裁切再串接，
 最後 100% 貼上完整原曲主音軌（對齊總畫面長度、不混入各鏡模型雜音、絕不音畫漂移）。
+
+W4239 卡點精準化返修（向後相容）：
+累計幀界（round(累計秒×fps) 差值）計算每鏡精準幀數，消除 20 鏡累積漂移；
+來源鏡短於目標時 tpad=stop_mode=clone 補齊至目標（不縮水）；
+music_only 徹底忽略 narration 旁白，原曲為唯一音源。
 """
 from __future__ import annotations
 
@@ -216,7 +221,8 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
         music_idx = idx
         idx += 1
     vo_idx = None
-    if voiceover is not None:
+    # W4239：music_only 徹底忽略 narration（旁白）——原曲為唯一音源，旁白連輸入都不掛。
+    if voiceover is not None and audio_mode != "music_only":
         cmd += ["-i", str(voiceover)]
         vo_idx = idx
         idx += 1
@@ -264,11 +270,25 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
     # ---- 影片：逐鏡正規化後串接 ----
     # W4235：music_only 附 shot_durations 時，每鏡先依對應秒數精準裁切（trim）再進正規化鏈。
     mv_cut = audio_mode == "music_only" and shot_durations is not None
+    # W4239：累計幀界——每鏡幀數 = round(累計秒×fps) − 前一累計幀數，消除逐鏡捨入漂移
+    # （20 鏡總幀數必精準等于 round(sum×fps)）；來源鏡短於目標時以 tpad=stop_mode=clone 補齊（不縮水）。
+    frame_targets: list[int] = []
+    if mv_cut:
+        cum = 0.0
+        prev_frame = 0
+        for d in shot_durations:
+            cum += float(d)
+            target = round(cum * FPS)
+            frame_targets.append(target - prev_frame)
+            prev_frame = target
     parts: list[str] = []
     for i in range(len(ordered)):
         head = f"[{clip_idx[i]}:v]"
         if mv_cut:
-            head += f"trim=duration={float(shot_durations[i]):.6f},setpts=PTS-STARTPTS,"
+            src_frames = int(_video_duration(ffmpeg, Path(ordered[i][1])) * FPS + 1e-6)
+            need = max(0, frame_targets[i] - src_frames)
+            pad = f",tpad=stop_mode=clone:stop_duration={need / FPS:.6f}" if need > 0 else ""
+            head += f"trim=end_frame={frame_targets[i]},setpts=PTS-STARTPTS{pad},"
         parts.append(
             f"{head}scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS}[v{i}]")
     if audio_mode == "original":
@@ -303,9 +323,10 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
     bg = None
     if audio_mode == "music_only" and music_idx is not None:
         # W4235：100% 鎖原曲主音軌——完整原曲（不循環、無淡入）對齊總畫面長度，
-        # apad 補齊至影長（-shortest 收斂），各鏡模型雜音完全不混入。
+        # apad 補齊至影長（-shortest 收斂），各鏡模型雜音完全不混入；旁白徹底忽略（原曲唯一音源）。
+        # W4239：總長取累計幀界精準值（round(sum×fps)/fps），與畫面幀數完全對齊、零音畫漂移。
         if shot_durations is not None:
-            total = sum(float(d) for d in shot_durations)
+            total = round(sum(float(d) for d in shot_durations) * FPS) / FPS
         else:
             total = sum(_video_duration(ffmpeg, Path(p)) for _, p in ordered)
         parts.append(f"[{music_idx}:a]asetpts=PTS-STARTPTS,atrim=duration={total:.6f},apad[song]")

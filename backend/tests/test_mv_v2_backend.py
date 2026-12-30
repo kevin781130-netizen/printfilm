@@ -369,3 +369,97 @@ def test_assemble_endpoint_shot_durations_guard(monkeypatch, tmp_path):
     # 元素超出 0.5–15.0 → 422
     assert client.post("/api/director-workflow/assemble", json={
         **base, "audio_mode": "music_only", "shot_durations": [0.2, 3.0]}).status_code == 422
+
+
+# ---- W4239 返修：3 個真 bug 反例 ----
+
+def test_mv_auto_shots_tail_merge_no_zero_length(monkeypatch, tmp_path):
+    """W4239 ①：16.000292s fast 密度——尾段在 3 位小數精度下剩餘 ≤0.05s 必併入上一鏡，
+    絕不產生 duration_s=0 的零長度鏡頭；每鏡 >0、start<end、時間軸連續、覆蓋至結尾。"""
+    analysis = {"duration_s": 16.000292, "bpm": 120.0, "bpm_source": "hint",
+                "intro_s": 0.0, "verse_s": 4.0, "chorus_s": 8.0, "outro_s": 16.0}
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    (tmp_path / "song.wav").write_bytes(b"RIFF" + b"\x00" * 100)
+    monkeypatch.setattr(dw.absorb, "analyze_audio", lambda path, bpm_hint: dict(analysis))
+    r = _client().post("/api/director-workflow/mv-auto-shots",
+                       json={"audio_url": "/static/song.wav", "density": "fast"})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    shots = data["shots"]
+    assert shots
+    for s in shots:
+        assert s["duration_s"] > 0, f"零長度鏡頭：{s}"
+        assert s["start_s"] < s["end_s"], f"start 不早於 end：{s}"
+    for i in range(1, len(shots)):
+        assert abs(shots[i]["start_s"] - shots[i - 1]["end_s"]) < 1e-6, "時間軸必須連續"
+    assert abs(shots[0]["start_s"]) < 1e-6
+    assert abs(shots[-1]["end_s"] - data["duration_s"]) < 1e-3, "必須覆蓋至結尾"
+
+
+def test_mv_slice_vocal_start_beyond_source_400(monkeypatch, tmp_path):
+    """W4239 ②：1s 音檔切 2.0–2.1s——start_s 超過來源音長直接 400，絕不發布 0-frame 空 WAV。"""
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    monkeypatch.setattr(dw, "require_project_access", _fake_access_ok)
+    song = tmp_path / "song.wav"
+    _song(song, 1.0)
+    r = _client().post("/api/director-workflow/mv-slice-vocal/1", json={
+        "audio_url": "/static/song.wav", "shot_no": 1, "start_s": 2.0, "end_s": 2.1})
+    assert r.status_code == 400, r.text
+    dest = tmp_path / "generated" / "director" / "p1" / "audio" / "mv_shot_001.wav"
+    assert not dest.is_file(), "400 時絕不留切片成品"
+
+
+@need_ffmpeg
+def test_assemble_music_only_cumulative_frames_no_drift(tmp_path):
+    """W4239 ③：20 鏡累計幀邊界——總幀數必為 round(sum×fps)，消除逐鏡捨入漂移。"""
+    clips = []
+    for n in range(1, 21):
+        p = tmp_path / f"c{n:02d}.mp4"
+        _clip(p, "red", 2.5)  # 60 幀（24fps），長於目標
+        clips.append((n, p))
+    song = tmp_path / "song.wav"
+    _song(song, 25.0)
+    out = tmp_path / "o.mp4"
+    asm.assemble(clips, out, music=song, role="lead", ffmpeg=FFMPEG,
+                 audio_mode="music_only", shot_durations=[1.0333] * 20)
+    vdur = asm._video_duration(FFMPEG, out)
+    expected = round(20 * 1.0333 * 24) / 24  # 496 幀 = 20.6667s
+    assert abs(vdur - expected) <= 0.042, f"累計幀界必精準：{vdur} vs {expected}"
+    adur = asm._audio_seconds(FFMPEG, out)
+    assert adur > 0 and abs(adur - vdur) <= 0.25, "原曲鎖定、音畫不漂移"
+
+
+@need_ffmpeg
+def test_assemble_music_only_tpad_clone_short_source(tmp_path):
+    """W4239 ③：來源鏡短於目標時長——tpad=stop_mode=clone 補齊至目標，不縮水。"""
+    a = tmp_path / "a.mp4"
+    _clip(a, "red", 1.0)  # 24 幀，目標 48 幀（2.0s）
+    song = tmp_path / "song.wav"
+    _song(song, 5.0)
+    out = tmp_path / "o.mp4"
+    asm.assemble([(1, a)], out, music=song, role="lead", ffmpeg=FFMPEG,
+                 audio_mode="music_only", shot_durations=[2.0])
+    vdur = asm._video_duration(FFMPEG, out)
+    assert abs(vdur - 2.0) <= 0.042, f"短來源必補齊不縮水：{vdur}"
+    adur = asm._audio_seconds(FFMPEG, out)
+    assert adur > 0 and abs(adur - vdur) <= 0.25
+
+
+@need_ffmpeg
+def test_assemble_music_only_ignores_voiceover(tmp_path):
+    """W4239 ③：music_only 徹底忽略 narration——有無旁白輸出位元組完全相同（原曲唯一音源）。"""
+    a = tmp_path / "a.mp4"
+    _clip(a, "red", 5)
+    b = tmp_path / "b.mp4"
+    _clip(b, "blue", 5)
+    song = tmp_path / "song.wav"
+    _song(song, 10.0)
+    vo = tmp_path / "vo.wav"
+    _song(vo, 4.0)
+    kw = dict(music=song, role="lead", ffmpeg=FFMPEG,
+              audio_mode="music_only", shot_durations=[2.0, 3.0])
+    out1 = tmp_path / "o1.mp4"
+    asm.assemble([(1, a), (2, b)], out1, voiceover=vo, **kw)
+    out2 = tmp_path / "o2.mp4"
+    asm.assemble([(1, a), (2, b)], out2, **kw)
+    assert out1.read_bytes() == out2.read_bytes(), "music_only 必徹底忽略旁白，原曲為唯一音源"

@@ -301,6 +301,8 @@ def _mv_cut_shots(analysis: dict[str, Any], density: str, max_shots: int) -> lis
 
     intro/outro 一律 broll；verse/chorus 交替 singing/broll（起於 singing）。
     段落邊界截斷的最後一鏡可能短於夾限下限（邊界所致），但必大於 0 且不超上限。
+    W4239：輸出精度（3 位小數）下剩餘尾端 ≤0.05 秒時直接併入上一鏡尾端，
+    確保每鏡 duration_s > 0、start_s < end_s、時間軸連續無零長度鏡頭。
     """
     duration = float(analysis["duration_s"])
     bpm = float(analysis["bpm"])
@@ -317,6 +319,14 @@ def _mv_cut_shots(analysis: dict[str, Any], density: str, max_shots: int) -> lis
         idx = 0
         t = a
         while t < b - 1e-6 and len(shots) < max_shots:
+            # W4239：剩餘尾端在輸出精度下 ≤0.05 秒 → 併入上一鏡尾端，絕不產生零長度鏡頭。
+            if round(b - t, 3) <= 0.05:
+                if shots:
+                    prev = shots[-1]
+                    prev["end_s"] = round(b, 3)
+                    prev["duration_s"] = round(prev["end_s"] - prev["start_s"], 3)
+                t = b
+                break
             if name == "verse" and density == "normal":
                 bars = 2.0 if idx % 2 == 0 else 1.0
             else:
@@ -354,10 +364,15 @@ async def mv_auto_shots(body: MvAutoShotsIn, user: Any = Depends(get_current_use
 
 
 def _wav_slice_ok(path: Path, expected_s: float) -> bool:
-    """切片成品必為 24kHz 單聲道 PCM WAV 且時長吻合（誤差 ≤0.2 秒）。"""
+    """切片成品必為 24kHz 單聲道 PCM WAV、實際音框數 >0 且時長吻合（誤差 ≤0.2 秒）。
+
+    W4239：0-frame 空 WAV 一律視為無效，絕不發布或回 200。
+    """
     try:
         with wave.open(str(path), "rb") as w:
             if w.getnchannels() != 1 or w.getframerate() != 24000:
+                return False
+            if w.getnframes() <= 0:
                 return False
             return abs(w.getnframes() / w.getframerate() - expected_s) <= 0.2
     except (OSError, wave.Error):
@@ -389,6 +404,12 @@ async def mv_slice_vocal(project_id: int, body: MvSliceVocalIn,
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise HTTPException(status_code=503, detail="找不到 ffmpeg")
+    # W4239：切前先用 ffprobe 檢查來源音長——start_s 達或超過來源音長直接 400，絕不切出空段。
+    src_dur = asm._audio_seconds(ffmpeg, src)
+    if src_dur <= 0:
+        raise HTTPException(status_code=400, detail="來源音長讀取失敗")
+    if body.start_s >= src_dur:
+        raise HTTPException(status_code=400, detail=f"start_s 超過來源音長（{src_dur:.3f}s）")
     audio_dir = director_state.project_dir(root, project_id) / "audio"
     audio_dir.mkdir(parents=True, exist_ok=True)
     name = f"mv_shot_{body.shot_no:03d}.wav"
