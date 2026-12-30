@@ -36,6 +36,10 @@ CLI_DEFAULT_MODELS = r"E:\FILMPRINT\models"
 CLI_DEFAULT_CHECKPOINT = "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors"
 CLI_DEFAULT_TOKENIZER = r"E:\FILMPRINT\ComfyUI\ComfyUI\comfy\text_encoders\qwen25_tokenizer"
 NO_SUBTITLES_NEGATIVE = "subtitles, captions, title card, text overlay, watermark, chinese characters, english letters"
+# W4195：有場景圖（角色圖＋場景圖）時併入防白底負向詞，根治近景／特寫掉回灰白素底、跳開場景。
+SCENE_WHITE_BG_NEGATIVE = "white background, plain background, solid gray background, studio backdrop, empty white wall"
+# W4195：場景鎖定句——近景／特寫仍須保留場景定稿圖的真實環境背景、色溫與淺景深散景。
+SCENE_LOCK_GUARD = "嚴禁純白或灰白素底背景；即使在近景或特寫構圖下，人物身後與肩部周圍仍必須保留場景定稿圖的真實環境背景、色溫與淺景深散景"
 CLI_DEFAULT_STEPS = 24
 _CHARACTER_PUBLISH_LOCK = threading.Lock()
 
@@ -83,6 +87,32 @@ def resolve_models(selected: Sequence[str], allowed: Sequence[str]) -> list[str]
     return ordered
 
 
+def _merge_negative(parts: Sequence[str]) -> str:
+    """把多段逗號分隔負向詞安全合併：去重（精確比對）、保序、以『, 』相連。"""
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in parts:
+        for token in part.split(","):
+            cleaned = token.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                out.append(cleaned)
+    return ", ".join(out)
+
+
+def _scene_image_present(shot: Mapping[str, Any]) -> bool:
+    """W4201：有場景圖判定改依明確標記——`has_scene_ref=True` 且實際送入引擎的圖片參考非空。
+
+    徹底消除純角色 2 圖誤傷（has_scene_ref=False 不觸發）與單張真場景圖漏判
+    （has_scene_ref=True、僅 1 圖仍觸發）。不再用「≥2 圖」或 prompt 關鍵字猜測。
+    """
+    if shot.get("has_scene_ref") is not True:
+        return False
+    chars = list(dict.fromkeys(str(r) for r in shot.get("character_refs") or []))
+    extras = [r for r in dict.fromkeys(str(r) for r in shot.get("refs") or []) if r not in chars]
+    return len(chars) + len(extras) >= 1
+
+
 def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF_DEFAULT, models: Sequence[str] = (),
                        no_subtitles: bool = True) -> ShotPlan:
     spec = MODES.get(mode)
@@ -105,6 +135,9 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         prompt = f"{prompt}（{'、'.join(bits)}）"
     if no_subtitles and "no subtitles" not in prompt.lower():
         prompt = f"{prompt}, {NO_SUBTITLE_GUARD}"
+    # W4201：有場景圖（明確標記）時準備場景鎖定句；W4205：是否真的併入，須等 ref_cap 截斷後
+    # 確認尾端場景圖仍在最終送出的 image_refs 裡（未被裁掉）才加，避免裁掉場景圖後仍誤加護欄。
+    scene_present = _scene_image_present(shot)
     chars = list(dict.fromkeys(str(r) for r in shot.get("character_refs") or []))
     extras = [r for r in dict.fromkeys(str(r) for r in shot.get("refs") or []) if r not in chars]
     audio = list(dict.fromkeys(str(r) for r in shot.get("audio_refs") or []))
@@ -132,6 +165,13 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         refs_all = chars + extras
         refs = refs_all[:limit]
         dropped = max(0, len(refs_all) - limit)
+    # W4209：前端約定場景圖在原始 image_refs 最尾端；「場景圖是否在截斷後仍保留」的唯一精確條件＝
+    # 原始 image_refs 的最後一張（orig_images[-1]）仍在最終送出的 image_refs 中（向後相容分支等價於
+    # len(orig_images) <= ref_cap）。即使道具圖排在場景圖前，ref_cap 裁掉場景圖也絕不誤加防白底詞。
+    orig_images = chars + extras
+    scene_survives = scene_present and bool(orig_images) and orig_images[-1] in refs
+    if scene_survives:
+        prompt = f"{prompt}。{SCENE_LOCK_GUARD}"
     # W4158：LoRA 參數（name 必填、weight 0–2）；非空才進 body（空則維持既有預設）。
     loras_out: list[dict[str, Any]] = []
     for item in shot.get("loras") or []:
@@ -153,8 +193,13 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         raw = float(spec["min_s"])
     seconds = int(max(spec["min_s"], min(spec["max_s"], round(raw))))
     body: dict[str, Any] = {"prompt": prompt, "frames": seconds * FPS}
+    neg_parts: list[str] = []
     if no_subtitles:
-        body["negative_prompt"] = NO_SUBTITLES_NEGATIVE
+        neg_parts.append(NO_SUBTITLES_NEGATIVE)
+    if scene_survives:
+        neg_parts.append(SCENE_WHITE_BG_NEGATIVE)
+    if neg_parts:
+        body["negative_prompt"] = _merge_negative(neg_parts)
     if refs:
         body["refs"] = refs
     if aud:

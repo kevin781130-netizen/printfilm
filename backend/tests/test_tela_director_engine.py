@@ -62,13 +62,14 @@ def test_empty_prompt_rejected():
 
 
 def test_no_subtitles_default_appends_guard_once():
-    """W4140：預設 no_subtitles=True 自動附加防字幕約束；已含則不重複；显式關閉則不附加。"""
-    plan = t.build_shot_request(_shot(prompt="雨夜街頭"), mode="short_drama")
+    """W4140：預設 no_subtitles=True 自動附加防字幕約束；已含則不重複；显式關閉則不附加。
+    單圖參考（不觸發 W4195 場景護欄）， isolated 測 no_subtitles 行為。"""
+    plan = t.build_shot_request(_shot(prompt="雨夜街頭", refs=["c1.png"]), mode="short_drama")
     assert plan.body["prompt"].startswith("雨夜街頭, no subtitles")
     assert plan.body["prompt"].count("no subtitles") == 1
-    pre = t.build_shot_request(_shot(prompt="clean frame, no subtitles here"), mode="short_drama")
+    pre = t.build_shot_request(_shot(prompt="clean frame, no subtitles here", refs=["c1.png"]), mode="short_drama")
     assert pre.body["prompt"].lower().count("no subtitles") == 1
-    off = t.build_shot_request(_shot(prompt="雨夜街頭"), mode="short_drama", no_subtitles=False)
+    off = t.build_shot_request(_shot(prompt="雨夜街頭", refs=["c1.png"]), mode="short_drama", no_subtitles=False)
     assert off.body["prompt"] == "雨夜街頭"
 
 
@@ -742,9 +743,9 @@ def test_cli_default_audio_merger_concatenates_pcm_in_order(tmp_path):
 
 def test_cli_negative_prompt(tmp_path):
     expected = "subtitles, captions, title card, text overlay, watermark, chinese characters, english letters"
-    body = t.build_shot_request(_shot(), mode="short_drama").body
+    body = t.build_shot_request(_shot(refs=["c1.png"]), mode="short_drama").body
     assert body["negative_prompt"] == expected
-    assert "negative_prompt" not in t.build_shot_request(_shot(), mode="short_drama", no_subtitles=False).body
+    assert "negative_prompt" not in t.build_shot_request(_shot(refs=["c1.png"]), mode="short_drama", no_subtitles=False).body
     fake = _FakeRunner()
 
     def run(cmd, **kwargs):

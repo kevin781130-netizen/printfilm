@@ -84,7 +84,7 @@ export function workflowStages(p: WorkflowProgress): { key: WorkflowStageKey; la
 }
 
 export type RefMod = { name: string; strength: number }
-export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod; seed?: number; loras?: { name: string; weight: number }[]; shot_size?: string; camera_angle?: string; camera_move?: string; emotions?: string[]; audio_refs?: string[]; video_refs?: string[] }
+export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod; seed?: number; loras?: { name: string; weight: number }[]; shot_size?: string; camera_angle?: string; camera_move?: string; emotions?: string[]; audio_refs?: string[]; video_refs?: string[]; has_scene_ref?: boolean }
 export type DirectorPlanRequest = {
   mode: OutputMode
   ref_cap: number
@@ -146,6 +146,8 @@ export function buildPlanRequest(input: {
     allowed_models: allowed,
     shots: chosen.map((shot) => {
       const own = input.shotMedia && Object.prototype.hasOwnProperty.call(input.shotMedia, shot.id) ? mediaToPlanRefs(input.shotMedia[shot.id]) : null
+      // W4201：該鏡有場景定稿圖（scene_auto）時送明確標記，後端據此加防白底護欄。
+      const hasSceneRef = !!(input.shotMedia && (input.shotMedia[shot.id] ?? []).some((it) => it.origin === 'scene_auto'))
       return {
         shot_no: shot.shot_no,
         prompt: input.promptFor?.(shot) || shot.visual || shot.narration,
@@ -161,6 +163,7 @@ export function buildPlanRequest(input: {
         ...(shot.cameraMovement ? { camera_move: moveWord(shot.cameraMovement) } : {}),
         ...(own?.audioRefs.length ? { audio_refs: own.audioRefs } : {}),
         ...(own?.videoRefs.length ? { video_refs: own.videoRefs } : {}),
+        ...(hasSceneRef ? { has_scene_ref: true } : {}),
         ...emotionsOf(input.dialoguesFor?.(shot)),
       }
     }),

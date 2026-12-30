@@ -58,6 +58,12 @@ export function inpaintShot(body: { project_id: number; canvas: string; mask: st
   return request('/api/director-workflow/inpaint', { method: 'POST', body: JSON.stringify(body) })
 }
 
+/** W4201：真實導演台單鏡對嘴精修；後端驗 confirm_gpu=true，未裝 runner 回 503 中文提示（不假裝成功）。 */
+export function lipsyncShot(projectId: number, shotNo: number): Promise<{ url?: string; shot_no?: number }> {
+  return request(`/api/director-workflow/lipsync-shot/${encodeURIComponent(String(projectId))}`,
+    { method: 'POST', body: JSON.stringify({ shot_no: shotNo, confirm_gpu: true }) })
+}
+
 /** 單鏡（或多鏡）送 tela 出片；後端強制 confirm_gpu=true。 */
 export async function renderDirectorShots(body: RenderRequest): Promise<unknown> {
   const send = (payload: unknown) => request('/api/director-workflow/render', { method: 'POST', body: JSON.stringify(payload) })

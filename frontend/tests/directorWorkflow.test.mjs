@@ -93,6 +93,16 @@ test('buildPlanRequest drops selected models that are not allowed instead of sen
   assert.deepEqual(req.models, ['a'])
 })
 
+test('W4201 buildPlanRequest sends has_scene_ref only when the shot has a scene_auto image', () => {
+  const base = { shots: [shot('1', 5)], mode: 'short_drama', refCap: 12, selectedModels: ['a'], allowedModels: ['a'], characterRefs: [], extraRefs: [] }
+  const withScene = buildPlanRequest({ ...base, shotMedia: { '1': [{ id: 'sc', kind: 'image', url: '/static/scene.png', origin: 'scene_auto', label: '場景 1' }] } })
+  assert.equal(withScene.shots[0].has_scene_ref, true)
+  const characterOnly = buildPlanRequest({ ...base, shotMedia: { '1': [{ id: 'c', kind: 'image', url: '/static/c.png', origin: 'character_auto', label: '角色' }] } })
+  assert.equal(characterOnly.shots[0].has_scene_ref, undefined)
+  const noMedia = buildPlanRequest(base)
+  assert.equal(noMedia.shots[0].has_scene_ref, undefined)
+})
+
 import { characterRefUrls, progressFromStatus } from '../src/lib/directorWorkflow.ts'
 
 const slot = (url, status = 'ready') => ({ status, url })

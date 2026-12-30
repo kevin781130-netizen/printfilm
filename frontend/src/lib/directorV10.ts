@@ -13,6 +13,8 @@ export type ShotScene = { slot: 0 | SceneSlotNo; reverse: boolean }
 export const LIGHTINGS = ['自然日景', '雨夜霓虹', '黃昏暖光', '室內暖燈', '冷調夜景'] as const
 export const SCENE_ANGLES: { id: SceneAngle; label: string }[] = [{ id: 'main', label: '主景空景' }, { id: 'reverse', label: '反打次要角' }]
 export const SCENE_GUARD = '僅作環境背景與光影參考，人物自然融入環境輪廓光與接觸陰影，背景維持淺景深微虛化不搶焦點。'
+/** W4195：防白底護欄——有場景定稿圖時，近景／特寫仍須保留場景環境背景與光影，根治掉回灰白素底。 */
+export const SCENE_WHITE_BG_GUARD = '嚴禁純白或灰白素底背景；即使在近景或特寫構圖下，人物身後與肩部周圍仍必須保留場景定稿圖的真實環境背景、色溫與淺景深散景。'
 
 const okUrl = (u: unknown): u is string => typeof u === 'string' && u.startsWith('/static/')
 const asSlot = (v: unknown): SceneSlotNo | null => ([1, 2, 3].includes(Number(v)) && Number.isInteger(Number(v)) ? (Number(v) as SceneSlotNo) : null)

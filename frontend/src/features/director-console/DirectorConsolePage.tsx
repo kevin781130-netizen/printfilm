@@ -80,6 +80,7 @@ import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotPar
 import { DEMO_SCRIPT_LINES, addCast, bindScriptToShots, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
 import { useVoicePreview } from './useVoicePreview'
 import { buildSingleShotRender, confirmProgress } from '../../lib/directorV4'
+import { lipsyncShot } from '../../api/directorWorkflow'
 import { formatH3ShotPrompt, placeDialogueAudio, placeholderWav, type CastRef, type RoleSlot } from '../../lib/directorV5'
 import type { DialogueRow } from './ShotDialogue'
 import { type ModelPanelStatus } from './ModelSettingsPanel'
@@ -322,6 +323,30 @@ export default function DirectorConsolePage() {
       .then((v) => { setDirStatus(v); setRegenNote({ id, text: '已重生成，請檢查後確認。', error: false }) })
       .catch((e) => setRegenNote({ id, text: regenErrorText(e), error: true }))
       .finally(() => setRegenId(null))
+  }
+  // W4201：選配對嘴精修——該鏡實際有成片 videoUrl 且有音訊時由 ShotStage 顯示；先走頁內 GpuConfirm，
+  // 再呼叫真實導演台單鏡對嘴端點，完成後刷新狀態（不假裝成功；未裝 runner 由後端回 503 中文提示）。
+  const runLipsync = (id: string) => {
+    const shot = shots.find((row) => row.id === id)
+    if (!shot || projectId == null || !shot.videoUrl) return
+    void askGpu(`對嘴精修鏡 ${shot.shot_no}（使用本機 GPU，僅送這一鏡）。`).then((ok) => {
+      if (!ok) return
+      lipsyncShot(projectId, shot.shot_no)
+        .then(() => fetchDirectorStatus(projectId))
+        .then((v) => {
+          setDirStatus(v)
+          // W4209/W4213：刷新後同步更新畫面；並主動加 cache-busting（?t=，已有 ? 則 &t=），
+          // 即使後端 status 回傳相同純路徑，瀏覽器 <video> 也會立刻重載新成片（不動後端契約）。
+          const rawUrl = (v?.shots ?? []).find((s) => s.shot_no === shot.shot_no)?.url ?? null
+          if (rawUrl) {
+            const sep = rawUrl.includes('?') ? '&' : '?'
+            const newUrl = `${rawUrl}${sep}t=${Date.now()}`
+            setShots((cur) => cur.map((row) => (row.id === id ? { ...row, videoUrl: newUrl } : row)))
+          }
+          setRegenNote({ id, text: '對嘴精修完成，已刷新狀態。', error: false })
+        })
+        .catch((e) => setRegenNote({ id, text: e instanceof Error ? `對嘴精修：${e.message}` : '對嘴精修失敗，請稍後再試。', error: true }))
+    })
   }
   const runPlan = () => {
     const req = planRequestFor(shots)
@@ -737,7 +762,14 @@ export default function DirectorConsolePage() {
   }, [projectId])
   // status 晚到：還原後仍補上最新成果影片。
   useEffect(() => {
-    if (restoredRef.current && dirStatus?.shots?.length) setShots((cur) => withStatusVideos(cur, dirStatus.shots))
+    if (restoredRef.current && dirStatus?.shots?.length) {
+      setShots((cur) => cur.map((row) => {
+        const patched = withStatusVideos([row], dirStatus.shots)[0]
+        // W4213：該鏡已附快取打破參數（?t=）時，不被 status 的純路徑覆寫（對嘴後立刻重載新成片）。
+        if (row.videoUrl && patched.videoUrl && row.videoUrl.startsWith(`${patched.videoUrl}?`)) return row
+        return patched
+      }))
+    }
   }, [dirStatus])
   const snapshotJson = JSON.stringify(buildWorkspaceSnapshot({ idea: script, shots, dialogues, confirmed: confirmedShots, inherit, seeds, skillPrompts, shotScenes, cast, scenes, shotMedia, noSubtitles, musicUrl, musicName }))
   useEffect(() => {
@@ -988,6 +1020,7 @@ export default function DirectorConsolePage() {
             confirmed={confirmedShots}
             onConfirm={(id) => setConfirmedShots((cur) => ({ ...cur, [id]: !cur[id] }))}
             onRegen={runRegen}
+            onLipsync={runLipsync}
             regenId={regenId}
             regenNote={regenNote}
             scenes={scenes}
