@@ -31,7 +31,13 @@ export function buildDefaultBlockingSpec(shots: DirectorShot[]): BlockingSpec {
     duration_sec: duration,
     resolution: { width: 1024, height: 576 },
     scene: { width_m: 8, depth_m: 6 },
-    props: [{ position: [0, 2], size_m: 0.5 }],
+    // W4280 場景雕塑：三面具長方塊牆＋紙箱（z0 底面高度）——「帶入白模」產出含場景。
+    props: [
+      { position: [-4, 0], size_m: [0.2, 6, 2.5], z0: 0, name: 'wall_left', color: '#b8b8b8' },
+      { position: [4, 0], size_m: [0.2, 6, 2.5], z0: 0, name: 'wall_right', color: '#b8b8b8' },
+      { position: [0, 3], size_m: [8.2, 0.2, 2.5], z0: 0, name: 'wall_back', color: '#c0c0c0' },
+      { position: [0, 2], size_m: [0.6, 0.6, 0.5], z0: 0, name: 'prop_crate', color: '#c8b89a' },
+    ],
     characters: [
       { id: 'A', color: '#8fbf8f', path: [
         { frame: 0, position: [-1.2, -0.8], yaw_deg: 20 },

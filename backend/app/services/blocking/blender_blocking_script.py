@@ -90,13 +90,19 @@ def main() -> None:
     ground.scale = (spec["scene"]["width_m"], spec["scene"]["depth_m"], 1.0)
     _assign(ground, mat_ground)
 
-    # ---- 道具方块（置於地面） ----
+    # ---- 道具／場景幾何：長方塊（W4280，與 W4277 scene_blender 同一邏輯）----
+    # size_m scalar＝等立方（置於地面）；[x, y, z]＝長方塊；z0＝底面高度（可疊層／懸空）；name＝物件標籤。
     for index, prop in enumerate(spec["props"]):
-        size = float(prop["size_m"])
-        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(prop["position"][0], prop["position"][1], size / 2.0))
+        size = prop["size_m"]
+        if isinstance(size, (list, tuple)):
+            sx, sy, sz = float(size[0]), float(size[1]), float(size[2])
+        else:
+            sx = sy = sz = float(size)
+        z0 = float(prop.get("z0", 0.0))
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(prop["position"][0], prop["position"][1], z0 + sz / 2.0))
         cube = bpy.context.object
-        cube.name = f"blocking_prop_{index}"
-        cube.scale = (size, size, size)
+        cube.name = str(prop.get("name") or f"blocking_prop_{index}")
+        cube.scale = (sx, sy, sz)
         color = hex_to_rgb01(prop["color"]) if prop.get("color") else (0.6, 0.6, 0.62)
         _assign(cube, _material(f"prop_{index}", color))
 
@@ -104,25 +110,26 @@ def main() -> None:
     # 比例（米）：身体椭球半高 0.62、中心 z=0.75；头球 r=0.15、z=1.52；楔形在头前方。
     for character in spec["characters"]:
         cid = character["id"]
+        s = float(character.get("scale", 1.0))  # W4280：人偶縮放（與 W4277 scene_blender 一致）
         tag = _material(f"tag_{cid}", hex_to_rgb01(character["color"]))
         root = bpy.data.objects.new(f"character_{cid}", None)
         scene.collection.objects.link(root)
 
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=1.0, location=(0.0, 0.0, 0.75))
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=1.0, location=(0.0, 0.0, 0.75 * s))
         body = bpy.context.object
         body.name = f"body_{cid}"
-        body.scale = (0.22, 0.22, 0.62)
+        body.scale = (0.22 * s, 0.22 * s, 0.62 * s)
         _assign(body, mat_body)
         body.parent = root
 
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=0.15, location=(0.0, 0.0, 1.52))
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=0.15 * s, location=(0.0, 0.0, 1.52 * s))
         head = bpy.context.object
         head.name = f"head_{cid}"
         _assign(head, tag)
         head.parent = root
 
         # 朝向楔形：锥体默认朝 +Z，绕 X 转 -90° 后朝 +Y（yaw=0 面朝 +Y）。
-        bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=0.06, depth=0.18, location=(0.0, 0.16, 1.52))
+        bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=0.06 * s, depth=0.18 * s, location=(0.0, 0.16 * s, 1.52 * s))
         wedge = bpy.context.object
         wedge.name = f"facing_{cid}"
         wedge.rotation_euler = Euler((math.radians(-90.0), 0.0, 0.0))
@@ -131,7 +138,7 @@ def main() -> None:
 
         for kf in character["path"]:
             frame = int(kf["frame"]) + 1  # spec 0 起算 → Blender 1 起算
-            root.location = (kf["position"][0], kf["position"][1], 0.0)
+            root.location = (kf["position"][0], kf["position"][1], float(kf.get("z", 0.0)))  # W4280：高度（懸浮／站上面塊）
             root.rotation_euler = Euler((0.0, 0.0, math.radians(kf["yaw_deg"])))
             root.keyframe_insert(data_path="location", frame=frame)
             root.keyframe_insert(data_path="rotation_euler", frame=frame)

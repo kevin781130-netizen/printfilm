@@ -1,8 +1,8 @@
-"""Step 2 白模預演 API 與任務服務測試：擁有者限制、allowed_root 專案隔離、錯誤對應、實機冒煙。"""
+"""Step 2 白模預演 API 與任務服務測試：擁有者限制、allowed_root 專案隔離、錯誤對應。
+實機冒煙在 tests/test_blocking_live.py（W4280：與 hermetic 契約閘分離）。"""
 from __future__ import annotations
 
 import json
-import os
 import threading
 from pathlib import Path
 
@@ -15,9 +15,6 @@ from app.services.blocking.runner import (
 )
 from app.services.blocking.schema import BlockingSpecError
 from app.services.blocking.service import BlockingJobService, BlockingServiceError
-
-BLENDER_BIN = os.environ.get("BLENDER_BIN", "").strip()
-_REAL = bool(BLENDER_BIN) and Path(BLENDER_BIN).is_file()
 
 
 def _spec() -> dict:
@@ -249,15 +246,4 @@ def test_api_serializes_concurrent_requests(api):
     assert second.status_code == 429 and results["a"] == 200
 
 
-@pytest.mark.skipif(not _REAL, reason="BLENDER_BIN not set (real-machine smoke skipped)")
-def test_api_real_blender_end_to_end(api, monkeypatch, tmp_path):
-    client, _, _, mod = api
-    from app.api import blocking as blocking_mod
-
-    real_svc = BlockingJobService(tmp_path / "real")
-    client.app.dependency_overrides[blocking_mod.get_service] = lambda: real_svc
-    monkeypatch.setenv("BLENDER_BIN", BLENDER_BIN)
-    r = client.post("/api/projects/1/blocking/preview", json={"spec": _spec()})
-    assert r.status_code == 200, r.text
-    vid = client.get("/api/projects/1/blocking/latest/video")
-    assert vid.status_code == 200 and len(vid.content) > 1000 and vid.content[4:8] == b"ftyp"
+# 實機 API 冒煙已移至 tests/test_blocking_live.py（W4280：與 hermetic 契約閘分離）。
