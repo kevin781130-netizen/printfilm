@@ -97,6 +97,22 @@ def _shot_url(root: Path, project_id: int, path: Path) -> str:
     return f"/static/generated/p{pid}/{path.name}"
 
 
+_REF_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+_REF_KEYWORDS = ("sheet", "head", "ref", "turnaround")
+
+
+def character_refs(root: Path, project_id: int) -> list[dict[str, str]]:
+    """W4140：專案目錄內的三視圖／參考圖。檔名含關鍵字（sheet/head/ref/turnaround）優先；
+    無關鍵字命中時退回全部圖片（向後相容：不影響 status 既有欄位）。"""
+    d = project_dir(root, project_id)
+    pid = int(project_id)
+    if not d.is_dir():
+        return []
+    files = [p for p in sorted(d.iterdir()) if p.is_file() and p.suffix.lower() in _REF_EXTS]
+    keyed = [p for p in files if any(k in p.stem.lower() for k in _REF_KEYWORDS)]
+    return [{"label": p.stem, "url": f"{_URL.format(pid=pid)}/{p.name}"} for p in (keyed or files)]
+
+
 def status(root: Path, project_id: int) -> dict[str, Any]:
     shots: dict[int, tuple[float, Path]] = {}
     for n, p in _scan_shot_files(root, project_id).items():
@@ -110,6 +126,7 @@ def status(root: Path, project_id: int) -> dict[str, Any]:
     return {
         "generated": sorted(shots),
         "shots": [{"shot_no": n, "url": _shot_url(root, project_id, path)} for n, (_, path) in sorted(shots.items())],
+        "character_refs": character_refs(root, project_id),
         "assembled_url": asm_url if has_asm else None,
         "assembled_stale": stale,
     }
