@@ -4,7 +4,8 @@
  */
 import { canAdd, type MediaItem } from './shotMedia.ts'
 import { asEmotion, emotionFace } from './directorV7.ts'
-import { CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, type CameraAngle, type CameraMovement, type ShotSize } from './shotGrammar.ts'
+import { angleWord, moveWord } from './directorV8.ts'
+import { SHOT_SIZES, type CameraAngle, type CameraMovement, type ShotSize } from './shotGrammar.ts'
 
 export type RoleSlot = 1 | 2 | 3
 export type DialogueLine = { roleSlot: RoleSlot; text: string; voice?: string; /** W4161：台詞情緒（平靜／開心…），預設平靜。 */ emotion?: string }
@@ -47,7 +48,7 @@ export function formatH3ShotPrompt(input: H3ShotInput): string {
   const pictureOf = (c: CastRef) => images.findIndex((it) => c.urls.includes(it.url)) + 1
   const lines: string[] = [`[Shot ${input.shotNo}] ${input.narration.trim()}`]
   const cam = input.camera
-  const camParts = cam ? [cam.shotSize && SHOT_SIZES[cam.shotSize], cam.cameraAngle && `${CAMERA_ANGLES[cam.cameraAngle]}角`, cam.cameraMovement && `${CAMERA_MOVEMENTS[cam.cameraMovement]}鏡`].filter(Boolean) : []
+  const camParts = cam ? [cam.shotSize && SHOT_SIZES[cam.shotSize], cam.cameraAngle && angleWord(cam.cameraAngle), cam.cameraMovement && moveWord(cam.cameraMovement)].filter(Boolean) : []
   if (camParts.length) lines.push(`鏡位：${camParts.join('／')}`)
   images.forEach((it, i) => {
     const c = input.cast.find((x) => x.urls.includes(it.url))

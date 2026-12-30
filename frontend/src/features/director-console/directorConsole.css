@@ -1225,3 +1225,11 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-auto-shot { padding: 10px 26px; font-size: 15px; font-weight: 800; }
 .dc-strata .dc-note { text-align: left; }
 .dc-line select[data-testid='line-emotion'] { width: 104px; }
+
+/* W4166：生效 SKILL 提示詞折疊列（預設收合、一行高） */
+.dc-skill-fold { margin: 2px 0 6px; font-size: 12px; color: var(--dc-muted, #8a8f98); }
+.dc-skill-fold > summary { cursor: pointer; list-style: none; padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dc-skill-fold > summary::-webkit-details-marker { display: none; }
+.dc-skill-fold > summary::before { content: '▸ '; }
+.dc-skill-fold[open] > summary::before { content: '▾ '; }
+.dc-skill-prompt { margin: 4px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.55 ui-monospace, Consolas, monospace; background: rgba(127,127,127,.08); border-radius: 6px; color: inherit; }

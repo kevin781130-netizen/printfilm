@@ -110,9 +110,12 @@ test('fit: respects per-shot caps — image cap 9 and total cap 12 — and repor
   assert.equal(part.media['shot-1'].filter((m) => m.origin === 'character_auto').length, 1)
 })
 
-test('mediaToPlanRefs: auto → character_refs, manual images → refs, audio/video excluded', () => {
+test('mediaToPlanRefs: auto → character_refs, manual images → refs, /static audio/video → audio/video refs (W4166)', () => {
   const items = [{ ...img(1, 'character_auto'), url: '/static/c1.png' }, img(2), aud(1), vid(1)]
-  assert.deepEqual(mediaToPlanRefs(items), { characterRefs: ['/static/c1.png'], refs: ['/static/i2.png'] })
+  const out = mediaToPlanRefs(items)
+  assert.deepEqual([out.characterRefs, out.refs], [['/static/c1.png'], ['/static/i2.png']])
+  assert.deepEqual(out.audioRefs, ['/static/a1.wav'])
+  assert.deepEqual(out.videoRefs, ['/static/v1.mp4'])
 })
 
 test('prefill: fills the four params from keywords, stable per index', () => {

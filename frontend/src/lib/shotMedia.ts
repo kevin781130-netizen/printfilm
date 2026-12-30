@@ -83,9 +83,13 @@ export function fitCharacterRefs(media: ShotMediaMap, shots: readonly DirectorSh
   return { media: next, skippedEmpty, skippedFull, fittedShots }
 }
 
-/** 單鏡素材 → /plan 請求：自動角色槽走 character_refs（排最前）、手動圖片走 refs；音訊／視頻目前後端契約未收，不送。 */
-export function mediaToPlanRefs(items: readonly MediaItem[]): { characterRefs: string[]; refs: string[] } {
+/** 單鏡素材 → /plan 請求：自動角色槽走 character_refs（排最前）、手動圖片走 refs；
+ *  W4166：音訊／影片依格子順序走 audio_refs／video_refs（只送 /static，本機占位 blob 不送）。 */
+export function mediaToPlanRefs(items: readonly MediaItem[]): { characterRefs: string[]; refs: string[]; audioRefs: string[]; videoRefs: string[] } {
+  const urls = (kind: MediaKind) => items.filter((it) => it.kind === kind && it.url.startsWith('/static/')).map((it) => it.url)
   return {
+    audioRefs: urls('audio'),
+    videoRefs: urls('video'),
     characterRefs: items.filter((it) => it.url.startsWith('/static/') && it.kind === 'image' && it.origin === 'character_auto').map((it) => it.url),
     refs: items.filter((it) => it.url.startsWith('/static/') && it.kind === 'image' && it.origin === 'manual').map((it) => it.url),
   }
