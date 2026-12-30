@@ -51,6 +51,7 @@ import PrepDrawer from './PrepDrawer'
 import ShotStage from './ShotStage'
 import GlobalBar from './GlobalBar'
 import BeatTablePanel from './BeatTablePanel'
+import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
@@ -58,6 +59,8 @@ import { assembleDirector, fetchDirectorStatus, planDirectorShots, type Director
 import { effectiveSelections } from '../../lib/modelOptions'
 import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, type AudioMode, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
+import { DEMO_SCRIPT_LINES, addCast, bindScriptToShots, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
+import type { MediaSuggestion } from './ShotMediaStrip'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -72,6 +75,8 @@ export default function DirectorConsolePage() {
   const [barOpen, setBarOpen] = useState(false)
   const [shotMedia, setShotMedia] = useState<ShotMediaMap>({})
   const [fitMessage, setFitMessage] = useState<string | null>(null)
+  const [advOpen, setAdvOpen] = useState(false)
+  const [cast, setCast] = useState<CastSlot[]>([])
   const [script, setScript] = useState(SAMPLE_SCRIPT)
   const [shots, setShots] = useState<DirectorShot[]>(() => prefillShotParams(parseDirectorScript(SAMPLE_SCRIPT)))
   const [locked, setLocked] = useState(false)
@@ -145,8 +150,15 @@ export default function DirectorConsolePage() {
     if (v == null || dirtyRef.current || shotLoadRef.current === 'loaded') return
     const cards = shotsFromStatus(v)
     if (!cards.length) return
-    setShots(prefillShotParams(cards))
-    setScript(shotsToScriptText(cards))
+    if (cards.every((c) => isPlaceholderNarration(c.narration))) {
+      // 後端只有「既有成果鏡 N」空殼標題：綁上《深夜便利店》示範腳本，讓自動拆鏡與預填一眼可見。
+      const lines = DEMO_SCRIPT_LINES.slice(0, cards.length)
+      setShots(bindScriptToShots(cards, lines.join('\n')))
+      setScript(lines.join('\n'))
+    } else {
+      setShots(prefillShotParams(cards))
+      setScript(shotsToScriptText(cards))
+    }
     setStatusShots(true)
   }, [])
 
@@ -190,7 +202,7 @@ export default function DirectorConsolePage() {
           shots, mode: outputMode, refCap,
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
-          characterRefs: effectiveCharacterRefs, extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
+          characterRefs: castUrls, extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
         })
       : null
     if (!req) { setPlanStatus('failed'); return }
@@ -232,6 +244,8 @@ export default function DirectorConsolePage() {
     setModelError(null)
     setShotMedia({})
     setFitMessage(null)
+    setCast([])
+    setAdvOpen(false)
     setPrepOpen(true)
     setBarOpen(false)
   }, [projectId])
@@ -417,9 +431,14 @@ export default function DirectorConsolePage() {
     setShotMedia((cur) => { const { [id]: _drop, ...rest } = cur; void _drop; return rest })
   }
   const onNarration = (id: string, text: string) => syncScript(shots.map((row) => (row.id === id ? { ...row, narration: text } : row)))
-  const onAutoSplit = () => editShots(mergeParsedShots(shots, parseDirectorScript(script), beats))
+  const onAutoSplit = () => editShots(bindScriptToShots(shots, script, beats))
+  const onDemo = () => {
+    const text = DEMO_SCRIPT_LINES.join('\n')
+    editScript(text)
+    editShots(bindScriptToShots(shots, text, beats))
+  }
   const onFitAll = () => {
-    const res = fitCharacterRefs(shotMedia, shots, effectiveCharacterRefs)
+    const res = fitCharacterRefs(shotMedia, shots, castUrls)
     setShotMedia(res.media)
     const parts = [`已貼合 ${res.fittedShots} 鏡`]
     if (res.skippedEmpty.length) parts.push(`${res.skippedEmpty.length} 個空鏡不放角色圖`)
@@ -480,11 +499,20 @@ export default function DirectorConsolePage() {
 
   const audioMode = normalizeAudioMode(audioModeRaw, outputMode)
   const effectiveCharacterRefs = dirStatus?.character_refs?.length ? dirStatus.character_refs : characterRefs
+  const refsKey = effectiveCharacterRefs.join('|')
+  useEffect(() => {
+    setCast((cur) => syncPrimaryCast(cur, refsKey ? refsKey.split('|') : []))
+  }, [refsKey])
+  const castUrls = castRefUrls(cast)
 
   const shotRows = shots.filter((row) => row.selected).map((row) => ({ shotNo: row.shot_no, title: row.narration, ready: dirStatus?.generated.includes(row.shot_no) ?? false }))
   const lockedCount = turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length
   const sourceNote = backendLoaded ? ' ｜ 後端鏡頭' : statusShots ? ' ｜ 成果鏡頭（production 不可用）' : backendError ? ' ｜ 後端鏡頭載入失敗，顯示本機範例' : ' ｜ 本機範例'
-  const prepSummary = `腳本 ${active.length} 鏡 ${formatDuration(totalDuration(active))} ｜ 角色參考 ${effectiveCharacterRefs.length} 張${sourceNote}${dirty ? ' ｜ 未存檔' : ''}`
+  const suggestions: MediaSuggestion[] = [
+    ...castUrls.map((url, i) => ({ kind: 'image' as const, url, label: `角色圖 ${i + 1}` })),
+    ...(dirStatus?.shots ?? []).map((sh) => ({ kind: 'video' as const, url: sh.url, label: `鏡 ${sh.shot_no} 成果` })),
+  ]
+  const prepSummary = `腳本 ${active.length} 鏡 ${formatDuration(totalDuration(active))} ｜ 角色 ${cast.filter((c) => c.enabled).length} 位／${castUrls.length} 張${sourceNote}${dirty ? ' ｜ 未存檔' : ''}`
 
   return (
     <AppShell active={undefined} wide flush hideFooter>
@@ -506,11 +534,38 @@ export default function DirectorConsolePage() {
             <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={modelOpen} onClick={() => setModelOpen((v) => !v)} data-testid="model-settings-toggle">
               模型自選設定
             </button>
+            <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={advOpen} onClick={() => setAdvOpen((v) => !v)} data-testid="advanced-toggle">
+              進階
+            </button>
           </div>
         </header>
 
         <main className="dc-body" aria-label="導演工作台">
           {modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} />}
+          <section className="pf-card dc-adv-panel" aria-label="進階設定" hidden={!advOpen} data-testid="advanced-panel">
+            <GateStatusPanel title="確認腳本與分鏡" blockers={step1Blockers(gate)} />
+            <TurnaroundPreviewPanel
+              projectId={projectId}
+              locked={locked}
+              onToggleLock={() => setLocked((value) => !value)}
+              lockedAssetIds={Object.keys(turnaroundLocks)}
+              statusRefs={dirStatus?.character_refs}
+              onCharacterRefs={(pid, urls) => {
+                if (pid === projectIdRef.current) setCharacterRefs(urls)
+              }}
+              onCharactersLoaded={(pid, ids) => {
+                if (pid === projectIdRef.current) setTurnaroundIds(ids)
+              }}
+              onBackendLocked={(pid, assetId, hash) => {
+                if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withTurnaroundLock(cur, assetId, hash))
+              }}
+              onTurnaroundInvalidated={(pid, assetId) => {
+                if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
+              }}
+            />
+            <CastLockPanel refCap={refCap} onRefCap={changeRefCap} refmod={refmod} onRefmod={setRefmod} lockedRefCount={castUrls.length} />
+            <BeatTablePanel beats={beats} shots={shots} />
+          </section>
           <PrepDrawer
             open={prepOpen}
             onToggle={() => setPrepOpen((v) => !v)}
@@ -518,36 +573,21 @@ export default function DirectorConsolePage() {
             script={script}
             onScript={editScriptText}
             onSplit={onAutoSplit}
-            characterRefs={effectiveCharacterRefs}
+            onDemo={onDemo}
             onFit={onFitAll}
+            canFit={castUrls.length > 0}
             fitMessage={fitMessage}
             confirmed={shotsConfirmedFp === shotsFingerprint(shots)}
             canConfirm={shots.length > 0 && active.length > 0}
             onConfirm={() => { setShotsConfirmedFp(shotsFingerprint(shots)); setPrepOpen(false) }}
-            gate={<GateStatusPanel title="確認腳本與分鏡" blockers={step1Blockers(gate)} />}
-            advanced={
-              <>
-                <TurnaroundPreviewPanel
-                  projectId={projectId}
-                  locked={locked}
-                  onToggleLock={() => setLocked((value) => !value)}
-                  lockedAssetIds={Object.keys(turnaroundLocks)}
-                  statusRefs={dirStatus?.character_refs}
-                  onCharacterRefs={(pid, urls) => {
-                    if (pid === projectIdRef.current) setCharacterRefs(urls)
-                  }}
-                  onCharactersLoaded={(pid, ids) => {
-                    if (pid === projectIdRef.current) setTurnaroundIds(ids)
-                  }}
-                  onBackendLocked={(pid, assetId, hash) => {
-                    if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withTurnaroundLock(cur, assetId, hash))
-                  }}
-                  onTurnaroundInvalidated={(pid, assetId) => {
-                    if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
-                  }}
-                />
-                <CastLockPanel refCap={refCap} onRefCap={changeRefCap} refmod={refmod} onRefmod={setRefmod} lockedRefCount={effectiveCharacterRefs.length} />
-              </>
+            cast={
+              <CastRow
+                cast={cast}
+                onToggle={(id, enabled) => setCast((cur) => setCastField(cur, id, { enabled }))}
+                onField={(id, patch) => setCast((cur) => setCastField(cur, id, patch))}
+                onAdd={() => setCast((cur) => addCast(cur))}
+                onRemove={(id) => setCast((cur) => removeCast(cur, id))}
+              />
             }
           />
           <ShotStage
@@ -561,11 +601,8 @@ export default function DirectorConsolePage() {
             onRemove={onRemoveShot}
             onAdd={onAddShot}
             onMedia={onMedia}
+            suggestions={suggestions}
           />
-          <details className="pf-card dc-fold">
-            <summary>節拍表與鏡位追溯</summary>
-            <BeatTablePanel beats={beats} shots={shots} />
-          </details>
         </main>
 
         <GlobalBar

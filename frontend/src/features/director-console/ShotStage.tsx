@@ -4,7 +4,7 @@ import {
   CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, asCameraAngle, asCameraMovement, asShotSize, type BeatTable,
 } from '../../lib/shotGrammar'
 import type { ShotMediaMap, MediaItem } from '../../lib/shotMedia'
-import ShotMediaStrip from './ShotMediaStrip'
+import ShotMediaStrip, { type MediaSuggestion } from './ShotMediaStrip'
 
 type GrammarPatch = Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>
 
@@ -19,18 +19,19 @@ type Props = {
   onRemove: (id: string) => void
   onAdd: () => void
   onMedia: (id: string, items: MediaItem[]) => void
+  suggestions?: MediaSuggestion[]
 }
 
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia }: Props) {
+export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, suggestions }: Props) {
   const beatReady = beats.status === 'ready'
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
       <div className="dc-board-head">
         <h2>分鏡主舞台</h2>
-        <p>每張卡只放四枚鏡位參數與已放入的參考素材；預填值是範例，改過的欄位不會再被覆蓋。</p>
+        <p>每鏡可直接改腳本與四個鏡位參數（虛線＝自動預填，改過就不再被覆蓋）。</p>
       </div>
       <ol className="dc-shot-grid">
         {shots.map((shot) => (
@@ -80,7 +81,7 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
                 </select>
               </label>
             </div>
-            <ShotMediaStrip shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} />
+            <ShotMediaStrip shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} suggestions={suggestions} />
           </li>
         ))}
         <li className="dc-shot-add">

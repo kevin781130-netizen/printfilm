@@ -1,92 +1,103 @@
 import { useState } from 'react'
-import { Lock, Plus, X } from 'lucide-react'
+import { Lock, Music2, Plus, X } from 'lucide-react'
 import { MEDIA_KIND_LABELS, MEDIA_LIMITS, addMedia, canAdd, countMedia, removeMedia, type MediaItem, type MediaKind } from '../../lib/shotMedia'
+
+export type MediaSuggestion = { kind: MediaKind; url: string; label: string }
 
 type Props = {
   shotNo: number
   items: MediaItem[]
   onChange: (items: MediaItem[]) => void
+  /** 點選即可加入的既有素材（角色鎖臉圖、各鏡成果影片）。 */
+  suggestions?: MediaSuggestion[]
 }
 
-const KINDS: { kind: MediaKind; hint: string; placeholder: string }[] = [
-  { kind: 'image', hint: '角色、場景、道具、風格參考', placeholder: '/static/…/scene.png' },
-  { kind: 'audio', hint: '供該鏡對嘴／音效參考（整片配樂請在底部設定）', placeholder: '/static/…/voice.wav' },
-  { kind: 'video', hint: '動作示範、運鏡參考', placeholder: '/static/…/move.mp4' },
-]
+const shortName = (url: string) => (url.split('?')[0].split('/').pop() || url).replace(/\.[a-z0-9]+$/i, '').slice(0, 8)
+const KIND_ORDER: MediaKind[] = ['image', 'audio', 'video']
 
-/** 即夢風單鏡多模態參考條：只畫已放入的素材縮圖＋「+ 素材 (n/12)」；點開才分圖／音／影三類。 */
-export default function ShotMediaStrip({ shotNo, items, onChange }: Props) {
+function Thumb({ item }: { item: MediaItem }) {
+  if (item.kind === 'image') return <img src={item.url} alt={item.label} loading="lazy" />
+  if (item.kind === 'video') return <video src={`${item.url}#t=0.1`} preload="metadata" muted playsInline aria-label={item.label} />
+  return <span className="dc-tile-audio"><Music2 size={18} aria-hidden /><small>{shortName(item.url)}</small></span>
+}
+
+/** 單鏡參考素材列：純視覺小縮圖往右排開，最右邊一格 + （n/12）；單類或合計滿額時鎖死。 */
+export default function ShotMediaStrip({ shotNo, items, onChange, suggestions = [] }: Props) {
   const [open, setOpen] = useState(false)
-  const [drafts, setDrafts] = useState<Record<MediaKind, string>>({ image: '', audio: '', video: '' })
+  const [kind, setKind] = useState<MediaKind>('image')
+  const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
   const counts = countMedia(items)
   const full = counts.total >= MEDIA_LIMITS.total
 
-  const add = (kind: MediaKind) => {
-    const url = drafts[kind].trim()
-    if (!url) return
-    const res = addMedia(items, { id: `m-${shotNo}-${kind}-${Date.now().toString(36)}-${items.length}`, kind, url, origin: 'manual', label: url.split('/').pop() || url })
-    if (!res.ok) { setError(res.reason ?? '無法新增'); return }
+  const push = (k: MediaKind, url: string) => {
+    const res = addMedia(items, { id: `m-${shotNo}-${k}-${Date.now().toString(36)}-${items.length}`, kind: k, url, origin: 'manual', label: shortName(url) })
+    if (!res.ok) { setError(res.reason ?? '無法新增'); return false }
     setError(null)
-    setDrafts((d) => ({ ...d, [kind]: '' }))
     onChange(res.items)
+    return true
   }
+  const addDraft = () => {
+    const url = draft.trim()
+    if (url && push(kind, url)) setDraft('')
+  }
+  const picks = suggestions.filter((s) => s.kind === kind && !items.some((it) => it.url === s.url))
 
   return (
-    <div className="dc-media" data-testid={`media-strip-${shotNo}`}>
-      <div className="dc-media-row">
-        <ul className="dc-media-thumbs" aria-label={`鏡 ${shotNo} 已放入素材`}>
-          {items.map((it) => (
-            <li key={it.id} className={it.origin === 'character_auto' ? 'is-auto' : undefined} title={`${MEDIA_KIND_LABELS[it.kind]}：${it.url}`}>
-              {it.kind === 'image' ? <img src={it.url} alt={it.label} loading="lazy" /> : <span className="dc-media-kind">{it.kind === 'audio' ? '音' : '影'}</span>}
-              {it.origin === 'character_auto' && <span className="dc-media-badge" data-testid="auto-badge"><Lock size={10} aria-hidden /> 鎖臉</span>}
-            </li>
-          ))}
-          {items.length === 0 && <li className="dc-media-empty">尚無參考素材</li>}
-        </ul>
-        <button type="button" className="pf-btn pf-btn-ghost dc-media-add" aria-expanded={open} onClick={() => setOpen((v) => !v)} data-testid={`media-add-${shotNo}`}>
-          <Plus size={14} aria-hidden /> 素材 ({counts.total}/{MEDIA_LIMITS.total})
-        </button>
-      </div>
-      {open && (
-        <div className="dc-media-pop" role="dialog" aria-label={`鏡 ${shotNo} 參考素材`} data-testid={`media-pop-${shotNo}`}>
-          <div className="dc-media-pop-head">
-            <strong>參考素材 {counts.total}/{MEDIA_LIMITS.total}</strong>
-            <button type="button" className="dc-media-close" aria-label="關閉素材面板" onClick={() => setOpen(false)}><X size={16} aria-hidden /></button>
+    <div className="dc-strip" data-testid={`media-strip-${shotNo}`}>
+      <ul className="dc-strip-tiles" aria-label={`鏡 ${shotNo} 參考素材`}>
+        {items.map((it) => (
+          <li key={it.id} className={`dc-tile${it.origin === 'character_auto' ? ' is-auto' : ''}`} data-kind={it.kind} title={MEDIA_KIND_LABELS[it.kind]}>
+            <Thumb item={it} />
+            <span className="dc-tile-badge" data-testid={it.origin === 'character_auto' ? 'auto-badge' : undefined}>
+              {it.origin === 'character_auto' ? '鎖臉' : it.kind === 'video' ? '影' : it.kind === 'audio' ? '音' : '圖'}
+            </span>
+            <button type="button" className="dc-tile-x" aria-label={`移除 ${it.label}`} onClick={() => { setError(null); onChange(removeMedia(items, it.id)) }}><X size={11} aria-hidden /></button>
+          </li>
+        ))}
+        <li className="dc-tile-plus-wrap">
+          <button
+            type="button"
+            className={`dc-tile dc-tile-plus${full ? ' is-full' : ''}`}
+            disabled={full}
+            aria-expanded={open && !full}
+            aria-label={full ? `素材已滿 ${counts.total}/${MEDIA_LIMITS.total}` : `新增素材 ${counts.total}/${MEDIA_LIMITS.total}`}
+            title={full ? `已達 MiniMax-H3 單鏡上限 ${MEDIA_LIMITS.total}（圖＋音＋影合計），移除任一素材即可解鎖。` : undefined}
+            onClick={() => setOpen((v) => !v)}
+            data-testid={`media-add-${shotNo}`}
+          >
+            {full ? <><Lock size={16} aria-hidden /><small data-testid="media-full">{counts.total}/{MEDIA_LIMITS.total} 已滿</small></> : <><Plus size={20} aria-hidden /><small>{counts.total}/{MEDIA_LIMITS.total}</small></>}
+          </button>
+        </li>
+      </ul>
+      {open && !full && (
+        <div className="dc-menu" role="dialog" aria-label={`鏡 ${shotNo} 加入素材`} data-testid={`media-pop-${shotNo}`}>
+          <div className="dc-menu-kinds" role="radiogroup" aria-label="素材類型">
+            {KIND_ORDER.map((k) => {
+              const gate = canAdd(items, k)
+              return (
+                <button key={k} type="button" role="radio" aria-checked={kind === k} className={kind === k ? 'is-active' : undefined} disabled={!gate.ok} title={gate.reason} data-testid={`kind-${k}`} onClick={() => { setKind(k); setError(null) }}>
+                  {MEDIA_KIND_LABELS[k]} {counts[k]}/{MEDIA_LIMITS[k]}{!gate.ok && <Lock size={12} aria-hidden />}
+                </button>
+              )
+            })}
           </div>
-          {full && <p className="dc-note is-warn" role="status" data-testid="media-full">已達 MiniMax-H3 單鏡上限 {MEDIA_LIMITS.total}（圖＋音＋影合計），所有「＋」已鎖定；移除任一素材即可解鎖。</p>}
-          {KINDS.map(({ kind, hint, placeholder }) => {
-            const gate = canAdd(items, kind)
-            const mine = items.filter((it) => it.kind === kind)
-            return (
-              <section key={kind} className="dc-media-sec" data-kind={kind}>
-                <h4>{MEDIA_KIND_LABELS[kind]} <span data-testid={`count-${kind}`}>{counts[kind]}/{MEDIA_LIMITS[kind]}</span></h4>
-                <p className="dc-hint">{hint}</p>
-                <ul className="dc-media-list">
-                  {mine.map((it) => (
-                    <li key={it.id}>
-                      <span className="dc-media-name" title={it.url}>{it.origin === 'character_auto' ? '🔒 ' : ''}{it.label}</span>
-                      <button type="button" aria-label={`移除 ${it.label}`} onClick={() => { setError(null); onChange(removeMedia(items, it.id)) }}><X size={14} aria-hidden /></button>
-                    </li>
-                  ))}
-                </ul>
-                <div className="dc-media-input">
-                  <input
-                    value={drafts[kind]}
-                    placeholder={placeholder}
-                    aria-label={`${MEDIA_KIND_LABELS[kind]}位址`}
-                    disabled={!gate.ok}
-                    onChange={(e) => setDrafts((d) => ({ ...d, [kind]: e.target.value }))}
-                    onKeyDown={(e) => { if (e.key === 'Enter') add(kind) }}
-                  />
-                  <button type="button" className="pf-btn pf-btn-ghost" disabled={!gate.ok} title={gate.reason} aria-label={`新增${MEDIA_KIND_LABELS[kind]}`} data-testid={`plus-${kind}`} onClick={() => add(kind)}>
-                    {gate.ok ? <Plus size={14} aria-hidden /> : <Lock size={14} aria-hidden />}
+          {kind === 'audio' && <p className="dc-hint">音訊供該鏡對嘴／音效；整片配樂請在底部設定。</p>}
+          {picks.length > 0 && (
+            <ul className="dc-menu-picks" aria-label="可直接加入">
+              {picks.map((s) => (
+                <li key={s.url}>
+                  <button type="button" onClick={() => push(s.kind, s.url)} title={s.label} aria-label={`加入 ${s.label}`}>
+                    {s.kind === 'image' ? <img src={s.url} alt={s.label} /> : s.kind === 'video' ? <video src={`${s.url}#t=0.1`} preload="metadata" muted /> : <Music2 size={18} aria-hidden />}
                   </button>
-                </div>
-                {!gate.ok && !full && <p className="dc-note is-warn">{gate.reason}</p>}
-              </section>
-            )
-          })}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="dc-menu-input">
+            <input value={draft} placeholder="貼上 /static/… 網址" aria-label={`${MEDIA_KIND_LABELS[kind]}位址`} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addDraft() }} />
+            <button type="button" className="pf-btn pf-btn-lime" onClick={addDraft} data-testid="menu-add">加入</button>
+          </div>
           {error && <p className="dc-note is-error" role="alert">{error}</p>}
         </div>
       )}

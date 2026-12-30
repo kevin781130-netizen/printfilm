@@ -63,11 +63,11 @@ test('fit: fills character auto slots at front (max 3), never overwrites manual'
   const manual = [img(1), img(2)]
   const res = fitCharacterRefs({ 'shot-1': manual }, shots, ['/static/c1.png', '/static/c2.png', '/static/c3.png', '/static/c4.png'])
   const s1 = res.media['shot-1']
-  assert.equal(s1.length, 5)
-  assert.deepEqual(s1.slice(0, 3).map((m) => m.origin), ['character_auto', 'character_auto', 'character_auto'])
-  assert.deepEqual(s1.slice(3).map((m) => m.id), ['i1', 'i2'])
+  assert.equal(s1.length, 6)
+  assert.deepEqual(s1.slice(0, 4).map((m) => m.origin), ['character_auto', 'character_auto', 'character_auto', 'character_auto'])
+  assert.deepEqual(s1.slice(4).map((m) => m.id), ['i1', 'i2'])
   assert.equal(s1.filter((m) => m.origin === 'manual').length, 2)
-  assert.equal(res.media['shot-2'].length, 3)
+  assert.equal(res.media['shot-2'].length, 4)
 })
 
 test('fit: idempotent and replaces stale auto refs only', () => {

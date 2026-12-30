@@ -53,48 +53,78 @@ async function mountStrip(h, initial) {
   const { default: Strip } = await h.server.ssrLoadModule('/src/features/director-console/ShotMediaStrip.tsx')
   const Wrap = () => { const [items, setItems] = useState(initial); return createElement(Strip, { shotNo: 1, items, onChange: setItems }) }
   await act(async () => h.root.render(createElement(Wrap)))
-  await click(h.dom, document.querySelector('[data-testid="media-add-1"]'))
+  const plus = document.querySelector('[data-testid="media-add-1"]')
+  if (!plus.disabled) await click(h.dom, plus)
 }
 
-test('H3 素材條：卡片只顯示已放入素材與「+ 素材 (n/12)」，不畫空方格', async () => {
+const tilesOf = () => [...document.querySelectorAll('.dc-strip-tiles > li.dc-tile')]
+const plusBtn = () => document.querySelector('[data-testid="media-add-1"]')
+const kindBtn = (k) => document.querySelector(`[data-testid="kind-${k}"]`)
+
+test('V2 素材列：純視覺縮圖往右排、最右一格 + (n/12)，沒有文字清單', async () => {
   const h = await harness()
   try {
-    await mountStrip(h, [item('image', 1, 'character_auto'), item('image', 2)])
-    const btn = document.querySelector('[data-testid="media-add-1"]')
-    assert.match(btn.textContent, /素材 \(2\/12\)/)
-    assert.equal(document.querySelectorAll('.dc-media-thumbs li').length, 2)
-    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, 1, '只有自動角色槽有鎖臉徽章')
-    assert.ok(document.querySelector('[data-testid="media-pop-1"]'), '點開才有三類面板')
-    assert.equal(document.querySelector('[data-testid="count-image"]').textContent, '2/9')
-    assert.equal(document.querySelector('[data-testid="count-audio"]').textContent, '0/3')
-    assert.equal(document.querySelector('[data-testid="count-video"]').textContent, '0/3')
+    await mountStrip(h, [item('image', 1, 'character_auto'), item('image', 2), item('video', 1), item('audio', 1)])
+    assert.equal(tilesOf().length, 4)
+    assert.match(plusBtn().textContent, /4\/12/)
+    const lis = [...document.querySelectorAll('.dc-strip-tiles > li')]
+    assert.equal(lis[lis.length - 1].contains(plusBtn()), true, '+ 在最右邊')
+    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, 1)
+    assert.equal(document.querySelectorAll('.dc-strip img').length, 2)
+    assert.equal(document.querySelectorAll('.dc-strip video').length, 1)
+    assert.ok(document.querySelector('.dc-tile-audio'))
+    assert.ok(!document.querySelector('.dc-media-list'), '不再有文字列表')
+    assert.ok(!document.body.textContent.includes('image1'), '不顯示長檔名文字行')
+    assert.ok(document.querySelector('[data-testid="media-pop-1"]'), '點 + 開精簡選單')
+    await click(h.dom, document.querySelector('button[aria-label="移除 image2"]'))
+    assert.equal(tilesOf().length, 3)
   } finally { await h.cleanup() }
 })
 
-test('H3 素材條：圖 9/9 只鎖圖；音 3/3 只鎖音；影 3/3 只鎖影', async () => {
+test('V2 素材列：點 + 選單可貼網址加入，往右新增縮圖', async () => {
+  const h = await harness()
+  try {
+    await mountStrip(h, [])
+    await setValue(h.dom, document.querySelector('.dc-menu-input input'), '/static/x/a.png')
+    await click(h.dom, document.querySelector('[data-testid="menu-add"]'))
+    assert.equal(tilesOf().length, 1)
+    assert.match(plusBtn().textContent, /1\/12/)
+    await setValue(h.dom, document.querySelector('.dc-menu-input input'), 'https://evil/x.png')
+    await click(h.dom, document.querySelector('[data-testid="menu-add"]'))
+    assert.equal(tilesOf().length, 1)
+    assert.ok(document.querySelector('.dc-menu [role="alert"]'))
+  } finally { await h.cleanup() }
+})
+
+test('V2 素材列：圖 9/9 只鎖圖；音 3/3 只鎖音；影 3/3 只鎖影', async () => {
   for (const [kind, n, others] of [['image', 9, ['audio', 'video']], ['audio', 3, ['image', 'video']], ['video', 3, ['image', 'audio']]]) {
     const h = await harness()
     try {
       await mountStrip(h, Array.from({ length: n }, (_, i) => item(kind, i + 1)))
-      assert.equal(document.querySelector(`[data-testid="plus-${kind}"]`).disabled, true, `${kind} locked`)
-      for (const o of others) assert.equal(document.querySelector(`[data-testid="plus-${o}"]`).disabled, false, `${o} stays open`)
-      assert.ok(!document.querySelector('[data-testid="media-full"]'))
+      assert.equal(kindBtn(kind).disabled, true, `${kind} locked`)
+      for (const o of others) assert.equal(kindBtn(o).disabled, false, `${o} stays open`)
+      assert.equal(plusBtn().disabled, false, '單類滿額時 + 仍可用於其他類型')
     } finally { await h.cleanup() }
   }
 })
 
-test('H3 素材條：合計 12 時所有 + 鎖死並提示 MiniMax-H3 上限，移除一項即解鎖', async () => {
+test('V2 素材列：合計 12 時最右 + 鎖死變灰並標「12/12 已滿」，移除一項即解鎖', async () => {
   const h = await harness()
   try {
     const items = [...[1, 2, 3, 4, 5, 6].map((i) => item('image', i)), ...[1, 2, 3].map((i) => item('audio', i)), ...[1, 2, 3].map((i) => item('video', i))]
-    await mountStrip(h, items)
-    for (const k of ['image', 'audio', 'video']) assert.equal(document.querySelector(`[data-testid="plus-${k}"]`).disabled, true, k)
-    assert.match(document.querySelector('[data-testid="media-full"]').textContent, /MiniMax-H3[\s\S]*12/)
-    assert.match(document.querySelector('[data-testid="media-add-1"]').textContent, /12\/12/)
+    const { default: Strip } = await h.server.ssrLoadModule('/src/features/director-console/ShotMediaStrip.tsx')
+    const Wrap = () => { const [it, setIt] = useState(items); return createElement(Strip, { shotNo: 1, items: it, onChange: setIt }) }
+    await act(async () => h.root.render(createElement(Wrap)))
+    assert.equal(plusBtn().disabled, true)
+    assert.match(plusBtn().textContent, /12\/12 已滿/)
+    assert.match(plusBtn().title, /MiniMax-H3/)
+    assert.equal(tilesOf().length, 12)
     await click(h.dom, document.querySelector('button[aria-label="移除 image1"]'))
-    assert.equal(document.querySelector('[data-testid="plus-image"]').disabled, false)
-    assert.equal(document.querySelector('[data-testid="plus-audio"]').disabled, true, '音訊仍 3/3')
-    assert.ok(!document.querySelector('[data-testid="media-full"]'))
+    assert.equal(plusBtn().disabled, false)
+    assert.match(plusBtn().textContent, /11\/12/)
+    await click(h.dom, plusBtn())
+    assert.equal(kindBtn('audio').disabled, true, '音訊仍 3/3')
+    assert.equal(kindBtn('image').disabled, false)
   } finally { await h.cleanup() }
 })
 
@@ -109,22 +139,72 @@ async function mountPage(h) {
     createElement(I18nProvider, null, createElement(Routes, null, createElement(Route, { path: '/drama/projects/:projectId/director-console', element: createElement(Page) }))))))
 }
 
-test('H3 頁面：一鍵貼合把 status 的 character_refs 鎖入每鏡第 1～3 格，並顯示鎖臉徽章與頭肩／三視圖標籤', async () => {
+test('V2 頁面：角色 1 取後端頭肩＋三視圖；一鍵貼合每鏡 2 張，重按不堆疊', async () => {
   const h = await harness(fetchStatus)
   try {
     await mountPage(h)
-    await h.waitFor(() => document.querySelectorAll('[data-testid="cast-thumbs"] li').length === 2, 'status character refs')
-    const labels = [...document.querySelectorAll('[data-testid="cast-thumbs"] li')].map((li) => li.textContent)
-    assert.deepEqual(labels, ['三視圖', '頭肩鎖臉'])
-    assert.match(document.querySelector('[data-testid="fit-all"]').textContent, /一鍵貼合全鏡（鎖入第 1～3 格）/)
+    await h.waitFor(() => document.querySelectorAll('[data-testid="cast-card"] img').length === 2, 'cast refs')
+    const card = document.querySelector('[data-testid="cast-card"]')
+    assert.deepEqual([...card.querySelectorAll('.dc-cast-slot span')].map((x) => x.textContent), ['頭肩', '三視圖'])
+    assert.match(document.querySelector('[data-testid="fit-all"]').textContent, /一鍵貼合全鏡/)
     const cards = document.querySelectorAll('[data-testid="shot-card"]')
-    assert.ok(cards.length >= 2)
-    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, 0)
     await click(h.dom, document.querySelector('[data-testid="fit-all"]'))
-    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, cards.length * 2, '每鏡 2 張角色參考')
+    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, cards.length * 2)
     assert.match(document.querySelector('[data-testid="fit-message"]').textContent, /已貼合 \d+ 鏡/)
     await click(h.dom, document.querySelector('[data-testid="fit-all"]'))
     assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, cards.length * 2, '再按一次不堆疊')
+  } finally { await h.cleanup() }
+})
+
+test('V2 頁面：最多 3 位角色共 6 張，依勾選貼合（2／4／6）', async () => {
+  const h = await harness(fetchStatus)
+  try {
+    await mountPage(h)
+    await h.waitFor(() => document.querySelectorAll('[data-testid="cast-card"] img').length === 2, 'cast refs')
+    const cards = document.querySelectorAll('[data-testid="shot-card"]').length
+    for (let n = 2; n <= 3; n++) {
+      await click(h.dom, document.querySelector('[data-testid="add-cast"]'))
+      const card = document.querySelectorAll('[data-testid="cast-card"]')[n - 1]
+      const inputs = card.querySelectorAll('.dc-cast-slot input')
+      await setValue(h.dom, inputs[0], `/static/c${n}_head.png`)
+      await act(async () => inputs[0].dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+      const inputs2 = card.querySelectorAll('.dc-cast-slot input')
+      await setValue(h.dom, inputs2[0], `/static/c${n}_sheet.png`)
+      await act(async () => inputs2[0].dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    }
+    assert.equal(document.querySelectorAll('[data-testid="cast-card"]').length, 3)
+    assert.equal(document.querySelector('[data-testid="add-cast"]'), null, '最多 3 位')
+    await click(h.dom, document.querySelector('[data-testid="fit-all"]'))
+    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, cards * 6)
+    // 取消勾選角色 2 → 4 張
+    await click(h.dom, document.querySelectorAll('[data-testid="cast-card"] input[type=checkbox]')[1])
+    await click(h.dom, document.querySelector('[data-testid="fit-all"]'))
+    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, cards * 4)
+  } finally { await h.cleanup() }
+})
+
+test('V2 頁面：後端只有「既有成果鏡 N」空殼時自動綁上 5 鏡示範腳本與預填參數；空鏡不貼角色圖', async () => {
+  const placeholder = { ...statusBody, generated: [1, 2, 3, 4, 5], shots: [1, 2, 3, 4, 5].map((n) => ({ shot_no: n, url: `/static/g/shot_00${n}.mp4` })) }
+  const h = await harness(async (url) => String(url).includes('/api/director-workflow/status/') ? Response.json(placeholder) : new Response('{}', { status: 404 }))
+  try {
+    await mountPage(h)
+    await h.waitFor(() => document.querySelectorAll('[data-testid="shot-card"]').length === 5, '5 shot cards')
+    await h.waitFor(() => document.querySelector('[data-testid="shot-card"] .dc-card-text').value.includes('便利店'), 'demo bound')
+    const texts = [...document.querySelectorAll('[data-testid="shot-card"] .dc-card-text')].map((t) => t.value)
+    assert.ok(texts.every((t) => t.length > 15 && !t.includes('既有成果鏡')))
+    assert.equal(document.querySelector('#dc-script').value.split('\n').length, 5)
+    const sel = (i) => [...document.querySelectorAll('[data-testid="shot-card"]')[i].querySelectorAll('.dc-caps select')].map((x) => x.value)
+    assert.deepEqual(sel(0).slice(0, 3), ['wide', 'eye_level', 'static'])
+    assert.deepEqual(sel(1).slice(0, 3), ['medium_close', 'eye_level', 'push_in'])
+    assert.equal(sel(4)[2], 'pull_out')
+    assert.equal(document.querySelectorAll('[data-testid="shot-card"] video').length >= 5, true, '成果影片仍綁在對應鏡')
+    await click(h.dom, document.querySelector('[data-testid="fit-all"]'))
+    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, 4 * 2, '鏡 1 是空鏡，只貼其餘 4 鏡')
+    // 自動拆鏡按鈕：改一行腳本後綁回對應卡
+    const ta = document.querySelector('#dc-script')
+    await setValue(h.dom, ta, ta.value.replace('小雨低頭整理關東煮', '小雨低頭整理雜誌'))
+    await click(h.dom, document.querySelector('[data-testid="auto-split"]'))
+    assert.ok(document.querySelectorAll('[data-testid="shot-card"] .dc-card-text')[2].value.includes('雜誌'))
   } finally { await h.cleanup() }
 })
 
@@ -174,6 +254,7 @@ test('H3 頁面：前置抽屜可折成單行摘要；底部列預設鎖定無�
     assert.equal(bar.querySelector('[data-testid="no-subtitles"] input').checked, true)
     for (const label of ['配樂墊底', '音樂主導', '保留原聲', '靜音']) assert.ok(bar.textContent.includes(label), label)
     assert.ok(bar.querySelector('[data-testid="plan-shots"]') && bar.querySelector('[data-testid="assemble"]'))
+    assert.equal(bar.querySelector('[data-testid="bar-more"]').hidden, true, '音檔／乾跑預設收起，底部不塞輸入框')
     assert.equal(document.querySelector('[data-testid="bar-panel"]'), null, '播放器區預設收起')
     await click(h.dom, document.querySelector('[data-testid="bar-toggle"]'))
     assert.ok(document.querySelector('[data-testid="bar-panel"]'))

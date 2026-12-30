@@ -218,7 +218,8 @@ test('W4144 page: prep drawer (script+gate) / shot stage / global bar all on one
     await act(async () => confirm.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
     assert.ok(prep.textContent.includes('已定案'))
     assert.equal(prep.querySelector('#dc-prep-body').hidden, true, '定案後折成單行摘要')
-    assert.ok(prep.textContent.includes('三視圖尚未通過並鎖定'), '三視圖未鎖定仍擋下')
+    assert.ok(doc.querySelector('[data-testid="advanced-panel"]').textContent.includes('三視圖尚未通過並鎖定'), '三視圖未鎖定仍擋下（閘門收進進階）')
+    assert.equal(doc.querySelector('[data-testid="advanced-panel"]').hidden, true, '進階預設收起')
   })
 })
 

@@ -13,8 +13,8 @@ export type ShotMediaMap = Record<string, MediaItem[]>
 
 export const MEDIA_LIMITS = { image: 9, audio: 3, video: 3, total: 12 } as const
 export const MEDIA_KIND_LABELS: Record<MediaKind, string> = { image: '圖片', audio: '音頻', video: '視頻' }
-/** 一鍵貼合寫入的角色槽數（鎖入每鏡第 1～3 格）。 */
-export const CHARACTER_SLOTS = 3
+/** 一鍵貼合寫入的角色槽數（鎖入每鏡最前面（最多 3 角色共 6 張））。 */
+export const CHARACTER_SLOTS = 6
 
 export function countMedia(items: readonly MediaItem[]): { image: number; audio: number; video: number; total: number } {
   const c = { image: 0, audio: 0, video: 0, total: items.length }
@@ -54,7 +54,7 @@ export function isEmptyShot(shot: Pick<DirectorShot, 'narration' | 'visual'>): b
 export type FitResult = { media: ShotMediaMap; skippedEmpty: string[]; skippedFull: string[]; fittedShots: number }
 
 /**
- * 一鍵貼合：把角色三視圖（依序前 3 張）鎖入每鏡圖像第 1～3 格，標為 character_auto。
+ * 一鍵貼合：把勾選角色的鎖臉圖（頭肩＋三視圖，最多 6 張）鎖入每鏡最前面，標為 character_auto。
  * 先移除該鏡舊的自動槽再重寫（可重複按、不堆疊）；手動素材原封不動；空鏡不塞；永遠不超過單類與總上限。
  */
 export function fitCharacterRefs(media: ShotMediaMap, shots: readonly DirectorShot[], characterUrls: readonly string[]): FitResult {
