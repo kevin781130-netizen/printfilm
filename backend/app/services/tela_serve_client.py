@@ -216,6 +216,23 @@ class HttpTransport:
         return r.content
 
 
+def _merge_audio_refs(inputs: Sequence[str], output: str) -> None:
+    command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+    for source in inputs:
+        command.extend(("-i", source))
+    chains = [
+        f"[{index}:a:0]aformat=sample_rates=24000:channel_layouts=mono[voice{index}]"
+        for index in range(len(inputs))
+    ]
+    streams = "".join(f"[voice{index}]" for index in range(len(inputs)))
+    chains.append(f"{streams}concat=n={len(inputs)}:v=0:a=1[out]")
+    command.extend(("-filter_complex", ";".join(chains), "-map", "[out]", "-c:a", "pcm_s16le", output))
+    try:
+        subprocess.run(command, check=True, capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        raise TelaRenderError("could not merge dialogue audio") from None
+
+
 class CliTransport:
     """tela 0.6.1 CLI 傳輸層（FILMPRINT_TELA_MODE=cli）：把 /v1/videos 請求直接轉成本機 tela.exe render 呼叫。
 
@@ -225,9 +242,11 @@ class CliTransport:
 
     def __init__(self, exe: str, *, runner: Callable[..., Any] | None = None, steps: int = CLI_DEFAULT_STEPS,
                  models: str = CLI_DEFAULT_MODELS, checkpoint: str = CLI_DEFAULT_CHECKPOINT,
-                 tokenizer: str = CLI_DEFAULT_TOKENIZER, out_dir: str | None = None) -> None:
+                 tokenizer: str = CLI_DEFAULT_TOKENIZER, out_dir: str | None = None,
+                 audio_merger: Callable[[Sequence[str], str], None] | None = None) -> None:
         self._exe = str(exe)
         self._runner = runner or subprocess.run
+        self._audio_merger = audio_merger or _merge_audio_refs
         self._steps = int(steps)
         self._models = str(models)
         self._checkpoint = str(checkpoint)
@@ -250,15 +269,26 @@ class CliTransport:
                "--frames", str(int(body.get("frames", 121))),
                "--steps", str(body.get("steps", self._steps)),
                "-o", out, "--preview", "off"]
-        for r in body.get("refs") or []:
+        for r in [*(body.get("refs") or []), *(body.get("video_refs") or [])]:
             cmd += ["--ref", str(r)]
         for l in body.get("loras") or []:  # W4158：LoRA → --lora name:weight（空則不傳）
             if isinstance(l, Mapping):
                 cmd += ["--lora", f"{l.get('name', '')}:{l.get('weight', 1.0)}"]
         if body.get("seed") is not None:
             cmd += ["--seed", str(int(body["seed"]))]
+        audios = [str(audio) for audio in body.get("audio_refs") or []]
+        if len(audios) > 3:
+            raise TelaRenderError("at most three dialogue audio references are supported")
         with self._lock:
-            p = self._runner(cmd, capture_output=True)
+            if len(audios) > 1:
+                with tempfile.TemporaryDirectory(prefix="dialogue_", dir=self._out_dir) as directory:
+                    merged = os.path.join(directory, "merged.wav")
+                    self._audio_merger(audios, merged)
+                    p = self._runner([*cmd, "--audio", merged], capture_output=True)
+            else:
+                if audios:
+                    cmd += ["--audio", audios[0]]
+                p = self._runner(cmd, capture_output=True)
             rc = int(getattr(p, "returncode", 1))
             size = os.path.getsize(out) if os.path.isfile(out) else 0
         if rc != 0 or size < MIN_VIDEO_BYTES:

@@ -686,3 +686,55 @@ def test_generate_script_dialogue_emotion(monkeypatch):
     # prompt 指示含 emotion 欄位與情緒清單
     instr = _json.dumps(captured["payload"], ensure_ascii=False)
     assert "emotion" in instr and "緊張低語" in instr
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_cli_wires_audio_and_video_refs(tmp_path, count):
+    audios = [f"voice-{i}.wav" for i in range(count)]
+    merged = []
+    fake = _FakeRunner()
+
+    def merge(inputs, output):
+        assert inputs == audios
+        Path(output).write_bytes(b"merged wav")
+        merged.append(Path(output))
+
+    def run(cmd, **kwargs):
+        refs = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--ref"]
+        assert refs == ["face.png", "blocking.mp4"]
+        expected = audios[0] if count == 1 else str(merged[0])
+        assert cmd[cmd.index("--audio") + 1] == expected
+        if merged:
+            assert merged[0].is_file()
+        return fake(cmd, **kwargs)
+
+    tr = t.CliTransport("tela.exe", runner=run, audio_merger=merge, out_dir=str(tmp_path))
+    tr.post("/v1/videos", {"prompt": "p", "refs": ["face.png"], "video_refs": ["blocking.mp4"], "audio_refs": audios})
+    assert len(merged) == int(count > 1)
+    assert not any(path.exists() for path in merged)
+
+def test_cli_default_audio_merger_concatenates_pcm_in_order(tmp_path):
+    import struct
+    import wave
+
+    sources = []
+    for index, sample in enumerate((1111, -2222)):
+        path = tmp_path / f"role {index}.wav"
+        with wave.open(str(path), "wb") as stream:
+            stream.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+            stream.writeframes(struct.pack("<h", sample) * 240)
+        sources.append(str(path))
+
+    fake = _FakeRunner()
+
+    def run(cmd, **kwargs):
+        merged = Path(cmd[cmd.index("--audio") + 1])
+        with wave.open(str(merged), "rb") as stream:
+            samples = struct.unpack("<480h", stream.readframes(480))
+            assert stream.getframerate() == 24000
+            assert samples == (1111,) * 240 + (-2222,) * 240
+        return fake(cmd, **kwargs)
+
+    transport = t.CliTransport("tela.exe", runner=run, out_dir=str(tmp_path))
+    transport.post("/v1/videos", {"prompt": "p", "audio_refs": sources})
+    cmd = fake.calls[0]
+    assert not Path(cmd[cmd.index("--audio") + 1]).exists()

@@ -5,11 +5,13 @@
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
 import shutil
 import uuid
+import wave
 from pathlib import Path
 from typing import Any, Callable, Literal
 from urllib.parse import urlparse
@@ -381,6 +383,15 @@ class DialogueAudioIn(BaseModel):
     emotion: str = EMOTION_DEFAULT
 
 
+def _valid_pcm_wav(data: bytes) -> bool:
+    try:
+        with wave.open(io.BytesIO(data), "rb") as stream:
+            expected = stream.getnframes() * stream.getnchannels() * stream.getsampwidth()
+            return expected > 0 and expected <= len(data) and len(stream.readframes(stream.getnframes())) == expected
+    except (EOFError, ValueError, wave.Error):
+        return False
+
+
 @router.post("/dialogue-audio/{project_id}", summary="台詞語音生成存檔（本機 Qwen3-TTS 合成 wav；fail-closed）")
 async def dialogue_audio(project_id: int, body: DialogueAudioIn,
                          user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
@@ -397,6 +408,15 @@ async def dialogue_audio(project_id: int, body: DialogueAudioIn,
         raise HTTPException(status_code=502, detail="本機 TTS 合成失敗或逾時")
     if not wav:
         raise HTTPException(status_code=502, detail="本機 TTS 回傳空音訊")
+    if len(body.text) <= 30 and len(wav) > 600_000:
+        try:
+            retry = _TTS_POST(base, payload)
+        except Exception:
+            retry = b""
+        candidates = [data for data in (wav, retry) if data and _valid_pcm_wav(data)]
+        if not candidates:
+            raise HTTPException(status_code=502, detail="TTS returned no valid WAV")
+        wav = min(candidates, key=len)
     root = STATIC_ROOT.resolve()
     audio_dir = director_state.project_dir(root, project_id) / "audio"
     audio_dir.mkdir(parents=True, exist_ok=True)
@@ -530,7 +550,7 @@ def _script_prompt(body: GenerateScriptIn) -> str:
     return (
         f"你是編劇助理。請把以下點子拆成 {body.shot_count} 鏡的{mode_label}腳本，只輸出 JSON、不要其他文字。"
         '格式：{"shots": [{"shot_no": 1, "duration_s": 5, "narration": "旁白", '
-        '"shot_size": "景別", "camera_angle": "機位", "camera_move": "運鏡", '
+        '"skill_prompt": "", "shot_size": "景別", "camera_angle": "機位", "camera_move": "運鏡", '
         '"dialogues": [{"role_slot": 1, "text": "台詞", "emotion": "平靜"}]}]}。'
         "duration_s 用 5–15 的整數，role_slot 限 1–3；emotion 限平靜/開心/生氣/悲傷/緊張低語/驚訝。"
         f"點子：{body.idea}。角色：{chars}。"
@@ -596,6 +616,7 @@ def _normalize_shots(raw_shots: list[Any], body: GenerateScriptIn) -> list[dict[
             "camera_angle": str(item.get("camera_angle") or "").strip(),
             "camera_move": str(item.get("camera_move") or "").strip(),
             "dialogues": dialogues,
+            "skill_prompt": item["skill_prompt"].strip() if isinstance(item.get("skill_prompt"), str) else "",
         })
     return out
 
@@ -609,7 +630,7 @@ async def generate_script(body: GenerateScriptIn, user: Any = Depends(get_curren
     payload = {"model": model, "stream": False, "temperature": 0.7,
                "messages": [
                    {"role": "system",
-                    "content": f"開始前必須嚴格遵守以下 SKILL 規範（當前生效：{skill['active_name']}）：\n\n{skill['content']}"},
+                    "content": f"開始前必須嚴格遵守以下 SKILL 規範（當前生效：{skill['active_name']}）：\n\n{skill['content']}\n\nEach shot must include a string skill_prompt containing the final rendering prompt written strictly under this active SKILL."},
                    {"role": "user", "content": _script_prompt(body)},
                ]}
     try:

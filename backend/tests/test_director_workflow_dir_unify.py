@@ -293,3 +293,46 @@ def test_dialogue_audio_emotion_sends_instruct(tmp_path, monkeypatch):
     # 未帶 emotion → 預設平靜
     c.post("/api/director-workflow/dialogue-audio/2", json={"shot_no": 1, "role_slot": 1, "text": "hi"})
     assert captured["payload"]["instruct"] == dw._EMOTION_INSTRUCT["平靜"]
+
+@pytest.mark.parametrize("retry", ["short", "empty", "invalid"])
+def test_short_dialogue_retries_oversized_wav_once(tmp_path, monkeypatch, retry):
+    import io
+    import wave
+
+    def wav(samples):
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as stream:
+            stream.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+            stream.writeframes(b"\x00\x00" * samples)
+        return buffer.getvalue()
+
+    long, short = wav(310000), wav(12000)
+    responses = {"short": short, "empty": b"", "invalid": b"not a WAV"}
+    calls = iter([long, responses[retry]])
+    monkeypatch.setattr(dw, "_TTS_POST", lambda *_: next(calls))
+    c = make_client(tmp_path, monkeypatch, FakeDB(projects={2: GENERAL_PROJECT}))
+    response = c.post("/api/director-workflow/dialogue-audio/2",
+                      json={"shot_no": 1, "role_slot": 1, "text": "Hi"})
+    assert response.status_code == 200
+    saved = tmp_path / "generated" / "director" / "p2" / "audio" / "shot_001_role1.wav"
+    assert saved.read_bytes() == (short if retry == "short" else long)
+    assert next(calls, None) is None
+
+
+def test_generate_script_preserves_skill_prompt(tmp_path, monkeypatch):
+    import json
+
+    def reply(_url, payload):
+        system = payload["messages"][0]["content"]
+        assert "skill_prompt" in system and "ACTIVE TEST RULE" in system
+        data = {"shots": [{"narration": "first", "skill_prompt": " formal prompt "}, {"narration": "second"}]}
+        return json.dumps({"choices": [{"message": {"content": json.dumps(data)}}]}).encode()
+
+    monkeypatch.setattr(dw.director_skill, "get_active_skill",
+                        lambda: {"active_name": "test", "content": "ACTIVE TEST RULE"})
+    monkeypatch.setattr(dw, "_TEXT_POST", reply)
+    response = make_client(tmp_path, monkeypatch, FakeDB()).post(
+        "/api/director-workflow/generate-script", json={"mode": "short_drama", "idea": "Test"},
+    )
+    assert response.status_code == 200, response.text
+    assert [shot["skill_prompt"] for shot in response.json()["shots"]] == ["formal prompt", ""]
