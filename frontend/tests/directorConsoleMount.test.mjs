@@ -28,7 +28,7 @@ test('導演台頁面標「未存檔」、編輯設 dirty，且切專案有重�
   // 切專案重置 effect：依 projectId 依賴並清 backendLoaded/backendError/dirty/shots/script＋W4131 成果鏡頭狀態。
   assert.match(
     page,
-    /useEffect\(\(\) => \{\s*dirtyRef\.current = false\s*setBackendLoaded\(false\)\s*setBackendError\(false\)\s*setDirty\(false\)\s*shotLoadRef\.current = 'pending'\s*dirStatusRef\.current = null\s*setStatusShots\(false\)\s*setScript\(SAMPLE_SCRIPT\)\s*setShots\(parseDirectorScript\(SAMPLE_SCRIPT\)\)\s*\}, \[projectId\]\)/,
+    /useEffect\(\(\) => \{\s*dirtyRef\.current = false\s*setBackendLoaded\(false\)\s*setBackendError\(false\)\s*setDirty\(false\)\s*shotLoadRef\.current = 'pending'\s*dirStatusRef\.current = null\s*setStatusShots\(false\)\s*setScript\(SAMPLE_SCRIPT\)\s*setShots\(prefillShotParams\(parseDirectorScript\(SAMPLE_SCRIPT\)\)\)\s*\}, \[projectId\]\)/,
   )
   // 後端回填前檢查 dirtyRef（載入覆蓋 dirty 的突變會打紅）；production 無鏡頭時改走成果鏡頭 fallback。
   assert.match(page, /if \(controller\.signal\.aborted \|\| dirtyRef\.current\) return\s*if \(!backendShots\.length\) \{\s*shotLoadRef\.current = 'empty'/)
@@ -162,8 +162,9 @@ test('後端載入回填前若已編輯（dirty），不覆蓋使用者內容', 
     await h.waitFor(() => Boolean(document.querySelector('#dc-script')), 'script textarea')
     // 先編輯：進分鏡步並切換一鏡勾選（editShots → dirty）。
     // 四分頁重設計：分鏡就在步驟 1（預設分頁），不需再按下一步。
-    await h.waitFor(() => Boolean(document.querySelector('.dc-shot-thumb')), 'storyboard thumbs')
-    await act(async () => document.querySelector('.dc-shot-thumb').click())
+    // W4144 單頁三區：分鏡主舞台常駐，勾選框在每張分鏡卡上。
+    await h.waitFor(() => Boolean(document.querySelector('[data-testid="shot-card"] input[type=checkbox]')), 'shot card checkbox')
+    await act(async () => document.querySelector('[data-testid="shot-card"] input[type=checkbox]').click())
     await h.waitFor(() => h.text().includes('未存檔'), 'dirty marker')
     // 後端此時才回傳：dirty 守衛應擋下回填。
     await act(async () => {

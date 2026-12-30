@@ -175,3 +175,12 @@ test('isProjectMissingError recognises not-found messages so the cast tab can sh
   for (const m of ['漫剧项目不存在', '漫劇專案不存在', 'Project not found', '404 Not Found']) assert.equal(isProjectMissingError(m), true, m)
   for (const m of ['三視圖讀取逾時（15 秒）', '', null, undefined]) assert.equal(isProjectMissingError(m), false, String(m))
 })
+
+test('parseDirectorStatus accepts backend character_refs as [{label,url}] objects and legacy strings (W4144)', async () => {
+  const { parseDirectorStatus } = await import('../src/lib/directorWorkflow.ts')
+  const base = { generated: [], assembled_url: null, assembled_stale: false }
+  const objs = parseDirectorStatus({ ...base, character_refs: [{ label: 'char_head', url: '/static/p/char_head.png' }, { label: 'x', url: 'https://evil/x.png' }, { label: 'char_sheet', url: '/static/p/char_sheet.png' }] })
+  assert.deepEqual(objs.character_refs, ['/static/p/char_head.png', '/static/p/char_sheet.png'])
+  const strs = parseDirectorStatus({ ...base, character_refs: ['/static/a.png', '/static/a.png', 3] })
+  assert.deepEqual(strs.character_refs, ['/static/a.png'])
+})

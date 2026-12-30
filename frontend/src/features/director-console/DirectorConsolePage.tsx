@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
 import AppShell from '../../components/layout/AppShell'
 import {
   DEFAULT_DIRECTOR_VOICE,
@@ -10,7 +9,9 @@ import {
   selectedShots,
   shotsFingerprint,
   shotsToScriptText,
+  formatDuration,
   step1Blockers,
+  totalDuration,
   step2Blockers,
   whiteboxConfirmed,
   withTurnaroundLock,
@@ -34,8 +35,6 @@ import { fetchModelOptions, saveModelSelection } from '../../api/modelOptions'
 import { fetchDirectorBeats, fetchDirectorShots } from './directorConsoleApi'
 import type { BeatTable } from '../../lib/shotGrammar'
 import { productionApi } from '../printfilm-studio/production/productionClient'
-import ScriptStagePanel from './ScriptStagePanel'
-import StoryboardStagePanel from './StoryboardStagePanel'
 import TurnaroundPreviewPanel from './TurnaroundPreviewPanel'
 import LipsyncFinalPreviewPanel from './LipsyncFinalPreviewPanel'
 import ConfirmationCardPanel from './ConfirmationCardPanel'
@@ -47,17 +46,18 @@ import OutputLayerPanel from './OutputLayerPanel'
 import PipelineDashboardPanel from './PipelineDashboardPanel'
 import DirectorHistoryPanel from './DirectorHistoryPanel'
 import LipsyncPanel from './LipsyncPanel'
-import DirectorSplit from './DirectorSplit'
-import Step1SummaryPanel from './Step1SummaryPanel'
 import ShotAssessmentPanel from './ShotAssessmentPanel'
-import AudioSubtitlePanel from './AudioSubtitlePanel'
+import PrepDrawer from './PrepDrawer'
+import ShotStage from './ShotStage'
+import GlobalBar from './GlobalBar'
+import BeatTablePanel from './BeatTablePanel'
 import CastLockPanel from './CastLockPanel'
-import WorkbenchTabs from './WorkbenchTabs'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
 import { assembleDirector, fetchDirectorStatus, planDirectorShots, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelections } from '../../lib/modelOptions'
-import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, WORKBENCH_TABS, OUTPUT_MODES, type AudioMode, type WorkbenchTabKey, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
+import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, type AudioMode, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
+import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -67,9 +67,13 @@ const SAMPLE_SCRIPT = '# 開場：台北夜空\n賽車駛過舊街,霓虹燈反�
 export default function DirectorConsolePage() {
   const { id, projectId: projectIdParam } = useParams()
   const projectId = Number(id ?? projectIdParam) || null
-  const [view, setView] = useState<WorkbenchTabKey>('script')
+  // W4144 單頁三區：頂部前置抽屜（可折疊）＋中央分鏡主舞台＋底部全局出片列（可展開）。
+  const [prepOpen, setPrepOpen] = useState(true)
+  const [barOpen, setBarOpen] = useState(false)
+  const [shotMedia, setShotMedia] = useState<ShotMediaMap>({})
+  const [fitMessage, setFitMessage] = useState<string | null>(null)
   const [script, setScript] = useState(SAMPLE_SCRIPT)
-  const [shots, setShots] = useState<DirectorShot[]>(() => parseDirectorScript(SAMPLE_SCRIPT))
+  const [shots, setShots] = useState<DirectorShot[]>(() => prefillShotParams(parseDirectorScript(SAMPLE_SCRIPT)))
   const [locked, setLocked] = useState(false)
   const [voice, setVoice] = useState(DEFAULT_DIRECTOR_VOICE)
   // FE-1：後端鏡頭載入狀態；本機編輯後 dirty=true 標「未存檔」（本版不新增存檔 API）。
@@ -133,7 +137,7 @@ export default function DirectorConsolePage() {
     dirStatusRef.current = null
     setStatusShots(false)
     setScript(SAMPLE_SCRIPT)
-    setShots(parseDirectorScript(SAMPLE_SCRIPT))
+    setShots(prefillShotParams(parseDirectorScript(SAMPLE_SCRIPT)))
   }, [projectId])
 
   // W4131 F1：production 鏡頭載入失敗／空清單時，用 status 的 generated＋各鏡 URL 建卡；已載入或使用者已編輯則不覆蓋。
@@ -141,7 +145,7 @@ export default function DirectorConsolePage() {
     if (v == null || dirtyRef.current || shotLoadRef.current === 'loaded') return
     const cards = shotsFromStatus(v)
     if (!cards.length) return
-    setShots(cards)
+    setShots(prefillShotParams(cards))
     setScript(shotsToScriptText(cards))
     setStatusShots(true)
   }, [])
@@ -172,6 +176,7 @@ export default function DirectorConsolePage() {
   const runAssemble = () => {
     if (projectId == null) return
     const expected = shots.filter((s) => s.selected).map((s) => s.shot_no)
+    setBarOpen(true)
     setAssembleStatus('loading')
     assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, no_subtitles: noSubtitles, audio_mode: audioMode, ...(musicUrl.trim() ? { music_url: musicUrl.trim() } : {}) })
       .then(() => fetchDirectorStatus(projectId))
@@ -185,10 +190,11 @@ export default function DirectorConsolePage() {
           shots, mode: outputMode, refCap,
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
-          characterRefs: effectiveCharacterRefs, extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode,
+          characterRefs: effectiveCharacterRefs, extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
         })
       : null
     if (!req) { setPlanStatus('failed'); return }
+    setBarOpen(true)
     setPlanStatus('loading')
     planDirectorShots(req).then((result) => { setPlan(result); setPlanStatus('idle') }).catch(() => setPlanStatus('failed'))
   }
@@ -224,7 +230,10 @@ export default function DirectorConsolePage() {
     setModels(DEFAULT_MODEL_OVERVIEW)
     setModelStatus('fallback')
     setModelError(null)
-    setView('script')
+    setShotMedia({})
+    setFitMessage(null)
+    setPrepOpen(true)
+    setBarOpen(false)
   }, [projectId])
 
   const replaceBlockUrl = (url: string | null) => {
@@ -389,10 +398,38 @@ export default function DirectorConsolePage() {
     setDirty(true)
     setShots(next)
   }
+  // 腳本文字 → 鏡頭：依序合併舊鏡（保留手動欄位／秒數／素材條），其餘鏡位參數預填範例。
+  const editScriptText = (raw: string) => {
+    editScript(raw)
+    editShots(mergeParsedShots(shots, parseDirectorScript(raw), beats))
+  }
+  // 鏡頭 → 腳本文字：新增／刪除／改描述後讓左側腳本與分鏡保持一致。
+  const syncScript = (next: DirectorShot[]) => {
+    editShots(next)
+    setScript(shotsToScriptText(next))
+  }
+  const patchShot = (id: string, patch: Partial<DirectorShot>) => editShots(shots.map((row) => (row.id === id ? { ...row, ...patch } : row)))
+  const onGrammar = (id: string, patch: Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>) =>
+    editShots(shots.map((row) => (row.id === id ? { ...markManual(row, Object.keys(patch)), ...patch } : row)))
+  const onAddShot = () => syncScript(addShot(shots))
+  const onRemoveShot = (id: string) => {
+    syncScript(removeShot(shots, id))
+    setShotMedia((cur) => { const { [id]: _drop, ...rest } = cur; void _drop; return rest })
+  }
+  const onNarration = (id: string, text: string) => syncScript(shots.map((row) => (row.id === id ? { ...row, narration: text } : row)))
+  const onAutoSplit = () => editShots(mergeParsedShots(shots, parseDirectorScript(script), beats))
+  const onFitAll = () => {
+    const res = fitCharacterRefs(shotMedia, shots, effectiveCharacterRefs)
+    setShotMedia(res.media)
+    const parts = [`已貼合 ${res.fittedShots} 鏡`]
+    if (res.skippedEmpty.length) parts.push(`${res.skippedEmpty.length} 個空鏡不放角色圖`)
+    if (res.skippedFull.length) parts.push(`${res.skippedFull.length} 鏡素材已滿，未貼入（單類上限 9／合計 12）`)
+    setFitMessage(`${parts.join('，')}。手動加入的場景／道具圖不會被覆蓋。`)
+  }
+  const onMedia = (id: string, items: MediaItem[]) => setShotMedia((cur) => ({ ...cur, [id]: items }))
 
   const active = selectedShots(shots)
   const blockingDecisions = useMemo(() => effectiveBlockingDecisions(shots, blockingOverrides), [shots, blockingOverrides])
-  const currentIndex = WORKBENCH_TABS.findIndex((t) => t.key === view)
   const gate: GateState = useMemo(
     () => ({
       shots,
@@ -441,28 +478,20 @@ export default function DirectorConsolePage() {
       })
   }
 
-  const go = (delta: number) => {
-    const next = WORKBENCH_TABS[currentIndex + delta]
-    if (next) setView(next.key)
-  }
   const audioMode = normalizeAudioMode(audioModeRaw, outputMode)
   const effectiveCharacterRefs = dirStatus?.character_refs?.length ? dirStatus.character_refs : characterRefs
 
   const shotRows = shots.filter((row) => row.selected).map((row) => ({ shotNo: row.shot_no, title: row.narration, ready: dirStatus?.generated.includes(row.shot_no) ?? false }))
   const lockedCount = turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length
-  const badges: Partial<Record<WorkbenchTabKey, string>> = {
-    script: `${active.length} 鏡`,
-    cast: effectiveCharacterRefs.length ? `${effectiveCharacterRefs.length} 張參考` : turnaroundIds.length ? `${lockedCount}/${turnaroundIds.length} 已鎖` : '',
-    audio: noSubtitles ? '無字幕' : '',
-    output: dirStatus?.assembled_url ? '已有成片' : progress.generatedCount ? `${progress.generatedCount}/${active.length}` : '',
-  }
+  const sourceNote = backendLoaded ? ' ｜ 後端鏡頭' : statusShots ? ' ｜ 成果鏡頭（production 不可用）' : backendError ? ' ｜ 後端鏡頭載入失敗，顯示本機範例' : ' ｜ 本機範例'
+  const prepSummary = `腳本 ${active.length} 鏡 ${formatDuration(totalDuration(active))} ｜ 角色參考 ${effectiveCharacterRefs.length} 張${sourceNote}${dirty ? ' ｜ 未存檔' : ''}`
 
   return (
     <AppShell active={undefined} wide flush hideFooter>
-      <div className="dc-page">
+      <div className="dc-page dc-onepage">
         <header className="dc-head">
           <div className="dc-head-main">
-            <p className="dc-kicker">導演台{projectId ? ` · 專案 #${projectId}` : ''}</p>
+            <p className="dc-kicker">導演台{projectId ? ` · 專案 #${projectId}` : ''} · MiniMax-H3</p>
             <h1>導演工作台</h1>
           </div>
           <div className="dc-head-tools">
@@ -479,54 +508,25 @@ export default function DirectorConsolePage() {
             </button>
           </div>
         </header>
-        <WorkbenchTabs value={view} onChange={setView} badges={badges} />
 
-        <main className="dc-body" id={`dc-panel-${view}`} role="tabpanel" aria-labelledby={`dc-tab-${view}`}>
+        <main className="dc-body" aria-label="導演工作台">
           {modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} />}
-          {view === 'script' && (
-            <DirectorSplit
-              left={
-                <>
-                  <ScriptStagePanel
-                    value={script}
-                    shots={shots}
-                    dirty={dirty}
-                    backendLoaded={backendLoaded}
-                    backendError={backendError}
-                    statusShots={statusShots}
-                    onChangeScript={editScript}
-                    onChangeShots={editShots}
-                  />
-                  <Step1SummaryPanel
-                    shots={shots}
-                    confirmedFingerprintMatches={shotsConfirmedFp === shotsFingerprint(shots)}
-                    characterCount={turnaroundIds.length}
-                    lockedCount={lockedCount}
-                  />
-                  <GateStatusPanel
-                    title="確認腳本與分鏡"
-                    blockers={step1Blockers(gate)}
-                    actionLabel="確認腳本與分鏡"
-                    actionDisabled={shots.length === 0 || active.length === 0}
-                    onAction={() => setShotsConfirmedFp(shotsFingerprint(shots))}
-                  />
-                </>
-              }
-              right={
-                <StoryboardStagePanel
-                  shots={shots}
-                  dirty={dirty}
-                  onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
-                  onDuration={(id, durationSec) => editShots(shots.map((row) => (row.id === id ? { ...row, durationSec } : row)))}
-                  beats={beats}
-                  onGrammar={(id, patch) => editShots(shots.map((row) => (row.id === id ? { ...row, ...patch } : row)))}
-                />
-              }
-            />
-          )}
-          {view === 'cast' && (
-            <DirectorSplit
-              left={
+          <PrepDrawer
+            open={prepOpen}
+            onToggle={() => setPrepOpen((v) => !v)}
+            summary={prepSummary}
+            script={script}
+            onScript={editScriptText}
+            onSplit={onAutoSplit}
+            characterRefs={effectiveCharacterRefs}
+            onFit={onFitAll}
+            fitMessage={fitMessage}
+            confirmed={shotsConfirmedFp === shotsFingerprint(shots)}
+            canConfirm={shots.length > 0 && active.length > 0}
+            onConfirm={() => { setShotsConfirmedFp(shotsFingerprint(shots)); setPrepOpen(false) }}
+            gate={<GateStatusPanel title="確認腳本與分鏡" blockers={step1Blockers(gate)} />}
+            advanced={
+              <>
                 <TurnaroundPreviewPanel
                   projectId={projectId}
                   locked={locked}
@@ -546,139 +546,113 @@ export default function DirectorConsolePage() {
                     if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
                   }}
                 />
-              }
-              right={
-                <CastLockPanel
-                  refCap={refCap}
-                  onRefCap={changeRefCap}
-                  refmod={refmod}
-                  onRefmod={setRefmod}
-                  lockedRefCount={effectiveCharacterRefs.length}
-                />
-              }
-            />
-          )}
-          {view === 'audio' && (
-            <DirectorSplit
-              left={
-                <AudioSubtitlePanel
-                  noSubtitles={noSubtitles}
-                  onNoSubtitles={setNoSubtitles}
-                  audioMode={audioMode}
-                  onAudioMode={setAudioModeRaw}
-                  musicUrl={musicUrl}
-                  onMusicUrl={setMusicUrl}
-                  voiceTrack={voiceTrack}
-                  onVoiceTrack={setVoiceTrack}
-                />
-              }
-              right={<LipsyncFinalPreviewPanel shots={active} locked={locked} voice={voice} onVoiceChange={setVoice} />}
-            />
-          )}
-          {view === 'output' && (
-            <DirectorSplit
-              left={
-                <>
-                  <WorkflowModePanel
-                    mode={outputMode}
-                    onApplyRhythm={() => editShots(applyModeRhythm(shots, outputMode))}
-                    onPlan={runPlan}
-                    planStatus={planStatus}
-                    plan={plan}
-                    progress={{
-                      characterCount: turnaroundIds.length,
-                      lockedCount,
-                      shotCount: shots.length,
-                      shotsConfirmed: shotsConfirmedFp === shotsFingerprint(shots),
-                      generatedCount: progress.generatedCount,
-                      assembled: progress.assembled,
-                    }}
-                    onAssemble={runAssemble}
-                    assembleStatus={assembleStatus}
-                    canAssemble={shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
-                    assembledUrl={dirStatus?.assembled_url ?? null}
-                    assembledStale={dirStatus?.assembled_stale ?? false}
-                    shotRows={shotRows}
-                  />
-                  <BatchSummaryPanel
-                    shots={active}
-                    whiteboxMode={whiteboxConfirmation?.mode === 'whitebox' && !whiteboxNotNeeded(gate) ? 'approved' : 'skipped'}
-                    whiteboxShotCount={active.filter((s) => blockingDecisions[s.id] === 'use').length}
-                    burnSubtitles={burnSubtitles}
-                    models={models}
-                  />
-                  <BatchGeneratePanel
-                    shotCount={active.length}
-                    enabled={batchEnabled}
-                    running={batchRunning}
-                    done={batchPlan !== null}
-                    message={batchMessage}
-                    onStart={onStartBatch}
-                  />
-                </>
-              }
-              right={
-                <>
-                  <details className="pf-card dc-fold">
-                    <summary>白模走位預演（選用）</summary>
-                    <ShotAssessmentPanel
-                      shots={active}
-                      decisions={blockingDecisions}
-                      onDecide={(shotId, decision) => setBlockingOverrides((cur) => ({ ...cur, [shotId]: decision }))}
-                    />
-                    <WhiteboxPreviewPanel
-                      shots={active}
-                      previewUrl={blockPreview?.url ?? null}
-                      previewCurrent={blockCurrent}
-                      status={blockStatus}
-                      errorText={blockError}
-                      confirmed={whiteboxConfirmed(gate)}
-                      confirmedMode={whiteboxNotNeeded(gate) ? 'skipped' : (whiteboxConfirmation?.mode ?? null)}
-                      onRegenerate={regenerateBlocking}
-                      onConfirm={() => {
-                        // 僅當預覽與目前分鏡一致才可確認（按鈕也已 disabled，這裡再守一次）。
-                        if (!blockCurrent) return
-                        setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'whitebox' })
-                      }}
-                      onConfirmSkip={() =>
-                        setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'skipped' })
-                      }
-                    />
-                    <GateStatusPanel title="白模確認" blockers={step2Blockers(gate)} />
-                  </details>
-                  <GpuApprovalPanel
-                    projectId={projectId}
-                    batchPlan={batchPlan}
-                    videoModelId={models.capabilities.find((c) => c.capability === 'video')?.selected ?? null}
-                  />
-                  <OutputLayerPanel projectId={projectId} batchPlan={batchPlan} />
-                  <details className="pf-card dc-fold">
-                    <summary>管線儀表、歷史與對嘴</summary>
-                    <PipelineDashboardPanel projectId={projectId} />
-                    <DirectorHistoryPanel projectId={projectId} />
-                    <LipsyncPanel projectId={projectId} />
-                  </details>
-                </>
-              }
-            />
-          )}
-          {(view === 'script' || view === 'output') && <ConfirmationCardPanel projectId={projectId} />}
+                <CastLockPanel refCap={refCap} onRefCap={changeRefCap} refmod={refmod} onRefmod={setRefmod} lockedRefCount={effectiveCharacterRefs.length} />
+              </>
+            }
+          />
+          <ShotStage
+            shots={shots}
+            media={shotMedia}
+            beats={beats}
+            onGrammar={onGrammar}
+            onDuration={(id, durationSec) => patchShot(id, { durationSec })}
+            onNarration={onNarration}
+            onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
+            onRemove={onRemoveShot}
+            onAdd={onAddShot}
+            onMedia={onMedia}
+          />
+          <details className="pf-card dc-fold">
+            <summary>節拍表與鏡位追溯</summary>
+            <BeatTablePanel beats={beats} shots={shots} />
+          </details>
         </main>
 
-        <footer className="dc-foot">
-          <button type="button" className="pf-btn pf-btn-ghost" disabled={currentIndex === 0} onClick={() => go(-1)}>
-            <ChevronLeft size={16} aria-hidden /> 上一步
-          </button>
-          <span className="dc-foot-note">
-            已選 {active.length} 鏡
-            {locked ? ' · 外觀已鎖定' : ''}
-            {backendLoaded ? ' · 後端鏡頭' : ''}
-            {dirty ? ' · 未存檔' : ''}
-          </span>
-          <button type="button" className="pf-btn pf-btn-lime" disabled={currentIndex === WORKBENCH_TABS.length - 1} onClick={() => go(1)}>
-            下一步 <ChevronRight size={16} aria-hidden />
-          </button>
-        </footer>
+        <GlobalBar
+          mode={outputMode}
+          noSubtitles={noSubtitles}
+          onNoSubtitles={setNoSubtitles}
+          audioMode={audioMode}
+          onAudioMode={setAudioModeRaw}
+          musicUrl={musicUrl}
+          onMusicUrl={setMusicUrl}
+          voiceTrack={voiceTrack}
+          onVoiceTrack={setVoiceTrack}
+          onApplyRhythm={() => editShots(applyModeRhythm(shots, outputMode))}
+          onPlan={runPlan}
+          planStatus={planStatus}
+          onAssemble={runAssemble}
+          assembleStatus={assembleStatus}
+          canAssemble={shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
+          expanded={barOpen}
+          onToggleExpanded={() => setBarOpen((v) => !v)}
+        >
+          <WorkflowModePanel
+            mode={outputMode}
+            hideActions
+            onApplyRhythm={() => editShots(applyModeRhythm(shots, outputMode))}
+            onPlan={runPlan}
+            planStatus={planStatus}
+            plan={plan}
+            progress={{
+              characterCount: turnaroundIds.length,
+              lockedCount,
+              shotCount: shots.length,
+              shotsConfirmed: shotsConfirmedFp === shotsFingerprint(shots),
+              generatedCount: progress.generatedCount,
+              assembled: progress.assembled,
+            }}
+            onAssemble={runAssemble}
+            assembleStatus={assembleStatus}
+            canAssemble={shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
+            assembledUrl={dirStatus?.assembled_url ?? null}
+            assembledStale={dirStatus?.assembled_stale ?? false}
+            shotRows={shotRows}
+          />
+          <BatchSummaryPanel
+            shots={active}
+            whiteboxMode={whiteboxConfirmation?.mode === 'whitebox' && !whiteboxNotNeeded(gate) ? 'approved' : 'skipped'}
+            whiteboxShotCount={active.filter((s) => blockingDecisions[s.id] === 'use').length}
+            burnSubtitles={burnSubtitles}
+            models={models}
+          />
+          <BatchGeneratePanel shotCount={active.length} enabled={batchEnabled} running={batchRunning} done={batchPlan !== null} message={batchMessage} onStart={onStartBatch} />
+          <GpuApprovalPanel projectId={projectId} batchPlan={batchPlan} videoModelId={models.capabilities.find((c) => c.capability === 'video')?.selected ?? null} />
+          <OutputLayerPanel projectId={projectId} batchPlan={batchPlan} />
+          <details className="pf-card dc-fold">
+            <summary>白模走位預演（選用）</summary>
+            <ShotAssessmentPanel
+              shots={active}
+              decisions={blockingDecisions}
+              onDecide={(shotId, decision) => setBlockingOverrides((cur) => ({ ...cur, [shotId]: decision }))}
+            />
+            <WhiteboxPreviewPanel
+              shots={active}
+              previewUrl={blockPreview?.url ?? null}
+              previewCurrent={blockCurrent}
+              status={blockStatus}
+              errorText={blockError}
+              confirmed={whiteboxConfirmed(gate)}
+              confirmedMode={whiteboxNotNeeded(gate) ? 'skipped' : (whiteboxConfirmation?.mode ?? null)}
+              onRegenerate={regenerateBlocking}
+              onConfirm={() => {
+                // 僅當預覽與目前分鏡一致才可確認（按鈕也已 disabled，這裡再守一次）。
+                if (!blockCurrent) return
+                setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'whitebox' })
+              }}
+              onConfirmSkip={() => setWhiteboxConfirmation({ fingerprint: shotsFingerprint(shots), revision: whiteboxRevision, mode: 'skipped' })}
+            />
+            <GateStatusPanel title="白模確認" blockers={step2Blockers(gate)} />
+          </details>
+          <details className="pf-card dc-fold">
+            <summary>對嘴、管線儀表與歷史</summary>
+            <LipsyncFinalPreviewPanel shots={active} locked={locked} voice={voice} onVoiceChange={setVoice} />
+            <PipelineDashboardPanel projectId={projectId} />
+            <DirectorHistoryPanel projectId={projectId} />
+            <LipsyncPanel projectId={projectId} />
+          </details>
+          <ConfirmationCardPanel projectId={projectId} />
+        </GlobalBar>
       </div>
     </AppShell>
   )

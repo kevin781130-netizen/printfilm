@@ -26,6 +26,8 @@ export interface DirectorShot {
   cameraAngle?: CameraAngle
   cameraMovement?: CameraMovement
   beatId?: string
+  /** W4144：導演手動改過的鏡位欄位名；自動預填與腳本重解析不得覆蓋。 */
+  manualFields?: string[]
   /** W4131 F1：既有成果鏡頭的可播位址（/static/…）；無成果或無檔時為 null（不虛構）。 */
   videoUrl?: string | null
 }

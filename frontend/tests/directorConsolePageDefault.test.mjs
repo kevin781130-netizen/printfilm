@@ -59,13 +59,10 @@ test('FU2 U7: DirectorConsolePage default voice is a valid backend voice (kills 
       ),
     )))
 
-    const next = [...doc.querySelectorAll('button')]
-      .find((b) => b.textContent.trim() === '下一步')
-    assert.ok(next, '下一步 button must exist')
-    // 四分頁重設計：分頁可自由切換，下一步不再被擋；閘門改由「確認」鈕與批量任務把關。
-    assert.equal(next.disabled, false, 'tabs are freely navigable')
-    const confirm = [...doc.querySelectorAll('button')].find((b) => /^確認.{1,3}與分鏡$/.test(b.textContent.trim()))
-    assert.ok(confirm, 'confirm-shots button must exist')
+    // W4144 單頁三區：沒有分頁與上一步／下一步；前置抽屜的「定案並折疊」取代原確認鈕，閘門狀態仍標出三視圖未鎖。
+    assert.ok(![...doc.querySelectorAll('button')].some((b) => b.textContent.trim() === '下一步'), 'no wizard next button')
+    const confirm = doc.querySelector('[data-testid="confirm-prep"]')
+    assert.ok(confirm, 'confirm-prep button must exist')
     await act(async () => confirm.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
     assert.ok(doc.body.textContent.includes('三視圖尚未通過並鎖定'), 'gate still blocks until turnaround locked')
     assert.ok(doc.body.textContent.includes('三視圖尚未通過並鎖定'))

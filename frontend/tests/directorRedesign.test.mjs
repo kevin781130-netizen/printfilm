@@ -17,13 +17,15 @@ test('W4139 步驟 3：鎖定無字幕預設勾選並渲染四種音訊模式', 
   } finally { await server.close() }
 })
 
-test('W4139 頁面：4 分頁、預設無字幕、不含「指令碼」', async () => {
+test('W4144 頁面：單頁三區（取代 W4139 的 4 分頁）、預設無字幕、不含「指令碼」', async () => {
   const page = await read('src/features/director-console/DirectorConsolePage.tsx')
   assert.match(page, /useState\(true\)[\s\S]{0,40}/)
   assert.match(page, /noSubtitles/)
-  assert.match(page, /<WorkbenchTabs/)
-  for (const v of ['script', 'cast', 'audio', 'output']) assert.ok(page.includes(`view === '${v}'`), v)
-  for (const f of ['AudioSubtitlePanel', 'CastLockPanel', 'WorkflowModePanel']) assert.ok(!(await read(`src/features/director-console/${f}.tsx`)).includes('指令碼'))
+  assert.match(page, /<PrepDrawer/)
+  assert.match(page, /<ShotStage/)
+  assert.match(page, /<GlobalBar/)
+  assert.doesNotMatch(page, /<WorkbenchTabs/)
+  for (const f of ['AudioSubtitlePanel', 'CastLockPanel', 'WorkflowModePanel', 'PrepDrawer', 'ShotStage', 'ShotMediaStrip', 'GlobalBar']) assert.ok(!(await read(`src/features/director-console/${f}.tsx`)).includes('指令碼'))
 })
 
 test('W4139 API：舊後端 422 時去掉新欄位重試', async () => {

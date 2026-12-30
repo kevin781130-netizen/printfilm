@@ -15,13 +15,15 @@ type Props = {
   assembledStale?: boolean
   /** 各鏡目前狀態（鏡號 → 是否已有成果），用於逐鏡清單。 */
   shotRows?: { shotNo: number; title: string; ready: boolean }[]
+  /** W4144：動作按鈕已移到底部全局出片列，這裡只留進度與成片播放器。 */
+  hideActions?: boolean
 }
 
 const STATE_MARK = { done: '✓', current: '▶', todo: '·' } as const
 const STATE_TEXT = { done: '完成', current: '進行中', todo: '待處理' } as const
 
 /** 步驟 4：出片進度、乾跑預覽、逐鏡狀態、組裝與內嵌成片播放器。 */
-export default function WorkflowModePanel({ mode, progress, onApplyRhythm, onPlan, planStatus, plan, onAssemble, assembleStatus, canAssemble, assembledUrl, assembledStale, shotRows }: Props) {
+export default function WorkflowModePanel({ mode, progress, onApplyRhythm, onPlan, planStatus, plan, onAssemble, assembleStatus, canAssemble, assembledUrl, assembledStale, shotRows, hideActions }: Props) {
   const spec = OUTPUT_MODES[mode]
   const stages = workflowStages(progress)
   return (
@@ -50,17 +52,19 @@ export default function WorkflowModePanel({ mode, progress, onApplyRhythm, onPla
           ))}
         </ul>
       )}
-      <div className="dc-actions">
-        <button type="button" className="pf-btn pf-btn-ghost" onClick={onApplyRhythm} data-testid="apply-rhythm">
-          套用 {spec.minSec}–{spec.maxSec} 秒節奏
-        </button>
-        <button type="button" className="pf-btn pf-btn-ghost" onClick={onPlan} disabled={planStatus === 'loading'} data-testid="plan-shots">
-          {planStatus === 'loading' ? '規劃中…' : '乾跑預覽每鏡請求（不用 GPU）'}
-        </button>
-        <button type="button" className="pf-btn pf-btn-lime" onClick={onAssemble} disabled={!canAssemble || assembleStatus === 'loading'} data-testid="assemble">
-          {assembleStatus === 'loading' ? '組裝中…' : '組裝成片'}
-        </button>
-      </div>
+      {!hideActions && (
+        <div className="dc-actions">
+          <button type="button" className="pf-btn pf-btn-ghost" onClick={onApplyRhythm} data-testid="apply-rhythm">
+            套用 {spec.minSec}–{spec.maxSec} 秒節奏
+          </button>
+          <button type="button" className="pf-btn pf-btn-ghost" onClick={onPlan} disabled={planStatus === 'loading'} data-testid="plan-shots">
+            {planStatus === 'loading' ? '規劃中…' : '乾跑預覽每鏡請求（不用 GPU）'}
+          </button>
+          <button type="button" className="pf-btn pf-btn-lime" onClick={onAssemble} disabled={!canAssemble || assembleStatus === 'loading'} data-testid="assemble">
+            {assembleStatus === 'loading' ? '組裝中…' : '組裝成片'}
+          </button>
+        </div>
+      )}
       {!canAssemble && assembleStatus !== 'loading' && <p className="dc-note">要等每一個選用的鏡頭都生成後才能組裝。</p>}
       {assembleStatus === 'failed' && <p className="dc-note is-error" role="alert">組裝失敗：確認每一鏡都已生成，配樂位址是否正確。</p>}
       {planStatus === 'failed' && <p className="dc-note is-error" role="alert">規劃失敗：請確認已選模型與鏡頭，或後端是否可用。</p>}
