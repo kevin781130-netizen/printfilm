@@ -77,7 +77,8 @@ test('late model-selection response from the previous project is discarded after
       ),
     )))
     await flush()
-    const toggle = [...doc.querySelectorAll('button')].find((b) => /模型自/.test(b.textContent))
+    // W4157 V6：模型設定改為獨立頁籤（?view=models），不再是彈窗按鈕。
+    const toggle = [...doc.querySelectorAll('a, button')].find((b) => /模型自/.test(b.textContent))
     assert.ok(toggle, 'model settings toggle must exist')
     await act(async () => toggle.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
     await flush()
@@ -90,7 +91,7 @@ test('late model-selection response from the previous project is discarded after
     assert.equal(doc.querySelector('[data-model-status]').getAttribute('data-model-status'), 'saving')
 
     // 儲存尚未回應就切到專案 2
-    await act(async () => navigate('/drama/projects/2/director-console'))
+    await act(async () => navigate('/drama/projects/2/director-console?view=models'))
     await flush()
     assert.equal(video().value, 'minimax-h3-ref2va', 'project 2 panel shows project 2 selection')
 

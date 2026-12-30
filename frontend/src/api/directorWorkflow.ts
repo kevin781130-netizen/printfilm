@@ -52,8 +52,15 @@ export function inpaintShot(body: { project_id: number; canvas: string; mask: st
 }
 
 /** 單鏡（或多鏡）送 tela 出片；後端強制 confirm_gpu=true。 */
-export function renderDirectorShots(body: RenderRequest): Promise<unknown> {
-  return request('/api/director-workflow/render', { method: 'POST', body: JSON.stringify(body) })
+export async function renderDirectorShots(body: RenderRequest): Promise<unknown> {
+  const send = (payload: unknown) => request('/api/director-workflow/render', { method: 'POST', body: JSON.stringify(payload) })
+  try {
+    return await send(body)
+  } catch (cause) {
+    // 舊後端 ShotIn 不收 loras（422）：拿掉 loras 重試一次；prompt 與 seed 保留。
+    if ((cause as { status?: number })?.status === 422 && body.shots.some((s) => s.loras)) return send({ ...body, shots: body.shots.map(({ loras: _l, ...s }) => { void _l; return s }) })
+    throw cause
+  }
 }
 
 /** 試聽：回傳音訊 blob；後端沒有此端點時拋錯，由呼叫端降級。 */
@@ -71,6 +78,16 @@ export async function createDialogueAudio(projectId: number, body: { shot_no: nu
   const result = await request<{ url?: string }>(`/api/director-workflow/dialogue-audio/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(body) })
   if (typeof result.url !== 'string' || !result.url.startsWith('/static/')) throw new Error('dialogue audio url missing')
   return result.url
+}
+
+/** W4157：可用 LoRA 清單（後端沒有此端點時拋錯，呼叫端顯示友善提示）。 */
+export function fetchDirectorLoras(): Promise<unknown> {
+  return request<unknown>('/api/director-workflow/loras')
+}
+
+/** W4157：本機 Strata 一鍵生稿，回傳結構化 shots（畫面、台詞、鏡位）。 */
+export function generateDirectorScript(body: { idea: string; shot_count: number; characters: { role_slot: number; name: string }[]; text_base_url: string; text_model: string; project_id?: number }): Promise<unknown> {
+  return request<unknown>('/api/director-workflow/generate-script', { method: 'POST', body: JSON.stringify(body) })
 }
 
 export async function uploadDirectorFile(projectId: number | null, file: File): Promise<string> {

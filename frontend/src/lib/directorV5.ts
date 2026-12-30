@@ -3,6 +3,7 @@
  * 全部是純函式。
  */
 import { canAdd, type MediaItem } from './shotMedia.ts'
+import { CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, type CameraAngle, type CameraMovement, type ShotSize } from './shotGrammar.ts'
 
 export type RoleSlot = 1 | 2 | 3
 export type DialogueLine = { roleSlot: RoleSlot; text: string; voice?: string }
@@ -33,6 +34,8 @@ export type H3ShotInput = {
   cast: readonly CastRef[]
   dialogues: readonly DialogueLine[]
   inheritPrev?: boolean
+  /** W4157：鏡頭大小／機位角度／運鏡（不含節拍）。 */
+  camera?: { shotSize?: ShotSize; cameraAngle?: CameraAngle; cameraMovement?: CameraMovement }
 }
 
 /** 依 MiniMax-H3 結構化格式把單鏡寫成提示詞，內建防搶話與防白模污染護欄。 */
@@ -42,6 +45,9 @@ export function formatH3ShotPrompt(input: H3ShotInput): string {
   const videos = input.media.filter((it) => it.kind === 'video')
   const pictureOf = (c: CastRef) => images.findIndex((it) => c.urls.includes(it.url)) + 1
   const lines: string[] = [`[Shot ${input.shotNo}] ${input.narration.trim()}`]
+  const cam = input.camera
+  const camParts = cam ? [cam.shotSize && SHOT_SIZES[cam.shotSize], cam.cameraAngle && `${CAMERA_ANGLES[cam.cameraAngle]}角`, cam.cameraMovement && `${CAMERA_MOVEMENTS[cam.cameraMovement]}鏡`].filter(Boolean) : []
+  if (camParts.length) lines.push(`鏡位：${camParts.join('／')}`)
   images.forEach((it, i) => {
     const c = input.cast.find((x) => x.urls.includes(it.url))
     lines.push(`<Picture ${i + 1}>：${c ? `${c.name} 鎖臉參考${c.traits ? `（${c.traits}）` : ''}` : '場景／道具參考'}`)
