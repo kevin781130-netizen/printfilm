@@ -512,3 +512,71 @@ def test_director_tts_engine_switches_transport(tmp_path, monkeypatch, endpoint,
     else:
         audio = (tmp_path / response.json()["url"].removeprefix("/static/")).read_bytes()
     assert audio == (b"edge-wav" if engine == "edge-tts" else b"local-wav")
+
+
+@pytest.mark.parametrize("engine,expected", [
+    ("qwen3-tts", ["Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden"]),
+    ("edge-tts", ["zh-CN-XiaoxiaoNeural", "zh-CN-XiaoyiNeural", "zh-TW-HsiaoChenNeural",
+                  "zh-CN-YunxiNeural", "zh-CN-YunjianNeural", "zh-CN-YunyangNeural", "zh-TW-YunJheNeural"]),
+    ("indextts2", ["female_warm", "female_bright", "male_calm", "male_young"]),
+])
+def test_voice_catalog_entries_reach_preview_and_dialogue_without_remapping(
+    tmp_path, monkeypatch, engine, expected,
+):
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    prefix = "/api/director-workflow"
+    monkeypatch.setenv("LOCAL_INDEXTTS2_BASE_URL", "http://127.0.0.1:8191")
+    monkeypatch.setenv("LOCAL_QWEN3_TTS_BASE_URL", "http://127.0.0.1:8190")
+    captured = []
+    monkeypatch.setattr(dw, "_EDGE_TTS_SYNTH", lambda text, voice, emotion: captured.append(voice) or b"edge")
+    monkeypatch.setattr(dw, "_TTS_POST", lambda base, data: captured.append(data["voice"]) or b"local")
+    response = client.get(prefix + "/tts-voices", params={"engine": engine})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["engine"] == engine
+    assert [voice["id"] for voice in data["voices"]] == expected
+    assert len({voice["label"] for voice in data["voices"]}) == len(expected)
+    for voice in expected:
+        body = {"text": "voice test", "voice": voice, "tts_engine": engine}
+        assert client.post(prefix + "/tts-preview", json=body).status_code == 200
+        assert client.post(prefix + "/dialogue-audio/2", json={**body, "shot_no": 1, "role_slot": 1}).status_code == 200
+    assert captured == [voice for voice in expected for _ in range(2)]
+
+
+def test_voice_catalog_default_and_unknown_engine(tmp_path, monkeypatch):
+    client = make_client(tmp_path, monkeypatch, FakeDB())
+    url = "/api/director-workflow/tts-voices"
+    assert client.get(url).json() == client.get(url, params={"engine": "qwen3-tts"}).json()
+    assert client.get(url).json()["engine"] == "qwen3-tts"
+    unknown = client.get(url, params={"engine": "sapi"})
+    assert unknown.status_code == 400
+    assert unknown.json()["detail"] == "Unsupported TTS engine"
+
+
+def test_edge_synthesis_legacy_and_native_ids_reach_communicate(monkeypatch):
+    import sys
+
+    speakers = []
+
+    class Communicate:
+        def __init__(self, text, voice, **kwargs):
+            speakers.append(voice)
+
+        async def save(self, path):
+            Path(path).write_bytes(b"mp3")
+
+    monkeypatch.setitem(sys.modules, "edge_tts", SimpleNamespace(Communicate=Communicate))
+    monkeypatch.setattr(dw.shutil, "which", lambda name: "ffmpeg")
+    monkeypatch.setattr(dw.subprocess, "run", lambda cmd, **kwargs: Path(cmd[-1]).write_bytes(b"wav"))
+    legacy_and_native = [
+        ("知性女聲", "zh-CN-XiaoyiNeural"),
+        ("溫柔女聲", "zh-CN-XiaoxiaoNeural"),
+        ("沉穩男聲", "zh-CN-YunjianNeural"),
+        ("北京男聲", "zh-CN-YunxiNeural"),
+        ("四川男聲", "zh-CN-YunyangNeural"),
+        ("zh-TW-HsiaoChenNeural", "zh-TW-HsiaoChenNeural"),
+        ("zh-CN-YunjianNeural", "zh-CN-YunjianNeural"),
+    ]
+    for voice, _ in legacy_and_native:
+        assert dw._edge_tts_synth("test", voice, "") == b"wav"
+    assert speakers == [expected for _, expected in legacy_and_native]
