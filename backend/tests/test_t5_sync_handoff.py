@@ -364,6 +364,49 @@ def test_export_master_second_backup_failure_replaces_nothing(tmp_path, monkeypa
 
 
 @need_ffmpeg
+def test_export_master_partial_backup_failure_leaves_no_bak(tmp_path, monkeypatch):
+    """W4215：第 2 檔備份寫到一半失敗（寫出部分 .bak 後拋錯）→ 三個舊檔完整保留且絕無任何 .bak 半成品殘留。"""
+    from app.services import director_state as state
+    from app.services import director_absorb_media as absorb_media
+    from app.services import cutpilot_handoff as handoff_mod
+    folder = state.project_dir(tmp_path, 2)
+    folder.mkdir(parents=True)
+    shot = folder / "shot_001.mp4"
+    subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=32x32:r=24:d=1",
+                    "-c:v", "libx264", str(shot)], check=True, capture_output=True)
+    shutil.copyfile(shot, folder / "assembled.mp4")
+    state.save_workspace(tmp_path, 2, {"no_subtitles": True,
+                                      "shots": [{"shot_no": 1, "dialogues": [{"role_slot": 1, "text": "Hi"}]}]})
+    absorb_media.export_master(tmp_path, 2)  # 第一次成功：三個舊檔既存
+    master_dir = folder / "master"
+    old_master = (master_dir / "assembled.mp4").read_bytes()
+    old_handoff = (master_dir / handoff_mod.HANDOFF_NAME).read_bytes()
+    old_end = (master_dir / "episode_end_frame.png").read_bytes()
+    # 換掉母帶來源（藍色）：若誤入階段二替換，母帶會變藍。
+    subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "color=c=blue:s=32x32:r=24:d=1",
+                    "-c:v", "libx264", str(folder / "assembled.mp4")], check=True, capture_output=True)
+
+    real_copy = absorb_media.shutil.copyfile
+    partial_bak = handoff_mod.HANDOFF_NAME + ".bak"
+
+    def fake_copy(src, dst, *args, **kwargs):
+        dst_path = Path(dst)
+        if dst_path.name == partial_bak:  # 第 2 檔備份：寫到一半才失敗
+            data = Path(src).read_bytes()
+            dst_path.write_bytes(data[: max(1, len(data) // 2)])
+            raise OSError("simulated partial backup failure on second file")
+        return real_copy(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(absorb_media.shutil, "copyfile", fake_copy)
+    with pytest.raises(absorb_media.MediaUnavailable):
+        absorb_media.export_master(tmp_path, 2)
+    assert (master_dir / "assembled.mp4").read_bytes() == old_master, "old master intact"
+    assert (master_dir / handoff_mod.HANDOFF_NAME).read_bytes() == old_handoff, "old handoff intact"
+    assert (master_dir / "episode_end_frame.png").read_bytes() == old_end, "old end frame intact"
+    assert not list(master_dir.glob("*.bak")), "no half-written .bak leftover"
+
+
+@need_ffmpeg
 def test_assemble_original_offset_and_trim_never_shorten_video(tmp_path):
     """original 模式：台詞 wav 有開頭死靜音＋偏移，組裝後總片長不截短（apad 對齊），原 wav 不變。"""
     clip = tmp_path / "a.mp4"

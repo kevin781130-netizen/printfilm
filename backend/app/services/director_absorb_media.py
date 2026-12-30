@@ -126,11 +126,16 @@ def _replace_published(source: Path, target: Path) -> None:
 
 
 def _backup_target(target: Path) -> Path | None:
-    """W4211：備份單一舊檔（可注入，供測試模擬備份失敗）；無舊檔回 None，回備份路徑。"""
+    """W4211／W4215：備份單一舊檔（可注入，供測試模擬備份失敗）；無舊檔回 None，回備份路徑。
+    寫到一半失敗（部分 .bak）時立刻 unlink 該半成品並重拋，絕不殘留不完整備份。"""
     if not target.is_file():
         return None
     backup = target.with_name(target.name + ".bak")
-    shutil.copyfile(target, backup)
+    try:
+        shutil.copyfile(target, backup)
+    except OSError:
+        backup.unlink(missing_ok=True)
+        raise
     return backup
 
 
