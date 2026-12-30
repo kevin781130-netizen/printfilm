@@ -8,8 +8,9 @@ import { LOCAL_NAV, resolveLocalNavActive } from '../src/lib/siteNavigation.ts'
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
 
-test('LOCAL_NAV：三個本機入口、路徑固定、label 走 i18n', () => {
+test('LOCAL_NAV：首頁＋三個本機入口、路徑固定、label 走 i18n', () => {
   assert.deepEqual(LOCAL_NAV, [
+    { key: 'home', path: '/', label: 'nav.home' },
     { key: 'drama', path: '/director', label: 'nav.aiDrama' },
     { key: 'mv', path: '/director?view=mv', label: 'nav.aiMv' },
     { key: 'models', path: '/director?view=models', label: 'nav.modelSettings' },
@@ -25,7 +26,8 @@ test('resolveLocalNavActive：依 pathname＋view 高亮；非導演台頁不高
   assert.equal(resolveLocalNavActive(dc, '?view=models&x=1'), 'models')
   assert.equal(resolveLocalNavActive('/director', '?view=bogus'), 'drama')
   assert.equal(resolveLocalNavActive('/pricing', ''), undefined)
-  assert.equal(resolveLocalNavActive('/', ''), undefined)
+  assert.equal(resolveLocalNavActive('/', ''), 'home')
+  assert.equal(resolveLocalNavActive('/', '?x=1'), 'home')
 })
 
 test('App.tsx：不再掛微信群浮動鈕與計費提醒輪詢元件', () => {
@@ -54,7 +56,7 @@ async function harness() {
   return { dom, server, root, act, createElement, cleanup, calls }
 }
 
-test('SiteNav：只有三個本機入口＋語言切換，沒有定價／漫劇／畫布／創作鈕／帳號選單／說明；不打 /api/me', async () => {
+test('SiteNav：只有首頁＋三個本機入口＋語言切換，沒有定價／漫劇／畫布／創作鈕／帳號選單／說明；不打 /api/me', async () => {
   const h = await harness()
   try {
     const { default: SiteNav } = await h.server.ssrLoadModule('/src/components/layout/SiteNav.tsx')
@@ -63,11 +65,12 @@ test('SiteNav：只有三個本機入口＋語言切換，沒有定價／漫劇�
     const mount = (path) => h.act(async () => h.root.render(h.createElement(MemoryRouter, { key: path, initialEntries: [path] }, h.createElement(I18nProvider, null, h.createElement(SiteNav)))))
     await mount('/drama/projects/36/director-console?view=mv')
     const links = [...document.querySelectorAll('nav.pf-topbar-links a')]
-    assert.deepEqual(links.map((a) => a.getAttribute('href')), ['/director', '/director?view=mv', '/director?view=models'])
-    assert.deepEqual(links.map((a) => a.getAttribute('aria-current')), [null, 'page', null])
-    assert.match(links[0].textContent, /AI 短[剧劇]/)
-    assert.equal(links[1].textContent.trim(), 'AI MV')
-    assert.match(links[2].textContent, /模型自选设定|模型自選設定/)
+    assert.deepEqual(links.map((a) => a.getAttribute('href')), ['/', '/director', '/director?view=mv', '/director?view=models'])
+    assert.deepEqual(links.map((a) => a.getAttribute('aria-current')), [null, null, 'page', null])
+    assert.match(links[0].textContent, /首[页頁]/)
+    assert.match(links[1].textContent, /AI 短[剧劇]/)
+    assert.equal(links[2].textContent.trim(), 'AI MV')
+    assert.match(links[3].textContent, /模型自选设定|模型自選設定/)
     assert.equal(document.querySelector('.pf-topbar-create'), null)
     assert.equal(document.querySelector('.pf-topbar-help'), null)
     assert.equal(document.querySelector('.pf-topbar-language') !== null, true)
@@ -79,16 +82,36 @@ test('SiteNav：只有三個本機入口＋語言切換，沒有定價／漫劇�
   } finally { await h.cleanup() }
 })
 
-test('根路由 /（Solo）直接導向 /director；整個 App 不發 billing/alerts/pending', async () => {
+test('根路由 /（Solo）顯示本機首頁：5 張模式卡連到真實路由、零商用雜訊、不發 billing／me 請求', async () => {
   const h = await harness()
   try {
     const { default: App } = await h.server.ssrLoadModule('/src/App.tsx')
     const { I18nProvider } = await h.server.ssrLoadModule('/src/i18n/index.ts')
     localStorage.setItem('token', 'x')
     await h.act(async () => h.root.render(h.createElement(I18nProvider, null, h.createElement(App))))
-    await h.act(async () => { await new Promise((r) => setTimeout(r, 400)) })
-    assert.equal(window.location.pathname, '/drama/projects/36/director-console')
-    assert.deepEqual(h.calls.filter((u) => u.includes('/api/billing/alerts')), [])
+    await h.act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    assert.equal(window.location.pathname, '/')
+    const home = document.querySelector('[data-testid="local-home"]')
+    assert.ok(home, '本機首頁存在')
+    const cards = [...home.querySelectorAll('[data-testid="mode-card"]')]
+    assert.deepEqual(cards.map((a) => a.getAttribute('href')), ['/director', '/canvas', '/studio', '/drama', '/code-video'])
+    assert.equal(cards[0].getAttribute('data-primary'), 'true')
+    const quick = [...home.querySelectorAll('[data-testid="director-quick"]')].map((a) => a.getAttribute('href'))
+    assert.deepEqual(quick, ['/director', '/director?view=mv', '/director?view=models'])
+    const text = home.textContent
+    for (const k of ['AI 短[剧劇]・AI MV', '节点式|節點式', '快速生成单条短视频|快速生成單條短影片', '多集漫[剧劇]', 'Remotion']) assert.match(text, new RegExp(k), k)
+    for (const bad of ['定价', '定價', '市集', '市场', '套餐', '方案', '微信', '客服', '客服', '开始创作', '開始創作']) assert.ok(!document.body.textContent.includes(bad), bad)
+    assert.equal(document.querySelector('.pf-shell-footer'), null)
     assert.equal(document.querySelector('.pf-wx-fab-root'), null)
+    assert.deepEqual(h.calls.filter((u) => /\/api\/(me|billing|marketplace)/.test(u)), [])
+    const top = [...document.querySelectorAll('nav.pf-topbar-links a')]
+    assert.equal(top[0].getAttribute('href'), '/')
+    assert.equal(top[0].getAttribute('aria-current'), 'page')
   } finally { await h.cleanup() }
+})
+
+test('非 Solo 時 HomeOrDirector 仍顯示原首頁', () => {
+  const src = read('../src/pages/DirectorEntry.tsx')
+  assert.match(src, /isLocalSoloMode\(\)\s*\?\s*<LocalHomePage/)
+  assert.match(src, /:\s*home/)
 })
