@@ -40,28 +40,36 @@ def is_scene_file(path: object) -> bool:
     return bool(_SCENE_FILE_RE.match(p.name)) and bool(_PROJECT_DIR_RE.match(p.parent.name))
 
 
-def closeup_dest_for(scene_path: Path) -> Path:
+def closeup_dest_for(scene_path: Path) -> Path | None:
     """近景局部背景產出路徑：p{pid}/scenes/closeup_{hash}.png。
 
     hash 含來源檔 mtime 與 size：場景換檔時自動換新檔，不復用舊裁切。
+    W4229：stat() 或任何 OSError／PermissionError 均捕獲並回 None——呼叫端退回原圖，絕不中斷出片。
     """
     scene_path = Path(scene_path)
-    stat = scene_path.stat()
-    digest = hashlib.sha256(f"{scene_path.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode("utf-8")).hexdigest()[:12]
-    return scene_path.parent / "scenes" / f"closeup_{digest}.png"
+    try:
+        stat = scene_path.stat()
+        digest = hashlib.sha256(f"{scene_path.resolve()}|{stat.st_mtime_ns}|{stat.st_size}".encode("utf-8")).hexdigest()[:12]
+        return scene_path.parent / "scenes" / f"closeup_{digest}.png"
+    except OSError:
+        return None
 
 
-def crop_closeup_scene_bg(scene_path: Path, dest_path: Path) -> Path | None:
+def crop_closeup_scene_bg(scene_path: Path, dest_path: Path, *, root: Path | None = None) -> Path | None:
     """從主景中心偏上區域等比裁切並放大回原解析度，原子寫入 dest_path。
 
     成功回 Path；任何失敗（檔不存在、讀不懂、零位元組輸出、寫入失敗）一律回 None——
     呼叫端退回原場景圖，絕不阻斷出片。dest_path 已存在且非空時直接復用（同場景不重裁）。
+    W4229：給定 root 時，寫入前驗證 dest_path.resolve() 含於 root.resolve()（防 symlink 或越出
+    STATIC_ROOT）；不合法直接安全退回（None），絕不寫到外面。
     """
     scene_path = Path(scene_path)
     dest_path = Path(dest_path)
-    if dest_path.is_file() and dest_path.stat().st_size > 0:
-        return dest_path
     try:
+        if root is not None and not dest_path.resolve().is_relative_to(Path(root).resolve()):
+            return None
+        if dest_path.is_file() and dest_path.stat().st_size > 0:
+            return dest_path
         from PIL import Image
         with Image.open(scene_path) as im:
             im.load()

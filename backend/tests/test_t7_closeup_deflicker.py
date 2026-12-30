@@ -1,6 +1,7 @@
 """W4225 T7：近景／特寫自動裁切場景局部背景（根治掉白底）＋組裝層選配輕量去閃爍。零 GPU；裁切用真圖、deflicker 用真 FFmpeg。"""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -256,3 +257,50 @@ def test_assemble_endpoint_passes_deflicker(monkeypatch, tmp_path):
         "project_id": 1, "mode": "short_drama", "expected_shots": [1]})
     assert r2.status_code == 200, r2.text
     assert seen.get("deflicker") is False, "預設 False 向後相容"
+
+
+# ---- W4229 安全與邊界反例 ----
+
+def test_crop_fail_safe_dest_escapes_static_root_via_symlink(tmp_path):
+    """W4229 ①：scenes 目錄是 symlink 指向 STATIC_ROOT 外 → dest 越出 root → 安全退回（None），絕不寫到外面。"""
+    root = tmp_path / "static"
+    p1 = root / "generated" / "director" / "p1"
+    _scene_png(p1 / "scene1_main.png", 64, 64)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.symlink(outside, p1 / "scenes", target_is_directory=True)
+    dest = p1 / "scenes" / "closeup_x.png"
+    out = crop.crop_closeup_scene_bg(p1 / "scene1_main.png", dest, root=root)
+    assert out is None
+    assert not (outside / "closeup_x.png").exists(), "絕不寫到 root 外"
+
+
+def test_crop_dest_containment_mismatched_root(tmp_path):
+    """W4229 ①（無 symlink）：dest 不被給定 root 包含 → None。"""
+    p1 = tmp_path / "p1"
+    _scene_png(p1 / "scene1_main.png", 64, 64)
+    dest = p1 / "scenes" / "closeup_x.png"
+    out = crop.crop_closeup_scene_bg(p1 / "scene1_main.png", dest, root=tmp_path / "elsewhere")
+    assert out is None
+
+
+def test_plan_endpoint_character_refs_count_toward_ref_cap(monkeypatch, tmp_path):
+    """W4229 ②：角色圖＋場景圖總數超過 ref_cap → 尾端場景圖會被裁掉 → 絕不裁切（即使 refs 自身未達上限）。"""
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    p1 = tmp_path / "generated" / "director" / "p1"
+    _scene_png(p1 / "scene1_main.png", 480, 832)
+    (tmp_path / "c1.png").write_bytes(b"x")
+    (tmp_path / "c2.png").write_bytes(b"x")
+    r = _client().post("/api/director-workflow/plan", json={
+        "mode": "short_drama", "ref_cap": 2, "models": ["a"], "allowed_models": ["a"],
+        "shots": [{"shot_no": 1, "prompt": "p", "duration_s": 5,
+                   "refs": ["/static/generated/director/p1/scene1_main.png"],
+                   "character_refs": ["/static/c1.png", "/static/c2.png"],
+                   "shot_size": "特寫", "has_scene_ref": True}]})
+    assert r.status_code == 200, r.text
+    assert not (p1 / "scenes").exists(), "角色＋場景總數超過 ref_cap → 絕不裁切"
+
+
+def test_closeup_dest_for_stat_failure_returns_none(tmp_path):
+    """W4229 ③：場景檔不存在（stat 失敗）→ closeup_dest_for 回 None，絕不中斷出片。"""
+    assert crop.closeup_dest_for(tmp_path / "p1" / "scene1_main.png") is None
