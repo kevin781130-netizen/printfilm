@@ -87,6 +87,18 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
     prompt = str(shot.get("prompt") or "").strip()
     if not prompt:
         raise TelaRequestError("鏡頭提示詞不可為空")
+    # W4162：鏡位／情緒保底併入 prompt（僅當 prompt 尚未包含對應語言）
+    bits: list[str] = []
+    for key in ("shot_size", "camera_angle", "camera_move"):
+        v = str(shot.get(key) or "").strip()
+        if v and v not in prompt and v not in bits:
+            bits.append(v)
+    for e in shot.get("emotions") or []:
+        e = str(e or "").strip()
+        if e and e not in prompt and e not in bits:
+            bits.append(e)
+    if bits:
+        prompt = f"{prompt}（{'、'.join(bits)}）"
     if no_subtitles and "no subtitles" not in prompt.lower():
         prompt = f"{prompt}, {NO_SUBTITLE_GUARD}"
     chars = list(dict.fromkeys(str(r) for r in shot.get("character_refs") or []))

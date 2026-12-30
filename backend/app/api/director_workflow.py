@@ -56,6 +56,11 @@ class ShotIn(BaseModel):
     size: str | None = None
     seed: int | None = None
     refmod: RefModIn | None = None
+    # W4162：鏡位與情緒語氣（選填；build_shot_request 保底併入 prompt）
+    shot_size: str = ""
+    camera_angle: str = ""
+    camera_move: str = ""
+    emotions: list[str] = Field(default_factory=list, max_length=10)
 
 
 class PlanIn(BaseModel):
@@ -281,6 +286,21 @@ async def upload_asset(project_id: int, user: Any = Depends(get_current_user),
 # ---- W4152：本機 Qwen3-TTS 試聽代理（極薄轉發；fail-closed，不噴 traceback）----
 TTS_DEFAULT_BASE = "http://127.0.0.1:8190"
 TTS_TIMEOUT_S = 120.0
+# W4162：情緒 → Qwen3-TTS instruct 中文語氣映射（未知情緒安全退回平靜）。
+EMOTION_DEFAULT = "平靜"
+_EMOTION_INSTRUCT = {
+    "平靜": "以平穩沉靜的語氣朗讀，語速均勻平緩。",
+    "開心": "以開心雀躍的語氣朗讀，語調上揚、節奏輕快。",
+    "生氣": "以生氣不滿的語氣朗讀，語氣加重、語速略快。",
+    "悲傷": "以悲傷低沉的語氣朗讀，語速放慢、帶嘆息感。",
+    "緊張低語": "以緊張壓低的聲音耳語般朗讀，語速偏快、帶喘息。",
+    "驚訝": "以驚訝的語氣朗讀，語調突然上揚後短暫停頓。",
+}
+
+
+def _emotion_instruct(emotion: str) -> str:
+    key = str(emotion or "").strip()
+    return _EMOTION_INSTRUCT.get(key) or _EMOTION_INSTRUCT[EMOTION_DEFAULT]
 TTS_VOICES = frozenset({"Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee"})
 # 前端常用中文標籤 → Qwen3-TTS 支援音色（未知音色一律退回 Uncle_Fu）。
 _TTS_VOICE_ALIASES = {
@@ -295,6 +315,7 @@ class TtsPreviewIn(BaseModel):
     text: str = Field(min_length=1, max_length=500)
     voice: str = "Uncle_Fu"
     language: str = "Chinese"
+    emotion: str = EMOTION_DEFAULT
 
 
 def _resolve_tts_voice(voice: str) -> str:
@@ -335,8 +356,9 @@ _TTS_POST: Callable[[str, dict[str, Any]], bytes] = _tts_http_post
 @router.post("/tts-preview", summary="本機 Qwen3-TTS 試聽（代理本機語音合成，fail-closed）")
 async def tts_preview(body: TtsPreviewIn, user: Any = Depends(get_current_user)) -> Response:
     base = _tts_base_url()
-    payload = {"model": "qwen3-tts", "input": body.text, "voice": _resolve_tts_voice(body.voice),
-               "language": body.language, "response_format": "wav"}
+    payload = {"model": "qwen3-tts", "input": body.text, "text": body.text, "voice": _resolve_tts_voice(body.voice),
+               "language": body.language, "response_format": "wav",
+               "instruct": _emotion_instruct(body.emotion)}
     try:
         wav = _TTS_POST(base, payload)
     except HTTPException:
@@ -356,6 +378,7 @@ class DialogueAudioIn(BaseModel):
     text: str = Field(min_length=1, max_length=500)
     voice: str = "Uncle_Fu"
     language: str = "Chinese"
+    emotion: str = EMOTION_DEFAULT
 
 
 @router.post("/dialogue-audio/{project_id}", summary="台詞語音生成存檔（本機 Qwen3-TTS 合成 wav；fail-closed）")
@@ -363,8 +386,9 @@ async def dialogue_audio(project_id: int, body: DialogueAudioIn,
                          user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     await _authorize(user, db, project_id)
     base = _tts_base_url()
-    payload = {"model": "qwen3-tts", "input": body.text, "voice": _resolve_tts_voice(body.voice),
-               "language": body.language, "response_format": "wav"}
+    payload = {"model": "qwen3-tts", "input": body.text, "text": body.text, "voice": _resolve_tts_voice(body.voice),
+               "language": body.language, "response_format": "wav",
+               "instruct": _emotion_instruct(body.emotion)}
     try:
         wav = _TTS_POST(base, payload)
     except HTTPException:
@@ -507,8 +531,8 @@ def _script_prompt(body: GenerateScriptIn) -> str:
         f"你是編劇助理。請把以下點子拆成 {body.shot_count} 鏡的{mode_label}腳本，只輸出 JSON、不要其他文字。"
         '格式：{"shots": [{"shot_no": 1, "duration_s": 5, "narration": "旁白", '
         '"shot_size": "景別", "camera_angle": "機位", "camera_move": "運鏡", '
-        '"dialogues": [{"role_slot": 1, "text": "台詞"}]}]}。'
-        "duration_s 用 5–15 的整數，role_slot 限 1–3。"
+        '"dialogues": [{"role_slot": 1, "text": "台詞", "emotion": "平靜"}]}]}。'
+        "duration_s 用 5–15 的整數，role_slot 限 1–3；emotion 限平靜/開心/生氣/悲傷/緊張低語/驚訝。"
         f"點子：{body.idea}。角色：{chars}。"
     )
 
@@ -557,8 +581,13 @@ def _normalize_shots(raw_shots: list[Any], body: GenerateScriptIn) -> list[dict[
             except (TypeError, ValueError):
                 continue
             text = str(d.get("text") or "").strip()
+            emotion = d.get("emotion")
+            if not isinstance(emotion, str) or emotion.strip() not in _EMOTION_INSTRUCT:
+                emotion = EMOTION_DEFAULT
+            else:
+                emotion = emotion.strip()
             if 1 <= slot <= 3 and text:
-                dialogues.append({"role_slot": slot, "text": text})
+                dialogues.append({"role_slot": slot, "text": text, "emotion": emotion})
         out.append({
             "shot_no": len(out) + 1,
             "duration_s": int(max(spec["min_s"], min(spec["max_s"], round(duration)))),

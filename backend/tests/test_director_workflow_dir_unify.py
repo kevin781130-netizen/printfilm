@@ -272,3 +272,24 @@ def test_assemble_endpoint_uses_legacy_shots(tmp_path, monkeypatch):
     r2 = c.get("/api/director-workflow/status/2")
     assert r2.json()["assembled_url"] == "/static/generated/director/p2/assembled.mp4"
     assert r2.json()["generated"] == [1, 2]
+
+
+def test_dialogue_audio_emotion_sends_instruct(tmp_path, monkeypatch):
+    """W4162：dialogue-audio 的 emotion 映射成 instruct 進 8190 payload。"""
+    monkeypatch.delenv("LOCAL_QWEN3_TTS_BASE_URL", raising=False)
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    captured = {}
+
+    def fake_post(base, payload):
+        captured.update(payload=payload)
+        return b"RIFF" + b"w" * 2048
+
+    monkeypatch.setattr(dw, "_TTS_POST", fake_post)
+    c = make_client(tmp_path, monkeypatch, FakeDB(projects={2: GENERAL_PROJECT}))
+    r = c.post("/api/director-workflow/dialogue-audio/2",
+               json={"shot_no": 1, "role_slot": 1, "text": "hi", "emotion": "生氣"})
+    assert r.status_code == 200, r.text
+    assert captured["payload"]["instruct"] == dw._EMOTION_INSTRUCT["生氣"]
+    # 未帶 emotion → 預設平靜
+    c.post("/api/director-workflow/dialogue-audio/2", json={"shot_no": 1, "role_slot": 1, "text": "hi"})
+    assert captured["payload"]["instruct"] == dw._EMOTION_INSTRUCT["平靜"]

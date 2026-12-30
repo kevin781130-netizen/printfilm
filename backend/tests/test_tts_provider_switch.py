@@ -160,7 +160,7 @@ def _server_app(ready=True, fail=False):
         def ready(self): return ready
         def loaded(self): return False
         def release_if_idle(self): pass
-        def synthesize(self, text, voice, language):
+        def synthesize(self, text, voice, language, instruct=None):
             if fail:
                 raise MemoryError("oom")
             return [0.0] * 10, 24000

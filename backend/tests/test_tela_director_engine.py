@@ -608,3 +608,81 @@ def test_generate_script_uses_active_skill_as_system_prompt(monkeypatch):
     messages = captured["payload"]["messages"]
     assert messages[0]["role"] == "system" and "SKILL_MARK_CONTENT" in messages[0]["content"]
     assert any("x" in str(m.get("content", "")) and m["role"] == "user" for m in messages)
+
+
+# ---- W4162：情緒 instruct 接通＋鏡位/情緒保底 ----
+def test_tts_preview_emotion_maps_to_instruct(monkeypatch):
+    captured = {}
+
+    def fake_post(base, payload):
+        captured.update(payload=payload)
+        return b"RIFF" + b"w" * 2048
+
+    monkeypatch.setattr(dw, "_TTS_POST", fake_post)
+    monkeypatch.delenv("LOCAL_QWEN3_TTS_BASE_URL", raising=False)
+    c = _client()
+    r = c.post("/api/director-workflow/tts-preview", json={"text": "hi", "emotion": "開心"})
+    assert r.status_code == 200, r.text
+    assert captured["payload"]["instruct"] == dw._EMOTION_INSTRUCT["開心"]
+    # 預設情緒 → 平靜
+    c.post("/api/director-workflow/tts-preview", json={"text": "hi"})
+    assert captured["payload"]["instruct"] == dw._EMOTION_INSTRUCT["平靜"]
+    # 未知情緒 → 退回平靜（安全映射）
+    c.post("/api/director-workflow/tts-preview", json={"text": "hi", "emotion": "宇宙語"})
+    assert captured["payload"]["instruct"] == dw._EMOTION_INSTRUCT["平靜"]
+    # 六種情緒映射齐备且两两不同
+    assert set(dw._EMOTION_INSTRUCT) == {"平靜", "開心", "生氣", "悲傷", "緊張低語", "驚訝"}
+    assert len(set(dw._EMOTION_INSTRUCT.values())) == 6
+
+
+def test_build_shot_request_appends_shot_language_fallback():
+    shot = _shot(shot_size="全景", camera_angle="低角度", camera_move="推軌", emotions=["緊張", "開心"])
+    p = t.build_shot_request(shot, mode="short_drama").body["prompt"]
+    for bit in ("全景", "低角度", "推軌", "緊張", "開心"):
+        assert bit in p
+    # prompt 已含 → 不重複併入
+    p2 = t.build_shot_request(_shot(prompt="全景街頭", shot_size="全景", camera_angle="低角度"),
+                              mode="short_drama").body["prompt"]
+    assert p2.count("全景") == 1 and "低角度" in p2
+    # 未傳 → prompt 完全不變（既有行為）
+    p3 = t.build_shot_request(_shot(), mode="short_drama").body["prompt"]
+    assert "（" not in p3 and p3.startswith("雨夜街頭")
+
+
+def test_plan_endpoint_shot_language_fields(monkeypatch, tmp_path):
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    base = {"mode": "mv", "models": ["a"], "allowed_models": ["a"]}
+    shot = {"shot_no": 1, "prompt": "p", "duration_s": 5,
+            "shot_size": "特寫", "camera_angle": "過肩", "camera_move": "橫移", "emotions": ["緊張"]}
+    r = _client().post("/api/director-workflow/plan", json={**base, "shots": [shot]})
+    assert r.status_code == 200, r.text
+    p = r.json()["shots"][0]["body"]["prompt"]
+    for bit in ("特寫", "過肩", "橫移", "緊張"):
+        assert bit in p
+    # 型別錯誤 → 422
+    bad = {**base, "shots": [{**shot, "emotions": [5]}]}
+    assert _client().post("/api/director-workflow/plan", json=bad).status_code == 422
+
+
+def test_generate_script_dialogue_emotion(monkeypatch):
+    import json as _json
+    captured = {}
+
+    def fake_post(url, payload):
+        captured.update(payload=payload)
+        content = ('{"shots": [{"shot_no": 1, "duration_s": 5, "narration": "n", "shot_size": "全景",'
+                   ' "camera_angle": "低", "camera_move": "推",'
+                   ' "dialogues": [{"role_slot": 1, "text": "a", "emotion": "生氣"},'
+                   ' {"role_slot": 2, "text": "b"}]}]}')
+        return _json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    monkeypatch.setattr(dw, "_TEXT_POST", fake_post)
+    monkeypatch.delenv("LOCAL_TEXT_BASE_URL", raising=False)
+    r = _client().post("/api/director-workflow/generate-script", json={"idea": "x"})
+    assert r.status_code == 200, r.text
+    d = r.json()["shots"][0]
+    assert d["dialogues"][0]["emotion"] == "生氣"
+    assert d["dialogues"][1]["emotion"] == "平靜"  # 未帶 → 預設平靜
+    # prompt 指示含 emotion 欄位與情緒清單
+    instr = _json.dumps(captured["payload"], ensure_ascii=False)
+    assert "emotion" in instr and "緊張低語" in instr
