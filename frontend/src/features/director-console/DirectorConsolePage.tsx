@@ -63,12 +63,13 @@ import CharGen from './CharGen'
 import { applyCameraChoice, applyGeneratedCharacter, blockoutFollowedFields, cameraForPrompt, planShotCamera, syncNarrationForBlockout, type CameraField } from '../../lib/directorV9'
 import SceneBible from './SceneBible'
 import { emptyScenes, placeSceneMedia, sameMedia, sceneSlotsOf, scenesFromStatus, type SceneSlot, type ShotScene } from '../../lib/directorV10'
+import { AUTOSAVE_MS, SAVE_LABELS, buildWorkspaceSnapshot, parseWorkspace, withStatusVideos, type RestoredWorkspace, type SaveState } from '../../lib/directorV11'
 import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
-import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, fetchDirectorSkill, type DirectorPlanResult } from '../../api/directorWorkflow'
-import { effectiveSelections } from '../../lib/modelOptions'
+import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, fetchDirectorSkill, fetchDirectorWorkspace, saveDirectorWorkspace, type DirectorPlanResult } from '../../api/directorWorkflow'
+import { effectiveSelection, effectiveSelections } from '../../lib/modelOptions'
 import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
 import { DEMO_SCRIPT_LINES, addCast, bindScriptToShots, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
@@ -95,11 +96,11 @@ export default function DirectorConsolePage() {
   const [fitMessage, setFitMessage] = useState<string | null>(null)
   const [advOpen, setAdvOpen] = useState(false)
   const [cast, setCast] = useState<CastSlot[]>([])
+  const castRestoredRef = useRef(false)
   const [script, setScript] = useState(SAMPLE_SCRIPT)
   const [shots, setShots] = useState<DirectorShot[]>(() => prefillShotParams(parseDirectorScript(SAMPLE_SCRIPT)))
   const [locked, setLocked] = useState(false)
   const [voice, setVoice] = useState(DEFAULT_DIRECTOR_VOICE)
-  const preview = useVoicePreview()
   const [confirmedShots, setConfirmedShots] = useState<Record<string, boolean>>({})
   const [regenId, setRegenId] = useState<string | null>(null)
   const [regenNote, setRegenNote] = useState<{ id: string; text: string; error: boolean } | null>(null)
@@ -167,6 +168,10 @@ export default function DirectorConsolePage() {
   const [plan, setPlan] = useState<DirectorPlanResult | null>(null)
   const [planStatus, setPlanStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
   const [models, setModels] = useState<ModelOverview>(DEFAULT_MODEL_OVERVIEW)
+  // W4179：模型頁選定的語音 TTS 引擎（試聽與台詞合成都帶上）。
+  const ttsCap = models.capabilities.find((c) => c.capability === 'tts')
+  const ttsEngine = ttsCap ? effectiveSelection(ttsCap).id : null
+  const preview = useVoicePreview(ttsEngine)
   const [modelStatus, setModelStatus] = useState<ModelPanelStatus>('fallback')
   const [modelError, setModelError] = useState<string | null>(null)
 
@@ -603,6 +608,8 @@ export default function DirectorConsolePage() {
   const effectiveCharacterRefs = dirStatus?.character_refs?.length ? dirStatus.character_refs : characterRefs
   const refsKey = effectiveCharacterRefs.join('|')
   useEffect(() => {
+    // W4179：工作台已還原角色時以還原內容為準，不被 status 參考圖覆蓋。
+    if (castRestoredRef.current) return
     setCast((cur) => syncPrimaryCast(cur, refsKey ? refsKey.split('|') : []))
   }, [refsKey])
   // W4176：status().scene_refs 回填場景定稿；綁定或場景變動時把場景圖重放到各鏡圖片列尾端（不動角色／手動素材）。
@@ -622,11 +629,74 @@ export default function DirectorConsolePage() {
       return next
     })
   }, [scenes, shotScenes, shotIdsKey])
+
+  // ───── W4179：GET/PUT /workspace 完整還原與 600ms 防抖自動儲存 ─────
+  const [hydrated, setHydrated] = useState<number | null>(null)
+  const [saveState, setSaveState] = useState<SaveState>('idle')
+  const baselineRef = useRef(true)
+  const lastSavedRef = useRef('')
+  const restoredRef = useRef(false)
+  const applyWorkspace = (r: RestoredWorkspace) => {
+    dirtyRef.current = true // 擋掉之後才到的後端鏡頭／status 鏡頭覆蓋
+    shotLoadRef.current = 'loaded'
+    restoredRef.current = true
+    setScript(r.idea || shotsToScriptText(r.shots))
+    setShots(withStatusVideos(r.shots, dirStatusRef.current?.shots))
+    setDialogues(r.dialogues)
+    setConfirmedShots(r.confirmed)
+    setInherit(r.inherit)
+    setSeeds(r.seeds)
+    setSkillPrompts(r.skillPrompts)
+    setShotScenes(r.shotScenes)
+    // 場景素材先依還原的場景定稿重放一次，避免還原後再被場景效果改寫而誤觸存檔。
+    const restoredScenes = r.scenes ?? scenes
+    setShotMedia(Object.fromEntries(r.shots.map((sh) => [sh.id, placeSceneMedia(r.shotMedia[sh.id] ?? [], restoredScenes, r.shotScenes[sh.id]).items]).filter(([, items]) => (items as unknown[]).length)))
+    if (r.cast) { castRestoredRef.current = true; setCast(r.cast) }
+    if (r.scenes) setScenes(r.scenes)
+    setNoSubtitles(r.noSubtitles)
+    setMusicUrl(r.musicUrl)
+    setMusicName(r.musicName)
+  }
+  useEffect(() => {
+    setHydrated(null)
+    setSaveState('idle')
+    baselineRef.current = true
+    restoredRef.current = false
+    castRestoredRef.current = false
+    if (projectId == null) return undefined
+    let live = true
+    void fetchDirectorWorkspace(projectId).then((raw) => {
+      if (!live) return
+      const r = parseWorkspace(raw, (slot) => castVoice(undefined, slot))
+      if (r) applyWorkspace(r)
+      setHydrated(projectId)
+    })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId])
+  // status 晚到：還原後仍補上最新成果影片。
+  useEffect(() => {
+    if (restoredRef.current && dirStatus?.shots?.length) setShots((cur) => withStatusVideos(cur, dirStatus.shots))
+  }, [dirStatus])
+  const snapshotJson = JSON.stringify(buildWorkspaceSnapshot({ idea: script, shots, dialogues, confirmed: confirmedShots, inherit, seeds, skillPrompts, shotScenes, cast, scenes, shotMedia, noSubtitles, musicUrl, musicName }))
+  useEffect(() => {
+    if (hydrated == null || hydrated !== projectId) return undefined
+    if (baselineRef.current) { baselineRef.current = false; lastSavedRef.current = snapshotJson; return undefined } // 剛載入／還原：不回存
+    if (snapshotJson === lastSavedRef.current) return undefined
+    const pid = hydrated
+    const timer = setTimeout(() => {
+      setSaveState('saving')
+      saveDirectorWorkspace(pid, JSON.parse(snapshotJson))
+        .then(() => { lastSavedRef.current = snapshotJson; setSaveState('saved') })
+        .catch(() => setSaveState('error'))
+    }, AUTOSAVE_MS)
+    return () => clearTimeout(timer)
+  }, [snapshotJson, hydrated, projectId])
   const castUrls = castRefUrls(cast)
 
   const shotRows = shots.filter((row) => row.selected).map((row) => ({ shotNo: row.shot_no, title: row.narration, ready: dirStatus?.generated.includes(row.shot_no) ?? false }))
   const lockedCount = turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length
-  const sourceNote = backendLoaded ? ' ｜ 後端鏡頭' : statusShots ? ' ｜ 成果鏡頭（production 不可用）' : backendError ? ' ｜ 後端鏡頭載入失敗，顯示本機範例' : ' ｜ 本機範例'
+  const sourceNote = hydrated === projectId && restoredRef.current ? ' ｜ 工作台已還原' : backendLoaded ? ' ｜ 後端鏡頭' : statusShots ? ' ｜ 成果鏡頭（production 不可用）' : backendError ? ' ｜ 後端鏡頭載入失敗，顯示本機範例' : ' ｜ 本機範例'
   const confirm = confirmProgress(shots, confirmedShots)
   const castRefs: CastRef[] = cast.filter((c) => c.enabled).map((c, i) => ({ slot: i + 1, name: `角色 ${i + 1}`, urls: [c.head, c.sheet].filter(Boolean) }))
   // W4161：台詞聲線一律取頂部角色卡鎖定的純聲線（沒選＝該角色預設），不再有旁白聲線。
@@ -682,7 +752,7 @@ export default function DirectorConsolePage() {
     let local = false
     try {
       if (projectId == null) throw new Error('no project')
-      url = await createDialogueAudio(projectId, { shot_no: shot.shot_no, role_slot: line.roleSlot, text: line.text.trim(), voice: defaultVoice(line.roleSlot), emotion: asEmotion(line.emotion) })
+      url = await createDialogueAudio(projectId, { shot_no: shot.shot_no, role_slot: line.roleSlot, text: line.text.trim(), voice: defaultVoice(line.roleSlot), emotion: asEmotion(line.emotion), ...(ttsEngine ? { tts_engine: ttsEngine } : {}) })
     } catch {
       url = URL.createObjectURL(new Blob([placeholderWav(Math.min(8, Math.max(0.5, line.text.trim().length * 0.25)))], { type: 'audio/wav' }))
       local = true
@@ -725,7 +795,7 @@ export default function DirectorConsolePage() {
       : { busy: false, note: local ? '已加入音訊（本機占位，後端台詞合成未接）' : '已加入音訊', error: false })
     setConfirmedShots((cur) => ({ ...cur, [id]: false }))
   }
-  const prepSummary = `腳本 ${active.length} 鏡 ${formatDuration(totalDuration(active))} ｜ 角色 ${cast.filter((c) => c.enabled).length} 位／${castUrls.length} 張${sourceNote}${dirty ? ' ｜ 未存檔' : ''}`
+  const prepSummary = `腳本 ${active.length} 鏡 ${formatDuration(totalDuration(active))} ｜ 角色 ${cast.filter((c) => c.enabled).length} 位／${castUrls.length} 張${sourceNote}${saveState !== 'idle' ? ` ｜ ${SAVE_LABELS[saveState]}` : dirty ? ' ｜ 未存檔' : ''}`
 
   return (
     <AppShell active={undefined} wide flush hideFooter>

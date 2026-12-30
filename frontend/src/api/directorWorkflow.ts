@@ -67,24 +67,36 @@ export async function renderDirectorShots(body: RenderRequest): Promise<unknown>
 }
 
 /** 試聽：回傳音訊 blob；後端沒有此端點時拋錯，由呼叫端降級。 */
-export async function fetchTtsPreview(text: string, voice: string): Promise<Blob> {
-  const res = await requestResponse('/api/director-workflow/tts-preview', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, voice }),
-  })
+export async function fetchTtsPreview(text: string, voice: string, ttsEngine?: string | null): Promise<Blob> {
+  // W4179：帶上模型頁選定的 TTS 引擎；舊後端（extra=forbid → 422）拿掉 tts_engine 重試。
+  const send = (p: unknown) => requestResponse('/api/director-workflow/tts-preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) })
+  const res = await withFallback(ttsEngine ? [{ text, voice, tts_engine: ttsEngine }, { text, voice }] : [{ text, voice }], send)
   const blob = await res.blob()
   if (!blob.size) throw new Error('empty tts preview')
   return blob
 }
 
 /** 獨立台詞合成：回傳 /static/ 音檔位址；後端沒有此端點或失敗時拋錯，由呼叫端降級本機占位。 */
-export async function createDialogueAudio(projectId: number, body: { shot_no: number; role_slot: number; text: string; voice: string; emotion?: string }): Promise<string> {
+export async function createDialogueAudio(projectId: number, body: { shot_no: number; role_slot: number; text: string; voice: string; emotion?: string; tts_engine?: string }): Promise<string> {
   const send = (p: unknown) => request<{ url?: string }>(`/api/director-workflow/dialogue-audio/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(p) })
-  const { emotion: _e, ...plain } = body
+  const { tts_engine: engine, ...noEngine } = body
+  const { emotion: _e, ...plain } = noEngine
   void _e
-  // 後端 DialogueAudioIn 尚未收 emotion（extra=forbid → 422）：拿掉 emotion 重試。
-  const result = await withFallback(body.emotion ? [body, plain] : [plain], send)
+  // 依序降級（只有 422 才往下）：完整 → 拿掉 tts_engine（W4179）→ 再拿掉 emotion。
+  const chain = [...(engine ? [body] : []), ...(noEngine.emotion ? [noEngine] : []), plain]
+  const result = await withFallback(chain, send)
   if (typeof result.url !== 'string' || !result.url.startsWith('/static/')) throw new Error('dialogue audio url missing')
   return result.url
+}
+
+/** W4179：讀取整份導演台工作台快照；後端沒有此端點或失敗回 null（呼叫端維持現狀）。 */
+export async function fetchDirectorWorkspace(projectId: number): Promise<unknown | null> {
+  try { return await request<unknown>(`/api/director-workflow/workspace/${encodeURIComponent(String(projectId))}`) } catch { return null }
+}
+
+/** W4179：存回整份工作台快照（失敗拋錯，由呼叫端顯示「儲存失敗」）。 */
+export function saveDirectorWorkspace(projectId: number, snapshot: unknown): Promise<unknown> {
+  return request<unknown>(`/api/director-workflow/workspace/${encodeURIComponent(String(projectId))}`, { method: 'PUT', body: JSON.stringify({ workspace: snapshot }) })
 }
 
 /** W4157：可用 LoRA 清單（後端沒有此端點時拋錯，呼叫端顯示友善提示）。 */
