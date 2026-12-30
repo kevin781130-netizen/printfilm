@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.services.h3_base_models import BASE_MODELS
 from app.services.tts_engine_registry import DEFAULT_REGISTRY, TtsEngineRegistry
 from app.services.tts_production_gate import TtsGateError, assert_no_sapi
 from app.services.upscale_stage_protocol import registered_upscale_families
@@ -54,6 +55,7 @@ _DEFAULT_OPTIONS: dict[str, tuple[ModelOption, ...]] = {
     "video": (
         ModelOption("minimax-h3-ref2va", "MiniMax-H3 Ref2VA"),
         ModelOption("minimax-h3-fl2va", "MiniMax-H3 FL2VA"),
+        *(ModelOption(m.model_id, m.label, note=m.note) for m in BASE_MODELS),  # W4252：新 H3 主模型可自選
     ),
     "music": (ModelOption("ace-step", "ACE-Step"),),
 }

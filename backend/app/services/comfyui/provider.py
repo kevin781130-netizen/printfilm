@@ -406,7 +406,7 @@ class ComfyUIProviderAdapter(ProviderAdapter):
                         if options.get(name) not in (None, ""):
                             values[name] = options[name]
                     render_template = template.data
-                    if template.workflow_id == "minimax-h3-ref2va.r2v":
+                    if template.data.get("model_family") == "minimax-h3-ref2va":
                         render_template = _ref2va_dimensions(render_template, params, values)
                     slot_urls = self._slot_references(template, params)
                     # 先以佔位名稱套用並驗證，確定可執行後才上傳參考圖，失敗時不留下多餘檔案
