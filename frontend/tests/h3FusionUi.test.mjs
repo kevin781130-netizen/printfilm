@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 
 // react／react-dom／vite 必須在 JSDOM 全域安裝「之後」才動態載入，否則 textarea onChange 不會觸發（見 directorConsoleGateTimeline 測試開頭說明）。
-let act, createElement, useState
+let act, createElement
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url))
 
@@ -20,7 +20,7 @@ async function harness(fetchImpl) {
   for (const name of ['window', 'document', 'localStorage']) install(name, dom.window[name])
   install('IS_REACT_ACT_ENVIRONMENT', true)
   install('fetch', fetchImpl ?? (async () => new Response('{}', { status: 404 })))
-  ;({ act, createElement, useState } = await import('react'))
+  ;({ act, createElement } = await import('react'))
   const { createRoot } = await import('react-dom/client')
   const { createServer } = await import('vite')
   const react = (await import('@vitejs/plugin-react')).default
@@ -47,84 +47,7 @@ const setValue = (dom, el, value, type = 'input') => act(async () => {
   el.dispatchEvent(new dom.window.Event(type, { bubbles: true }))
 })
 
-const item = (kind, n, origin = 'manual') => ({ id: `${kind}${n}`, kind, url: `/static/${kind}${n}`, origin, label: `${kind}${n}` })
-
-async function mountStrip(h, initial) {
-  const { default: Strip } = await h.server.ssrLoadModule('/src/features/director-console/ShotMediaStrip.tsx')
-  const Wrap = () => { const [items, setItems] = useState(initial); return createElement(Strip, { shotNo: 1, items, onChange: setItems, pick: async () => "blob:local-preview" }) }
-  await act(async () => h.root.render(createElement(Wrap)))
-  const plus = document.querySelector('[data-testid="media-add-1"]')
-  if (!plus.disabled) await click(h.dom, plus)
-}
-
-const tilesOf = () => [...document.querySelectorAll('.dc-strip-tiles > li.dc-tile')]
-const plusBtn = () => document.querySelector('[data-testid="media-add-1"]')
-const kindBtn = (k) => document.querySelector(`[data-testid="kind-${k}"]`)
-
-test('V2 素材列：純視覺縮圖往右排、最右一格 + (n/12)，沒有文字清單', async () => {
-  const h = await harness()
-  try {
-    await mountStrip(h, [item('image', 1, 'character_auto'), item('image', 2), item('video', 1), item('audio', 1)])
-    assert.equal(tilesOf().length, 4)
-    assert.match(plusBtn().textContent, /4\/12/)
-    const lis = [...document.querySelectorAll('.dc-strip-tiles > li')]
-    assert.equal(lis[lis.length - 1].contains(plusBtn()), true, '+ 在最右邊')
-    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, 1)
-    assert.equal(document.querySelectorAll('.dc-strip img').length, 2)
-    assert.equal(document.querySelectorAll('.dc-strip video').length, 1)
-    assert.ok(document.querySelector('.dc-tile-audio'))
-    assert.ok(!document.querySelector('.dc-media-list'), '不再有文字列表')
-    assert.ok(!document.body.textContent.includes('image1'), '不顯示長檔名文字行')
-    assert.ok(document.querySelector('[data-testid="media-pop-1"]'), '點 + 開精簡選單')
-    await click(h.dom, document.querySelector('button[aria-label="移除 image2"]'))
-    assert.equal(tilesOf().length, 3)
-  } finally { await h.cleanup() }
-})
-
-test('V3 素材列接受本機檔案並保留預覽', async () => {
-  const h = await harness()
-  try {
-    await mountStrip(h, [])
-    const input = document.querySelector('.dc-menu-input input[accept="image/*"]')
-    Object.defineProperty(input, 'files', { value: [new h.dom.window.File(['image'], 'sample.png', { type: 'image/png' })] })
-    await act(async () => input.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })))
-    assert.equal(tilesOf().length, 1)
-    assert.equal(tilesOf()[0].querySelector('img').getAttribute('src'), 'blob:local-preview')
-    assert.equal(document.querySelector('.dc-menu-input input:not([type=file])'), null)
-  } finally { await h.cleanup() }
-})
-
-test('V2 素材列：圖 9/9 只鎖圖；音 3/3 只鎖音；影 3/3 只鎖影', async () => {
-  for (const [kind, n, others] of [['image', 9, ['audio', 'video']], ['audio', 3, ['image', 'video']], ['video', 3, ['image', 'audio']]]) {
-    const h = await harness()
-    try {
-      await mountStrip(h, Array.from({ length: n }, (_, i) => item(kind, i + 1)))
-      assert.equal(kindBtn(kind).disabled, true, `${kind} locked`)
-      for (const o of others) assert.equal(kindBtn(o).disabled, false, `${o} stays open`)
-      assert.equal(plusBtn().disabled, false, '單類滿額時 + 仍可用於其他類型')
-    } finally { await h.cleanup() }
-  }
-})
-
-test('V2 素材列：合計 12 時最右 + 鎖死變灰並標「12/12 已滿」，移除一項即解鎖', async () => {
-  const h = await harness()
-  try {
-    const items = [...[1, 2, 3, 4, 5, 6].map((i) => item('image', i)), ...[1, 2, 3].map((i) => item('audio', i)), ...[1, 2, 3].map((i) => item('video', i))]
-    const { default: Strip } = await h.server.ssrLoadModule('/src/features/director-console/ShotMediaStrip.tsx')
-    const Wrap = () => { const [it, setIt] = useState(items); return createElement(Strip, { shotNo: 1, items: it, onChange: setIt }) }
-    await act(async () => h.root.render(createElement(Wrap)))
-    assert.equal(plusBtn().disabled, true)
-    assert.match(plusBtn().textContent, /12\/12 已滿/)
-    assert.match(plusBtn().title, /MiniMax-H3/)
-    assert.equal(tilesOf().length, 12)
-    await click(h.dom, document.querySelector('button[aria-label="移除 image1"]'))
-    assert.equal(plusBtn().disabled, false)
-    assert.match(plusBtn().textContent, /11\/12/)
-    await click(h.dom, plusBtn())
-    assert.equal(kindBtn('audio').disabled, true, '音訊仍 3/3')
-    assert.equal(kindBtn('image').disabled, false)
-  } finally { await h.cleanup() }
-})
+// W4151：單鏡素材條改為「圖片／音訊／影片」三排直選 +（無浮層），9/3/3/12 鎖與本機選檔的互動測試移到 tests/directorV4.test.mjs。
 
 const statusBody = { generated: [], assembled_url: null, assembled_stale: false, character_refs: ['/static/g/char_sheet.png', '/static/g/char_head.png'] }
 const fetchStatus = async (url, init) => String(url).includes('/director-workflow/upload/') ? Response.json({ url: '/static/' + init.body.get('file').name }) : String(url).includes('/api/director-workflow/status/') ? Response.json(statusBody) : new Response('{}', { status: 404 })

@@ -1,5 +1,6 @@
 /** 導演台工作流後端層（/api/director-workflow）。放 src/api/：功能目錄禁止直接寫入呼叫。 */
-import { createJsonRequester } from './client'
+import { createJsonRequester, requestResponse } from './client'
+import type { RenderRequest } from '../lib/directorV4'
 import { withoutNewFields, type DirectorPlanRequest } from '../lib/directorWorkflow'
 
 const request = createJsonRequester()
@@ -48,6 +49,21 @@ export async function assembleDirector(body: { project_id: number; mode: string;
 /** 局部重繪（會用 GPU，必須 confirm_gpu=true；前端尚未提供遮罩繪製介面）。 */
 export function inpaintShot(body: { project_id: number; canvas: string; mask: string; prompt: string; denoise: number; facefix?: boolean; confirm_gpu: boolean }): Promise<{ url: string }> {
   return request('/api/director-workflow/inpaint', { method: 'POST', body: JSON.stringify(body) })
+}
+
+/** 單鏡（或多鏡）送 tela 出片；後端強制 confirm_gpu=true。 */
+export function renderDirectorShots(body: RenderRequest): Promise<unknown> {
+  return request('/api/director-workflow/render', { method: 'POST', body: JSON.stringify(body) })
+}
+
+/** 試聽：回傳音訊 blob；後端沒有此端點時拋錯，由呼叫端降級。 */
+export async function fetchTtsPreview(text: string, voice: string): Promise<Blob> {
+  const res = await requestResponse('/api/director-workflow/tts-preview', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, voice }),
+  })
+  const blob = await res.blob()
+  if (!blob.size) throw new Error('empty tts preview')
+  return blob
 }
 
 export async function uploadDirectorFile(projectId: number | null, file: File): Promise<string> {
