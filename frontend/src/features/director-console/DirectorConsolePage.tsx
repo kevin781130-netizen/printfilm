@@ -59,6 +59,8 @@ import PrepDrawer from './PrepDrawer'
 import ShotStage from './ShotStage'
 import GlobalBar from './GlobalBar'
 import BeatTablePanel from './BeatTablePanel'
+import CharGen from './CharGen'
+import { applyGeneratedCharacter } from '../../lib/directorV9'
 import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
@@ -749,6 +751,8 @@ export default function DirectorConsolePage() {
             canConfirm={shots.length > 0 && active.length > 0}
             onConfirm={() => { setShotsConfirmedFp(shotsFingerprint(shots)); setPrepOpen(false) }}
             cast={
+              <>
+              {outputMode !== 'mv' && <CharGen projectId={projectId} onDone={(g) => setCast((cur) => applyGeneratedCharacter(cur, g))} />}
               <CastRow
                 pick={pickFile}
                 singer={outputMode === "mv"}
@@ -759,6 +763,7 @@ export default function DirectorConsolePage() {
                 onRemove={(id) => setCast((cur) => removeCast(cur, id))}
                 preview={preview}
               />
+              </>
             }
           />
           <ShotStage

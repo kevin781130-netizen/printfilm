@@ -992,7 +992,7 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-icon-btn:hover { background: #fef2f2; border-color: var(--dc-err); }
 .dc-card-text { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--dc-line); border-radius: 10px; font-size: 15px; line-height: 1.6; color: var(--dc-ink); background: #fff; resize: vertical; font-family: inherit; }
 .dc-shot-card .dc-shot-video { width: 100%; max-height: 220px; background: #000; border-radius: 10px; }
-.dc-caps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.dc-caps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .dc-cap { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; font-weight: 700; color: var(--dc-sub); }
 .dc-cap select { width: 100%; min-width: 0; padding: 5px 4px; border: 1px solid var(--dc-line); border-radius: 999px; background: var(--dc-soft); color: var(--dc-ink); font-size: 13px; font-weight: 700; }
 .dc-cap.is-prefill select { border-style: dashed; border-color: var(--dc-accent); background: #eef2ff; }
@@ -1049,7 +1049,7 @@ body:has(.dc-page) .pf-wx-fab-root {
 
 @media (max-width: 1000px) {
   .dc-prep-grid, .dc-shot-grid { grid-template-columns: 1fr; }
-  .dc-caps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dc-caps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .dc-media-pop { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
 .dc-media-pop > .dc-media-pop-head, .dc-media-pop > .dc-note { grid-column: 1 / -1; }
@@ -1233,3 +1233,13 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-skill-fold > summary::before { content: '▸ '; }
 .dc-skill-fold[open] > summary::before { content: '▾ '; }
 .dc-skill-prompt { margin: 4px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.55 ui-monospace, Consolas, monospace; background: rgba(127,127,127,.08); border-radius: 6px; color: inherit; }
+
+/* W4170：生成角色三視圖（預設收合） */
+.dc-chargen { margin: 0 0 10px; padding: 6px 10px; border: 1px dashed rgba(127,127,127,.35); border-radius: 8px; font-size: 13px; }
+.dc-chargen > summary { cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: 6px; list-style: none; }
+.dc-chargen > summary::-webkit-details-marker { display: none; }
+.dc-chargen-body { display: grid; gap: 6px; margin-top: 6px; }
+.dc-chargen-row { display: grid; grid-template-columns: 110px 1fr; gap: 6px; }
+.dc-chargen textarea, .dc-chargen input, .dc-chargen select { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; }
+.dc-chargen-spec { color: var(--dc-muted, #8a8f98); font-size: 12px; }
+.dc-chargen-body > .dc-chip { justify-self: start; }

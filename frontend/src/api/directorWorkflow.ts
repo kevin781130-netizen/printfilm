@@ -91,6 +91,11 @@ export function fetchDirectorLoras(): Promise<unknown> {
   return request<unknown>('/api/director-workflow/loras')
 }
 
+/** W4170：AI 生成角色三視圖（2304×1536 全身三視圖＋1024×1024 頭肩鎖臉，使用 GPU，須 confirm_gpu）。 */
+export function generateDirectorCharacter(projectId: number, body: { role_slot: number; name: string; description: string; confirm_gpu: true }): Promise<unknown> {
+  return request<unknown>(`/api/director-workflow/generate-character/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(body) })
+}
+
 /** W4157：本機 Strata 一鍵生稿，回傳結構化 shots（畫面、台詞、鏡位）。 */
 export function generateDirectorScript(body: { idea: string; mode: string; shot_count: number; characters: string[]; text_base_url?: string; text_model?: string }): Promise<unknown> {
   return request<unknown>('/api/director-workflow/generate-script', { method: 'POST', body: JSON.stringify(body) })

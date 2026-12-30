@@ -51,9 +51,8 @@ type Props = {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
+export default function ShotStage({ shots, media, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
-  const beatReady = beats.status === 'ready'
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
       <div className="dc-board-head">
@@ -110,13 +109,6 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
                 <select value={shot.cameraMovement ?? ''} onChange={(e) => onGrammar(shot.id, { cameraMovement: asCameraMovement(e.target.value) })}>
                   <option value="">未標註</option>
                   {Object.entries(CAMERA_MOVEMENTS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-                </select>
-              </label>
-              <label className={isAuto(shot, 'beatId') ? 'dc-cap is-prefill' : 'dc-cap'}>
-                <span>所屬節拍</span>
-                <select value={beatReady && shot.beatId ? shot.beatId : ''} disabled={!beatReady} title={beatReady ? undefined : '尚未建立節拍表'} onChange={(e) => onGrammar(shot.id, { beatId: e.target.value || undefined })}>
-                  <option value="">{beatReady ? '未綁定' : '尚無節拍表'}</option>
-                  {beatReady && beats.beats.map((b) => <option key={b.beat_id} value={b.beat_id}>{b.sequence}. {b.summary}</option>)}
                 </select>
               </label>
             </div>
