@@ -1210,3 +1210,12 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-seed input { width: 108px; padding: 4px 6px; border: 1px solid var(--dc-accent); border-radius: 8px; font-size: 13px; }
 .dc-seed.is-locked .dc-chip { background: #eef2ff; border-color: var(--dc-accent); color: var(--dc-accent); }
 @media (max-width: 1100px) { .dc-models-cards { grid-template-columns: minmax(0, 1fr); } }
+
+/* ===== W4160 SKILL 卡與極簡台詞列 ===== */
+.dc-skill-card { grid-column: 1 / -1; }
+.dc-skill-active { margin: 4px 0; font-size: 15px; color: var(--dc-ink); overflow-wrap: anywhere; }
+.dc-skill-upload { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.dc-skill-preview { margin-top: 8px; }
+.dc-skill-preview summary { cursor: pointer; font-weight: 700; color: var(--dc-accent); font-size: 14px; }
+.dc-skill-preview pre { margin: 8px 0 0; padding: 10px 12px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--dc-soft); border: 1px solid var(--dc-line); border-radius: 8px; font-size: 13px; line-height: 1.6; color: var(--dc-ink); }
+.dc-line-voice { flex-basis: 100%; font-size: 12px; font-weight: 700; color: var(--dc-sub); }
