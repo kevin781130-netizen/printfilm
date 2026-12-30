@@ -1176,3 +1176,37 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-line-note { flex-basis: 100%; }
 .dc-tile:has(.dc-tile-badge.is-role) .dc-tile-audio small { display: none; }
 .dc-tile:has(.dc-tile-badge.is-role) .dc-tile-audio { padding-bottom: 12px; }
+
+/* W4157 V6：三獨立頁籤、模型設定頁、Strata 生稿、Seed 鎖定 */
+.dc-view-tabs { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--dc-line); border-radius: 999px; background: #fff; }
+.dc-view-tabs a { padding: 7px 16px; border-radius: 999px; font-size: 14px; font-weight: 800; color: var(--dc-ink); text-decoration: none; white-space: nowrap; }
+.dc-view-tabs a:hover { background: #eef2ff; }
+.dc-view-tabs a.is-active { background: var(--dc-accent); color: #fff; }
+.dc-models-page { display: flex; flex-direction: column; gap: 14px; padding-bottom: 32px; }
+.dc-models-note { margin: 0; font-size: 14px; color: var(--dc-sub); }
+.dc-models-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.dc-model-card { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px; border: 1px solid #cdd5e4; border-radius: 14px; background: #fff; color: var(--dc-ink); box-shadow: 0 1px 2px rgba(17, 24, 39, .04); }
+.dc-model-card h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; font-weight: 800; }
+.dc-model-card .dc-model-cap { display: flex; flex-direction: column; gap: 6px; }
+.dc-model-card .dc-label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 700; }
+.dc-model-card select, .dc-field input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #b8c2d6; border-radius: 8px; font-size: 14px; background: #fff; color: var(--dc-ink); }
+.dc-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 700; }
+.dc-model-card .dc-model-extra { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 8px 10px; border: 1px dashed #cdd5e4; border-radius: 8px; font-size: 13px; }
+.dc-lora { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid #d9cdf0; border-radius: 10px; background: #fbf8ff; }
+.dc-lora legend { padding: 0 4px; font-size: 13px; font-weight: 800; color: #5b2fa6; }
+.dc-lora-row { display: grid; grid-template-columns: minmax(0, 1fr) 200px; align-items: center; gap: 10px; min-height: 30px; }
+.dc-lora-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 14px; }
+.dc-lora-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-lora-weight { display: flex; align-items: center; gap: 8px; }
+.dc-lora-weight input { flex: 1; }
+.dc-lora-weight output { width: 36px; font-size: 13px; font-weight: 800; text-align: right; }
+.dc-lora .dc-hint { margin: 0; }
+.dc-strata { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #c9d4ee; border-radius: 10px; background: #f4f7ff; }
+.dc-strata > input { flex: 1 1 260px; min-width: 0; padding: 8px 10px; border: 1px solid #b8c2d6; border-radius: 8px; font-size: 14px; }
+.dc-strata-count { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.dc-strata-count input { width: 56px; padding: 6px; border: 1px solid #b8c2d6; border-radius: 8px; }
+.dc-strata .dc-note { flex-basis: 100%; margin: 0; font-size: 13px; }
+.dc-seed { display: inline-flex; align-items: center; gap: 4px; }
+.dc-seed input { width: 108px; padding: 4px 6px; border: 1px solid var(--dc-accent); border-radius: 8px; font-size: 13px; }
+.dc-seed.is-locked .dc-chip { background: #eef2ff; border-color: var(--dc-accent); color: var(--dc-accent); }
+@media (max-width: 1100px) { .dc-models-cards { grid-template-columns: minmax(0, 1fr); } }

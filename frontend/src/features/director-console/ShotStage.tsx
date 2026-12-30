@@ -1,6 +1,6 @@
 import type { PickDirectorFile } from './LocalFile'
 import { OUTPUT_MODES, type OutputMode } from '../../lib/directorWorkflow'
-import { CheckCircle2, Plus, RotateCcw, Trash2, Wand2 } from 'lucide-react'
+import { CheckCircle2, Dices, Lock, Plus, RotateCcw, Trash2, Wand2 } from 'lucide-react'
 import ShotDialogue, { type DialogueRow } from './ShotDialogue'
 import type { RoleSlot } from '../../lib/directorV5'
 import type { VoicePreview } from './useVoicePreview'
@@ -36,6 +36,12 @@ type Props = {
   onFormat: (id: string) => void
   onFormatAll: () => void
   inherit: Readonly<Record<string, boolean>>
+  /** W4157：鏡頭 id → 鎖定的 seed；沒有＝隨機。 */
+  seeds: Readonly<Record<string, number>>
+  onSeedToggle: (id: string) => void
+  onSeed: (id: string, seed: number) => void
+  /** MV 頁：不顯示對話台詞區。 */
+  musicVideo?: boolean
   onInherit: (id: string) => void
   confirmed: Readonly<Record<string, boolean>>
   onConfirm: (id: string) => void
@@ -47,7 +53,7 @@ type Props = {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, preview, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, h3Prompts, onFormat, onFormatAll, inherit, onInherit, confirmed, onConfirm, onRegen, regenId, regenNote }: Props) {
+export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, preview, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, h3Prompts, onFormat, onFormatAll, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   const beatReady = beats.status === 'ready'
   return (
@@ -80,8 +86,8 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
             </div>
             <textarea className="dc-card-text" rows={2} value={shot.narration} aria-label={`鏡 ${shot.shot_no} 畫面腳本`} onChange={(e) => onNarration(shot.id, e.target.value)} />
             {h3Prompts[shot.id] && <details className="dc-h3-prompt" data-testid="h3-prompt"><summary>H3 導演提示詞</summary><pre>{h3Prompts[shot.id]}</pre></details>}
-            <ShotDialogue shotId={shot.id} shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice} preview={preview}
-              onLines={(lines) => onDialogues(shot.id, lines)} onCommit={(i) => onCommitLine(shot.id, i)} />
+            {!musicVideo && <ShotDialogue shotId={shot.id} shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice} preview={preview}
+              onLines={(lines) => onDialogues(shot.id, lines)} onCommit={(i) => onCommitLine(shot.id, i)} />}
             <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} />
             <div className="dc-caps" aria-label={`鏡頭 ${shot.shot_no} 鏡位參數`}>
               <label className={isAuto(shot, 'shotSize') ? 'dc-cap is-prefill' : 'dc-cap'}>
@@ -117,6 +123,13 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
               <button type="button" className="dc-chip" data-testid="regen-shot" disabled={regenId !== null} onClick={() => onRegen(shot.id)}>
                 <RotateCcw size={14} aria-hidden /> {regenId === shot.id ? '重生成中…' : '重生成此鏡'}
               </button>
+              <span className={seeds[shot.id] !== undefined ? 'dc-seed is-locked' : 'dc-seed'}>
+                <button type="button" className="dc-chip" data-testid="seed-toggle" aria-pressed={seeds[shot.id] !== undefined} title={seeds[shot.id] !== undefined ? '點一下解鎖回隨機' : '點一下鎖定 Seed'} onClick={() => onSeedToggle(shot.id)}>
+                  {seeds[shot.id] !== undefined ? <><Lock size={13} aria-hidden /> Seed</> : <><Dices size={14} aria-hidden /> 隨機 Seed</>}
+                </button>
+                {seeds[shot.id] !== undefined && <input type="number" min={0} max={2147483647} step={1} data-testid="seed-value" aria-label={`鏡 ${shot.shot_no} Seed`} value={seeds[shot.id]}
+                  onChange={(e) => { const n = Math.round(Number(e.target.value)); if (Number.isSafeInteger(n) && n >= 0) onSeed(shot.id, Math.min(2147483647, n)) }} />}
+              </span>
               <button type="button" className={confirmed[shot.id] ? 'dc-chip is-ok' : 'dc-chip'} data-testid="confirm-shot" aria-pressed={!!confirmed[shot.id]} onClick={() => onConfirm(shot.id)}>
                 {confirmed[shot.id] ? '取消確認' : '確認此鏡'}
               </button>

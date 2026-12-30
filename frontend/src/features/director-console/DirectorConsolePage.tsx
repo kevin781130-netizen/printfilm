@@ -2,7 +2,10 @@ import { TTS_VOICES } from '../printfilm-studio/canvas/ttsVoices'
 import { EpisodeSidebar, MusicWorkbench } from './DirectorV3Panels'
 import { acceptDirectorFile } from './LocalFile'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
+import ModelsPage from './ModelsPage'
+import StrataGenerate from './StrataGenerate'
+import { VIEW_LABELS, applyGeneratedScript, loadSettings, parseGeneratedScript, parseLoraList, parseView, randomSeed, settingsKey, type DirectorSettings, type DirectorView } from '../../lib/directorV6'
 import AppShell from '../../components/layout/AppShell'
 import {
   DEFAULT_DIRECTOR_VOICE,
@@ -58,16 +61,16 @@ import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
-import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, type DirectorPlanResult } from '../../api/directorWorkflow'
+import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelections } from '../../lib/modelOptions'
-import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
+import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
 import { DEMO_SCRIPT_LINES, addCast, bindScriptToShots, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
 import { useVoicePreview } from './useVoicePreview'
 import { buildSingleShotRender, confirmProgress } from '../../lib/directorV4'
 import { formatH3ShotPrompt, placeDialogueAudio, placeholderWav, type CastRef, type RoleSlot } from '../../lib/directorV5'
 import type { DialogueRow } from './ShotDialogue'
-import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
+import { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
 const SAMPLE_SCRIPT = '# 開場：台北夜空\n賽車駛過舊街,霓虹燈反射在車身上\n# 轉折：巷口甩尾\n輪胎摩擦地面,煙霧竄起'
@@ -126,7 +129,13 @@ export default function DirectorConsolePage() {
   const [musicName, setMusicName] = useState('')
   // 逐鏡白模覆寫（鏡頭 id → use／skip）；未覆寫者依自動評估。
   const [blockingOverrides, setBlockingOverrides] = useState<Record<string, BlockingDecision>>({})
-  const [modelOpen, setModelOpen] = useState(false)
+  const location = useLocation()
+  const view: DirectorView = parseView(location.search)
+  const [seeds, setSeeds] = useState<Record<string, number>>({})
+  const [settings, setSettingsRaw] = useState<DirectorSettings>(() => loadSettings(typeof localStorage === 'undefined' ? null : localStorage, null))
+  const [loras, setLoras] = useState<{ image: string[]; video: string[]; status: 'loading' | 'ready' | 'error' }>({ image: [], video: [], status: 'loading' })
+  const [strataBusy, setStrataBusy] = useState(false)
+  const [strataNote, setStrataNote] = useState<{ text: string; error: boolean } | null>(null)
   const [outputMode, setOutputMode] = useState<OutputMode>('short_drama')
   const [refCap, setRefCap] = useState(MINIMAX_REF_DEFAULT)
   const [characterRefs, setCharacterRefs] = useState<string[]>([])
@@ -176,7 +185,6 @@ export default function DirectorConsolePage() {
 
   useEffect(() => {
     try {
-      setOutputMode(normalizeOutputMode(localStorage.getItem(`pf-output-mode:${projectId}`)))
       setRefCap(Number(localStorage.getItem(`pf-ref-cap:${projectId}`)) || MINIMAX_REF_DEFAULT)
     } catch { /* 無 localStorage：用預設 */ }
   }, [projectId])
@@ -216,6 +224,7 @@ export default function DirectorConsolePage() {
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
           characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
+          promptFor: h3ForShot, seeds, loras: settings.videoLoras,
         })
       : null
   }
@@ -246,6 +255,20 @@ export default function DirectorConsolePage() {
     setShots((current) => applyModeRhythm(current, mode))
     try { localStorage.setItem(`pf-output-mode:${projectId}`, mode) } catch { /* ignore */ }
   }
+  // W4157：產出模式由獨立頁網址決定（?view=drama|mv），模型頁不改模式。
+  const viewMode: OutputMode | null = view === 'mv' ? 'mv' : view === 'drama' ? 'short_drama' : null
+  useEffect(() => {
+    if (viewMode && viewMode !== outputMode) changeMode(viewMode)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, outputMode])
+  useEffect(() => {
+    let cancelled = false
+    setLoras((cur) => ({ ...cur, status: 'loading' }))
+    fetchDirectorLoras()
+      .then((raw) => { if (!cancelled) setLoras({ ...parseLoraList(raw), status: 'ready' }) })
+      .catch(() => { if (!cancelled) setLoras({ image: [], video: [], status: 'error' }) })
+    return () => { cancelled = true }
+  }, [projectId])
   const changeRefCap = (cap: number) => {
     setRefCap(cap)
     try { localStorage.setItem(`pf-ref-cap:${projectId}`, String(cap)) } catch { /* ignore */ }
@@ -277,6 +300,9 @@ export default function DirectorConsolePage() {
     setModelStatus('fallback')
     setModelError(null)
     setShotMedia({})
+    setSeeds({})
+    setStrataNote(null)
+    try { setSettingsRaw(loadSettings(localStorage, projectId)) } catch { setSettingsRaw(loadSettings(null, projectId)) }
     setConfirmedShots({})
     setRegenNote(null)
     setFitMessage(null)
@@ -548,10 +574,41 @@ export default function DirectorConsolePage() {
   const confirm = confirmProgress(shots, confirmedShots)
   const castRefs: CastRef[] = cast.filter((c) => c.enabled).map((c, i) => ({ slot: i + 1, name: `角色 ${i + 1}`, urls: [c.head, c.sheet].filter(Boolean) }))
   const defaultVoice = (slot: RoleSlot) => cast.filter((c) => c.enabled)[slot - 1]?.voice || voice
-  const h3For = (id: string) => {
-    const shot = shots.find((row) => row.id === id)
-    if (!shot) return ''
-    return formatH3ShotPrompt({ shotNo: shot.shot_no, narration: shot.narration, media: shotMedia[id] ?? [], cast: castRefs, dialogues: dialogues[id] ?? [], inheritPrev: !!inherit[id] && shot.shot_no > 1 })
+  function h3ForShot(shot: DirectorShot) {
+    return formatH3ShotPrompt({
+      shotNo: shot.shot_no, narration: shot.narration, media: shotMedia[shot.id] ?? [], cast: castRefs,
+      dialogues: outputMode === 'mv' ? [] : dialogues[shot.id] ?? [], inheritPrev: !!inherit[shot.id] && shot.shot_no > 1,
+      camera: { shotSize: shot.shotSize, cameraAngle: shot.cameraAngle, cameraMovement: shot.cameraMovement },
+    })
+  }
+  const h3For = (id: string) => { const shot = shots.find((row) => row.id === id); return shot ? h3ForShot(shot) : '' }
+  const setSettings = (next: DirectorSettings) => {
+    setSettingsRaw(next)
+    try { localStorage.setItem(settingsKey(projectId), JSON.stringify(next)) } catch { /* 無 localStorage：只在本次生效 */ }
+  }
+  const runStrata = (idea: string, shotCount: number) => {
+    setStrataBusy(true)
+    setStrataNote(null)
+    const characters = cast.filter((c) => c.enabled).map((c, i) => ({ role_slot: i + 1, name: c.name }))
+    generateDirectorScript({ idea, shot_count: shotCount, characters, text_base_url: settings.textBaseUrl, text_model: settings.textModel, ...(projectId ? { project_id: projectId } : {}) })
+      .then((raw) => {
+        const gen = parseGeneratedScript(raw)
+        if (!gen.length) throw new Error('empty')
+        const r = applyGeneratedScript(gen, defaultVoice)
+        editShots(r.shots)
+        setScript(r.script)
+        setShotMedia({})
+        setInherit({})
+        setH3Prompts({})
+        setSeeds({})
+        setConfirmedShots({})
+        setDialogues(r.dialogues)
+        setStrataNote({ text: `已用 Strata 生成 ${r.shots.length} 鏡，畫面腳本、台詞與鏡位都已填入，可直接微調。`, error: false })
+      })
+      .catch((e) => setStrataNote({ text: (e as Error)?.message === 'empty'
+        ? 'Strata 回傳內容無法拆成鏡頭，請換個說法再試。'
+        : `Strata 生稿失敗：請確認本機 Strata 已啟動（${settings.textBaseUrl}），且後端已提供生稿端點。`, error: true }))
+      .finally(() => setStrataBusy(false))
   }
   const setLine = (id: string, index: number, patch: Partial<DialogueRow>) =>
     setDialogues((cur) => ({ ...cur, [id]: (cur[id] ?? []).map((l, j) => (j === index ? { ...l, ...patch } : l)) }))
@@ -592,26 +649,20 @@ export default function DirectorConsolePage() {
             <h1>導演工作台</h1>
           </div>
           <div className="dc-head-tools">
-            <div role="radiogroup" aria-label="產出模式" className="dc-mode-switch">
-              {(Object.keys(OUTPUT_MODES) as OutputMode[]).map((key) => (
-                <label key={key} className={outputMode === key ? 'is-active' : undefined}>
-                  <input type="radio" name="dc-output-mode" value={key} checked={outputMode === key} onChange={() => changeMode(key)} data-testid={`mode-${key}`} />
-                  {OUTPUT_MODES[key].label}
-                </label>
+            <nav className="dc-view-tabs" aria-label="導演台工作區">
+              {(Object.keys(VIEW_LABELS) as DirectorView[]).map((key) => (
+                <Link key={key} to={{ search: `?view=${key}` }} aria-current={view === key ? 'page' : undefined} className={view === key ? 'is-active' : undefined} data-testid={`view-${key}`}>{VIEW_LABELS[key]}</Link>
               ))}
-            </div>
-            <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={modelOpen} onClick={() => setModelOpen((v) => !v)} data-testid="model-settings-toggle">
-              模型自選設定
-            </button>
-            <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={advOpen} onClick={() => setAdvOpen((v) => !v)} data-testid="advanced-toggle">
+            </nav>
+            {view !== 'models' && <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={advOpen} onClick={() => setAdvOpen((v) => !v)} data-testid="advanced-toggle">
               進階
-            </button>
+            </button>}
           </div>
         </header>
 
+        {view === 'models' ? <ModelsPage overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} settings={settings} onSettings={setSettings} loras={loras} /> : <>
         <div className="dc-v3-grid">
-        <main className="dc-body" aria-label="導演工作台">
-          {modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} />}
+        <main className="dc-body" aria-label={view === 'mv' ? 'AI MV 工作區' : 'AI 短劇工作區'}>
           <section className="pf-card dc-adv-panel" aria-label="進階設定" hidden={!advOpen} data-testid="advanced-panel">
             <GateStatusPanel title="確認腳本與分鏡" blockers={step1Blockers(gate)} />
             <TurnaroundPreviewPanel
@@ -642,9 +693,10 @@ export default function DirectorConsolePage() {
             <BeatTablePanel beats={beats} shots={shots} />
           </section>
           {outputMode === 'mv' ? <MusicWorkbench key={projectId} url={musicUrl} onUrl={setMusicUrl} pick={pickFile} />
-            : <section className="dc-v3-mode pf-card"><h2>劇情與對話</h2><p>角色鎖臉最多三位 · 每鏡 5–15 秒</p></section>}
+            : null}
           <PrepDrawer
             musicVideo={outputMode === "mv"}
+            generator={outputMode === 'mv' ? undefined : <StrataGenerate busy={strataBusy} note={strataNote} onGenerate={runStrata} />}
             open={prepOpen}
             onToggle={() => setPrepOpen((v) => !v)}
             summary={prepSummary}
@@ -696,6 +748,10 @@ export default function DirectorConsolePage() {
             onFormatAll={() => setH3Prompts(Object.fromEntries(shots.map((row) => [row.id, h3For(row.id)])))}
             inherit={inherit}
             onInherit={(id) => setInherit((cur) => ({ ...cur, [id]: !cur[id] }))}
+            seeds={seeds}
+            onSeedToggle={(id) => setSeeds((cur) => { if (cur[id] !== undefined) { const { [id]: _drop, ...rest } = cur; void _drop; return rest } return { ...cur, [id]: randomSeed() } })}
+            onSeed={(id, seed) => setSeeds((cur) => ({ ...cur, [id]: seed }))}
+            musicVideo={outputMode === 'mv'}
             confirmed={confirmedShots}
             onConfirm={(id) => setConfirmedShots((cur) => ({ ...cur, [id]: !cur[id] }))}
             onRegen={runRegen}
@@ -787,6 +843,7 @@ export default function DirectorConsolePage() {
           </details>
           <ConfirmationCardPanel projectId={projectId} />
         </GlobalBar>
+        </>}
       </div>
     </AppShell>
   )

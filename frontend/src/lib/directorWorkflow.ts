@@ -81,7 +81,7 @@ export function workflowStages(p: WorkflowProgress): { key: WorkflowStageKey; la
 }
 
 export type RefMod = { name: string; strength: number }
-export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod }
+export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod; seed?: number; loras?: { name: string; weight: number }[] }
 export type DirectorPlanRequest = {
   mode: OutputMode
   ref_cap: number
@@ -109,6 +109,12 @@ export function buildPlanRequest(input: {
   audioMode?: AudioMode
   /** W4144：每鏡素材條（鏡頭 id → 素材）。有該鏡條目時，自動角色槽→character_refs、手動圖片→refs；沒有則沿用全域角色參考。 */
   shotMedia?: ShotMediaMap
+  /** W4157：每鏡送出的完整提示詞（H3 格式化）；沒給就用畫面描述。 */
+  promptFor?: (shot: DirectorShot) => string
+  /** W4157：鏡頭 id → 鎖定的 seed；沒鎖不送（隨機）。 */
+  seeds?: Readonly<Record<string, number>>
+  /** W4157：影片 LoRA（每鏡一同送出）。 */
+  loras?: readonly { name: string; weight: number }[]
 }): DirectorPlanRequest | null {
   const allowed = [...new Set(input.allowedModels)]
   const models = [...new Set(input.selectedModels)].filter((id) => allowed.includes(id))
@@ -131,11 +137,13 @@ export function buildPlanRequest(input: {
       const own = input.shotMedia && Object.prototype.hasOwnProperty.call(input.shotMedia, shot.id) ? mediaToPlanRefs(input.shotMedia[shot.id]) : null
       return {
         shot_no: shot.shot_no,
-        prompt: shot.visual || shot.narration,
+        prompt: input.promptFor?.(shot) || shot.visual || shot.narration,
         duration_s: shot.durationSec,
         refs: own ? [...new Set([...own.refs, ...input.extraRefs])] : [...input.extraRefs],
         character_refs: own ? own.characterRefs : [...input.characterRefs],
         ...(refmod ? { refmod } : {}),
+        ...(Number.isSafeInteger(input.seeds?.[shot.id]) ? { seed: input.seeds![shot.id] } : {}),
+        ...(input.loras?.length ? { loras: input.loras.map((l) => ({ name: l.name, weight: l.weight })) } : {}),
       }
     }),
   }
@@ -250,7 +258,8 @@ export const WORKBENCH_TABS: { key: WorkbenchTabKey; label: string }[] = [
 export function withoutNewFields(req: DirectorPlanRequest): DirectorPlanRequest {
   const { no_subtitles: _n, audio_mode: _a, ...rest } = req
   void _n; void _a
-  return rest
+  // W4157：舊後端 ShotIn 不收 loras（extra=forbid）；prompt 與 seed 舊後端本來就收，保留。
+  return { ...rest, shots: rest.shots.map(({ loras: _l, ...shot }) => { void _l; return shot }) }
 }
 
 /** 專案在舊漫劇表不存在（例如一般短片專案）：這種「讀不到」是正常情況，不當成紅框錯誤。 */
