@@ -1,8 +1,13 @@
+import LocalFile, { type PickDirectorFile } from './LocalFile'
+import { TTS_VOICES } from '../printfilm-studio/canvas/ttsVoices'
 import { useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp, Film, Music } from 'lucide-react'
 import { AUDIO_MODES, OUTPUT_MODES, type AudioMode, type OutputMode } from '../../lib/directorWorkflow'
 
 type Props = {
+  pick: PickDirectorFile
+  voice: string
+  onVoice: (voice: string) => void
   mode: OutputMode
   noSubtitles: boolean
   onNoSubtitles: (v: boolean) => void
@@ -33,21 +38,21 @@ export default function GlobalBar(p: Props) {
     <footer className="dc-bar" aria-label="全局聲音、無字幕與出片" data-testid="global-bar" data-expanded={p.expanded}>
       {p.expanded && <div className="dc-bar-panel" data-testid="bar-panel">{p.children}</div>}
       <div className="dc-bar-more" hidden={!more} data-testid="bar-more">
-        <label className="dc-bar-field"><span>配樂位址</span>
-          <input value={p.musicUrl} placeholder="/static/…/bgm.wav" onChange={(e) => p.onMusicUrl(e.target.value)} disabled={offMusic} data-testid="music-url" />
-        </label>
-        <label className="dc-bar-field"><span>配音軌（選填）</span>
-          <input value={p.voiceTrack} placeholder="/static/…/voice.wav" onChange={(e) => p.onVoiceTrack(e.target.value)} data-testid="voice-track" />
-        </label>
+        <LocalFile kind="audio" label="選本機配樂" pick={p.pick} onUrl={p.onMusicUrl} disabled={offMusic} />
+        <LocalFile kind="audio" label="選本機配音" pick={p.pick} onUrl={p.onVoiceTrack} />
+        {p.voiceTrack && <audio controls src={p.voiceTrack} />}
         <button type="button" className="pf-btn pf-btn-ghost" onClick={p.onApplyRhythm} data-testid="apply-rhythm">套用 {spec.minSec}–{spec.maxSec} 秒節奏</button>
         <button type="button" className="pf-btn pf-btn-ghost" onClick={p.onPlan} disabled={p.planStatus === 'loading'} data-testid="plan-shots">{p.planStatus === 'loading' ? '規劃中…' : '乾跑預覽（不用 GPU）'}</button>
         {offMusic && <p className="dc-note dc-bar-note">「保留原聲」與「靜音」需後端新版組裝支援；舊版後端仍會混入配樂。</p>}
       </div>
       <div className="dc-bar-row">
-        <label className="dc-bar-check" data-testid="no-subtitles">
-          <input type="checkbox" checked={p.noSubtitles} onChange={(e) => p.onNoSubtitles(e.target.checked)} />
-          <strong>鎖定無字幕</strong>
-        </label>
+        <div className="dc-bar-modes" role="group" aria-label="字幕選擇" data-testid="no-subtitles">
+          <button type="button" aria-pressed={p.noSubtitles} onClick={() => p.onNoSubtitles(true)}>無字幕</button>
+          <button type="button" aria-pressed={!p.noSubtitles} onClick={() => p.onNoSubtitles(false)}>有字幕</button>
+        </div>
+        <label>旁白音色 <select value={p.voice} onChange={(e) => p.onVoice(e.target.value)}>
+          {TTS_VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+        </select></label>
         <div className="dc-bar-modes" role="radiogroup" aria-label="全局聲音模式">
           {AUDIO_MODES.map((m) => (
             <label key={m.key} className={p.audioMode === m.key ? 'is-active' : undefined} title={m.hint}>

@@ -49,3 +49,15 @@ export async function assembleDirector(body: { project_id: number; mode: string;
 export function inpaintShot(body: { project_id: number; canvas: string; mask: string; prompt: string; denoise: number; facefix?: boolean; confirm_gpu: boolean }): Promise<{ url: string }> {
   return request('/api/director-workflow/inpaint', { method: 'POST', body: JSON.stringify(body) })
 }
+
+export async function uploadDirectorFile(projectId: number | null, file: File): Promise<string> {
+  if (projectId) {
+    const form = new FormData()
+    form.append('file', file)
+    try {
+      const result = await request<{ url?: string }>(`/api/director-workflow/upload/${projectId}`, { method: 'POST', body: form })
+      if (typeof result.url === 'string' && result.url.startsWith('/static/')) return result.url
+    } catch { /* Older deployments keep the preview local. */ }
+  }
+  return URL.createObjectURL(file)
+}

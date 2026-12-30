@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { ChevronDown, ChevronUp, Link2, Sparkles } from 'lucide-react'
 
 type Props = {
+  musicVideo?: boolean
   open: boolean
   onToggle: () => void
   summary: string
@@ -20,7 +21,7 @@ type Props = {
 }
 
 /** 頂部「開拍前置」：角色鎖臉列＋腳本，定案後折成單行摘要。進階項目全部收在頁首「進階」。 */
-export default function PrepDrawer({ open, onToggle, summary, script, onScript, onSplit, onDemo, onFit, canFit, fitMessage, confirmed, onConfirm, canConfirm, cast }: Props) {
+export default function PrepDrawer({ open, onToggle, summary, script, onScript, onSplit, onDemo, onFit, canFit, fitMessage, confirmed, onConfirm, canConfirm, cast, musicVideo }: Props) {
   return (
     <section className="pf-card dc-prep" aria-label="開拍前置區" data-testid="prep-drawer" data-open={open}>
       <div className="dc-prep-bar">
@@ -33,13 +34,13 @@ export default function PrepDrawer({ open, onToggle, summary, script, onScript, 
       <div id="dc-prep-body" className="dc-prep-body" hidden={!open}>
         <div className="dc-prep-grid">
           <div className="dc-prep-cast" data-testid="prep-cast">
-            <h3>角色鎖臉（最多 3 位）</h3>
+            <h3>{musicVideo ? "歌手鎖臉（最多 3 位）" : "角色鎖臉（最多 3 位）"}</h3>
             {cast}
             <button type="button" className="dc-fit-btn" onClick={onFit} disabled={!canFit} data-testid="fit-all"><Link2 size={18} aria-hidden /> 一鍵貼合全鏡</button>
             {fitMessage && <p className="dc-note" role="status" data-testid="fit-message">{fitMessage}</p>}
           </div>
           <div className="dc-prep-script">
-            <h3>腳本</h3>
+            <h3>{musicVideo ? "畫面與演出分鏡" : "劇情對話腳本"}</h3>
             <textarea id="dc-script" className="dc-textarea" rows={6} aria-label="劇本／分鏡草稿" value={script} onChange={(e) => onScript(e.target.value)} placeholder={'每行一鏡，例如：\n近景：店員抬頭微笑，鏡頭緩緩推近'} />
             <div className="dc-actions">
               <button type="button" className="pf-btn pf-btn-ghost" onClick={onSplit} data-testid="auto-split"><Sparkles size={14} aria-hidden /> 自動拆鏡並預填參數</button>

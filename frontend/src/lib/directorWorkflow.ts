@@ -161,6 +161,7 @@ export type DirectorStatusShot = { shot_no: number; url: string }
 export type DirectorStatus = {
   generated: number[]
   assembled_url: string | null
+  episodes?: { number: number; url: string }[]
   assembled_stale: boolean
   /** W4131 F1：各鏡可播位址（後端新增欄位；舊後端無此欄位＝undefined）。 */
   shots?: DirectorStatusShot[]
@@ -196,7 +197,7 @@ export function parseDirectorStatus(raw: unknown): DirectorStatus | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
   if (!Array.isArray(r.generated) || !r.generated.every((n) => Number.isInteger(n) && (n as number) > 0)) return null
-  if (r.assembled_url !== null && typeof r.assembled_url !== 'string') return null
+  if (r.assembled_url != null && typeof r.assembled_url !== 'string') return null
   let shots: DirectorStatusShot[] | undefined
   if (r.shots !== undefined) {
     if (!Array.isArray(r.shots)) return null
@@ -216,7 +217,8 @@ export function parseDirectorStatus(raw: unknown): DirectorStatus | null {
   const charRefs = Array.isArray(r.character_refs) ? [...new Set(r.character_refs.map(refUrl).filter((u): u is string => u !== null))] : undefined
   return {
     generated: r.generated as number[],
-    assembled_url: r.assembled_url as string | null,
+    assembled_url: (r.assembled_url ?? null) as string | null,
+    ...(Array.isArray(r.episodes) ? { episodes: parseEpisodes(r.episodes) } : {}),
     assembled_stale: r.assembled_stale === true,
     ...(shots ? { shots } : {}),
     ...(charRefs ? { character_refs: charRefs } : {}),
@@ -254,4 +256,26 @@ export function withoutNewFields(req: DirectorPlanRequest): DirectorPlanRequest 
 /** 專案在舊漫劇表不存在（例如一般短片專案）：這種「讀不到」是正常情況，不當成紅框錯誤。 */
 export function isProjectMissingError(message: string | null | undefined): boolean {
   return typeof message === 'string' && /不存在|not\s*found|404/i.test(message)
+}
+
+function parseEpisodes(values: unknown[]): { number: number; url: string }[] {
+  const rows = new Map<number, string>()
+  for (const item of values) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const number = row.episode_no ?? row.number
+    const url = row.assembled_url ?? row.url
+    if (typeof number === 'number' && Number.isSafeInteger(number) && number > 0 &&
+        typeof url === 'string' && url.startsWith('/static/') && !rows.has(number)) rows.set(number, url)
+  }
+  return [...rows].map(([number, url]) => ({ number, url }))
+}
+
+export function episodeRows(status: DirectorStatus | null, drafts: number[]) {
+  const rows = new Map<number, string | null>()
+  if (status?.episodes?.length) {
+    for (const row of status.episodes) rows.set(row.number, row.url)
+  } else if (status?.assembled_url?.startsWith('/static/')) rows.set(1, status.assembled_url)
+  for (const number of drafts) if (!rows.has(number)) rows.set(number, null)
+  return [...rows].sort(([a], [b]) => a - b).map(([number, url]) => ({ number, url }))
 }

@@ -51,7 +51,7 @@ const item = (kind, n, origin = 'manual') => ({ id: `${kind}${n}`, kind, url: `/
 
 async function mountStrip(h, initial) {
   const { default: Strip } = await h.server.ssrLoadModule('/src/features/director-console/ShotMediaStrip.tsx')
-  const Wrap = () => { const [items, setItems] = useState(initial); return createElement(Strip, { shotNo: 1, items, onChange: setItems }) }
+  const Wrap = () => { const [items, setItems] = useState(initial); return createElement(Strip, { shotNo: 1, items, onChange: setItems, pick: async () => "blob:local-preview" }) }
   await act(async () => h.root.render(createElement(Wrap)))
   const plus = document.querySelector('[data-testid="media-add-1"]')
   if (!plus.disabled) await click(h.dom, plus)
@@ -81,18 +81,16 @@ test('V2 素材列：純視覺縮圖往右排、最右一格 + (n/12)，沒有�
   } finally { await h.cleanup() }
 })
 
-test('V2 素材列：點 + 選單可貼網址加入，往右新增縮圖', async () => {
+test('V3 素材列接受本機檔案並保留預覽', async () => {
   const h = await harness()
   try {
     await mountStrip(h, [])
-    await setValue(h.dom, document.querySelector('.dc-menu-input input'), '/static/x/a.png')
-    await click(h.dom, document.querySelector('[data-testid="menu-add"]'))
+    const input = document.querySelector('.dc-menu-input input[accept="image/*"]')
+    Object.defineProperty(input, 'files', { value: [new h.dom.window.File(['image'], 'sample.png', { type: 'image/png' })] })
+    await act(async () => input.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })))
     assert.equal(tilesOf().length, 1)
-    assert.match(plusBtn().textContent, /1\/12/)
-    await setValue(h.dom, document.querySelector('.dc-menu-input input'), 'https://evil/x.png')
-    await click(h.dom, document.querySelector('[data-testid="menu-add"]'))
-    assert.equal(tilesOf().length, 1)
-    assert.ok(document.querySelector('.dc-menu [role="alert"]'))
+    assert.equal(tilesOf()[0].querySelector('img').getAttribute('src'), 'blob:local-preview')
+    assert.equal(document.querySelector('.dc-menu-input input:not([type=file])'), null)
   } finally { await h.cleanup() }
 })
 
@@ -129,7 +127,7 @@ test('V2 素材列：合計 12 時最右 + 鎖死變灰並標「12/12 已滿」�
 })
 
 const statusBody = { generated: [], assembled_url: null, assembled_stale: false, character_refs: ['/static/g/char_sheet.png', '/static/g/char_head.png'] }
-const fetchStatus = async (url) => String(url).includes('/api/director-workflow/status/') ? Response.json(statusBody) : new Response('{}', { status: 404 })
+const fetchStatus = async (url, init) => String(url).includes('/director-workflow/upload/') ? Response.json({ url: '/static/' + init.body.get('file').name }) : String(url).includes('/api/director-workflow/status/') ? Response.json(statusBody) : new Response('{}', { status: 404 })
 
 async function mountPage(h) {
   const { default: Page } = await h.server.ssrLoadModule('/src/features/director-console/DirectorConsolePage.tsx')
@@ -166,11 +164,11 @@ test('V2 頁面：最多 3 位角色共 6 張，依勾選貼合（2／4／6）',
       await click(h.dom, document.querySelector('[data-testid="add-cast"]'))
       const card = document.querySelectorAll('[data-testid="cast-card"]')[n - 1]
       const inputs = card.querySelectorAll('.dc-cast-slot input')
-      await setValue(h.dom, inputs[0], `/static/c${n}_head.png`)
-      await act(async () => inputs[0].dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
-      const inputs2 = card.querySelectorAll('.dc-cast-slot input')
-      await setValue(h.dom, inputs2[0], `/static/c${n}_sheet.png`)
-      await act(async () => inputs2[0].dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+      for (const [index, type] of ["head", "sheet"].entries()) {
+        const file = new File(["image"], `c${n}_${type}.png`, { type: "image/png" })
+        Object.defineProperty(inputs[index], "files", { value: [file] })
+        await act(async () => inputs[index].dispatchEvent(new h.dom.window.Event("change", { bubbles: true })))
+      }
     }
     assert.equal(document.querySelectorAll('[data-testid="cast-card"]').length, 3)
     assert.equal(document.querySelector('[data-testid="add-cast"]'), null, '最多 3 位')
@@ -251,7 +249,7 @@ test('H3 頁面：前置抽屜可折成單行摘要；底部列預設鎖定無�
     assert.equal(body.hidden, true)
     assert.match(document.querySelector('[data-testid="prep-summary"]').textContent, /腳本 \d+ 鏡/)
     const bar = document.querySelector('[data-testid="global-bar"]')
-    assert.equal(bar.querySelector('[data-testid="no-subtitles"] input').checked, true)
+    assert.equal(bar.querySelector('[data-testid="no-subtitles"] button').getAttribute('aria-pressed') === 'true', true)
     for (const label of ['配樂墊底', '音樂主導', '保留原聲', '靜音']) assert.ok(bar.textContent.includes(label), label)
     assert.ok(bar.querySelector('[data-testid="plan-shots"]') && bar.querySelector('[data-testid="assemble"]'))
     assert.equal(bar.querySelector('[data-testid="bar-more"]').hidden, true, '音檔／乾跑預設收起，底部不塞輸入框')

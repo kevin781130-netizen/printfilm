@@ -33,7 +33,7 @@ export function canAdd(items: readonly MediaItem[], kind: MediaKind): { ok: bool
 export function addMedia(items: readonly MediaItem[], item: MediaItem): { ok: boolean; items: MediaItem[]; reason?: string } {
   const gate = canAdd(items, item.kind)
   if (!gate.ok) return { ok: false, items: [...items], reason: gate.reason }
-  if (!item.url.startsWith('/static/')) return { ok: false, items: [...items], reason: '位址必須以 /static/ 開頭（後端不收外部網址）。' }
+  if (!item.url.startsWith('/static/') && !item.url.startsWith('blob:')) return { ok: false, items: [...items], reason: '位址必須以 /static/ 開頭（後端不收外部網址）。' }
   if (items.some((it) => it.url === item.url)) return { ok: false, items: [...items], reason: '這個素材已在此鏡中。' }
   return { ok: true, items: [...items, item] }
 }
@@ -62,7 +62,7 @@ export function fitCharacterRefs(media: ShotMediaMap, shots: readonly DirectorSh
   const skippedEmpty: string[] = []
   const skippedFull: string[] = []
   let fittedShots = 0
-  const urls = [...new Set(characterUrls.filter((u) => u.startsWith('/static/')))]
+  const urls = [...new Set(characterUrls.filter((u) => u.startsWith('/static/') || u.startsWith('blob:')))]
   for (const shot of shots) {
     const manual = (media[shot.id] ?? []).filter((it) => it.origin !== 'character_auto')
     if (isEmptyShot(shot)) {
@@ -86,8 +86,8 @@ export function fitCharacterRefs(media: ShotMediaMap, shots: readonly DirectorSh
 /** 單鏡素材 → /plan 請求：自動角色槽走 character_refs（排最前）、手動圖片走 refs；音訊／視頻目前後端契約未收，不送。 */
 export function mediaToPlanRefs(items: readonly MediaItem[]): { characterRefs: string[]; refs: string[] } {
   return {
-    characterRefs: items.filter((it) => it.kind === 'image' && it.origin === 'character_auto').map((it) => it.url),
-    refs: items.filter((it) => it.kind === 'image' && it.origin === 'manual').map((it) => it.url),
+    characterRefs: items.filter((it) => it.url.startsWith('/static/') && it.kind === 'image' && it.origin === 'character_auto').map((it) => it.url),
+    refs: items.filter((it) => it.url.startsWith('/static/') && it.kind === 'image' && it.origin === 'manual').map((it) => it.url),
   }
 }
 

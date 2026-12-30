@@ -184,3 +184,13 @@ test('parseDirectorStatus accepts backend character_refs as [{label,url}] object
   const strs = parseDirectorStatus({ ...base, character_refs: ['/static/a.png', '/static/a.png', 3] })
   assert.deepEqual(strs.character_refs, ['/static/a.png'])
 })
+
+test('V3 episode rows prefer explicit episodes and preserve the legacy playback', async () => {
+  const { episodeRows, parseDirectorStatus } = await import('../src/lib/directorWorkflow.ts')
+  const legacy = parseDirectorStatus({ generated: [], assembled_url: '/static/old.mp4' })
+  assert.deepEqual(episodeRows(legacy, [2]), [{ number: 1, url: '/static/old.mp4' }, { number: 2, url: null }])
+  const status = parseDirectorStatus({ generated: [], episodes: [
+    { episode_no: 3, url: '/static/third.mp4' }, { episode_no: 1, url: 'https://invalid.test/x' },
+  ] })
+  assert.deepEqual(episodeRows(status, [3, 4]), [{ number: 3, url: '/static/third.mp4' }, { number: 4, url: null }])
+})

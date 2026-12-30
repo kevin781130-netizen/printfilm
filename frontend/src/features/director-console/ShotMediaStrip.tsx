@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import LocalFile, { type PickDirectorFile } from './LocalFile'
+import { useRef, useState } from 'react'
 import { Lock, Music2, Plus, X } from 'lucide-react'
 import { MEDIA_KIND_LABELS, MEDIA_LIMITS, addMedia, canAdd, countMedia, removeMedia, type MediaItem, type MediaKind } from '../../lib/shotMedia'
 
 export type MediaSuggestion = { kind: MediaKind; url: string; label: string }
 
 type Props = {
+  pick: PickDirectorFile
   shotNo: number
   items: MediaItem[]
   onChange: (items: MediaItem[]) => void
@@ -22,24 +24,22 @@ function Thumb({ item }: { item: MediaItem }) {
 }
 
 /** 單鏡參考素材列：純視覺小縮圖往右排開，最右邊一格 + （n/12）；單類或合計滿額時鎖死。 */
-export default function ShotMediaStrip({ shotNo, items, onChange, suggestions = [] }: Props) {
+export default function ShotMediaStrip({ shotNo, items, onChange, suggestions = [], pick }: Props) {
   const [open, setOpen] = useState(false)
   const [kind, setKind] = useState<MediaKind>('image')
-  const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const itemsRef = useRef(items)
+  itemsRef.current = items
   const counts = countMedia(items)
   const full = counts.total >= MEDIA_LIMITS.total
 
-  const push = (k: MediaKind, url: string) => {
-    const res = addMedia(items, { id: `m-${shotNo}-${k}-${Date.now().toString(36)}-${items.length}`, kind: k, url, origin: 'manual', label: shortName(url) })
+  const push = (k: MediaKind, url: string, name = shortName(url)) => {
+    const res = addMedia(itemsRef.current, { id: `m-${shotNo}-${k}-${Date.now().toString(36)}-${itemsRef.current.length}`, kind: k, url, origin: 'manual', label: name })
     if (!res.ok) { setError(res.reason ?? '無法新增'); return false }
     setError(null)
+    itemsRef.current = res.items
     onChange(res.items)
     return true
-  }
-  const addDraft = () => {
-    const url = draft.trim()
-    if (url && push(kind, url)) setDraft('')
   }
   const picks = suggestions.filter((s) => s.kind === kind && !items.some((it) => it.url === s.url))
 
@@ -95,8 +95,10 @@ export default function ShotMediaStrip({ shotNo, items, onChange, suggestions = 
             </ul>
           )}
           <div className="dc-menu-input">
-            <input value={draft} placeholder="貼上 /static/… 網址" aria-label={`${MEDIA_KIND_LABELS[kind]}位址`} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addDraft() }} />
-            <button type="button" className="pf-btn pf-btn-lime" onClick={addDraft} data-testid="menu-add">加入</button>
+            {items.some(it => it.url.startsWith("blob:")) && <small>未上傳的檔案僅供本機預覽。</small>}
+            {KIND_ORDER.map((k) => <LocalFile key={k} kind={k} pick={pick}
+              label={k === 'image' ? '選本機圖片' : k === 'audio' ? '選本機音檔' : '選本機影片'}
+              disabled={!canAdd(items, k).ok} onUrl={(url, name) => push(k, url, name)} />)}
           </div>
           {error && <p className="dc-note is-error" role="alert">{error}</p>}
         </div>
