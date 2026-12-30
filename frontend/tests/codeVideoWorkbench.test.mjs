@@ -4,12 +4,10 @@ import { test } from 'node:test'
 import { CODE_VIDEO_PATH } from '../src/lib/siteLinks.ts'
 import { canRenderCodeVideo, EXAMPLE_SEGMENTS, makeCodeVideoPreview } from '../src/lib/codeVideoWorkbench.ts'
 
-test('code video is an internal navigation link for all visitors', () => {
+test('code video path stays internal; top nav no longer links it (W4183 decommercialized shell)', () => {
   const nav = readFileSync(new URL('../src/components/layout/SiteNav.tsx', import.meta.url), 'utf8')
-  const link = nav.slice(nav.indexOf('function renderCodeVideo'), nav.indexOf('function renderMarketplace'))
   assert.equal(CODE_VIDEO_PATH, '/code-video')
-  assert.match(link, /<Link to=\{CODE_VIDEO_PATH\}/)
-  assert.doesNotMatch(link, /target=|href=|fog\.printfilm/)
+  assert.doesNotMatch(nav, /CODE_VIDEO_PATH|code-video|fog\.printfilm/)
 })
 
 test('confirming a preview unlocks it and editing requires confirmation again', () => {

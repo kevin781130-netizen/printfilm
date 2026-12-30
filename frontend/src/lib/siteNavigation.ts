@@ -9,6 +9,22 @@ export const HOME_NAV = { key: 'home', path: '/', label: 'nav.home' } as const
 /** 導演台是主入口，緊接在首頁之後；/director 會導向最近使用的導演台專案。 */
 export const DIRECTOR_NAV = { key: 'director', path: '/director', label: 'nav.director' } as const
 
+/** 去商用化頂欄：只留三個本機導演台入口（皆指向 /director，用 view 切頁）。 */
+export const LOCAL_NAV = [
+  { key: 'drama', path: '/director', label: 'nav.aiDrama' },
+  { key: 'mv', path: '/director?view=mv', label: 'nav.aiMv' },
+  { key: 'models', path: '/director?view=models', label: 'nav.modelSettings' },
+] as const
+export type LocalNavKey = (typeof LOCAL_NAV)[number]['key']
+
+/** 導演台頁（/director 或各專案 director-console）依 ?view= 決定高亮哪個入口；其他頁不高亮。 */
+export function resolveLocalNavActive(pathname: string, search: string): LocalNavKey | undefined {
+  const onDirector = pathname === '/director' || pathname.startsWith('/director/') || /^\/drama\/projects\/[^/]+\/director-console(\/|$)/.test(pathname)
+  if (!onDirector) return undefined
+  const view = new URLSearchParams(search).get('view')
+  return view === 'mv' || view === 'models' ? view : 'drama'
+}
+
 export const CREATION_NAV = [
   { key: 'drama', path: '/drama', label: 'nav.drama' },
   { key: 'canvas', path: '/canvas', label: 'nav.canvas' },

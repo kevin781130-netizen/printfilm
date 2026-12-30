@@ -5,9 +5,9 @@ import { confirmationCardEmptyText, parseConfirmationCardStatus } from '../src/f
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
 
-test('P2-1 Solo 模式不渲染加群浮動鈕，且導演台 CSS 強制隱藏 FAB', () => {
+test('P2-1 加群浮動鈕已整個移除（W4183），導演台 CSS 仍保險隱藏 FAB', () => {
   const app = read('../src/App.tsx')
-  assert.match(app, /\{!isLocalSoloMode\(\) && <WeChatGroupFab \/>}/)
+  assert.doesNotMatch(app, /WeChatGroupFab/)
   const css = read('../src/features/director-console/directorConsole.css')
   assert.match(css, /body:has\(\.dc-page\) \.pf-wx-fab-root \{\s*display: none;/)
 })

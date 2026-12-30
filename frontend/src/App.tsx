@@ -2,9 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { lazy, Suspense, useEffect } from 'react'
 import { useI18n } from './i18n'
 import DialogHost from './components/ui/DialogHost'
-import BillingAlertHost from './components/billing/BillingAlertHost'
 import { DramaGenQueuePanel } from './components/drama/DramaGenQueuePanel'
-import WeChatGroupFab from './components/layout/WeChatGroupFab'
 import AuthPage from './pages/AuthPage'
 import HistoryPage from './pages/HistoryPage'
 import HomePage from './pages/HomePage'
@@ -31,7 +29,7 @@ import ProjectWorkspacePage from './pages/drama/ProjectWorkspacePage'
 import EpisodeEditPage from './pages/drama/EpisodeEditPage'
 import EpisodesPage from './pages/drama/EpisodesPage'
 import PrintfilmStudioPage from './features/printfilm-studio/PrintfilmStudioPage'
-import { DirectorEntryRedirect, RememberDirectorProject } from './pages/DirectorEntry'
+import { DirectorEntryRedirect, HomeOrDirector, RememberDirectorProject } from './pages/DirectorEntry'
 import DirectorConsolePage from './features/director-console/DirectorConsolePage'
 import EpisodeStoryboardPage from './pages/drama/episodeCanvas/EpisodeStoryboardPage'
 import ProjectInvitationPage from './features/printfilm-studio/ProjectInvitationPage'
@@ -47,7 +45,7 @@ const Marketplace = lazy(() => import('./features/marketplace/Marketplace'))
 
 /** 生成和余额均属于当前登录用户。 */
 function PersonalBusinessOverlays() {
-  return <><DramaGenQueuePanel /><BillingAlertHost /></>
+  return <DramaGenQueuePanel />
 }
 
 /** 用户端路由及全局交互宿主；旧团队书签转向项目团队。 */
@@ -62,7 +60,7 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/marketplace/*" element={<Suspense fallback={<p>{locale === 'en' ? 'Loading marketplace…' : '正在加载作品与招募…'}</p>}><Marketplace /></Suspense>} />
-        <Route path="/" element={<HomePage />} />
+        <Route path="/" element={<HomeOrDirector home={<HomePage />} />} />
         <Route path="/code-video" element={CODE_VIDEO_GUEST_ACCESS
           ? <Suspense fallback={null}><CodeVideoPage /></Suspense>
           : <RequireAuth><Navigate to="/" replace /></RequireAuth>} />
@@ -113,8 +111,6 @@ export default function App() {
         <Route path="/login" element={<Navigate to="/drama/projects/1" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-      {/* Solo 本機自用不渲染「加群」浮動鈕，避免遮擋導演台底部主操作按鈕。 */}
-      {!isLocalSoloMode() && <WeChatGroupFab />}
       <PersonalBusinessOverlays />
       <DialogHost />
     </BrowserRouter>

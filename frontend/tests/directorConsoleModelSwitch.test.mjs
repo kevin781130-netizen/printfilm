@@ -78,7 +78,7 @@ test('late model-selection response from the previous project is discarded after
     )))
     await flush()
     // W4157 V6：模型設定改為獨立頁籤（?view=models），不再是彈窗按鈕。
-    const toggle = [...doc.querySelectorAll('a, button')].find((b) => /模型自/.test(b.textContent))
+    const toggle = [...doc.querySelectorAll('a, button')].find((b) => /模型自/.test(b.textContent) && !b.closest('.pf-app-topbar'))
     assert.ok(toggle, 'model settings toggle must exist')
     await act(async () => toggle.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
     await flush()

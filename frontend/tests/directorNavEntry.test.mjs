@@ -89,7 +89,7 @@ test('/director 路由元件：讀記住的專案並保留 query 導向導演台
   } finally { await h.cleanup() }
 })
 
-test('SiteNav（本機 Solo）：頂欄「首頁」之後第一個就是「導演台」→ /director，導演台路徑下高亮', async () => {
+test('SiteNav（本機 Solo）：頂欄有 AI 短劇入口 → /director，導演台路徑下高亮', async () => {
   const h = await harness('/')
   try {
     const { default: SiteNav } = await h.server.ssrLoadModule('/src/components/layout/SiteNav.tsx')
@@ -97,13 +97,10 @@ test('SiteNav（本機 Solo）：頂欄「首頁」之後第一個就是「導�
     const { MemoryRouter } = await import('react-router-dom')
     const mount = (path) => h.act(async () => h.root.render(h.createElement(MemoryRouter, { key: path, initialEntries: [path] }, h.createElement(I18nProvider, null, h.createElement(SiteNav)))))
     await mount('/')
-    const links = () => [...document.querySelectorAll('a.pf-topbar-link')].filter((a) => !a.classList.contains('pf-topbar-menu-link'))
-    const first2 = links().slice(0, 2)
-    assert.equal(first2[0].getAttribute('href'), '/')
-    assert.equal(first2[1].getAttribute('href'), '/director')
-    assert.match(first2[1].textContent, /导演[台臺]|導演[台臺]/)
-    assert.notEqual(first2[1].getAttribute('aria-current'), 'page')
-    await mount('/drama/projects/36/director-console?view=mv')
+    const links = () => [...document.querySelectorAll('nav.pf-topbar-links a')]
+    assert.equal(links()[0].getAttribute('href'), '/director')
+    assert.notEqual(links()[0].getAttribute('aria-current'), 'page')
+    await mount('/drama/projects/36/director-console')
     const d = links().find((a) => a.getAttribute('href') === '/director')
     assert.equal(d.getAttribute('aria-current'), 'page')
     assert.ok(d.classList.contains('is-active'))

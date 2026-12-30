@@ -47,6 +47,9 @@ export const zhShell = {
   nav: {
     home: '首页',
     director: '导演台',
+    aiDrama: 'AI 短剧',
+    aiMv: 'AI MV',
+    modelSettings: '模型自选设定',
     drama: '漫剧',
     canvas: '自由画布',
     creation: '创作',
