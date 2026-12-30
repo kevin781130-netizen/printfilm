@@ -245,6 +245,12 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
         except tela.TelaRequestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     # W4235：shot_durations 僅用於 music_only＋music_url 的 MV 鎖原曲組裝，長度必與鏡頭數相符。
+    # W4247：music_only 必附 music_url 與 shot_durations，缺一即 400，絕不產出無聲片。
+    if body.audio_mode == "music_only":
+        if music is None:
+            raise HTTPException(status_code=400, detail="music_only 必須附 music_url")
+        if body.shot_durations is None:
+            raise HTTPException(status_code=400, detail="music_only 必須附 shot_durations")
     if body.shot_durations is not None:
         if body.audio_mode != "music_only" or music is None:
             raise HTTPException(status_code=400,
@@ -301,30 +307,43 @@ def _mv_cut_shots(analysis: dict[str, Any], density: str, max_shots: int) -> lis
 
     intro/outro 一律 broll；verse/chorus 交替 singing/broll（起於 singing）。
     段落邊界截斷的最後一鏡可能短於夾限下限（邊界所致），但必大於 0 且不超上限。
-    W4239：輸出精度（3 位小數）下剩餘尾端 ≤0.05 秒時直接併入上一鏡尾端，
+    W4239：輸出精度（3 位小數）下剩餘尾端過短時直接併入上一鏡尾端，
     確保每鏡 duration_s > 0、start_s < end_s、時間軸連續無零長度鏡頭。
+    W4247：併回門檻由 ≤0.05s 改為 <0.5s，與 AssembleIn.shot_durations（ge=0.5）及
+    director_assemble.py（每項 0.5–15.0）的下界一致，確保每鏡 duration_s ≥0.5；
+    全曲短於 0.5s 時只出一鏡覆蓋全曲；首段過短未出鏡時首鏡起點回補至 0。
     """
     duration = float(analysis["duration_s"])
     bpm = float(analysis["bpm"])
     bar = 4 * 60 / bpm
     lo, hi = _MV_CLAMP[density]
+    # W4247：全曲短於 0.5s 下界 → 只出一鏡覆蓋全曲。
+    if round(duration, 3) < 0.5:
+        return [{"shot_no": 1, "start_s": 0.0, "end_s": round(duration, 3),
+                 "duration_s": round(duration, 3), "section": "intro",
+                 "energy": _MV_ENERGY["intro"], "shot_type": "broll",
+                 "prompt_hint": _MV_HINT[("intro", "broll")]}]
     spans = [("intro", 0.0, float(analysis["verse_s"])),
              ("verse", float(analysis["verse_s"]), float(analysis["chorus_s"])),
              ("chorus", float(analysis["chorus_s"]), float(analysis["outro_s"])),
              ("outro", float(analysis["outro_s"]), duration)]
     shots: list[dict[str, Any]] = []
+    carry: float | None = None  # W4247：前段過短未出鏡時，把其起點延入下一段首鏡
     for name, a, b in spans:
         if b - a <= 1e-6 or len(shots) >= max_shots:
             continue
         idx = 0
-        t = a
+        t = carry if carry is not None else a
+        carry = None
         while t < b - 1e-6 and len(shots) < max_shots:
-            # W4239：剩餘尾端在輸出精度下 ≤0.05 秒 → 併入上一鏡尾端，絕不產生零長度鏡頭。
-            if round(b - t, 3) <= 0.05:
+            # W4247：剩餘尾端 <0.5 秒 → 併入上一鏡尾端，確保每鏡不低於組裝下界 0.5s。
+            if b - t < 0.5:
                 if shots:
                     prev = shots[-1]
                     prev["end_s"] = round(b, 3)
                     prev["duration_s"] = round(prev["end_s"] - prev["start_s"], 3)
+                elif carry is None:
+                    carry = t  # 尚無任何鏡：延後由下一段首鏡起點覆蓋
                 t = b
                 break
             if name == "verse" and density == "normal":
@@ -344,6 +363,10 @@ def _mv_cut_shots(analysis: dict[str, Any], density: str, max_shots: int) -> lis
                           "prompt_hint": _MV_HINT[(name, shot_type)]})
             t = end
             idx += 1
+    # W4247：首段過短（<0.5s）未出鏡時，首鏡起點回補至 0，確保覆蓋自曲首起。
+    if shots and shots[0]["start_s"] > 1e-6:
+        shots[0]["start_s"] = 0.0
+        shots[0]["duration_s"] = round(shots[0]["end_s"], 3)
     return shots
 
 

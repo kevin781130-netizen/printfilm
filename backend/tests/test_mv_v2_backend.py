@@ -463,3 +463,82 @@ def test_assemble_music_only_ignores_voiceover(tmp_path):
     out2 = tmp_path / "o2.mp4"
     asm.assemble([(1, a), (2, b)], out2, **kw)
     assert out1.read_bytes() == out2.read_bytes(), "music_only 必徹底忽略旁白，原曲為唯一音源"
+
+
+# ---- W4247 M1：下界一致性（尾段併回門檻 <0.5s、短曲單鏡、music_only 400）----
+
+def test_mv_cut_shots_random_min_duration_and_coverage():
+    """W4247 M1：隨機 BPM／長度 3000 組直探 _mv_cut_shots——
+    每鏡 duration_s ≥0.5（與 AssembleIn.shot_durations ge=0.5、director_assemble 0.5–15.0 一致）、
+    區間連續、首鏡自 0 起、末鏡覆蓋至結尾、總長等於音長；全曲短於 0.5s 只出一鏡。"""
+    import random
+    rng = random.Random(20261230)
+    for i in range(3000):
+        duration = rng.uniform(0.2, 300.0)
+        bpm = rng.uniform(50.0, 220.0)
+        bar = 4 * 60 / bpm
+        targets = [duration * f for f in (0.17, 0.45, 0.83)]
+        boundaries = [round(x / bar) * bar for x in targets]
+        if not 0 < boundaries[0] < boundaries[1] < boundaries[2] < duration:
+            boundaries = targets
+        analysis = {"duration_s": duration, "bpm": round(bpm, 2), "bpm_source": "default",
+                    "intro_s": 0.0, "verse_s": boundaries[0], "chorus_s": boundaries[1],
+                    "outro_s": boundaries[2]}
+        density = rng.choice(("slow", "normal", "fast"))
+        shots = dw._mv_cut_shots(analysis, density, 400)
+        short = round(duration, 3) < 0.5
+        if short:
+            assert len(shots) == 1, f"短曲（{duration:.6f}s）必只出一鏡：{shots}"
+            assert shots[0]["start_s"] == 0.0 and shots[0]["end_s"] == round(duration, 3)
+            continue
+        assert shots, f"空清單：{analysis}"
+        for s in shots:
+            assert s["duration_s"] >= 0.5, f"第 {i} 組鏡時長低於 0.5：{s}（{analysis}，{density}）"
+            assert s["start_s"] < s["end_s"], f"start 不早於 end：{s}"
+        assert abs(shots[0]["start_s"]) < 1e-9, f"首鏡必自 0 起：{shots[0]}"
+        for prev, nxt in zip(shots, shots[1:]):
+            assert prev["end_s"] == nxt["start_s"], f"區間不連續：{prev} → {nxt}"
+        assert shots[-1]["end_s"] == round(duration, 3), f"末鏡未覆蓋至結尾：{shots[-1]}"
+        total = sum(s["duration_s"] for s in shots)
+        assert abs(total - round(duration, 3)) <= 0.001 * len(shots) + 1e-9, f"總長不等於音長：{total} vs {duration}"
+
+
+def test_mv_auto_shots_short_song_single_shot(monkeypatch, tmp_path):
+    """W4247 M1：全曲短於 0.5s → 只出一鏡覆蓋全曲（不會因尾段規則丢失覆蓋）。"""
+    analysis = {"duration_s": 0.3, "bpm": 120.0, "bpm_source": "hint",
+                "intro_s": 0.0, "verse_s": 0.1, "chorus_s": 0.2, "outro_s": 0.25}
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    (tmp_path / "song.wav").write_bytes(b"RIFF" + b"\x00" * 100)
+    monkeypatch.setattr(dw.absorb, "analyze_audio", lambda path, bpm_hint: dict(analysis))
+    r = _client().post("/api/director-workflow/mv-auto-shots",
+                       json={"audio_url": "/static/song.wav", "density": "fast"})
+    assert r.status_code == 200, r.text
+    shots = r.json()["shots"]
+    assert len(shots) == 1
+    assert shots[0]["start_s"] == 0.0
+    assert shots[0]["end_s"] == 0.3
+    assert shots[0]["duration_s"] == 0.3
+
+
+def test_assemble_endpoint_music_only_requires_music_url_and_durations(monkeypatch, tmp_path):
+    """W4247 N2：music_only 缺 music_url 或缺 shot_durations → 400（不得產出無聲片）。"""
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    monkeypatch.setattr(dw, "require_project_access", _fake_access_ok)
+    _song(tmp_path / "song.wav", 10.0)
+    state.save_shot(tmp_path, 1, 1, b"x" * 10)
+    state.save_shot(tmp_path, 1, 2, b"x" * 10)
+
+    def fake_assemble(clips, out, **kw):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"z" * 600)
+        return out
+
+    monkeypatch.setattr(dw.asm, "assemble", fake_assemble)
+    client = _client()
+    base = {"project_id": 1, "mode": "mv", "expected_shots": [1, 2]}
+    # music_only 缺 music_url → 400
+    assert client.post("/api/director-workflow/assemble", json={
+        **base, "audio_mode": "music_only", "shot_durations": [2.0, 3.0]}).status_code == 400
+    # music_only 缺 shot_durations → 400（不得產出無聲片）
+    assert client.post("/api/director-workflow/assemble", json={
+        **base, "audio_mode": "music_only", "music_url": "/static/song.wav"}).status_code == 400
