@@ -57,12 +57,13 @@ import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
-import { assembleDirector, fetchDirectorStatus, planDirectorShots, type DirectorPlanResult } from '../../api/directorWorkflow'
+import { assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, type DirectorPlanResult } from '../../api/directorWorkflow'
 import { effectiveSelections } from '../../lib/modelOptions'
 import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, type AudioMode, shotsFromStatus, type DirectorStatus, normalizeOutputMode, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
 import { DEMO_SCRIPT_LINES, addCast, bindScriptToShots, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
-import type { MediaSuggestion } from './ShotMediaStrip'
+import { useVoicePreview } from './useVoicePreview'
+import { buildSingleShotRender, confirmProgress } from '../../lib/directorV4'
 import ModelSettingsPanel, { type ModelPanelStatus } from './ModelSettingsPanel'
 import './directorConsole.css'
 
@@ -83,6 +84,10 @@ export default function DirectorConsolePage() {
   const [shots, setShots] = useState<DirectorShot[]>(() => prefillShotParams(parseDirectorScript(SAMPLE_SCRIPT)))
   const [locked, setLocked] = useState(false)
   const [voice, setVoice] = useState(DEFAULT_DIRECTOR_VOICE)
+  const preview = useVoicePreview()
+  const [confirmedShots, setConfirmedShots] = useState<Record<string, boolean>>({})
+  const [regenId, setRegenId] = useState<string | null>(null)
+  const [regenNote, setRegenNote] = useState<{ id: string; text: string; error: boolean } | null>(null)
   // FE-1：後端鏡頭載入狀態；本機編輯後 dirty=true 標「未存檔」（本版不新增存檔 API）。
   const [backendLoaded, setBackendLoaded] = useState(false)
   const [beats, setBeats] = useState<BeatTable>({ status: 'not_built', revision: 0, beats: [] })
@@ -198,16 +203,34 @@ export default function DirectorConsolePage() {
       .then((v) => { setDirStatus(v); setAssembleStatus('done') })
       .catch(() => setAssembleStatus('failed'))
   }
-  const runPlan = () => {
+  const planRequestFor = (list: typeof shots) => {
     const video = models.capabilities.find((c) => c.capability === 'video')
-    const req = video
+    return video
       ? buildPlanRequest({
-          shots, mode: outputMode, refCap,
+          shots: list, mode: outputMode, refCap,
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
           characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
         })
       : null
+  }
+  const runRegen = (id: string) => {
+    const shot = shots.find((row) => row.id === id)
+    if (!shot || projectId == null || regenId) return
+    const body = buildSingleShotRender(planRequestFor([{ ...shot, selected: true }]), shot.shot_no)
+    if (!body) { setRegenNote({ id, text: '沒有可用的影片模型，無法重生成。', error: true }); return }
+    if (!window.confirm(`重生成鏡 ${shot.shot_no} 會使用 GPU（只送這一鏡），確定嗎？`)) return
+    setRegenId(id)
+    setRegenNote(null)
+    setConfirmedShots((cur) => ({ ...cur, [id]: false }))
+    renderDirectorShots(body)
+      .then(() => fetchDirectorStatus(projectId))
+      .then((v) => { setDirStatus(v); setRegenNote({ id, text: '已重生成，請檢查後確認。', error: false }) })
+      .catch(() => setRegenNote({ id, text: '重生成失敗，請稍後再試。', error: true }))
+      .finally(() => setRegenId(null))
+  }
+  const runPlan = () => {
+    const req = planRequestFor(shots)
     if (!req) { setPlanStatus('failed'); return }
     setBarOpen(true)
     setPlanStatus('loading')
@@ -248,6 +271,8 @@ export default function DirectorConsolePage() {
     setModelStatus('fallback')
     setModelError(null)
     setShotMedia({})
+    setConfirmedShots({})
+    setRegenNote(null)
     setFitMessage(null)
     setCast([])
     setAdvOpen(false)
@@ -513,10 +538,7 @@ export default function DirectorConsolePage() {
   const shotRows = shots.filter((row) => row.selected).map((row) => ({ shotNo: row.shot_no, title: row.narration, ready: dirStatus?.generated.includes(row.shot_no) ?? false }))
   const lockedCount = turnaroundIds.filter((cid) => Object.prototype.hasOwnProperty.call(turnaroundLocks, cid)).length
   const sourceNote = backendLoaded ? ' ｜ 後端鏡頭' : statusShots ? ' ｜ 成果鏡頭（production 不可用）' : backendError ? ' ｜ 後端鏡頭載入失敗，顯示本機範例' : ' ｜ 本機範例'
-  const suggestions: MediaSuggestion[] = [
-    ...castUrls.map((url, i) => ({ kind: 'image' as const, url, label: `角色圖 ${i + 1}` })),
-    ...(dirStatus?.shots ?? []).map((sh) => ({ kind: 'video' as const, url: sh.url, label: `鏡 ${sh.shot_no} 成果` })),
-  ]
+  const confirm = confirmProgress(shots, confirmedShots)
   const prepSummary = `腳本 ${active.length} 鏡 ${formatDuration(totalDuration(active))} ｜ 角色 ${cast.filter((c) => c.enabled).length} 位／${castUrls.length} 張${sourceNote}${dirty ? ' ｜ 未存檔' : ''}`
 
   return (
@@ -598,6 +620,8 @@ export default function DirectorConsolePage() {
                 onField={(id, patch) => setCast((cur) => setCastField(cur, id, patch))}
                 onAdd={() => setCast((cur) => addCast(cur))}
                 onRemove={(id) => setCast((cur) => removeCast(cur, id))}
+                preview={preview}
+                narratorVoice={voice}
               />
             }
           />
@@ -614,7 +638,13 @@ export default function DirectorConsolePage() {
             onRemove={onRemoveShot}
             onAdd={onAddShot}
             onMedia={onMedia}
-            suggestions={suggestions}
+            preview={preview}
+            voice={voice}
+            confirmed={confirmedShots}
+            onConfirm={(id) => setConfirmedShots((cur) => ({ ...cur, [id]: !cur[id] }))}
+            onRegen={runRegen}
+            regenId={regenId}
+            regenNote={regenNote}
           />
         </main>
         <EpisodeSidebar key={`${projectId}:${outputMode}`} status={dirStatus} mode={outputMode} projectId={projectId} />
@@ -641,6 +671,8 @@ export default function DirectorConsolePage() {
           canAssemble={!musicUrl.startsWith("blob:") && shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
           expanded={barOpen}
           onToggleExpanded={() => setBarOpen((v) => !v)}
+          confirmLabel={confirm.label}
+          confirmComplete={confirm.complete}
         >
           <WorkflowModePanel
             mode={outputMode}

@@ -25,6 +25,9 @@ type Props = {
   canAssemble: boolean
   expanded: boolean
   onToggleExpanded: () => void
+  /** 逐鏡確認進度，例如「已確認 3/5 鏡」。 */
+  confirmLabel?: string
+  confirmComplete?: boolean
   /** 展開區：逐鏡進度、成片播放器、批量與 GPU 面板。 */
   children: ReactNode
 }
@@ -63,6 +66,7 @@ export default function GlobalBar(p: Props) {
         </div>
         <div className="dc-bar-actions">
           <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={more} onClick={() => setMore((v) => !v)} data-testid="bar-more-toggle"><Music size={16} aria-hidden /> 音檔／乾跑</button>
+          {p.confirmLabel && <span className={p.confirmComplete ? 'dc-confirm-progress is-ok' : 'dc-confirm-progress'} data-testid="confirm-progress" title={p.confirmComplete ? '全部鏡頭已確認，可以組裝' : '建議逐鏡確認後再組裝'}>{p.confirmLabel}</span>}
           <button type="button" className="pf-btn pf-btn-lime" onClick={p.onAssemble} disabled={!p.canAssemble || p.assembleStatus === 'loading'} data-testid="assemble"><Film size={16} aria-hidden /> {p.assembleStatus === 'loading' ? '組裝中…' : '組裝成片'}</button>
           <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={p.expanded} onClick={p.onToggleExpanded} data-testid="bar-toggle">
             {p.expanded ? <>收起 <ChevronDown size={16} aria-hidden /></> : <>成片預覽 <ChevronUp size={16} aria-hidden /></>}

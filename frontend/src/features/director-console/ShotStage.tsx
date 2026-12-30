@@ -1,12 +1,13 @@
 import type { PickDirectorFile } from './LocalFile'
 import { OUTPUT_MODES, type OutputMode } from '../../lib/directorWorkflow'
-import { Plus, Trash2 } from 'lucide-react'
+import { CheckCircle2, Plus, RotateCcw, Trash2, Volume2, Square } from 'lucide-react'
+import type { VoicePreview } from './useVoicePreview'
 import type { DirectorShot } from '../../lib/directorConsole'
 import {
   CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, asCameraAngle, asCameraMovement, asShotSize, type BeatTable,
 } from '../../lib/shotGrammar'
 import type { ShotMediaMap, MediaItem } from '../../lib/shotMedia'
-import ShotMediaStrip, { type MediaSuggestion } from './ShotMediaStrip'
+import ShotMediaStrip from './ShotMediaStrip'
 
 type GrammarPatch = Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>
 
@@ -23,13 +24,19 @@ type Props = {
   onRemove: (id: string) => void
   onAdd: () => void
   onMedia: (id: string, items: MediaItem[]) => void
-  suggestions?: MediaSuggestion[]
+  preview: VoicePreview
+  voice: string
+  confirmed: Readonly<Record<string, boolean>>
+  onConfirm: (id: string) => void
+  onRegen: (id: string) => void
+  regenId: string | null
+  regenNote: { id: string; text: string; error: boolean } | null
 }
 
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, suggestions, pick, mode }: Props) {
+export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, preview, voice, confirmed, onConfirm, onRegen, regenId, regenNote }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   const beatReady = beats.status === 'ready'
   return (
@@ -55,8 +62,13 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
               </button>
             </div>
             {shot.videoUrl && <video className="dc-shot-video" src={shot.videoUrl} controls preload="metadata" aria-label={`鏡 ${shot.shot_no} 成果預覽`} />}
-            <textarea className="dc-card-text" rows={2} value={shot.narration} aria-label={`鏡 ${shot.shot_no} 畫面描述`} onChange={(e) => onNarration(shot.id, e.target.value)} />
-            <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} suggestions={suggestions} />
+            <div className="dc-card-script">
+              <textarea className="dc-card-text" rows={2} value={shot.narration} aria-label={`鏡 ${shot.shot_no} 畫面描述`} onChange={(e) => onNarration(shot.id, e.target.value)} />
+              <button type="button" className="dc-chip" data-testid="preview-line" aria-pressed={preview.playing === shot.id} onClick={() => void preview.toggle(shot.id, shot.narration, voice)}>
+                {preview.playing === shot.id ? <><Square size={13} aria-hidden /> 停止</> : <><Volume2 size={14} aria-hidden /> 試聽台詞</>}
+              </button>
+            </div>
+            <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} />
             <div className="dc-caps" aria-label={`鏡頭 ${shot.shot_no} 鏡位參數`}>
               <label className={isAuto(shot, 'shotSize') ? 'dc-cap is-prefill' : 'dc-cap'}>
                 <span>鏡頭大小</span>
@@ -87,7 +99,16 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
                 </select>
               </label>
             </div>
-
+            <div className="dc-card-foot">
+              <button type="button" className="dc-chip" data-testid="regen-shot" disabled={regenId !== null} onClick={() => onRegen(shot.id)}>
+                <RotateCcw size={14} aria-hidden /> {regenId === shot.id ? '重生成中…' : '重生成此鏡'}
+              </button>
+              <button type="button" className={confirmed[shot.id] ? 'dc-chip is-ok' : 'dc-chip'} data-testid="confirm-shot" aria-pressed={!!confirmed[shot.id]} onClick={() => onConfirm(shot.id)}>
+                {confirmed[shot.id] ? '取消確認' : '確認此鏡'}
+              </button>
+              {confirmed[shot.id] && <span className="dc-ok-badge" data-testid="confirmed-badge"><CheckCircle2 size={14} aria-hidden /> 已確認</span>}
+              {regenNote?.id === shot.id && <small className={regenNote.error ? 'dc-note is-error' : 'dc-note'} role="status">{regenNote.text}</small>}
+            </div>
           </li>
         ))}
         <li className="dc-shot-add">
