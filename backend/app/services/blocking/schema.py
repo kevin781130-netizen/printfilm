@@ -8,10 +8,12 @@
   ``total_frames = round(duration_sec * fps)``，keyframe 的 ``frame`` 為 0 起算、
   必須落在 ``[0, total_frames - 1]``。
 - 角色：膠囊身＋球頭＋朝向楔形＋柔和色標（無四肢）；``path`` 為位置＋yaw 關鍵影格
-  （線性插值），``yaw_deg = 0`` 面朝 +Y、正 yaw 向左轉（逆時針）。
+  （線性插值），``yaw_deg = 0`` 面朝 +Y、正 yaw 向左轉（逆時針）。W4280：``scale``
+  整體縮放人偶（預設 1.0）；path 關鍵影格可帶 ``z``（懸浮／站上面塊，預設 0）。
 - 攝影機：``lens_mm`` 焦段＋``path`` 推拉搖移軌跡；``yaw_deg``/``pitch_deg`` 同角色
   慣例（pitch 正＝抬頭）。
-- 道具：簡易方塊，置於地面（z = size/2）。
+- 道具／場景幾何：``size_m`` scalar＝等立方（置於地面 z=size/2）；``[x, y, z]``＝長方塊；
+  ``z0``＝底面高度（預設 0）；``name``＝可選幾何標籤（W4280 場景雕塑）。
 """
 from __future__ import annotations
 
@@ -42,9 +44,12 @@ _TOP_OPTIONAL = frozenset({"resolution", "props"})
 _TOP_KEYS = _TOP_REQUIRED | _TOP_OPTIONAL
 _SCENE_KEYS = frozenset({"width_m", "depth_m"})
 _PROP_REQUIRED = frozenset({"position", "size_m"})
-_PROP_OPTIONAL = frozenset({"color"})
+# W4280 場景雕塑：size_m 可為 scalar（等立方）或 [x, y, z] 長方塊；z0＝底面高度；name＝幾何標籤。
+_PROP_OPTIONAL = frozenset({"color", "z0", "name"})
 _CHARACTER_KEYS = frozenset({"id", "color", "path"})
+_CHARACTER_OPTIONAL = frozenset({"scale"})  # W4280：人偶縮放（預設 1.0，不入契約）
 _KEYFRAME_KEYS = frozenset({"frame", "position", "yaw_deg"})
+_KEYFRAME_OPTIONAL = frozenset({"z"})  # W4280：角色關鍵影格高度（預設 0.0，不入契約）
 _CAM_KEYFRAME_KEYS = frozenset({"frame", "position", "yaw_deg", "pitch_deg"})
 _CAMERA_KEYS = frozenset({"lens_mm", "path"})
 _RESOLUTION_KEYS = frozenset({"width", "height"})
@@ -138,7 +143,8 @@ def _validate_keyframes(path: Any, what: str, total_frames: int, *, camera: bool
     last_frame = -1
     for index, raw in enumerate(path):
         keys = _CAM_KEYFRAME_KEYS if camera else _KEYFRAME_KEYS
-        kf = _require_keys(raw, keys, what=f"{what}[{index}]")
+        optional = frozenset() if camera else _KEYFRAME_OPTIONAL
+        kf = _require_keys(raw, keys, optional, what=f"{what}[{index}]")
         frame = kf["frame"]
         if not _is_int(frame):
             raise _fail("INVALID_FRAME", f"{what}[{index}].frame must be an int (no bool)")
@@ -158,6 +164,8 @@ def _validate_keyframes(path: Any, what: str, total_frames: int, *, camera: bool
         }
         if camera:
             entry["pitch_deg"] = _number(kf["pitch_deg"], -89.0, 89.0, f"{what}[{index}].pitch_deg")
+        elif kf.get("z") is not None:  # W4280：角色高度（懸浮／站上面塊）
+            entry["z"] = _number(kf["z"], 0.0, 100.0, f"{what}[{index}].z")
         out.append(entry)
     return out
 
@@ -197,12 +205,27 @@ def validate_spec(data: Any) -> dict[str, Any]:
         raise _fail("TOO_MANY_PROPS", f"props has more than {MAX_PROPS} entries")
     for index, raw in enumerate(raw_props):
         prop = _require_keys(raw, _PROP_REQUIRED, _PROP_OPTIONAL, what=f"props[{index}]")
+        size_raw = prop["size_m"]
+        if isinstance(size_raw, (list, tuple)):
+            # W4280：長方塊 [x, y, z]（每維仍限 [0.05, 20.0]）
+            if len(size_raw) != 3:
+                raise _fail("INVALID_SIZE", f"props[{index}].size_m list must have exactly 3 entries [x, y, z]")
+            size: Any = [_number(v, 0.05, 20.0, f"props[{index}].size_m[{i}]") for i, v in enumerate(size_raw)]
+        else:
+            size = _number(size_raw, 0.05, 20.0, f"props[{index}].size_m")
         entry: dict[str, Any] = {
             "position": _point2(prop["position"], f"props[{index}].position"),
-            "size_m": _number(prop["size_m"], 0.05, 20.0, f"props[{index}].size_m"),
+            "size_m": size,
         }
         if prop.get("color") is not None:
             entry["color"] = _hex_color(prop["color"], f"props[{index}].color")
+        if prop.get("z0") is not None:  # W4280：底面高度（預設 0＝置於地面）
+            entry["z0"] = _number(prop["z0"], 0.0, 100.0, f"props[{index}].z0")
+        if prop.get("name") is not None:  # W4280：幾何標籤（Blender 物件名）
+            name = prop["name"]
+            if not isinstance(name, str) or not 1 <= len(name.strip()) <= 32:
+                raise _fail("INVALID_NAME", f"props[{index}].name must be a string of 1-32 chars")
+            entry["name"] = name.strip()
         props_out.append(entry)
 
     raw_characters = spec["characters"]
@@ -213,7 +236,7 @@ def validate_spec(data: Any) -> dict[str, Any]:
     characters_out: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for index, raw in enumerate(raw_characters):
-        character = _require_keys(raw, _CHARACTER_KEYS, what=f"characters[{index}]")
+        character = _require_keys(raw, _CHARACTER_KEYS, _CHARACTER_OPTIONAL, what=f"characters[{index}]")
         cid = character["id"]
         if not isinstance(cid, str) or not 1 <= len(cid.strip()) <= 32:
             raise _fail("INVALID_CHARACTER_ID", f"characters[{index}].id must be a string of 1-32 chars")
@@ -221,11 +244,14 @@ def validate_spec(data: Any) -> dict[str, Any]:
         if cid in seen_ids:
             raise _fail("DUPLICATE_CHARACTER_ID", f"duplicate character id {cid!r}")
         seen_ids.add(cid)
-        characters_out.append({
+        char_entry: dict[str, Any] = {
             "id": cid,
             "color": _hex_color(character["color"], f"characters[{index}].color"),
             "path": _validate_keyframes(character["path"], f"characters[{index}].path", total_frames, camera=False),
-        })
+        }
+        if character.get("scale") is not None:  # W4280：人偶縮放（預設 1.0 不入契約）
+            char_entry["scale"] = _number(character["scale"], 0.1, 5.0, f"characters[{index}].scale")
+        characters_out.append(char_entry)
 
     camera_in = _require_keys(spec["camera"], _CAMERA_KEYS, what="camera")
     camera_out = {
@@ -253,6 +279,7 @@ def spec_has_motion(spec: dict[str, Any]) -> bool:
         return any(
             kf["position"] != first["position"] or kf["yaw_deg"] != first["yaw_deg"]
             or kf.get("pitch_deg") != first.get("pitch_deg")
+            or kf.get("z") != first.get("z")  # W4280：高度變化也是動作
             for kf in path[1:]
         )
 

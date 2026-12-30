@@ -18,6 +18,19 @@ test('default spec satisfies backend contract bounds', () => {
   assert.ok(spec.camera.path.at(-1).position[1] !== spec.camera.path[0].position[1])
 })
 
+test('default spec includes scene geometry (W4280 scene sculpting)', () => {
+  const spec = buildDefaultBlockingSpec(shots())
+  const props = spec.props
+  assert.ok(Array.isArray(props) && props.length >= 3, 'at least ground-level scene props')
+  const walls = props.filter((p) => Array.isArray(p.size_m) && p.size_m.length === 3)
+  assert.ok(walls.length >= 2, 'at least two rectangular-box walls')
+  assert.ok(walls.some((p) => p.name === 'wall_left') && walls.some((p) => p.name === 'wall_back'))
+  for (const p of walls) {
+    assert.ok(p.size_m.every((v) => typeof v === 'number' && v > 0))
+    assert.ok(typeof p.z0 === 'number')
+  }
+})
+
 test('duration is clamped to [1,12] and follows only selected shots', () => {
   const s = shots('# 一\na\n# 二\nb')
   assert.deepStrictEqual(blockingDurationSec([]), 1)

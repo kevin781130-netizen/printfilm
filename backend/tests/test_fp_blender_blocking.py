@@ -89,6 +89,46 @@ def test_hex_to_rgb01_converts_channels():
     assert (round(r, 3), round(g, 3), round(b, 3)) == (1.0, round(128 / 255, 3), 0.0)
 
 
+def test_scene_geometry_extensions_normalize_and_stay_backward_compatible():
+    """W4280：props 支援長方塊（size_m 三元）、z0 底面高度、name；角色支援 scale；path 支援 z。
+    舊契約（scalar size_m、無新欄位）的標準化結果逐字不變（向後相容）。"""
+    legacy = validate_spec(_spec())
+    assert legacy["props"][0] == {"position": [0.0, 2.0], "size_m": 0.5}  # 不加任何新鍵
+
+    spec = _spec()
+    spec["props"] = [
+        {"position": [-4.0, 0.0], "size_m": [0.2, 6.0, 2.5], "z0": 0.0, "name": "wall_left", "color": "#888888"},
+        {"position": [0.0, 2.0], "size_m": 0.5},  # 舊 scalar 仍合法
+        {"position": [1.0, 1.0], "size_m": [1.0, 1.0, 0.6], "z0": 0.6, "name": "crate"},
+    ]
+    spec["characters"][0]["scale"] = 0.8
+    spec["characters"][0]["path"][0]["z"] = 0.6
+    out = validate_spec(spec)
+    assert out["props"][0]["size_m"] == [0.2, 6.0, 2.5]
+    assert out["props"][0]["z0"] == 0.0 and out["props"][0]["name"] == "wall_left"
+    assert out["props"][1]["size_m"] == 0.5  # scalar 原樣保留
+    assert out["props"][2]["z0"] == 0.6
+    assert out["characters"][0]["scale"] == 0.8
+    assert out["characters"][0]["path"][0]["z"] == 0.6
+    assert "scale" not in out["characters"][1]  # 預設值不入契約（Blender 端預設 1.0）
+    assert "z" not in out["characters"][1]["path"][0]
+
+
+def test_spec_has_motion_detects_character_z_change():
+    """W4280：角色 path 只有 z 變化也算有動作（FROZEN_PREVIEW 閘門語義）。"""
+    spec = _spec()
+    cam = spec["camera"]["path"]
+    cam[1]["position"] = list(cam[0]["position"])
+    cam[1]["yaw_deg"] = cam[0]["yaw_deg"]
+    cam[1]["pitch_deg"] = cam[0]["pitch_deg"]
+    for path in (spec["characters"][0]["path"], spec["characters"][1]["path"]):
+        path[1]["position"] = list(path[0]["position"])
+        path[1]["yaw_deg"] = path[0]["yaw_deg"]
+    assert spec_has_motion(validate_spec(spec)) is False  # 基線：完全靜止
+    spec["characters"][0]["path"][1]["z"] = 0.8
+    assert spec_has_motion(validate_spec(spec)) is True  # z 變化＝動作
+
+
 # ============================ 契約：違規拒收（fail-closed） ============================
 
 def _make_non_monotonic(spec: dict) -> None:
@@ -130,6 +170,18 @@ def _make_non_monotonic(spec: dict) -> None:
         (lambda s: s.update(resolution={"width": 10, "height": 576}), "INVALID_RESOLUTION"),
         (lambda s: s.update(resolution={"width": 1024.5, "height": 576}), "INVALID_RESOLUTION"),
         (lambda s: s.update(resolution={"width": 1024, "height": 576, "dpi": 72}), "UNKNOWN_KEYS"),
+        # W4280 場景雕塑擴充欄位的 fail-closed
+        (lambda s: s["props"][0].update(size_m=[1.0, 2.0]), "INVALID_SIZE"),
+        (lambda s: s["props"][0].update(size_m=[1.0, 2.0, 3.0, 4.0]), "INVALID_SIZE"),
+        (lambda s: s["props"][0].update(size_m=[0.01, 1.0, 1.0]), "OUT_OF_RANGE"),
+        (lambda s: s["props"][0].update(size_m=[1.0, 1.0, "x"]), "INVALID_NUMBER"),
+        (lambda s: s["props"][0].update(z0=-0.5), "OUT_OF_RANGE"),
+        (lambda s: s["props"][0].update(z0="low"), "INVALID_NUMBER"),
+        (lambda s: s["props"][0].update(name="x" * 33), "INVALID_NAME"),
+        (lambda s: s["characters"][0].update(scale=0.05), "OUT_OF_RANGE"),
+        (lambda s: s["characters"][0].update(scale=6.0), "OUT_OF_RANGE"),
+        (lambda s: s["characters"][0]["path"][0].update(z="up"), "INVALID_NUMBER"),
+        (lambda s: s["characters"][0]["path"][0].update(z=-1.0), "OUT_OF_RANGE"),
     ],
 )
 def test_invalid_specs_rejected(mutate, code):
@@ -217,58 +269,8 @@ def test_runner_requires_blender_bin_for_valid_spec(tmp_path, monkeypatch):
     assert excinfo.value.code == "BLENDER_BIN_MISSING"
 
 
-# ============================ 實機 CPU 冒煙（BLENDER_BIN；未設定即 skip） ============================
-
-BLENDER_BIN = os.environ.get("BLENDER_BIN", "").strip()
-_REAL_SMOKE = bool(BLENDER_BIN) and Path(BLENDER_BIN).is_file()
-
-
-@pytest.mark.skipif(not _REAL_SMOKE, reason="BLENDER_BIN not set (real-machine smoke skipped)")
-def test_real_blender_two_character_reverse_smoke(tmp_path):
-    out_dir = tmp_path / "blocking_out"
-    result = run_blocking_preview(_spec(), out_dir, blender_bin=BLENDER_BIN, timeout=300)
-    assert result["frame_count"] == 24 and result["video_frames"] == 24
-    assert result["duration_sec"] == 1.0
-    manifest = result["manifest"]
-    assert manifest["fps"] == 24
-    assert len(manifest["per_frame_mean_luminance"]) == 24
-    assert all(10.0 <= mean <= 250.0 for mean in manifest["per_frame_mean_luminance"])  # 非黑屏也非全白
-    video = Path(result["video_path"])
-    assert video.is_file() and video.stat().st_size > 0
-    assert result["min_frame_variance"] > 1.0
-    assert result["max_adjacent_diff"] > 0.02  # 走位／運鏡確實反映在畫面上
-    render = Path(result["frames_dir"])
-    for index in range(24):
-        png = render / f"frame_{index + 1:04d}.png"
-        assert png.is_file() and png.stat().st_size > 0
-    assert (render / "blocking.blend").is_file()
-    assert (out_dir / "blocking_spec.json").is_file()
-    # 兩個角色色標都在畫面中：中間幀左右半邊各有足夠的「有色」像素（灰白場景 chroma≈0）。
-    ffmpeg = resolve_ffmpeg_bin()
-    w, h = 256, 144
-    raw = subprocess.run(
-        [ffmpeg, "-v", "error", "-i", str(video), "-vf", f"scale={w}:{h}:flags=area,format=rgb24", "-f", "rawvideo", "-"],
-        capture_output=True, check=True, timeout=120,
-    ).stdout
-    frame = raw[12 * w * h * 3:13 * w * h * 3]
-    left = right = 0
-    for y in range(h):
-        for x in range(w):
-            r, g, b = frame[(y * w + x) * 3:(y * w + x) * 3 + 3]
-            if max(r, g, b) - min(r, g, b) >= 8:
-                if x < w // 2:
-                    left += 1
-                else:
-                    right += 1
-    assert left > 100 and right > 100, (left, right)
-
-
-@pytest.mark.skipif(not _REAL_SMOKE, reason="BLENDER_BIN not set (real-machine smoke skipped)")
-def test_real_blender_rejects_invalid_spec_before_render(tmp_path):
-    bad = _spec()
-    bad["fps"] = 30
-    with pytest.raises(BlockingSpecError):
-        run_blocking_preview(bad, tmp_path / "out2", blender_bin=BLENDER_BIN, timeout=60)
+# 實機 CPU 冒煙已移至 tests/test_blocking_live.py（W4280：與 hermetic 契約閘分離，
+# 後者 0 skip 供 VERA；live 檔需 BLENDER_BIN 另行實測）。
 
 # ============================ runner 驗證邏輯（假 Blender／真 ffmpeg；不需 Blender） ============================
 
