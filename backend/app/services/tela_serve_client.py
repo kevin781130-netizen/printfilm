@@ -411,21 +411,25 @@ def _run_character_cli(cmd: list[str]) -> None:
         raise TelaRenderError("Character render failed")
 
 
-def render_character(directory: Path, role_slot: int, name: str, description: str,
-                     *, ref_image_path: str | None = None,
-                     runner: Callable[[list[str]], None] | None = None) -> None:
-    from PIL import Image
-
-    run = runner or _run_character_cli
-    common = [
+def _still_cli_args(negative: str) -> list[str]:
+    return [
         os.environ.get("FILMPRINT_TELA_CLI_EXE", CLI_DEFAULT_EXE), "render",
         "--models", os.environ.get("FILMPRINT_TELA_MODELS", CLI_DEFAULT_MODELS),
         "--checkpoint", os.environ.get("FILMPRINT_TELA_CHARACTER_CHECKPOINT",
                                       os.environ.get("FILMPRINT_TELA_CHECKPOINT", CLI_DEFAULT_CHECKPOINT)),
         "--tokenizer", os.environ.get("FILMPRINT_TELA_TOKENIZER", CLI_DEFAULT_TOKENIZER),
         "--frames", "1", "--steps", "6", "--preview", "off",
-        "--prompt-neg", NO_SUBTITLES_NEGATIVE,
+        "--prompt-neg", negative,
     ]
+
+
+def render_character(directory: Path, role_slot: int, name: str, description: str,
+                     *, ref_image_path: str | None = None,
+                     runner: Callable[[list[str]], None] | None = None) -> None:
+    from PIL import Image
+
+    run = runner or _run_character_cli
+    common = _still_cli_args(NO_SUBTITLES_NEGATIVE)
     directory.mkdir(parents=True, exist_ok=True)
     appearance = f"Character {name}. {description}"
     identity_refs = []
@@ -451,3 +455,26 @@ def render_character(directory: Path, role_slot: int, name: str, description: st
         with _CHARACTER_PUBLISH_LOCK:
             sheet.replace(directory / sheet.name)
             head.replace(directory / head.name)
+
+
+
+def render_scene(path: Path, name: str, description: str, lighting: str, angle: str,
+                 *, ref_image_path: str | None = None,
+                 runner: Callable[[list[str]], None] | None = None) -> None:
+    from PIL import Image
+
+    run = runner or _run_character_cli
+    negative = "person, people, human, crowd, subtitles, captions, text, watermark"
+    view = "main establishing view" if angle == "main" else "reverse view of the same location"
+    prompt = (f"Location {name}. {description}. {view}. Lighting: {lighting}. "
+              "Empty scene, no people, no humans.")
+    refs = ["--ref", ref_image_path] if ref_image_path else []
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".scene_", dir=path.parent) as staging:
+        output = Path(staging) / path.name
+        run([*_still_cli_args(negative), "--size", "1536x1024", "--prompt", prompt, *refs, "-o", str(output)])
+        with Image.open(output) as image:
+            if image.format != "PNG" or image.size != (1536, 1024):
+                raise TelaRenderError("Unexpected scene image format or dimensions")
+            image.verify()
+        output.replace(path)

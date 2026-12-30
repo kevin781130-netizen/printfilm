@@ -183,10 +183,18 @@ def status(root: Path, project_id: int) -> dict[str, Any]:
     asm, asm_url = _assembled_target(root, project_id)
     has_asm = asm is not None
     stale = bool(has_asm and shots and asm.stat().st_mtime < max(mtime for mtime, _ in shots.values()))
+    scene_refs = []
+    directory = project_dir(root, project_id)
+    for slot in range(1, 4):
+        for angle in ("main", "reverse"):
+            name = f"scene{slot}_{angle}.png"
+            if (directory / name).is_file():
+                scene_refs.append({"scene_slot": slot, "angle": angle, "url": static_url(project_id, name)})
     return {
         "generated": sorted(shots),
         "shots": [{"shot_no": n, "url": _shot_url(root, project_id, path)} for n, (_, path) in sorted(shots.items())],
         "character_refs": character_refs(root, project_id),
+        "scene_refs": scene_refs,
         "episodes": episodes(root, project_id),
         "assembled_url": asm_url if has_asm else None,
         "assembled_stale": stale,

@@ -249,6 +249,45 @@ async def generate_character(project_id: int, body: GenerateCharacterIn,
             "head_url": f"{prefix}_head.png", "sheet_url": f"{prefix}_sheet.png"}
 
 
+class GenerateSceneIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scene_slot: int = Field(ge=1, le=3)
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(min_length=1, max_length=1000)
+    lighting: str = Field(default="自然光", max_length=64)
+    angle: Literal["main", "reverse"] = "main"
+    ref_image_url: str | None = None
+    confirm_gpu: bool = False
+
+
+@router.post("/generate-scene/{project_id}")
+async def generate_scene(project_id: int, body: GenerateSceneIn,
+                         user: Any = Depends(get_current_user),
+                         db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    if not body.confirm_gpu:
+        raise HTTPException(status_code=400, detail="Scene generation requires confirm_gpu=true")
+    root = STATIC_ROOT.resolve()
+    ref_image_path = None
+    if body.ref_image_url and body.ref_image_url.strip():
+        try:
+            ref_image_path = director_refs.resolve_static_ref(body.ref_image_url, root)
+        except (tela.TelaRequestError, ValueError, OSError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid or missing scene reference image") from exc
+    filename = f"scene{body.scene_slot}_{body.angle}.png"
+    path = director_state.project_dir(root, project_id) / filename
+    try:
+        await run_in_threadpool(
+            tela.render_scene, path, body.name, body.description, body.lighting, body.angle,
+            ref_image_path=ref_image_path,
+        )
+    except (OSError, SyntaxError, tela.TelaRenderError) as exc:
+        raise HTTPException(status_code=502, detail="Scene generation failed") from exc
+    return {"scene_slot": body.scene_slot, "name": body.name, "angle": body.angle,
+            "lighting": body.lighting, "mode": "i2i" if ref_image_path else "t2i",
+            "url": director_state.static_url(project_id, filename)}
+
+
 class InpaintIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: int = Field(gt=0)
@@ -587,7 +626,7 @@ def _script_prompt(body: GenerateScriptIn) -> str:
     return (
         f"你是編劇助理。請把以下點子拆成 {body.shot_count} 鏡的{mode_label}腳本，只輸出 JSON、不要其他文字。"
         '格式：{"shots": [{"shot_no": 1, "duration_s": 5, "narration": "旁白", '
-        '"skill_prompt": "", "shot_size": "景別", "camera_angle": "機位", "camera_move": "運鏡", '
+        '"skill_prompt": "", "scene_slot": null, "shot_size": "景別", "camera_angle": "機位", "camera_move": "運鏡", '
         '"dialogues": [{"role_slot": 1, "text": "台詞", "emotion": "平靜"}]}]}。'
         "duration_s 用 5–15 的整數，role_slot 限 1–3；emotion 限平靜/開心/生氣/悲傷/緊張低語/驚訝。"
         f"點子：{body.idea}。角色：{chars}。"
@@ -645,8 +684,10 @@ def _normalize_shots(raw_shots: list[Any], body: GenerateScriptIn) -> list[dict[
                 emotion = emotion.strip()
             if 1 <= slot <= 3 and text:
                 dialogues.append({"role_slot": slot, "text": text, "emotion": emotion})
+        scene_slot = item.get("scene_slot")
         out.append({
             "shot_no": len(out) + 1,
+            "scene_slot": scene_slot if type(scene_slot) is int and 1 <= scene_slot <= 3 else None,
             "duration_s": int(max(spec["min_s"], min(spec["max_s"], round(duration)))),
             "narration": str(item.get("narration") or "").strip(),
             "shot_size": str(item.get("shot_size") or "").strip(),
@@ -667,7 +708,7 @@ async def generate_script(body: GenerateScriptIn, user: Any = Depends(get_curren
     payload = {"model": model, "stream": False, "temperature": 0.7,
                "messages": [
                    {"role": "system",
-                    "content": f"開始前必須嚴格遵守以下 SKILL 規範（當前生效：{skill['active_name']}）：\n\n{skill['content']}\n\nEach shot must include a string skill_prompt containing the final rendering prompt written strictly under this active SKILL."},
+                    "content": f"開始前必須嚴格遵守以下 SKILL 規範（當前生效：{skill['active_name']}）：\n\n{skill['content']}\n\nEach shot must include a string skill_prompt containing the final rendering prompt written strictly under this active SKILL. Each shot may include scene_slot as an integer 1 through 3; use null if the scene is unknown."},
                    {"role": "user", "content": _script_prompt(body)},
                ]}
     try:

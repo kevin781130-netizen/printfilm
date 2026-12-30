@@ -324,8 +324,8 @@ def test_generate_script_preserves_skill_prompt(tmp_path, monkeypatch):
 
     def reply(_url, payload):
         system = payload["messages"][0]["content"]
-        assert "skill_prompt" in system and "ACTIVE TEST RULE" in system
-        data = {"shots": [{"narration": "first", "skill_prompt": " formal prompt "}, {"narration": "second"}]}
+        assert "skill_prompt" in system and "ACTIVE TEST RULE" in system and "scene_slot" in system
+        data = {"shots": [{"narration": "first", "skill_prompt": " formal prompt ", "scene_slot": 3}, {"narration": "second", "scene_slot": True}]}
         return json.dumps({"choices": [{"message": {"content": json.dumps(data)}}]}).encode()
 
     monkeypatch.setattr(dw.director_skill, "get_active_skill",
@@ -336,6 +336,7 @@ def test_generate_script_preserves_skill_prompt(tmp_path, monkeypatch):
     )
     assert response.status_code == 200, response.text
     assert [shot["skill_prompt"] for shot in response.json()["shots"]] == ["formal prompt", ""]
+    assert [shot["scene_slot"] for shot in response.json()["shots"]] == [3, None]
 
 
 @pytest.mark.parametrize("ref_url", [None, "", "/static/uploads/identity%20reference.png"])
@@ -400,3 +401,51 @@ def test_generate_character_rejects_invalid_reference(tmp_path, monkeypatch, ref
     })
     assert response.status_code == 400
     assert not calls
+
+
+@pytest.mark.parametrize("angle,ref", [("main", None), ("reverse", "/static/source.png")])
+def test_generate_scene_stores_validated_image_and_reports_status(tmp_path, monkeypatch, angle, ref):
+    from PIL import Image
+
+    source = tmp_path / "source.png"
+    Image.new("RGB", (16, 16)).save(source)
+    calls = []
+
+    def runner(cmd):
+        calls.append(cmd)
+        assert cmd[cmd.index("--size") + 1] == "1536x1024"
+        assert cmd[cmd.index("--frames") + 1] == "1"
+        assert cmd[cmd.index("--steps") + 1] == "6"
+        prompt = cmd[cmd.index("--prompt") + 1].lower()
+        assert all(word in prompt for word in ("empty scene", "no people", "no humans", "lighting", "blue hour"))
+        negative = cmd[cmd.index("--prompt-neg") + 1]
+        assert set("person people human crowd subtitles captions text watermark".split()) <= {
+            token.strip() for token in negative.split(",")
+        }
+        refs = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--ref"]
+        assert refs == ([str(source)] if ref else [])
+        output = Path(cmd[cmd.index("-o") + 1])
+        assert output.parent != state.project_dir(tmp_path, 2)
+        Image.new("RGB", (1536, 1024)).save(output)
+
+    monkeypatch.setattr(dw.tela, "_run_character_cli", runner)
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    url = "/api/director-workflow/generate-scene/2"
+    body = {"scene_slot": 2, "name": "Station", "description": "An old train platform",
+            "lighting": "blue hour", "angle": angle, "ref_image_url": ref}
+    assert client.post(url, json=body).status_code == 400
+    body["confirm_gpu"] = True
+    assert client.post(url.replace("/2", "/99"), json=body).status_code == 404
+    assert client.post(url, json={**body, "ref_image_url": "/static/missing.png"}).status_code == 400
+    assert not calls
+    response = client.post(url, json=body)
+    assert response.status_code == 200, response.text
+    expected = f"/static/generated/director/p2/scene2_{angle}.png"
+    assert response.json() == {"scene_slot": 2, "name": "Station", "lighting": "blue hour",
+                               "angle": angle, "mode": "i2i" if ref else "t2i", "url": expected}
+    assert len(calls) == 1
+    folder = state.project_dir(tmp_path, 2)
+    (folder / "scene4_main.png").write_bytes(b"unused")
+    (folder / "scene1_other.png").write_bytes(b"unused")
+    (folder / "scene3_main.png").mkdir()
+    assert state.status(tmp_path, 2)["scene_refs"] == [{"scene_slot": 2, "angle": angle, "url": expected}]

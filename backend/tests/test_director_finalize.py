@@ -36,7 +36,7 @@ def test_resolve_static_ref_rejects_everything_else(tmp_path, bad):
 
 # ---- state ----
 def test_state_reflects_real_files_and_stale_assembly(tmp_path):
-    assert state.status(tmp_path, 7) == {"generated": [], "shots": [], "character_refs": [], "episodes": [], "assembled_url": None, "assembled_stale": False}
+    assert state.status(tmp_path, 7) == {"generated": [], "shots": [], "character_refs": [], "scene_refs": [], "episodes": [], "assembled_url": None, "assembled_stale": False}
     state.save_shot(tmp_path, 7, 2, b"a" * 10)
     state.save_shot(tmp_path, 7, 1, b"b" * 10)
     assert state.status(tmp_path, 7)["generated"] == [1, 2]
