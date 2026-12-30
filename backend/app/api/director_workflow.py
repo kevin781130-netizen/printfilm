@@ -218,6 +218,7 @@ class GenerateCharacterIn(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     description: str = Field(min_length=1, max_length=1000)
     confirm_gpu: bool = False
+    ref_image_url: str | None = None
 
 
 @router.post("/generate-character/{project_id}")
@@ -227,13 +228,24 @@ async def generate_character(project_id: int, body: GenerateCharacterIn,
     await _authorize(user, db, project_id)
     if not body.confirm_gpu:
         raise HTTPException(status_code=400, detail="Character generation requires confirm_gpu=true")
-    directory = director_state.project_dir(STATIC_ROOT.resolve(), project_id)
+    root = STATIC_ROOT.resolve()
+    ref_image_path = None
+    if body.ref_image_url and body.ref_image_url.strip():
+        try:
+            ref_image_path = director_refs.resolve_static_ref(body.ref_image_url, root)
+        except (tela.TelaRequestError, ValueError, OSError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid or missing character reference image") from exc
+    generation_mode = "i2i" if ref_image_path else "t2i"
+    directory = director_state.project_dir(root, project_id)
     try:
-        await run_in_threadpool(tela.render_character, directory, body.role_slot, body.name, body.description)
+        await run_in_threadpool(
+            tela.render_character, directory, body.role_slot, body.name, body.description,
+            ref_image_path=ref_image_path,
+        )
     except (OSError, SyntaxError, tela.TelaRenderError) as exc:
         raise HTTPException(status_code=502, detail="Character generation failed") from exc
     prefix = f"/static/generated/director/p{project_id}/role{body.role_slot}"
-    return {"role_slot": body.role_slot, "name": body.name,
+    return {"role_slot": body.role_slot, "name": body.name, "mode": generation_mode,
             "head_url": f"{prefix}_head.png", "sheet_url": f"{prefix}_sheet.png"}
 
 

@@ -338,7 +338,8 @@ def test_generate_script_preserves_skill_prompt(tmp_path, monkeypatch):
     assert [shot["skill_prompt"] for shot in response.json()["shots"]] == ["formal prompt", ""]
 
 
-def test_generate_character_requires_access_confirmation_and_two_renders(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ref_url", [None, "", "/static/uploads/identity%20reference.png"])
+def test_generate_character_requires_access_confirmation_and_two_renders(tmp_path, monkeypatch, ref_url):
     from PIL import Image
 
     calls = []
@@ -356,6 +357,11 @@ def test_generate_character_requires_access_confirmation_and_two_renders(tmp_pat
     client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
     url = "/api/director-workflow/generate-character/2"
     body = {"role_slot": 3, "name": "Ada", "description": "Dark hair"}
+    reference = tmp_path / "uploads" / "identity reference.png"
+    reference.parent.mkdir()
+    Image.new("RGB", (16, 16)).save(reference)
+    if ref_url is not None:
+        body["ref_image_url"] = ref_url
     assert client.post(url, json=body).status_code == 400
     assert client.post(url, json={**body, "extra": 1, "confirm_gpu": True}).status_code == 422
     assert client.post(url.replace("/2", "/99"), json={**body, "confirm_gpu": True}).status_code == 404
@@ -365,11 +371,32 @@ def test_generate_character_requires_access_confirmation_and_two_renders(tmp_pat
     assert len(calls) == 2
     assert calls[0][calls[0].index("--size") + 1] == "2304x1536"
     assert calls[1][calls[1].index("--size") + 1] == "1024x1024"
-    assert calls[1][calls[1].index("--ref") + 1] == calls[0][calls[0].index("-o") + 1]
+    expected_refs = [str(reference)] if ref_url else []
+    sheet = calls[0][calls[0].index("-o") + 1]
+    for command, expected in zip(calls, (expected_refs, [*expected_refs, sheet]), strict=True):
+        assert [command[i + 1] for i, arg in enumerate(command) if arg == "--ref"] == expected
+    if ref_url:
+        prompt = calls[0][calls[0].index("--prompt") + 1]
+        assert "facial features" in prompt and "reference image" in prompt
     prefix = "/static/generated/director/p2"
     assert response.json() == {
+        "mode": "i2i" if ref_url else "t2i",
         "role_slot": 3, "name": "Ada", "head_url": f"{prefix}/role3_head.png",
         "sheet_url": f"{prefix}/role3_sheet.png",
     }
     for key in ("head_url", "sheet_url"):
         assert (tmp_path / response.json()[key].removeprefix("/static/")).is_file()
+
+
+@pytest.mark.parametrize("ref_url", ["https://example.com/x.png", "/static/missing.png",
+                                      "/static/%252e%252e/escape.png", "/static/%00.png"])
+def test_generate_character_rejects_invalid_reference(tmp_path, monkeypatch, ref_url):
+    calls = []
+    monkeypatch.setattr(dw.tela, "_run_character_cli", calls.append)
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    response = client.post("/api/director-workflow/generate-character/2", json={
+        "role_slot": 1, "name": "Ada", "description": "Dark hair",
+        "confirm_gpu": True, "ref_image_url": ref_url,
+    })
+    assert response.status_code == 400
+    assert not calls

@@ -412,7 +412,8 @@ def _run_character_cli(cmd: list[str]) -> None:
 
 
 def render_character(directory: Path, role_slot: int, name: str, description: str,
-                     *, runner: Callable[[list[str]], None] | None = None) -> None:
+                     *, ref_image_path: str | None = None,
+                     runner: Callable[[list[str]], None] | None = None) -> None:
     from PIL import Image
 
     run = runner or _run_character_cli
@@ -427,14 +428,19 @@ def render_character(directory: Path, role_slot: int, name: str, description: st
     ]
     directory.mkdir(parents=True, exist_ok=True)
     appearance = f"Character {name}. {description}"
+    identity_refs = []
+    if ref_image_path:
+        identity_refs = ["--ref", ref_image_path]
+        appearance += (" Preserve the identity and distinctive facial features of the person in the "
+                       "reference image, including face shape, eyes, nose, and mouth.")
     with tempfile.TemporaryDirectory(prefix=".character_", dir=directory) as staging:
         sheet = Path(staging) / f"role{role_slot}_sheet.png"
         head = Path(staging) / f"role{role_slot}_head.png"
         renders = [
             (sheet, (2304, 1536), f"{appearance} Full-body turnaround of the same character, "
-             "three equal panels: front, profile, back. Neutral pose and background.", []),
+             "three equal panels: front, profile, back. Neutral pose and background.", identity_refs),
             (head, (1024, 1024), f"{appearance} Head-and-shoulders portrait of the same character "
-             "as the reference, facing forward with the face clearly visible.", ["--ref", str(sheet)]),
+             "as the reference, facing forward with the face clearly visible.", [*identity_refs, "--ref", str(sheet)]),
         ]
         for path, size, prompt, refs in renders:
             run([*common, "--size", f"{size[0]}x{size[1]}", "--prompt", prompt, *refs, "-o", str(path)])
