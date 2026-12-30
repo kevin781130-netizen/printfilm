@@ -175,6 +175,9 @@ class AssembleIn(BaseModel):
     # W4140：聲音模式與旁白（皆選填；未傳 audio_mode 時維持 mode 的原有配樂行為）。
     audio_mode: Literal["bed", "lead", "original", "mute"] | None = None
     voiceover_url: str | None = None
+    # W4195：音畫微調與首尾靜音修剪（皆選填；預設完全向後相容）。
+    audio_offset_ms: int = Field(default=0, ge=-500, le=500)
+    trim_dialogue_silence: bool = True
 
 
 @router.post("/assemble", summary="依 shot_no 串接成片並依模式混入配樂")
@@ -209,7 +212,8 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
     try:
         await run_in_threadpool(asm.assemble, clips, director_state.assembled_path(root, body.project_id),
                                 music=music, role=role, ffmpeg=ffmpeg,
-                                audio_mode=body.audio_mode, voiceover=voiceover)
+                                audio_mode=body.audio_mode, voiceover=voiceover,
+                                audio_offset_ms=body.audio_offset_ms, trim_dialogue_silence=body.trim_dialogue_silence)
     except asm.AssembleError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"music": spec["music"], "url": director_state.status(root, body.project_id)["assembled_url"]}

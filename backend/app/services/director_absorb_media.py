@@ -171,9 +171,34 @@ def export_master(root: Path, project_id: int):
         manifest = handoff.write_cutpilot_handoff(Path(staging), doc)
         staged.replace(folder / staged.name)
         manifest.replace(folder / manifest.name)
+    # W4195：自動抽母帶最後一幀，原子存成 master/episode_end_frame.png。
+    end_frame_url = _extract_end_frame(folder / master.name, folder, project_id)
     return {"master_video_url": state.static_url(project_id, "master", master.name),
             "handoff_url": state.static_url(project_id, "master", handoff.HANDOFF_NAME),
+            "end_frame_url": end_frame_url,
             "shot_count": len(shots)}
+
+
+def _extract_end_frame(master: Path, folder: Path, project_id: int) -> str:
+    """以 FFmpeg 抽母帶最後一幀（-sseof -0.1 -vframes 1）原子存成 episode_end_frame.png。fail-closed。"""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise MediaUnavailable("ffmpeg not found for end-frame extraction")
+    tmp = folder / "episode_end_frame.part.png"
+    try:
+        result = subprocess.run(
+            [ffmpeg, "-hide_banner", "-y", "-sseof", "-0.1", "-i", str(master),
+             "-vframes", "1", "-update", "1", str(tmp)],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        tmp.unlink(missing_ok=True)
+        raise MediaUnavailable("end-frame extraction failed") from exc
+    if result.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        raise MediaUnavailable("end-frame extraction produced no image")
+    tmp.replace(folder / "episode_end_frame.png")
+    return state.static_url(project_id, "master", "episode_end_frame.png")
 
 
 def blocking_clips(root: Path, project_id: int, source: Path):

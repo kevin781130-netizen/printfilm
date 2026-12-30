@@ -38,6 +38,66 @@ def _has_audio(ffmpeg: str, path: Path) -> bool:
     return "Audio:" in r.stderr
 
 
+def _audio_seconds(ffmpeg: str, path: Path) -> float:
+    """音軌時長（秒）；讀不到回 -1（用於偵測修剪後的異常空檔）。"""
+    exe = Path(ffmpeg)
+    ffprobe = exe.with_name("ffprobe" + exe.suffix)
+    try:
+        r = subprocess.run([str(ffprobe), "-v", "error", "-select_streams", "a:0",
+                            "-show_entries", "stream=duration", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, check=True, timeout=60)
+        return float(r.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return -1.0
+
+
+# W4195：台詞 wav 前處理——修剪開頭死靜音＋音畫微調。fail-closed：修剪後異常空檔自動回退原 wav。
+SILENCE_TRIM_FILTER = "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB"
+MAX_AUDIO_OFFSET_MS = 500
+
+
+def prepare_dialogue_wav(ffmpeg: str, wav: Path, *, audio_offset_ms: int = 0, trim_dialogue_silence: bool = True,
+                         dest: Path | None = None) -> Path:
+    """修剪開頭死靜音並做音畫微調；回傳處理後路徑。
+
+    - `audio_offset_ms > 0`：`adelay` 延後台詞對齊嘴型；`< 0`：`atrim=start` 提前台詞。
+    - `trim_dialogue_silence`：先以 silenceremove 修剪開頭死靜音（保留 0.05s 安全尾音）。
+    - `dest` 指定時寫到 dest；未指定時原地覆蓋 `wav`。修剪後異常空檔（無音軌／過小）自動回退原 wav。
+    - 兩項皆預設不觸發（offset=0 且 trim=False）時直接回傳原 wav，完全不動檔。
+    """
+    if audio_offset_ms == 0 and not trim_dialogue_silence:
+        return wav
+    if not -MAX_AUDIO_OFFSET_MS <= audio_offset_ms <= MAX_AUDIO_OFFSET_MS:
+        raise AssembleError(f"audio_offset_ms 需在 ±{MAX_AUDIO_OFFSET_MS}")
+    wav = Path(wav)
+    target = Path(dest) if dest is not None else wav
+    filters: list[str] = []
+    if trim_dialogue_silence:
+        filters.append(SILENCE_TRIM_FILTER)
+    if audio_offset_ms > 0:
+        filters.append(f"adelay={audio_offset_ms}|{audio_offset_ms}")
+    elif audio_offset_ms < 0:
+        filters.append(f"atrim=start={abs(audio_offset_ms) / 1000:.3f}")
+    if not filters:
+        return wav
+    tmp = target.with_suffix(".part.wav")
+    cmd = [ffmpeg, "-hide_banner", "-y", "-i", str(wav), "-af", ",".join(filters),
+           "-c:a", "pcm_s16le", str(tmp)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        tmp.unlink(missing_ok=True)
+        return wav
+    if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 44 or not _has_audio(ffmpeg, tmp):
+        tmp.unlink(missing_ok=True)
+        return wav
+    if _audio_seconds(ffmpeg, tmp) <= 0.01:
+        tmp.unlink(missing_ok=True)
+        return wav
+    tmp.replace(target)
+    return target
+
+
 def _video_duration(ffmpeg: str, path: Path) -> float:
     exe = Path(ffmpeg)
     ffprobe = exe.with_name("ffprobe" + exe.suffix)
@@ -65,9 +125,12 @@ def _canvas(ffmpeg: str, clip: Path) -> tuple[int, int]:
 
 
 def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None, role: str, ffmpeg: str,
-             timeout: int = 900, audio_mode: str | None = None, voiceover: Path | None = None) -> Path:
+             timeout: int = 900, audio_mode: str | None = None, voiceover: Path | None = None,
+             audio_offset_ms: int = 0, trim_dialogue_silence: bool = True) -> Path:
     if audio_mode is not None and audio_mode not in AUDIO_MODES:
         raise AssembleError(f"未知聲音模式：{audio_mode}")
+    if not -MAX_AUDIO_OFFSET_MS <= audio_offset_ms <= MAX_AUDIO_OFFSET_MS:
+        raise AssembleError(f"audio_offset_ms 需在 ±{MAX_AUDIO_OFFSET_MS}")
     if voiceover is not None and not Path(voiceover).is_file():
         raise AssembleError("旁白檔不存在")
     gain = music_gain(role)
@@ -114,6 +177,10 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
             dialogue_inputs = []
             for wav in dialogue:
                 if wav.is_file():
+                    # W4195：覆蓋原台詞 wav——修剪開頭死靜音＋音畫微調（異常自動回退原 wav）。
+                    if audio_offset_ms != 0 or trim_dialogue_silence:
+                        prepare_dialogue_wav(ffmpeg, wav, audio_offset_ms=audio_offset_ms,
+                                             trim_dialogue_silence=trim_dialogue_silence)
                     cmd += ["-i", str(wav)]
                     dialogue_inputs.append(idx)
                     idx += 1
