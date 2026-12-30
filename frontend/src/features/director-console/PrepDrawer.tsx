@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ChevronDown, ChevronUp, Link2, Sparkles } from 'lucide-react'
+import { ChevronDown, ChevronUp, Link2 } from 'lucide-react'
 
 type Props = {
   musicVideo?: boolean
@@ -8,8 +8,6 @@ type Props = {
   summary: string
   script: string
   onScript: (raw: string) => void
-  onSplit: () => void
-  onDemo: () => void
   onFit: () => void
   canFit: boolean
   fitMessage: string | null
@@ -23,7 +21,7 @@ type Props = {
 }
 
 /** 頂部「開拍前置」：角色鎖臉列＋腳本，定案後折成單行摘要。進階項目全部收在頁首「進階」。 */
-export default function PrepDrawer({ open, onToggle, summary, script, onScript, onSplit, onDemo, onFit, canFit, fitMessage, confirmed, onConfirm, canConfirm, cast, musicVideo, generator }: Props) {
+export default function PrepDrawer({ open, onToggle, summary, script, onScript, onFit, canFit, fitMessage, confirmed, onConfirm, canConfirm, cast, musicVideo, generator }: Props) {
   return (
     <section className="pf-card dc-prep" aria-label="開拍前置區" data-testid="prep-drawer" data-open={open}>
       <div className="dc-prep-bar">
@@ -42,13 +40,11 @@ export default function PrepDrawer({ open, onToggle, summary, script, onScript, 
             {fitMessage && <p className="dc-note" role="status" data-testid="fit-message">{fitMessage}</p>}
           </div>
           <div className="dc-prep-script">
-            <h3>{musicVideo ? "畫面與演出分鏡" : "劇情對話腳本"}</h3>
+            <h3>{musicVideo ? "畫面與演出分鏡" : "構想／腳本"}</h3>
+            <textarea id="dc-script" className="dc-textarea" rows={6} aria-label="構想或腳本" value={script} onChange={(e) => onScript(e.target.value)} placeholder={'一句構想，或每行一鏡的腳本，例如：\n雨夜便利店，店員與熟客重逢'} />
             {generator}
-            <textarea id="dc-script" className="dc-textarea" rows={6} aria-label="劇本／分鏡草稿" value={script} onChange={(e) => onScript(e.target.value)} placeholder={'每行一鏡，例如：\n近景：店員抬頭微笑，鏡頭緩緩推近'} />
             <div className="dc-actions">
-              <button type="button" className="pf-btn pf-btn-ghost" onClick={onSplit} data-testid="auto-split"><Sparkles size={14} aria-hidden /> 自動拆鏡並預填參數</button>
-              <button type="button" className="pf-btn pf-btn-ghost" onClick={onDemo} data-testid="load-demo">載入《深夜便利店》示範</button>
-              <button type="button" className="pf-btn pf-btn-lime" onClick={onConfirm} disabled={!canConfirm} data-testid="confirm-prep">定案並折疊</button>
+              <button type="button" className="pf-btn pf-btn-ghost" onClick={onConfirm} disabled={!canConfirm} data-testid="confirm-prep">定案並折疊</button>
             </div>
           </div>
         </div>

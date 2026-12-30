@@ -87,7 +87,7 @@ test('parseGeneratedScript: 正規化鏡位、角色只收 1～3、空台詞丟�
   assert.equal(s[0].shotSize, 'medium_close')
   assert.equal(s[1].narration, '全景：客人推門')
   assert.equal(s[1].shotSize, undefined)
-  assert.deepEqual(s[1].dialogues, [{ roleSlot: 2, text: '一杯咖啡' }])
+  assert.deepEqual(s[1].dialogues, [{ roleSlot: 2, text: '一杯咖啡', emotion: '平靜' }])
   assert.deepEqual(parseGeneratedScript({}), [])
 })
 
@@ -155,9 +155,9 @@ const wait = (ms = 100) => act(async () => { await new Promise((r) => setTimeout
 
 test('V6 三獨立頁：短劇頁沒有 MV 工作台與模型設定；MV 頁沒有台詞與生稿；模型頁只有設定', async () => {
   for (const [view, has, hasNot] of [
-    ['drama', ['shot-stage', 'strata-gen', 'add-line'], ['mv-workbench', 'models-page']],
-    ['mv', ['shot-stage', 'mv-workbench'], ['strata-gen', 'add-line', 'models-page']],
-    ['models', ['models-page', 'strata-settings', 'lora-image', 'lora-video'], ['shot-stage', 'mv-workbench', 'global-bar', 'strata-gen']],
+    ['drama', ['shot-stage', 'auto-shot-row', 'add-line'], ['mv-workbench', 'models-page']],
+    ['mv', ['shot-stage', 'mv-workbench'], ['auto-shot-row', 'add-line', 'models-page']],
+    ['models', ['models-page', 'strata-settings', 'lora-image', 'lora-video'], ['shot-stage', 'mv-workbench', 'global-bar', 'auto-shot-row']],
   ]) {
     const h = await harness(status())
     try {
@@ -253,8 +253,8 @@ test('V6 Strata 一鍵生稿：呼叫 generate-script 後填入鏡頭卡、台�
   }))
   try {
     await mountPage(h)
-    await setValue(h.dom, document.querySelector('[data-testid="strata-idea"]'), '雨夜便利店的相遇')
-    await click(h.dom, document.querySelector('[data-testid="strata-generate"]'))
+    await setValue(h.dom, document.querySelector('#dc-script'), '雨夜便利店的相遇')
+    await click(h.dom, document.querySelector('[data-testid="auto-shot"]'))
     await wait(150)
     const body = JSON.parse(calls.find(([u]) => u.includes('generate-script'))[1])
     assert.equal(body.idea, '雨夜便利店的相遇')
@@ -269,9 +269,9 @@ test('V6 Strata 一鍵生稿：呼叫 generate-script 後填入鏡頭卡、台�
   const h2 = await harness(status())
   try {
     await mountPage(h2)
-    await setValue(h2.dom, document.querySelector('[data-testid="strata-idea"]'), 'x')
-    await click(h2.dom, document.querySelector('[data-testid="strata-generate"]'))
+    await setValue(h2.dom, document.querySelector('#dc-script'), 'x')
+    await click(h2.dom, document.querySelector('[data-testid="auto-shot"]'))
     await wait(150)
-    assert.match(document.querySelector('[data-testid="strata-note"]').textContent, /Strata/)
+    assert.match(document.querySelector('[data-testid="auto-shot-note"]').textContent, /本地文字模型/)
   } finally { await h2.cleanup() }
 })

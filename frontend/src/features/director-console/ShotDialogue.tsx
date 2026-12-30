@@ -1,5 +1,6 @@
 import { Check, Plus, X } from 'lucide-react'
 import type { DialogueLine, RoleSlot } from '../../lib/directorV5'
+import { EMOTIONS, asEmotion } from '../../lib/directorV7'
 
 export type DialogueRow = DialogueLine & { voice: string; note?: string; busy?: boolean; error?: boolean }
 
@@ -21,7 +22,7 @@ export default function ShotDialogue({ shotNo, lines, castCount, defaultVoice, o
   return (
     <div className="dc-dialogue" aria-label={`鏡 ${shotNo} 台詞`}>
       <div className="dc-sec-head"><span>獨立台詞</span>
-        {lines.length < 3 && <button type="button" className="dc-chip" data-testid="add-line" onClick={() => onLines([...lines, { roleSlot: free, voice: defaultVoice(free), text: '' }])}><Plus size={13} aria-hidden /> 台詞</button>}
+        {lines.length < 3 && <button type="button" className="dc-chip" data-testid="add-line" onClick={() => onLines([...lines, { roleSlot: free, voice: defaultVoice(free), text: '', emotion: '平靜' }])}><Plus size={13} aria-hidden /> 台詞</button>}
       </div>
       {lines.map((l, i) => {
         return (
@@ -29,12 +30,14 @@ export default function ShotDialogue({ shotNo, lines, castCount, defaultVoice, o
             <select aria-label="說話角色" value={l.roleSlot} onChange={(e) => { const r = Number(e.target.value) as RoleSlot; patch(i, { roleSlot: r, voice: defaultVoice(r) }) }}>
               {roles.map((r) => <option key={r} value={r}>角色 {r}</option>)}
             </select>
+            <select data-testid="line-emotion" aria-label="情緒" value={asEmotion(l.emotion)} onChange={(e) => patch(i, { emotion: e.target.value })}>
+              {EMOTIONS.map((e) => <option key={e.label} value={e.label}>{e.label}</option>)}
+            </select>
             <input data-testid="line-text" aria-label="台詞文字" placeholder="輸入台詞" value={l.text} onChange={(e) => patch(i, { text: e.target.value })} />
             <button type="button" className="dc-chip is-primary" data-testid="line-commit" disabled={!l.text.trim() || l.busy} onClick={() => onCommit(i)}>
               <Check size={13} aria-hidden /> {l.busy ? '合成中…' : '確定並加入音訊'}
             </button>
             <button type="button" className="dc-tile-x is-inline" aria-label="刪除台詞" onClick={() => onLines(lines.filter((_, j) => j !== i))}><X size={11} aria-hidden /></button>
-            <small className="dc-line-voice" data-testid="line-voice-note">沿用角色 {l.roleSlot} 鎖定聲線</small>
             {l.note && <small className={l.error ? 'dc-line-note is-error' : 'dc-line-note'} role="status">{l.note}</small>}
           </div>
         )

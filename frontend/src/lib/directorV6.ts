@@ -5,6 +5,7 @@ import type { DirectorShot } from './directorConsole.ts'
 import { asCameraAngle, asCameraMovement, asShotSize, type CameraAngle, type CameraMovement, type ShotSize } from './shotGrammar.ts'
 import { prefillShotParams } from './shotMedia.ts'
 import type { RoleSlot } from './directorV5.ts'
+import { asEmotion, type Emotion } from './directorV7.ts'
 
 export type DirectorView = 'drama' | 'mv' | 'models'
 export const VIEW_LABELS: Record<DirectorView, string> = { drama: 'AI 短劇', mv: 'AI MV', models: '模型自選設定' }
@@ -67,7 +68,17 @@ export function loadSettings(store: Pick<Storage, 'getItem'> | null | undefined,
   } catch { return DEFAULT_SETTINGS }
 }
 
-export type GeneratedShot = { narration: string; shotSize?: ShotSize; cameraAngle?: CameraAngle; cameraMovement?: CameraMovement; dialogues: { roleSlot: RoleSlot; text: string }[] }
+export type GeneratedShot = { narration: string; durationSec?: number; shotSize?: ShotSize; cameraAngle?: CameraAngle; cameraMovement?: CameraMovement; dialogues: { roleSlot: RoleSlot; text: string; emotion: Emotion }[] }
+
+// W4161：後端生稿回的是模型自由填的中文鏡位（近景／仰拍／推鏡…），對到詞表鍵。
+const SIZE_WORDS: [RegExp, ShotSize][] = [[/特寫|特写|close/i, 'close_up'], [/近景|胸|medium.?close/i, 'medium_close'], [/中景|medium/i, 'medium'], [/全景|遠景|远景|大遠|wide|long/i, 'wide']]
+const ANGLE_WORDS: [RegExp, CameraAngle][] = [[/荷蘭|荷兰|傾斜|倾斜|dutch/i, 'dutch'], [/仰|low/i, 'low'], [/俯|鳥瞰|鸟瞰|high/i, 'high'], [/平|eye/i, 'eye_level']]
+const MOVE_WORDS: [RegExp, CameraMovement][] = [[/固定|靜止|静止|static/i, 'static'], [/推|push/i, 'push_in'], [/拉|pull/i, 'pull_out'], [/搖|摇|pan/i, 'pan'], [/移|跟|track/i, 'track']]
+const byWords = <T,>(v: unknown, exact: (x: unknown) => T | undefined, words: [RegExp, T][]): T | undefined => {
+  const hit = exact(v)
+  if (hit !== undefined || typeof v !== 'string' || !v.trim()) return hit
+  return words.find(([re]) => re.test(v))?.[1]
+}
 
 /** Strata 生稿結果正規化：每鏡畫面腳本、合法鏡位、角色 1～3 的非空台詞。 */
 export function parseGeneratedScript(raw: unknown): GeneratedShot[] {
@@ -80,21 +91,26 @@ export function parseGeneratedScript(raw: unknown): GeneratedShot[] {
     if (!narration) continue
     const dialogues = (Array.isArray(r.dialogues) ? r.dialogues : [])
       .map((d) => (d && typeof d === 'object' ? d as Record<string, unknown> : {}))
-      .map((d) => ({ roleSlot: Number(d.role_slot ?? d.roleSlot), text: String(d.text ?? '').trim() }))
-      .filter((d): d is { roleSlot: RoleSlot; text: string } => [1, 2, 3].includes(d.roleSlot) && !!d.text)
+      .map((d) => ({ roleSlot: Number(d.role_slot ?? d.roleSlot), text: String(d.text ?? '').trim(), emotion: asEmotion(d.emotion) }))
+      .filter((d): d is { roleSlot: RoleSlot; text: string; emotion: Emotion } => [1, 2, 3].includes(d.roleSlot) && !!d.text)
       .slice(0, 3)
-    out.push({ narration, shotSize: asShotSize(r.shot_size), cameraAngle: asCameraAngle(r.camera_angle), cameraMovement: asCameraMovement(r.camera_movement ?? r.camera_move), dialogues })
+    const dur = Number(r.duration_s)
+    out.push({
+      narration, ...(Number.isFinite(dur) && dur > 0 ? { durationSec: dur } : {}),
+      shotSize: byWords(r.shot_size, asShotSize, SIZE_WORDS), cameraAngle: byWords(r.camera_angle, asCameraAngle, ANGLE_WORDS),
+      cameraMovement: byWords(r.camera_movement ?? r.camera_move, asCameraMovement, MOVE_WORDS), dialogues,
+    })
   }
   return out
 }
 
-export type GeneratedDialogue = { roleSlot: RoleSlot; text: string; voice: string }
+export type GeneratedDialogue = { roleSlot: RoleSlot; text: string; voice: string; emotion: Emotion }
 
 /** 生稿 → 鏡頭卡（生稿給的鏡位標為手動，不被預填覆蓋）＋每鏡台詞＋腳本文字。 */
 export function applyGeneratedScript(gen: readonly GeneratedShot[], voiceFor: (slot: RoleSlot) => string) {
   const raw: DirectorShot[] = gen.map((g, i) => {
     const manual = (['shotSize', 'cameraAngle', 'cameraMovement'] as const).filter((k) => g[k] !== undefined)
-    return { id: `shot-${i + 1}`, shot_no: i + 1, narration: g.narration, visual: '', durationSec: 5, selected: true, shotSize: g.shotSize, cameraAngle: g.cameraAngle, cameraMovement: g.cameraMovement, manualFields: [...manual] }
+    return { id: `shot-${i + 1}`, shot_no: i + 1, narration: g.narration, visual: '', durationSec: g.durationSec ?? 5, selected: true, shotSize: g.shotSize, cameraAngle: g.cameraAngle, cameraMovement: g.cameraMovement, manualFields: [...manual] }
   })
   const shots = prefillShotParams(raw)
   const dialogues: Record<string, GeneratedDialogue[]> = {}

@@ -1,3 +1,4 @@
+import { asEmotion, withoutV7Fields } from './directorV7.ts'
 import type { DirectorShot } from './directorConsole'
 import { mediaToPlanRefs, type ShotMediaMap } from './shotMedia.ts'
 
@@ -81,7 +82,7 @@ export function workflowStages(p: WorkflowProgress): { key: WorkflowStageKey; la
 }
 
 export type RefMod = { name: string; strength: number }
-export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod; seed?: number; loras?: { name: string; weight: number }[] }
+export type DirectorPlanShot = { shot_no: number; prompt: string; duration_s: number; refs: string[]; character_refs: string[]; refmod?: RefMod; seed?: number; loras?: { name: string; weight: number }[]; shot_size?: string; camera_angle?: string; camera_move?: string; emotions?: { role_slot: number; emotion: string }[] }
 export type DirectorPlanRequest = {
   mode: OutputMode
   ref_cap: number
@@ -95,6 +96,11 @@ export type DirectorPlanRequest = {
 }
 
 /** 後端 /api/director-workflow/plan 請求：只送選用鏡頭（依序）、已選且可用的模型、夾好的參考上限。無模型或無鏡頭回 null。 */
+const emotionsOf = (lines: readonly { roleSlot: number; text: string; emotion?: string }[] | undefined) => {
+  const list = (lines ?? []).filter((l) => l.text.trim()).map((l) => ({ role_slot: l.roleSlot, emotion: asEmotion(l.emotion) }))
+  return list.length ? { emotions: list } : {}
+}
+
 export function buildPlanRequest(input: {
   shots: readonly DirectorShot[]
   mode: OutputMode
@@ -115,6 +121,8 @@ export function buildPlanRequest(input: {
   seeds?: Readonly<Record<string, number>>
   /** W4157：影片 LoRA（每鏡一同送出）。 */
   loras?: readonly { name: string; weight: number }[]
+  /** W4161：每鏡台詞（取角色＋情緒）。 */
+  dialoguesFor?: (shot: DirectorShot) => readonly { roleSlot: number; text: string; emotion?: string }[]
 }): DirectorPlanRequest | null {
   const allowed = [...new Set(input.allowedModels)]
   const models = [...new Set(input.selectedModels)].filter((id) => allowed.includes(id))
@@ -144,6 +152,10 @@ export function buildPlanRequest(input: {
         ...(refmod ? { refmod } : {}),
         ...(Number.isSafeInteger(input.seeds?.[shot.id]) ? { seed: input.seeds![shot.id] } : {}),
         ...(input.loras?.length ? { loras: input.loras.map((l) => ({ name: l.name, weight: l.weight })) } : {}),
+        ...(shot.shotSize ? { shot_size: shot.shotSize } : {}),
+        ...(shot.cameraAngle ? { camera_angle: shot.cameraAngle } : {}),
+        ...(shot.cameraMovement ? { camera_move: shot.cameraMovement } : {}),
+        ...emotionsOf(input.dialoguesFor?.(shot)),
       }
     }),
   }
@@ -259,7 +271,7 @@ export function withoutNewFields(req: DirectorPlanRequest): DirectorPlanRequest 
   const { no_subtitles: _n, audio_mode: _a, ...rest } = req
   void _n; void _a
   // W4157：舊後端 ShotIn 不收 loras（extra=forbid）；prompt 與 seed 舊後端本來就收，保留。
-  return { ...rest, shots: rest.shots.map(({ loras: _l, ...shot }) => { void _l; return shot }) }
+  return { ...rest, shots: withoutV7Fields(rest).shots.map(({ loras: _l, ...shot }) => { void _l; return shot }) }
 }
 
 /** 專案在舊漫劇表不存在（例如一般短片專案）：這種「讀不到」是正常情況，不當成紅框錯誤。 */

@@ -47,17 +47,17 @@ export default function ModelsPage({ overview, status, error, onSelect, onToggle
     <section className="dc-models-page" aria-label="模型自選設定" data-testid="models-page">
       <p className="dc-models-note" data-model-status={status}>
         {status === 'ready' ? '已連線後端，切換會寫入專案設定。' : status === 'loading' ? '載入模型清單中…' : '後端模型清單暫不可用，顯示預設清單；切換僅在本機生效。'}
-        {' '}LoRA 與 Strata 設定存在本機瀏覽器，出片時一併送出。
+        {' '}LoRA 與本地文字模型設定存在本機瀏覽器，出片時一併送出。
       </p>
       {error && <p className="dc-hint" role="alert">{error}</p>}
       <div className="dc-models-cards">
         <article className="dc-model-card" data-testid="strata-settings">
-          <h2><Cpu size={18} aria-hidden /> 文字模型（本機 Strata）</h2>
-          <label className="dc-field">Strata 位址
+          <h2><Cpu size={18} aria-hidden /> 本地文字模型（Strata / LM Studio / OpenAI 相容）</h2>
+          <label className="dc-field">本機 API 位址
             <input data-testid="strata-url" value={settings.textBaseUrl} onChange={(e) => onSettings({ ...settings, textBaseUrl: e.target.value })} placeholder="http://127.0.0.1:1234/v1" />
           </label>
           <label className="dc-field">模型名稱
-            <input data-testid="strata-model" value={settings.textModel} onChange={(e) => onSettings({ ...settings, textModel: e.target.value })} placeholder="留空＝使用 Strata 目前載入的模型" />
+            <input data-testid="strata-model" value={settings.textModel} onChange={(e) => onSettings({ ...settings, textModel: e.target.value })} placeholder="留空＝使用本地伺服器目前載入的模型" />
           </label>
           {field('llm', '後端腳本 LLM')}
         </article>

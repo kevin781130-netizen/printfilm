@@ -3,10 +3,11 @@
  * 全部是純函式。
  */
 import { canAdd, type MediaItem } from './shotMedia.ts'
+import { asEmotion, emotionFace } from './directorV7.ts'
 import { CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, type CameraAngle, type CameraMovement, type ShotSize } from './shotGrammar.ts'
 
 export type RoleSlot = 1 | 2 | 3
-export type DialogueLine = { roleSlot: RoleSlot; text: string; voice?: string }
+export type DialogueLine = { roleSlot: RoleSlot; text: string; voice?: string; /** W4161：台詞情緒（平靜／開心…），預設平靜。 */ emotion?: string }
 export type CastRef = { slot: number; name: string; urls: readonly string[]; traits?: string }
 
 const audioOrder = (it: MediaItem) => it.dialogueSlot ?? 9
@@ -60,7 +61,7 @@ export function formatH3ShotPrompt(input: H3ShotInput): string {
     const look = [pic ? `<Picture ${pic}>` : '', c?.traits ? `外觀：${c.traits}` : ''].filter(Boolean).join('，')
     const pos = audios.findIndex((it) => it.dialogueSlot === d.roleSlot) + 1
     const who = `${name}${look ? `（${look}）` : ''}`
-    lines.push(`${pos ? `<Audio ${pos}>：僅由` : '台詞：由'}${who}開口說「${d.text.trim()}」，其他角色保持閉口不搶話。`)
+    lines.push(`${pos ? `<Audio ${pos}>：僅由` : '台詞：由'}${who}以「${asEmotion(d.emotion)}」情緒（${emotionFace(d.emotion)}）開口說「${d.text.trim()}」，其他角色保持閉口不搶話。`)
   }
   if (videos.length) lines.push('僅參考 <Video 1> 的人物走位與鏡頭運鏡，完全忽略灰模材質，外觀嚴格取自參考圖片，採電影寫實攝影。')
   if (input.inheritPrev) lines.push('首幀必須與上一鏡尾幀完全一致，人物位置、動作與光線自然接續。')

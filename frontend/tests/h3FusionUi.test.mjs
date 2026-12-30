@@ -121,10 +121,9 @@ test('V2 頁面：後端只有「既有成果鏡 N」空殼時自動綁上 5 鏡
     assert.equal(document.querySelectorAll('[data-testid="shot-card"] video').length >= 5, true, '成果影片仍綁在對應鏡')
     await click(h.dom, document.querySelector('[data-testid="fit-all"]'))
     assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, 4 * 2, '鏡 1 是空鏡，只貼其餘 4 鏡')
-    // 自動拆鏡按鈕：改一行腳本後綁回對應卡
+    // W4161 V7：腳本框改字即時綁回對應卡（不再有獨立的本地拆鏡鈕）
     const ta = document.querySelector('#dc-script')
     await setValue(h.dom, ta, ta.value.replace('小雨低頭整理關東煮', '小雨低頭整理雜誌'))
-    await click(h.dom, document.querySelector('[data-testid="auto-split"]'))
     assert.ok(document.querySelectorAll('[data-testid="shot-card"] .dc-card-text')[2].value.includes('雜誌'))
   } finally { await h.cleanup() }
 })

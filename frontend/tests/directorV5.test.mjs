@@ -188,7 +188,7 @@ test('V5 頁面：dialogue-audio 失敗降級本地占位音檔，仍進音訊�
   } finally { await h.cleanup() }
 })
 
-test('V5 頁面：依 H3 格式運算顯示可展開提示詞；全部運算；第 2 鏡起有繼承上鏡尾幀', async () => {
+test('V5 頁面：第 2 鏡起有繼承上鏡尾幀；影片列標白模預留', async () => {
   const h = await harness(status())
   try {
     await mountPage(h)
@@ -198,11 +198,8 @@ test('V5 頁面：依 H3 格式運算顯示可展開提示詞；全部運算；�
     const inherit = cards[1].querySelector('[data-testid="inherit-prev"]')
     assert.ok(inherit)
     await click(h.dom, inherit)
-    await click(h.dom, cards[1].querySelector('[data-testid="h3-format"]'))
-    assert.match(cards[1].querySelector('[data-testid="h3-prompt"]').textContent, /上一鏡尾幀/)
-    assert.equal(cards[0].querySelector('[data-testid="h3-prompt"]'), null)
-    await click(h.dom, document.querySelector('[data-testid="h3-format-all"]'))
-    for (const c of cards) assert.match(c.querySelector('[data-testid="h3-prompt"]').textContent, /\[Shot \d+\]/)
+    // W4161 V7：不再有手動「依 H3 格式運算」，提示詞在出片時自動組（見 directorV7 render 測試）。
+    assert.equal(inherit.checked, true)
     assert.match(cards[0].querySelector('[data-testid="media-row-1-video"]').textContent, /影片 1 可放 Blender 白模走位/)
   } finally { await h.cleanup() }
 })
@@ -229,17 +226,17 @@ test('W4160 台詞極簡：每條只有 角色＋台詞＋確定，無聲線下�
   }))
   try {
     await mountPage(h)
-    const voiceSel = document.querySelector('[data-testid="cast-card"] select[aria-label$="音色"]')
+    const voiceSel = document.querySelector('[data-testid="cast-card"] select[aria-label$="聲線"]')
     assert.ok(voiceSel, '聲線在頂部角色卡選')
     const picked = [...voiceSel.options].map((o) => o.value).find((v) => v)
     await setValue(h.dom, voiceSel, picked, 'change')
     const card = document.querySelector('[data-testid="shot-card"]')
     await click(h.dom, card.querySelector('[data-testid="add-line"]'))
     const line = card.querySelector('[data-testid="dialogue-line"]')
-    assert.equal(line.querySelectorAll('select').length, 1, '只剩說話角色下拉')
+    // W4161 V7：台詞列＝角色＋情緒＋台詞＋確定（情緒在台詞，聲線在角色卡）。
+    assert.equal(line.querySelectorAll('select').length, 2, '說話角色＋情緒')
     assert.equal(line.querySelector('select[aria-label="聲線"]'), null)
     assert.equal(line.querySelector('button[aria-label="試聽"]'), null)
-    assert.match(line.textContent, /沿用角色 1 鎖定聲線/)
     await setValue(h.dom, line.querySelector('[data-testid="line-text"]'), '歡迎光臨')
     await click(h.dom, line.querySelector('[data-testid="line-commit"]'))
     await wait()

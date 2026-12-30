@@ -1,6 +1,6 @@
 import type { PickDirectorFile } from './LocalFile'
 import { OUTPUT_MODES, type OutputMode } from '../../lib/directorWorkflow'
-import { CheckCircle2, Dices, Lock, Plus, RotateCcw, Trash2, Wand2 } from 'lucide-react'
+import { CheckCircle2, Dices, Lock, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import ShotDialogue, { type DialogueRow } from './ShotDialogue'
 import type { RoleSlot } from '../../lib/directorV5'
 import type { DirectorShot } from '../../lib/directorConsole'
@@ -30,9 +30,6 @@ type Props = {
   dialogues: Readonly<Record<string, DialogueRow[]>>
   onDialogues: (id: string, lines: DialogueRow[]) => void
   onCommitLine: (id: string, index: number) => void
-  h3Prompts: Readonly<Record<string, string>>
-  onFormat: (id: string) => void
-  onFormatAll: () => void
   inherit: Readonly<Record<string, boolean>>
   /** W4157：鏡頭 id → 鎖定的 seed；沒有＝隨機。 */
   seeds: Readonly<Record<string, number>>
@@ -51,15 +48,14 @@ type Props = {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, h3Prompts, onFormat, onFormatAll, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote }: Props) {
+export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   const beatReady = beats.status === 'ready'
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
       <div className="dc-board-head">
         <h2>分鏡主舞台</h2>
-        <p>畫面腳本、獨立台詞、素材三排分開；虛線＝自動預填。</p>
-        <button type="button" className="dc-chip" data-testid="h3-format-all" onClick={onFormatAll}><Wand2 size={14} aria-hidden /> 全部鏡頭依 H3 格式運算</button>
+        <p>腳本只寫劇情；鏡位、台詞情緒與護欄在出片時自動組進 H3 提示詞。</p>
       </div>
       <ol className="dc-shot-grid">
         {shots.map((shot) => (
@@ -80,10 +76,8 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
             {shot.videoUrl && <video className="dc-shot-video" src={shot.videoUrl} controls preload="metadata" aria-label={`鏡 ${shot.shot_no} 成果預覽`} />}
             <div className="dc-sec-head"><span>畫面腳本</span>
               {shot.shot_no > 1 && <label className="dc-inherit"><input type="checkbox" data-testid="inherit-prev" checked={!!inherit[shot.id]} onChange={() => onInherit(shot.id)} /> 繼承上鏡尾幀</label>}
-              <button type="button" className="dc-chip" data-testid="h3-format" onClick={() => onFormat(shot.id)}><Wand2 size={13} aria-hidden /> 依 H3 格式運算</button>
             </div>
             <textarea className="dc-card-text" rows={2} value={shot.narration} aria-label={`鏡 ${shot.shot_no} 畫面腳本`} onChange={(e) => onNarration(shot.id, e.target.value)} />
-            {h3Prompts[shot.id] && <details className="dc-h3-prompt" data-testid="h3-prompt"><summary>H3 導演提示詞</summary><pre>{h3Prompts[shot.id]}</pre></details>}
             {!musicVideo && <ShotDialogue shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice}
               onLines={(lines) => onDialogues(shot.id, lines)} onCommit={(i) => onCommitLine(shot.id, i)} />}
             <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} />

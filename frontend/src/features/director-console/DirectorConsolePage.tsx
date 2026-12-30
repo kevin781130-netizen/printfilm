@@ -1,10 +1,10 @@
-import { TTS_VOICES } from '../printfilm-studio/canvas/ttsVoices'
 import { EpisodeSidebar, MusicWorkbench } from './DirectorV3Panels'
 import { acceptDirectorFile } from './LocalFile'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import ModelsPage from './ModelsPage'
 import StrataGenerate from './StrataGenerate'
+import { asEmotion, castVoice } from '../../lib/directorV7'
 import { VIEW_LABELS, applyGeneratedScript, loadSettings, parseGeneratedScript, parseLoraList, parseView, randomSeed, settingsKey, type DirectorSettings, type DirectorView } from '../../lib/directorV6'
 import AppShell from '../../components/layout/AppShell'
 import {
@@ -125,7 +125,6 @@ export default function DirectorConsolePage() {
   const burnSubtitles = !noSubtitles
   const [dialogues, setDialogues] = useState<Record<string, DialogueRow[]>>({})
   const [inherit, setInherit] = useState<Record<string, boolean>>({})
-  const [h3Prompts, setH3Prompts] = useState<Record<string, string>>({})
   const [musicName, setMusicName] = useState('')
   // 逐鏡白模覆寫（鏡頭 id → use／skip）；未覆寫者依自動評估。
   const [blockingOverrides, setBlockingOverrides] = useState<Record<string, BlockingDecision>>({})
@@ -224,7 +223,7 @@ export default function DirectorConsolePage() {
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
           characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
-          promptFor: h3ForShot, seeds, loras: settings.videoLoras,
+          promptFor: h3ForShot, seeds, loras: settings.videoLoras, dialoguesFor: (sh) => (outputMode === 'mv' ? [] : dialogues[sh.id] ?? []),
         })
       : null
   }
@@ -293,7 +292,6 @@ export default function DirectorConsolePage() {
     setNoSubtitles(true)
     setDialogues({})
     setInherit({})
-    setH3Prompts({})
     setMusicName('')
     setBlockingOverrides({})
     setModels(DEFAULT_MODEL_OVERVIEW)
@@ -493,12 +491,6 @@ export default function DirectorConsolePage() {
     setShotMedia((cur) => { const { [id]: _drop, ...rest } = cur; void _drop; return rest })
   }
   const onNarration = (id: string, text: string) => syncScript(shots.map((row) => (row.id === id ? { ...row, narration: text } : row)))
-  const onAutoSplit = () => editShots(bindScriptToShots(shots, script, beats))
-  const onDemo = () => {
-    const text = DEMO_SCRIPT_LINES.join('\n')
-    editScript(text)
-    editShots(bindScriptToShots(shots, text, beats))
-  }
   const onFitAll = () => {
     const res = fitCharacterRefs(shotMedia, shots, castUrls)
     setShotMedia(res.media)
@@ -573,7 +565,8 @@ export default function DirectorConsolePage() {
   const sourceNote = backendLoaded ? ' ｜ 後端鏡頭' : statusShots ? ' ｜ 成果鏡頭（production 不可用）' : backendError ? ' ｜ 後端鏡頭載入失敗，顯示本機範例' : ' ｜ 本機範例'
   const confirm = confirmProgress(shots, confirmedShots)
   const castRefs: CastRef[] = cast.filter((c) => c.enabled).map((c, i) => ({ slot: i + 1, name: `角色 ${i + 1}`, urls: [c.head, c.sheet].filter(Boolean) }))
-  const defaultVoice = (slot: RoleSlot) => cast.filter((c) => c.enabled)[slot - 1]?.voice || voice
+  // W4161：台詞聲線一律取頂部角色卡鎖定的純聲線（沒選＝該角色預設），不再有旁白聲線。
+  const defaultVoice = (slot: RoleSlot) => { const c = cast.filter((x) => x.enabled)[slot - 1]; return castVoice(c?.voice, c ? cast.indexOf(c) + 1 : slot) }
   function h3ForShot(shot: DirectorShot) {
     return formatH3ShotPrompt({
       shotNo: shot.shot_no, narration: shot.narration, media: shotMedia[shot.id] ?? [], cast: castRefs,
@@ -581,16 +574,18 @@ export default function DirectorConsolePage() {
       camera: { shotSize: shot.shotSize, cameraAngle: shot.cameraAngle, cameraMovement: shot.cameraMovement },
     })
   }
-  const h3For = (id: string) => { const shot = shots.find((row) => row.id === id); return shot ? h3ForShot(shot) : '' }
   const setSettings = (next: DirectorSettings) => {
     setSettingsRaw(next)
     try { localStorage.setItem(settingsKey(projectId), JSON.stringify(next)) } catch { /* 無 localStorage：只在本次生效 */ }
   }
-  const runStrata = (idea: string, shotCount: number) => {
+  const runStrata = (shotCount: number) => {
+    const idea = script.trim()
+    if (!idea) return
     setStrataBusy(true)
     setStrataNote(null)
-    const characters = cast.filter((c) => c.enabled).map((c, i) => ({ role_slot: i + 1, name: c.name }))
-    generateDirectorScript({ idea, shot_count: shotCount, characters, text_base_url: settings.textBaseUrl, text_model: settings.textModel, ...(projectId ? { project_id: projectId } : {}) })
+    // 後端 GenerateScriptIn：characters 為字串陣列、extra=forbid（不可帶 project_id）。
+    const characters = cast.filter((c) => c.enabled).map((c) => c.name)
+    generateDirectorScript({ idea, mode: outputMode, shot_count: shotCount, characters, text_base_url: settings.textBaseUrl, ...(settings.textModel.trim() ? { text_model: settings.textModel.trim() } : {}) })
       .then((raw) => {
         const gen = parseGeneratedScript(raw)
         if (!gen.length) throw new Error('empty')
@@ -599,15 +594,14 @@ export default function DirectorConsolePage() {
         setScript(r.script)
         setShotMedia({})
         setInherit({})
-        setH3Prompts({})
-        setSeeds({})
+            setSeeds({})
         setConfirmedShots({})
         setDialogues(r.dialogues)
-        setStrataNote({ text: `已用 Strata 生成 ${r.shots.length} 鏡，畫面腳本、台詞與鏡位都已填入，可直接微調。`, error: false })
+        setStrataNote({ text: `已自動拆成 ${r.shots.length} 鏡，畫面腳本、台詞情緒與鏡位都已填入，可直接微調。`, error: false })
       })
       .catch((e) => setStrataNote({ text: (e as Error)?.message === 'empty'
-        ? 'Strata 回傳內容無法拆成鏡頭，請換個說法再試。'
-        : `Strata 生稿失敗：請確認本機 Strata 已啟動（${settings.textBaseUrl}），且後端已提供生稿端點。`, error: true }))
+        ? '本地文字模型回傳內容無法拆成鏡頭，請換個說法再試；下方鏡頭卡仍可直接手動編輯。'
+        : `自動拆鏡失敗：請確認本地文字模型（Strata／LM Studio 等）已在 ${settings.textBaseUrl} 啟動。下方鏡頭卡已依腳本每行拆好，可直接手動編輯。`, error: true }))
       .finally(() => setStrataBusy(false))
   }
   const setLine = (id: string, index: number, patch: Partial<DialogueRow>) =>
@@ -621,7 +615,7 @@ export default function DirectorConsolePage() {
     let local = false
     try {
       if (projectId == null) throw new Error('no project')
-      url = await createDialogueAudio(projectId, { shot_no: shot.shot_no, role_slot: line.roleSlot, text: line.text.trim(), voice: defaultVoice(line.roleSlot) })
+      url = await createDialogueAudio(projectId, { shot_no: shot.shot_no, role_slot: line.roleSlot, text: line.text.trim(), voice: defaultVoice(line.roleSlot), emotion: asEmotion(line.emotion) })
     } catch {
       url = URL.createObjectURL(new Blob([placeholderWav(Math.min(8, Math.max(0.5, line.text.trim().length * 0.25)))], { type: 'audio/wav' }))
       local = true
@@ -687,7 +681,6 @@ export default function DirectorConsolePage() {
             <div className="dc-adv-actions">
               <button type="button" className="pf-btn pf-btn-ghost" onClick={() => editShots(applyModeRhythm(shots, outputMode))} data-testid="apply-rhythm">套用 {OUTPUT_MODES[outputMode].minSec}–{OUTPUT_MODES[outputMode].maxSec} 秒節奏</button>
               <button type="button" className="pf-btn pf-btn-ghost" onClick={runPlan} disabled={planStatus === 'loading'} data-testid="plan-shots">{planStatus === 'loading' ? '規劃中…' : '乾跑預覽（不用 GPU）'}</button>
-              <label className="dc-adv-voice">預設旁白聲線 <select value={voice} onChange={(e) => setVoice(e.target.value)}>{TTS_VOICES.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}</select></label>
             </div>
             <CastLockPanel refCap={refCap} onRefCap={changeRefCap} refmod={refmod} onRefmod={setRefmod} lockedRefCount={castUrls.length} />
             <BeatTablePanel beats={beats} shots={shots} />
@@ -696,14 +689,12 @@ export default function DirectorConsolePage() {
             : null}
           <PrepDrawer
             musicVideo={outputMode === "mv"}
-            generator={outputMode === 'mv' ? undefined : <StrataGenerate busy={strataBusy} note={strataNote} onGenerate={runStrata} />}
+            generator={outputMode === 'mv' ? undefined : <StrataGenerate busy={strataBusy} canRun={!!script.trim()} note={strataNote} onGenerate={runStrata} />}
             open={prepOpen}
             onToggle={() => setPrepOpen((v) => !v)}
             summary={prepSummary}
             script={script}
             onScript={editScriptText}
-            onSplit={onAutoSplit}
-            onDemo={onDemo}
             onFit={onFitAll}
             canFit={castUrls.length > 0}
             fitMessage={fitMessage}
@@ -720,7 +711,6 @@ export default function DirectorConsolePage() {
                 onAdd={() => setCast((cur) => addCast(cur))}
                 onRemove={(id) => setCast((cur) => removeCast(cur, id))}
                 preview={preview}
-                narratorVoice={voice}
               />
             }
           />
@@ -742,9 +732,6 @@ export default function DirectorConsolePage() {
             dialogues={dialogues}
             onDialogues={(id, lines) => setDialogues((cur) => ({ ...cur, [id]: lines }))}
             onCommitLine={(id, i) => void commitLine(id, i)}
-            h3Prompts={h3Prompts}
-            onFormat={(id) => setH3Prompts((cur) => ({ ...cur, [id]: h3For(id) }))}
-            onFormatAll={() => setH3Prompts(Object.fromEntries(shots.map((row) => [row.id, h3For(row.id)])))}
             inherit={inherit}
             onInherit={(id) => setInherit((cur) => ({ ...cur, [id]: !cur[id] }))}
             seeds={seeds}

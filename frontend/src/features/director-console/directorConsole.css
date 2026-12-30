@@ -1219,3 +1219,9 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-skill-preview summary { cursor: pointer; font-weight: 700; color: var(--dc-accent); font-size: 14px; }
 .dc-skill-preview pre { margin: 8px 0 0; padding: 10px 12px; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--dc-soft); border: 1px solid var(--dc-line); border-radius: 8px; font-size: 13px; line-height: 1.6; color: var(--dc-ink); }
 .dc-line-voice { flex-basis: 100%; font-size: 12px; font-weight: 700; color: var(--dc-sub); }
+
+/* W4161 V7：唯一自動拆鏡主鈕、台詞情緒 */
+.dc-strata { justify-content: flex-end; }
+.dc-auto-shot { padding: 10px 26px; font-size: 15px; font-weight: 800; }
+.dc-strata .dc-note { text-align: left; }
+.dc-line select[data-testid='line-emotion'] { width: 104px; }

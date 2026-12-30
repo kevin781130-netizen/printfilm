@@ -2,6 +2,17 @@
 import { createJsonRequester, requestResponse } from './client'
 import type { RenderRequest } from '../lib/directorV4'
 import { withoutNewFields, type DirectorPlanRequest } from '../lib/directorWorkflow'
+import { withoutV7Fields } from '../lib/directorV7'
+
+const is422 = (cause: unknown) => (cause as { status?: number })?.status === 422
+/** W4161：依序送「完整 → 拿掉鏡位情緒 → 再拿掉舊後端不認得的欄位」，只有 422 才往下降級。 */
+async function withFallback<T>(payloads: unknown[], send: (p: unknown) => Promise<T>): Promise<T> {
+  let last: unknown
+  for (const p of payloads) {
+    try { return await send(p) } catch (cause) { if (!is422(cause)) throw cause; last = cause }
+  }
+  throw last
+}
 
 const request = createJsonRequester()
 
@@ -15,13 +26,8 @@ export type DirectorPlanResult = {
 /** dry-run：只回傳每鏡實際會送出的請求，不連引擎、不用 GPU。 */
 export async function planDirectorShots(body: DirectorPlanRequest): Promise<DirectorPlanResult> {
   const send = (payload: DirectorPlanRequest) => request<DirectorPlanResult>('/api/director-workflow/plan', { method: 'POST', body: JSON.stringify(payload) })
-  try {
-    return await send(body)
-  } catch (cause) {
-    // 舊後端的請求模型不認得 no_subtitles／audio_mode（422）：拿掉新欄位重試一次，其餘錯誤照常拋出。
-    if ((cause as { status?: number })?.status === 422) return send(withoutNewFields(body))
-    throw cause
-  }
+  // 舊後端不認得 shot_size／emotions 或 no_subtitles／audio_mode／loras（422）：逐段拿掉重試，其餘錯誤照常拋出。
+  return withFallback([body, withoutV7Fields(body), withoutNewFields(body)], (p) => send(p as DirectorPlanRequest))
 }
 
 import { parseDirectorStatus, type DirectorStatus } from '../lib/directorWorkflow'
@@ -54,13 +60,9 @@ export function inpaintShot(body: { project_id: number; canvas: string; mask: st
 /** 單鏡（或多鏡）送 tela 出片；後端強制 confirm_gpu=true。 */
 export async function renderDirectorShots(body: RenderRequest): Promise<unknown> {
   const send = (payload: unknown) => request('/api/director-workflow/render', { method: 'POST', body: JSON.stringify(payload) })
-  try {
-    return await send(body)
-  } catch (cause) {
-    // 舊後端 ShotIn 不收 loras（422）：拿掉 loras 重試一次；prompt 與 seed 保留。
-    if ((cause as { status?: number })?.status === 422 && body.shots.some((s) => s.loras)) return send({ ...body, shots: body.shots.map(({ loras: _l, ...s }) => { void _l; return s }) })
-    throw cause
-  }
+  // 422 降級：先拿掉鏡位與情緒（prompt 已含），再拿掉 loras；prompt 與 seed 一律保留。
+  const noLoras = { ...withoutV7Fields(body), shots: withoutV7Fields(body).shots.map(({ loras: _l, ...s }) => { void _l; return s }) }
+  return withFallback([body, withoutV7Fields(body), noLoras], send)
 }
 
 /** 試聽：回傳音訊 blob；後端沒有此端點時拋錯，由呼叫端降級。 */
@@ -74,8 +76,12 @@ export async function fetchTtsPreview(text: string, voice: string): Promise<Blob
 }
 
 /** 獨立台詞合成：回傳 /static/ 音檔位址；後端沒有此端點或失敗時拋錯，由呼叫端降級本機占位。 */
-export async function createDialogueAudio(projectId: number, body: { shot_no: number; role_slot: number; text: string; voice: string }): Promise<string> {
-  const result = await request<{ url?: string }>(`/api/director-workflow/dialogue-audio/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(body) })
+export async function createDialogueAudio(projectId: number, body: { shot_no: number; role_slot: number; text: string; voice: string; emotion?: string }): Promise<string> {
+  const send = (p: unknown) => request<{ url?: string }>(`/api/director-workflow/dialogue-audio/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(p) })
+  const { emotion: _e, ...plain } = body
+  void _e
+  // 後端 DialogueAudioIn 尚未收 emotion（extra=forbid → 422）：拿掉 emotion 重試。
+  const result = await withFallback(body.emotion ? [body, plain] : [plain], send)
   if (typeof result.url !== 'string' || !result.url.startsWith('/static/')) throw new Error('dialogue audio url missing')
   return result.url
 }
@@ -86,7 +92,7 @@ export function fetchDirectorLoras(): Promise<unknown> {
 }
 
 /** W4157：本機 Strata 一鍵生稿，回傳結構化 shots（畫面、台詞、鏡位）。 */
-export function generateDirectorScript(body: { idea: string; shot_count: number; characters: { role_slot: number; name: string }[]; text_base_url: string; text_model: string; project_id?: number }): Promise<unknown> {
+export function generateDirectorScript(body: { idea: string; mode: string; shot_count: number; characters: string[]; text_base_url?: string; text_model?: string }): Promise<unknown> {
   return request<unknown>('/api/director-workflow/generate-script', { method: 'POST', body: JSON.stringify(body) })
 }
 

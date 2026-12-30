@@ -30,7 +30,9 @@ test('W4144 頁面：單頁三區（取代 W4139 的 4 分頁）、預設無字�
 
 test('W4139 API：舊後端 422 時去掉新欄位重試', async () => {
   const api = await read('src/api/directorWorkflow.ts')
-  assert.match(api, /status === 422\) return send\(withoutNewFields\(body\)\)/)
+  // W4161：改為依序降級（完整 → 去鏡位情緒 → 去全部新欄位），只有 422 才往下。
+  assert.match(api, /withFallback\(\[body, withoutV7Fields\(body\), withoutNewFields\(body\)\]/)
+  assert.match(api, /if \(!is422\(cause\)\) throw cause/)
 })
 
 test('W4139 CSS：導演台還原外洩的 .pf-card 窄條與截斷', async () => {
