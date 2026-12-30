@@ -214,7 +214,8 @@ test('W4144 page: prep drawer (script+gate) / shot stage / global bar all on one
     const confirm = prep.querySelector('[data-testid="confirm-prep"]')
     assert.ok(confirm, '定案鈕在前置抽屜')
     assert.ok(!stage.querySelector('[data-gate-ok]'), '主舞台無閘門通過標記')
-    assert.ok(!doc.querySelector('[role="tablist"]'), '沒有分頁切換')
+    // W4176：唯一允許的 tablist 是前置區左欄「角色 1–3｜場景 1–3」，頁面層仍不得有分頁切換。
+    assert.deepStrictEqual([...doc.querySelectorAll('[role="tablist"]')].map((t) => t.getAttribute('aria-label')), ['角色與場景定稿'], '沒有頁面分頁切換')
     await act(async () => confirm.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
     assert.ok(prep.textContent.includes('已定案'))
     assert.equal(prep.querySelector('#dc-prep-body').hidden, true, '定案後折成單行摘要')

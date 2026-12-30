@@ -59,6 +59,7 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
               <li key={it.id} className={`dc-tile${it.origin === 'character_auto' ? ' is-auto' : ''}`} data-kind={it.kind}>
                 <Thumb item={it} />
                 {it.origin === 'character_auto' && <span className="dc-tile-badge" data-testid="auto-badge">鎖臉</span>}
+                {it.origin === 'scene_auto' && <span className="dc-tile-badge is-scene" data-testid="scene-badge" title={it.label}>場景</span>}
                 {it.dialogueSlot && <span className="dc-tile-badge is-role" data-testid="role-badge">{dialogueBadge(items, it)}</span>}
                 <button type="button" className="dc-tile-x" aria-label={`移除 ${it.label}`} onClick={() => { setError(null); onChange(removeMedia(items, it.id)) }}><X size={11} aria-hidden /></button>
               </li>

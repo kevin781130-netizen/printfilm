@@ -3,6 +3,7 @@
  * 全部是純函式。
  */
 import { canAdd, type MediaItem } from './shotMedia.ts'
+import { SCENE_GUARD } from './directorV10.ts'
 import { asEmotion, emotionFace } from './directorV7.ts'
 import { angleWord, moveWord } from './directorV8.ts'
 import { SHOT_SIZES, type CameraAngle, type CameraMovement, type ShotSize } from './shotGrammar.ts'
@@ -53,6 +54,12 @@ export function formatH3ShotPrompt(input: H3ShotInput): string {
   const camParts = cam ? [cam.shotSize && SHOT_SIZES[cam.shotSize], cam.cameraAngle && angleWord(cam.cameraAngle), cam.cameraMovement && moveWord(cam.cameraMovement)].filter(Boolean) : []
   if (camParts.length) lines.push(`鏡位：${camParts.join('／')}`)
   images.forEach((it, i) => {
+    // W4176：場景定稿空景（含光影標籤）＋防黏背景融合護欄
+    if (it.origin === 'scene_auto') {
+      lines.push(`<Picture ${i + 1}>：場景定稿空景（${it.label}）`)
+      lines.push(`<Picture ${i + 1}> ${SCENE_GUARD}`)
+      return
+    }
     const c = input.cast.find((x) => x.urls.includes(it.url))
     lines.push(`<Picture ${i + 1}>：${c ? `${c.name} 鎖臉參考${c.traits ? `（${c.traits}）` : ''}` : '場景／道具參考'}`)
   })

@@ -61,6 +61,8 @@ import GlobalBar from './GlobalBar'
 import BeatTablePanel from './BeatTablePanel'
 import CharGen from './CharGen'
 import { applyCameraChoice, applyGeneratedCharacter, blockoutFollowedFields, cameraForPrompt, planShotCamera, syncNarrationForBlockout, type CameraField } from '../../lib/directorV9'
+import SceneBible from './SceneBible'
+import { emptyScenes, placeSceneMedia, sameMedia, sceneSlotsOf, scenesFromStatus, type SceneSlot, type ShotScene } from '../../lib/directorV10'
 import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
@@ -87,6 +89,9 @@ export default function DirectorConsolePage() {
   const [prepOpen, setPrepOpen] = useState(true)
   const [barOpen, setBarOpen] = useState(false)
   const [shotMedia, setShotMedia] = useState<ShotMediaMap>({})
+  // W4176：場景 1–3 定稿與每鏡綁定（0＝無場景）。
+  const [scenes, setScenes] = useState<SceneSlot[]>(emptyScenes)
+  const [shotScenes, setShotScenes] = useState<Record<string, ShotScene>>({})
   const [fitMessage, setFitMessage] = useState<string | null>(null)
   const [advOpen, setAdvOpen] = useState(false)
   const [cast, setCast] = useState<CastSlot[]>([])
@@ -318,6 +323,8 @@ export default function DirectorConsolePage() {
     setRegenNote(null)
     setFitMessage(null)
     setCast([])
+    setScenes(emptyScenes())
+    setShotScenes({})
     setAdvOpen(false)
     setPrepOpen(true)
     setBarOpen(false)
@@ -598,6 +605,23 @@ export default function DirectorConsolePage() {
   useEffect(() => {
     setCast((cur) => syncPrimaryCast(cur, refsKey ? refsKey.split('|') : []))
   }, [refsKey])
+  // W4176：status().scene_refs 回填場景定稿；綁定或場景變動時把場景圖重放到各鏡圖片列尾端（不動角色／手動素材）。
+  const sceneRefsKey = JSON.stringify(dirStatus?.scene_refs ?? [])
+  useEffect(() => {
+    const refs = JSON.parse(sceneRefsKey) as NonNullable<DirectorStatus['scene_refs']>
+    if (refs.length) setScenes((cur) => scenesFromStatus(cur, refs))
+  }, [sceneRefsKey])
+  const shotIdsKey = shots.map((s) => s.id).join('|')
+  useEffect(() => {
+    setShotMedia((cur) => {
+      let next = cur
+      for (const id of shotIdsKey ? shotIdsKey.split('|') : []) {
+        const placed = placeSceneMedia(cur[id] ?? [], scenes, shotScenes[id]).items
+        if (!sameMedia(cur[id], placed) && (cur[id] || placed.length)) next = { ...next, [id]: placed }
+      }
+      return next
+    })
+  }, [scenes, shotScenes, shotIdsKey])
   const castUrls = castRefUrls(cast)
 
   const shotRows = shots.filter((row) => row.selected).map((row) => ({ shotNo: row.shot_no, title: row.narration, ready: dirStatus?.generated.includes(row.shot_no) ?? false }))
@@ -640,6 +664,7 @@ export default function DirectorConsolePage() {
         setConfirmedShots({})
         setDialogues(r.dialogues)
         setSkillPrompts(skillPromptsOf(raw, r.shots))
+        setShotScenes(Object.fromEntries(Object.entries(sceneSlotsOf(raw, r.shots)).map(([id, slot]) => [id, { slot, reverse: false }])))
         const head = `已自動拆成 ${r.shots.length} 鏡，畫面腳本、台詞情緒與鏡位都已填入`
         setStrataNote({ text: `${head}，可直接微調。`, error: false })
         if (outputMode !== 'mv') void autoFillDialogueAudio(r.shots, r.dialogues, head)
@@ -757,6 +782,7 @@ export default function DirectorConsolePage() {
             : null}
           <PrepDrawer
             musicVideo={outputMode === "mv"}
+            scenes={<SceneBible projectId={projectId} pick={pickFile} scenes={scenes} onScenes={setScenes} />}
             generator={outputMode === 'mv' ? undefined : <StrataGenerate busy={strataBusy} canRun={!!script.trim()} note={strataNote} onGenerate={runStrata} />}
             open={prepOpen}
             onToggle={() => setPrepOpen((v) => !v)}
@@ -815,6 +841,9 @@ export default function DirectorConsolePage() {
             onRegen={runRegen}
             regenId={regenId}
             regenNote={regenNote}
+            scenes={scenes}
+            sceneOf={(id) => shotScenes[id] ?? { slot: 0, reverse: false }}
+            onScene={(id, pick) => setShotScenes((cur) => ({ ...cur, [id]: pick }))}
             promptFor={promptForShot}
             skillName={skillName}
           />

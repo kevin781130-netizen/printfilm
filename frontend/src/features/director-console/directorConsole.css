@@ -1255,3 +1255,25 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-mode-badge.is-i2i { background: #0f5132; color: #fff; border-color: #0f5132; }
 .dc-cap.is-follow select { border-color: #0f5132; font-weight: 700; }
 .dc-follow-hint { display: block; margin-top: 4px; color: #333b49; font-size: 12.5px; }
+
+/* W4176：角色｜場景雙頁籤、場景定稿卡、鏡卡場景下拉 */
+.dc-prep-tabs { display: inline-flex; gap: 2px; padding: 2px; margin: 0 0 8px; border-radius: 8px; background: rgba(127,127,127,.12); }
+.dc-prep-tabs > button { border: 0; background: transparent; padding: 4px 12px; border-radius: 6px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; color: inherit; opacity: .7; }
+.dc-prep-tabs > button.is-active { background: var(--pf-surface, #fff); opacity: 1; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.dc-scenegen-row { display: grid; grid-template-columns: 110px 1fr; gap: 6px; }
+.dc-scenegen-row.is-even { grid-template-columns: 1fr 1fr; }
+.dc-scenegen-row > * { min-width: 0; width: 100%; box-sizing: border-box; font: inherit; }
+.dc-scene-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.dc-scene-card { display: grid; gap: 6px; padding: 8px; border: 1px solid rgba(127,127,127,.25); border-radius: 10px; min-width: 0; }
+.dc-scene-title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dc-scene-thumbs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
+.dc-scene-thumbs .dc-cast-slot { width: auto; min-width: 0; position: relative; }
+.dc-scene-thumbs .dc-cast-slot .dc-local-file { width: 100%; height: auto; aspect-ratio: 16 / 9; box-sizing: border-box; }
+.dc-scene-thumbs .dc-cast-slot img { width: 100%; height: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; display: block; }
+.dc-scene-thumbs .dc-cast-slot.is-small { width: 55%; }
+.dc-scene-rev-add { justify-self: start; font-size: 11px; padding: 2px 6px; border: 1px dashed rgba(127,127,127,.45); border-radius: 6px; cursor: pointer; white-space: nowrap; width: auto !important; height: auto !important; }
+.dc-scene-light { justify-self: start; font-size: 11px; padding: 1px 8px; border-radius: 999px; background: rgba(255,170,60,.16); }
+.dc-card-scene { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; }
+.dc-card-scene select { font: inherit; font-size: 12px; padding: 2px 4px; max-width: 120px; }
+.dc-card-reverse { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.dc-tile-badge.is-scene { background: #b26a00; color: #fff; }

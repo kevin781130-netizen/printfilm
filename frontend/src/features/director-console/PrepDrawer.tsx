@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp, Link2 } from 'lucide-react'
 
 type Props = {
@@ -18,10 +18,14 @@ type Props = {
   cast: ReactNode
   /** W4157：Strata 一鍵生稿列（只在短劇頁）。 */
   generator?: ReactNode
+  /** W4176：場景 1–3 定稿（與角色共用左欄，雙頁籤切換）。 */
+  scenes?: ReactNode
 }
 
 /** 頂部「開拍前置」：角色鎖臉列＋腳本，定案後折成單行摘要。進階項目全部收在頁首「進階」。 */
-export default function PrepDrawer({ open, onToggle, summary, script, onScript, onFit, canFit, fitMessage, confirmed, onConfirm, canConfirm, cast, musicVideo, generator }: Props) {
+export default function PrepDrawer({ open, onToggle, summary, script, onScript, onFit, canFit, fitMessage, confirmed, onConfirm, canConfirm, cast, musicVideo, generator, scenes }: Props) {
+  const [tab, setTab] = useState<'cast' | 'scenes'>('cast')
+  const onScenes = !!scenes && tab === 'scenes'
   return (
     <section className="pf-card dc-prep" aria-label="開拍前置區" data-testid="prep-drawer" data-open={open}>
       <div className="dc-prep-bar">
@@ -34,10 +38,17 @@ export default function PrepDrawer({ open, onToggle, summary, script, onScript, 
       <div id="dc-prep-body" className="dc-prep-body" hidden={!open}>
         <div className="dc-prep-grid">
           <div className="dc-prep-cast" data-testid="prep-cast">
-            <h3>{musicVideo ? "歌手鎖臉（最多 3 位）" : "角色鎖臉（最多 3 位）"}</h3>
-            {cast}
-            <button type="button" className="dc-fit-btn" onClick={onFit} disabled={!canFit} data-testid="fit-all"><Link2 size={18} aria-hidden /> 一鍵貼合全鏡</button>
-            {fitMessage && <p className="dc-note" role="status" data-testid="fit-message">{fitMessage}</p>}
+            {scenes ? (
+              <div className="dc-prep-tabs" role="tablist" aria-label="角色與場景定稿">
+                <button type="button" role="tab" aria-selected={!onScenes} className={!onScenes ? 'is-active' : undefined} data-testid="tab-cast" onClick={() => setTab('cast')}>{musicVideo ? '歌手 1–3' : '角色 1–3'}</button>
+                <button type="button" role="tab" aria-selected={onScenes} className={onScenes ? 'is-active' : undefined} data-testid="tab-scenes" onClick={() => setTab('scenes')}>場景 1–3</button>
+              </div>
+            ) : <h3>{musicVideo ? "歌手鎖臉（最多 3 位）" : "角色鎖臉（最多 3 位）"}</h3>}
+            {onScenes ? scenes : <>
+              {cast}
+              <button type="button" className="dc-fit-btn" onClick={onFit} disabled={!canFit} data-testid="fit-all"><Link2 size={18} aria-hidden /> 一鍵貼合全鏡</button>
+              {fitMessage && <p className="dc-note" role="status" data-testid="fit-message">{fitMessage}</p>}
+            </>}
           </div>
           <div className="dc-prep-script">
             <h3>{musicVideo ? "畫面與演出分鏡" : "構想／腳本"}</h3>
