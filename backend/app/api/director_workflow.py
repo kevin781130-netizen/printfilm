@@ -23,7 +23,7 @@ from app.api.director_core import _require_drama_project_access as require_proje
 from app.database import get_db
 from app.deps import get_current_user
 from app.services import director_assemble as asm
-from app.services import director_refs, director_state
+from app.services import director_refs, director_skill, director_state
 from app.services import tela_serve_client as tela
 from app.services.storage import STATIC_ROOT
 
@@ -575,8 +575,14 @@ def _normalize_shots(raw_shots: list[Any], body: GenerateScriptIn) -> list[dict[
 async def generate_script(body: GenerateScriptIn, user: Any = Depends(get_current_user)) -> dict[str, Any]:
     base = _text_base_url(body.text_base_url)
     model = _text_model(body.text_model)
+    # W4159：任何文字模型（Strata 或其他端點）前，強制帶入當前生效 SKILL 作為 system prompt 核心前置規範。
+    skill = director_skill.get_active_skill()
     payload = {"model": model, "stream": False, "temperature": 0.7,
-               "messages": [{"role": "user", "content": _script_prompt(body)}]}
+               "messages": [
+                   {"role": "system",
+                    "content": f"開始前必須嚴格遵守以下 SKILL 規範（當前生效：{skill['active_name']}）：\n\n{skill['content']}"},
+                   {"role": "user", "content": _script_prompt(body)},
+               ]}
     try:
         raw = _TEXT_POST(base + "/chat/completions", payload)
     except HTTPException:
@@ -590,3 +596,37 @@ async def generate_script(body: GenerateScriptIn, user: Any = Depends(get_curren
     if not shots:
         raise HTTPException(status_code=502, detail="本機 Strata 回覆沒有可用鏡頭")
     return {"shots": shots, "model": model}
+
+
+# ---- W4159：可替換 .md SKILL 模組端點 ----
+class SkillSelectIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=200)
+
+
+@router.get("/skill", summary="當前生效 SKILL（內建預設或自訂 .md）")
+async def get_skill(user: Any = Depends(get_current_user)) -> dict[str, Any]:
+    return director_skill.get_active_skill()
+
+
+@router.post("/skill/upload", summary="上傳自訂 .md SKILL（自動設為 active）")
+async def upload_skill(user: Any = Depends(get_current_user), file: UploadFile = File(...)) -> dict[str, Any]:
+    data = bytearray()
+    while chunk := await file.read(64 * 1024):
+        data.extend(chunk)
+        if len(data) > director_skill.MAX_SKILL_BYTES:
+            raise HTTPException(status_code=400, detail="SKILL 檔案超過 256KB 上限")
+    try:
+        return director_skill.save_uploaded_skill(None, str(file.filename or ""), bytes(data))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/skill/select", summary="選取 active SKILL（'default' 還原內建預設）")
+async def select_skill_endpoint(body: SkillSelectIn, user: Any = Depends(get_current_user)) -> dict[str, Any]:
+    try:
+        return director_skill.select_skill(None, body.name)
+    except ValueError as exc:
+        detail = str(exc)
+        status = 404 if "不存在" in detail else 400
+        raise HTTPException(status_code=status, detail=detail) from exc
