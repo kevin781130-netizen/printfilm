@@ -411,25 +411,25 @@ def _run_character_cli(cmd: list[str]) -> None:
         raise TelaRenderError("Character render failed")
 
 
-def _still_cli_args(negative: str) -> list[str]:
+def _still_cli_args(negative: str, steps: int) -> list[str]:
     return [
         os.environ.get("FILMPRINT_TELA_CLI_EXE", CLI_DEFAULT_EXE), "render",
         "--models", os.environ.get("FILMPRINT_TELA_MODELS", CLI_DEFAULT_MODELS),
         "--checkpoint", os.environ.get("FILMPRINT_TELA_CHARACTER_CHECKPOINT",
                                       os.environ.get("FILMPRINT_TELA_CHECKPOINT", CLI_DEFAULT_CHECKPOINT)),
         "--tokenizer", os.environ.get("FILMPRINT_TELA_TOKENIZER", CLI_DEFAULT_TOKENIZER),
-        "--frames", "1", "--steps", "6", "--preview", "off",
+        "--frames", "1", "--steps", str(steps), "--preview", "off",
         "--prompt-neg", negative,
     ]
 
 
 def render_character(directory: Path, role_slot: int, name: str, description: str,
-                     *, ref_image_path: str | None = None,
+                     *, ref_image_path: str | None = None, steps: int = CLI_DEFAULT_STEPS,
                      runner: Callable[[list[str]], None] | None = None) -> None:
     from PIL import Image
 
     run = runner or _run_character_cli
-    common = _still_cli_args(NO_SUBTITLES_NEGATIVE)
+    common = _still_cli_args(NO_SUBTITLES_NEGATIVE, steps)
     directory.mkdir(parents=True, exist_ok=True)
     appearance = f"Character {name}. {description}"
     identity_refs = []
@@ -459,7 +459,7 @@ def render_character(directory: Path, role_slot: int, name: str, description: st
 
 
 def render_scene(path: Path, name: str, description: str, lighting: str, angle: str,
-                 *, ref_image_path: str | None = None,
+                 *, ref_image_path: str | None = None, steps: int = CLI_DEFAULT_STEPS,
                  runner: Callable[[list[str]], None] | None = None) -> None:
     from PIL import Image
 
@@ -472,7 +472,7 @@ def render_scene(path: Path, name: str, description: str, lighting: str, angle: 
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".scene_", dir=path.parent) as staging:
         output = Path(staging) / path.name
-        run([*_still_cli_args(negative), "--size", "1536x1024", "--prompt", prompt, *refs, "-o", str(output)])
+        run([*_still_cli_args(negative, steps), "--size", "1536x1024", "--prompt", prompt, *refs, "-o", str(output)])
         with Image.open(output) as image:
             if image.format != "PNG" or image.size != (1536, 1024):
                 raise TelaRenderError("Unexpected scene image format or dimensions")

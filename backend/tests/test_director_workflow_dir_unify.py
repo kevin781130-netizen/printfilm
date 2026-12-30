@@ -350,7 +350,7 @@ def test_generate_character_requires_access_confirmation_and_two_renders(tmp_pat
         path = Path(cmd[cmd.index("-o") + 1])
         size = tuple(map(int, cmd[cmd.index("--size") + 1].split("x")))
         assert cmd[cmd.index("--frames") + 1] == "1"
-        assert cmd[cmd.index("--steps") + 1] == "6"
+        assert cmd[cmd.index("--steps") + 1] == "24"
         assert "subtitles, captions" in cmd[cmd.index("--prompt-neg") + 1]
         Image.new("RGB", size).save(path)
 
@@ -415,7 +415,7 @@ def test_generate_scene_stores_validated_image_and_reports_status(tmp_path, monk
         calls.append(cmd)
         assert cmd[cmd.index("--size") + 1] == "1536x1024"
         assert cmd[cmd.index("--frames") + 1] == "1"
-        assert cmd[cmd.index("--steps") + 1] == "6"
+        assert cmd[cmd.index("--steps") + 1] == "24"
         prompt = cmd[cmd.index("--prompt") + 1].lower()
         assert all(word in prompt for word in ("empty scene", "no people", "no humans", "lighting", "blue hour"))
         negative = cmd[cmd.index("--prompt-neg") + 1]
