@@ -32,6 +32,8 @@ export interface DirectorShot {
   blockoutOverride?: string[]
   /** W4131 F1：既有成果鏡頭的可播位址（/static/…）；無成果或無檔時為 null（不虛構）。 */
   videoUrl?: string | null
+  /** W4237 MV V2：MV 鏡 metadata（拍點切鏡回填）；非 MV 鏡無此欄位。shotType 供鏡卡二元切換。 */
+  mv?: { section: string; energy: string; shotType: 'singing' | 'broll'; startSec: number; endSec: number }
 }
 
 export interface TurnaroundView {

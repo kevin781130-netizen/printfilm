@@ -142,6 +142,9 @@ export function buildPlanRequest(input: {
   loras?: readonly { name: string; weight: number }[]
   /** W4161：每鏡台詞（取角色＋情緒）。 */
   dialoguesFor?: (shot: DirectorShot) => readonly { roleSlot: number; text: string; emotion?: string }[]
+  /** W4237 MV V2 視覺錨點：keyVisual 全片自動帶入每鏡圖片列尾端（鎖統一色調）；
+   *  singer 僅自動貼入 shotTypeOf 回 'singing' 的鏡（🎤 歌手對唱），B-roll 不硬塞。未提供＝完全不變（向後相容）。 */
+  mvAnchors?: { keyVisual?: string | null; singer?: string | null; shotTypeOf?: (shot: DirectorShot) => 'singing' | 'broll' | undefined }
 }): DirectorPlanRequest | null {
   const allowed = [...new Set(input.allowedModels)]
   const models = [...new Set(input.selectedModels)].filter((id) => allowed.includes(id))
@@ -154,6 +157,9 @@ export function buildPlanRequest(input: {
     : undefined
   // W4223：有提供畫幅／解析度時轉成引擎合法 size，隨每鏡送出（後端 ShotIn.size）。
   const size = input.aspectRatio !== undefined || input.resolution !== undefined ? engineSizeFor(input.aspectRatio, input.resolution) : null
+  // W4237：MV 視覺錨點只收 /static/ 位址；未提供時 below 的 refs/characterRefs 完全維持原邏輯。
+  const mvKey = input.mvAnchors && typeof input.mvAnchors.keyVisual === 'string' && input.mvAnchors.keyVisual.startsWith('/static/') ? input.mvAnchors.keyVisual : null
+  const mvSinger = input.mvAnchors && typeof input.mvAnchors.singer === 'string' && input.mvAnchors.singer.startsWith('/static/') ? input.mvAnchors.singer : null
   return {
     ...(input.projectId ? { project_id: input.projectId } : {}),
     mode: input.mode,
@@ -166,12 +172,23 @@ export function buildPlanRequest(input: {
       const own = input.shotMedia && Object.prototype.hasOwnProperty.call(input.shotMedia, shot.id) ? mediaToPlanRefs(input.shotMedia[shot.id]) : null
       // W4201：該鏡有場景定稿圖（scene_auto）時送明確標記，後端據此加防白底護欄。
       const hasSceneRef = !!(input.shotMedia && (input.shotMedia[shot.id] ?? []).some((it) => it.origin === 'scene_auto'))
+      const refs = own ? [...new Set([...own.refs, ...input.extraRefs])] : [...input.extraRefs]
+      const characterRefs = own ? own.characterRefs : [...input.characterRefs]
+      // W4237：主視覺定調帶入每鏡圖片列尾端；歌手造型僅貼入 🎤 歌手對唱鏡。
+      const finalRefs = mvKey && !refs.includes(mvKey) ? [...refs, mvKey] : refs
+      const singing = input.mvAnchors?.shotTypeOf?.(shot) === 'singing'
+      const finalChars = singing && mvSinger && !characterRefs.includes(mvSinger) ? [...characterRefs, mvSinger] : characterRefs
+      // W4241：MV 模式下 🎬 視覺空鏡（非對唱）不派發對唱音軌——audio_refs 過濾掉 mv_shot_*.wav，只送純畫面。
+      const audioRefs = own ? own.audioRefs : []
+      const finalAudio = input.mvAnchors !== undefined && !singing
+        ? audioRefs.filter((u) => !/mv_shot_\d+\.wav$/i.test(u.split(/[?#]/)[0]))
+        : audioRefs
       return {
         shot_no: shot.shot_no,
         prompt: input.promptFor?.(shot) || shot.visual || shot.narration,
         duration_s: shot.durationSec,
-        refs: own ? [...new Set([...own.refs, ...input.extraRefs])] : [...input.extraRefs],
-        character_refs: own ? own.characterRefs : [...input.characterRefs],
+        refs: finalRefs,
+        character_refs: finalChars,
         ...(size ? { size } : {}),
         ...(refmod ? { refmod } : {}),
         ...(Number.isSafeInteger(input.seeds?.[shot.id]) ? { seed: input.seeds![shot.id] } : {}),
@@ -180,7 +197,7 @@ export function buildPlanRequest(input: {
         ...(shot.shotSize ? { shot_size: SHOT_SIZES[shot.shotSize] } : {}),
         ...(shot.cameraAngle ? { camera_angle: angleWord(shot.cameraAngle) } : {}),
         ...(shot.cameraMovement ? { camera_move: moveWord(shot.cameraMovement) } : {}),
-        ...(own?.audioRefs.length ? { audio_refs: own.audioRefs } : {}),
+        ...(finalAudio.length ? { audio_refs: finalAudio } : {}),
         ...(own?.videoRefs.length ? { video_refs: own.videoRefs } : {}),
         ...(hasSceneRef ? { has_scene_ref: true } : {}),
         ...emotionsOf(input.dialoguesFor?.(shot)),
