@@ -449,3 +449,66 @@ def test_generate_scene_stores_validated_image_and_reports_status(tmp_path, monk
     (folder / "scene1_other.png").write_bytes(b"unused")
     (folder / "scene3_main.png").mkdir()
     assert state.status(tmp_path, 2)["scene_refs"] == [{"scene_slot": 2, "angle": angle, "url": expected}]
+
+def test_workspace_round_trips_and_rejects_oversize_without_replacing(tmp_path, monkeypatch):
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    url = "/api/director-workflow/workspace/2"
+    assert client.get(url).json() == {"workspace": None}
+    data = {"scenes": [{"name": "場景"}], "shots": [1, 2], "volume": 0.25}
+    assert client.put(url, json={"workspace": data}).json() == {"ok": True, "workspace": data}
+    assert client.get(url).json() == {"workspace": data}
+    assert client.put(url, json={"workspace": {"text": "場" * 180000}}).status_code == 413
+    assert client.put(url, json={"workspace": [], "extra": True}).status_code == 422
+    assert client.get(url).json() == {"workspace": data}
+    assert client.get(url.replace("/2", "/99")).status_code == 404
+    assert client.put(url.replace("/2", "/99"), json={"workspace": data}).status_code == 404
+    assert state.workspace_path(tmp_path, 2).is_file()
+
+
+@pytest.mark.parametrize("endpoint", ["tts-preview", "dialogue-audio/2"])
+@pytest.mark.parametrize("engine", ["edge-tts", "edge-fallback", "edge-429", "indextts2", "index-unconfigured"])
+def test_director_tts_engine_switches_transport(tmp_path, monkeypatch, endpoint, engine):
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    calls = []
+
+    def local(base, payload):
+        calls.append((base, payload["model"], payload["instruct"]))
+        return b"local-wav"
+
+    def edge(text, voice, emotion):
+        calls.append((text, voice, emotion))
+        if engine == "edge-fallback":
+            raise ConnectionError("network offline")
+        if engine == "edge-429":
+            from aiohttp import ClientResponseError
+
+            raise ClientResponseError(None, (), status=429)
+        return b"edge-wav"
+
+    monkeypatch.setattr(dw, "_TTS_POST", local)
+    monkeypatch.setattr(dw, "_EDGE_TTS_SYNTH", edge, raising=False)
+    monkeypatch.delenv("LOCAL_INDEXTTS2_BASE_URL", raising=False)
+    if engine == "indextts2":
+        monkeypatch.setenv("LOCAL_INDEXTTS2_BASE_URL", "http://127.0.0.1:8191/")
+    requested = {"edge-fallback": "edge-tts", "edge-429": "edge-tts", "index-unconfigured": "indextts2"}.get(engine, engine)
+    body = {"text": "Hello", "voice": "Vivian", "emotion": "happy", "tts_engine": requested}
+    if endpoint.startswith("dialogue"):
+        body.update(shot_no=1, role_slot=1)
+    response = client.post(f"/api/director-workflow/{endpoint}", json=body)
+    if engine == "index-unconfigured":
+        assert response.status_code == 503
+        assert response.json()["detail"] == "尚未設定本機 IndexTTS-2 服務"
+        assert not calls
+        return
+    assert response.status_code == 200, response.text
+    if engine.startswith("edge"):
+        assert calls[0] == ("Hello", "Vivian", "happy")
+    if engine in ("edge-fallback", "edge-429"):
+        assert calls[1][:2] == (dw.TTS_DEFAULT_BASE, "qwen3-tts")
+    if engine == "indextts2":
+        assert calls[0][:2] == ("http://127.0.0.1:8191", "indextts2")
+    if endpoint == "tts-preview":
+        audio = response.content
+    else:
+        audio = (tmp_path / response.json()["url"].removeprefix("/static/")).read_bytes()
+    assert audio == (b"edge-wav" if engine == "edge-tts" else b"local-wav")

@@ -5,11 +5,14 @@
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
 import re
 import shutil
+import subprocess
+import tempfile
 import uuid
 import wave
 from pathlib import Path
@@ -212,6 +215,39 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
     return {"music": spec["music"], "url": director_state.status(root, body.project_id)["assembled_url"]}
 
 
+class WorkspaceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workspace: dict[str, Any]
+
+
+@router.get("/workspace/{project_id}")
+async def get_workspace(project_id: int, user: Any = Depends(get_current_user),
+                        db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    try:
+        workspace = await run_in_threadpool(director_state.load_workspace, STATIC_ROOT.resolve(), project_id)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail="Unable to read workspace") from exc
+    return {"workspace": workspace}
+
+
+@router.put("/workspace/{project_id}")
+async def put_workspace(project_id: int, body: WorkspaceIn, user: Any = Depends(get_current_user),
+                        db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    try:
+        workspace = await run_in_threadpool(
+            director_state.save_workspace, STATIC_ROOT.resolve(), project_id, body.workspace,
+        )
+    except director_state.WorkspaceTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid workspace JSON") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Unable to save workspace") from exc
+    return {"ok": True, "workspace": workspace}
+
+
 class GenerateCharacterIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     role_slot: int = Field(ge=1, le=3)
@@ -394,6 +430,7 @@ class TtsPreviewIn(BaseModel):
     voice: str = "Uncle_Fu"
     language: str = "Chinese"
     emotion: str = EMOTION_DEFAULT
+    tts_engine: str | None = None
 
 
 def _resolve_tts_voice(voice: str) -> str:
@@ -431,24 +468,12 @@ def _tts_http_post(base: str, payload: dict[str, Any]) -> bytes:
 _TTS_POST: Callable[[str, dict[str, Any]], bytes] = _tts_http_post
 
 
-@router.post("/tts-preview", summary="本機 Qwen3-TTS 試聽（代理本機語音合成，fail-closed）")
+@router.post("/tts-preview")
 async def tts_preview(body: TtsPreviewIn, user: Any = Depends(get_current_user)) -> Response:
-    base = _tts_base_url()
-    payload = {"model": "qwen3-tts", "input": body.text, "text": body.text, "voice": _resolve_tts_voice(body.voice),
-               "language": body.language, "response_format": "wav",
-               "instruct": _emotion_instruct(body.emotion)}
-    try:
-        wav = _TTS_POST(base, payload)
-    except HTTPException:
-        raise
-    except Exception:  # 逾時／連線拒絕／上游 4xx-5xx：fail-closed，不外洩堆疊
-        raise HTTPException(status_code=502, detail="本機 TTS 合成失敗或逾時")
-    if not wav:
-        raise HTTPException(status_code=502, detail="本機 TTS 回傳空音訊")
+    wav = await run_in_threadpool(_synthesize_director_tts, body)
     return Response(content=wav, media_type="audio/wav")
 
 
-# ---- W4156：台詞語音生成存檔（複用 TTS 代理與音色映射；fail-closed）----
 class DialogueAudioIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     shot_no: int = Field(gt=0)
@@ -457,6 +482,7 @@ class DialogueAudioIn(BaseModel):
     voice: str = "Uncle_Fu"
     language: str = "Chinese"
     emotion: str = EMOTION_DEFAULT
+    tts_engine: str | None = None
 
 
 def _valid_pcm_wav(data: bytes) -> bool:
@@ -468,23 +494,92 @@ def _valid_pcm_wav(data: bytes) -> bool:
         return False
 
 
-@router.post("/dialogue-audio/{project_id}", summary="台詞語音生成存檔（本機 Qwen3-TTS 合成 wav；fail-closed）")
-async def dialogue_audio(project_id: int, body: DialogueAudioIn,
-                         user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    await _authorize(user, db, project_id)
-    base = _tts_base_url()
-    payload = {"model": "qwen3-tts", "input": body.text, "text": body.text, "voice": _resolve_tts_voice(body.voice),
-               "language": body.language, "response_format": "wav",
-               "instruct": _emotion_instruct(body.emotion)}
+def _edge_tts_synth(text: str, voice: str, emotion: str) -> bytes:
+    import edge_tts
+
+    from app.services.voices import edge_tts_voice_for_speaker
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg unavailable")
+    speaker = voice.strip()
+    if not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}-[A-Za-z]+Neural", speaker):
+        mapped = _resolve_tts_voice(speaker)
+        if mapped in ("Vivian", "Serena"):
+            speaker = "zh-CN-XiaoxiaoNeural"
+        elif mapped in ("Uncle_Fu", "Dylan", "Eric") and (speaker in _TTS_VOICE_ALIASES or speaker in TTS_VOICES):
+            speaker = "zh-CN-YunxiNeural"
+        else:
+            speaker = edge_tts_voice_for_speaker(speaker)
+    with tempfile.TemporaryDirectory(prefix="director_edge_tts_") as temp:
+        mp3 = Path(temp) / "speech.mp3"
+        wav = Path(temp) / "speech.wav"
+        communicate = edge_tts.Communicate(text, speaker, connect_timeout=30, receive_timeout=90)
+        asyncio.run(communicate.save(str(mp3)))
+        subprocess.run(
+            [ffmpeg, "-v", "error", "-i", str(mp3), "-ar", "24000", "-ac", "1",
+             "-c:a", "pcm_s16le", str(wav)],
+            capture_output=True, check=True, timeout=30,
+        )
+        return wav.read_bytes()
+
+
+_EDGE_TTS_SYNTH: Callable[[str, str, str], bytes] = _edge_tts_synth
+
+
+def _synthesize_director_tts(body: TtsPreviewIn | DialogueAudioIn) -> bytes:
+    import aiohttp
+    import httpx
+
+    from app.services.tts_production_gate import TtsGateError, assert_no_sapi
+
+    engine = body.tts_engine or "qwen3-tts"
+    if engine not in ("qwen3-tts", "edge-tts", "indextts2"):
+        raise HTTPException(status_code=400, detail="Unsupported TTS engine")
+    try:
+        assert_no_sapi(body.voice)
+    except TtsGateError as exc:
+        raise HTTPException(status_code=400, detail="Unsupported TTS voice") from exc
+
+    if engine == "edge-tts":
+        try:
+            wav = _EDGE_TTS_SYNTH(body.text, body.voice, body.emotion)
+            if not wav:
+                raise ValueError("Edge-TTS returned empty audio")
+            return wav
+        except (aiohttp.ClientResponseError, httpx.HTTPStatusError) as exc:
+            status = exc.status if isinstance(exc, aiohttp.ClientResponseError) else exc.response.status_code
+            if status != 429:
+                raise HTTPException(status_code=502, detail="Edge-TTS synthesis failed") from exc
+        except (aiohttp.ClientConnectionError, httpx.TransportError, ConnectionError, TimeoutError):
+            pass  # Retry on the local Qwen service below.
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail="Edge-TTS synthesis failed") from exc
+        engine = "qwen3-tts"
+
+    if engine == "indextts2":
+        base = os.environ.get("LOCAL_INDEXTTS2_BASE_URL", "").strip().rstrip("/")
+        if not base:
+            raise HTTPException(status_code=503, detail="尚未設定本機 IndexTTS-2 服務")
+        endpoint = urlparse(base)
+        if endpoint.scheme not in ("http", "https") or endpoint.hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise HTTPException(status_code=503, detail="LOCAL_INDEXTTS2_BASE_URL must use a loopback HTTP URL")
+        voice = body.voice
+    else:
+        base = _tts_base_url()
+        voice = _resolve_tts_voice(body.voice)
+
+    payload = {"model": engine, "input": body.text, "text": body.text, "voice": voice,
+               "language": body.language, "response_format": "wav", "instruct": _emotion_instruct(body.emotion)}
     try:
         wav = _TTS_POST(base, payload)
     except HTTPException:
         raise
-    except Exception:  # 逾時／連線拒絕／上游錯誤：fail-closed，不外洩堆疊
-        raise HTTPException(status_code=502, detail="本機 TTS 合成失敗或逾時")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="本機 TTS 合成失敗或逾時") from exc
     if not wav:
         raise HTTPException(status_code=502, detail="本機 TTS 回傳空音訊")
-    if len(body.text) <= 30 and len(wav) > 380_000:
+    if engine == "qwen3-tts" and len(body.text) <= 30 and len(wav) > 380_000:
         try:
             retry = _TTS_POST(base, payload)
         except Exception:
@@ -493,6 +588,14 @@ async def dialogue_audio(project_id: int, body: DialogueAudioIn,
         if not candidates:
             raise HTTPException(status_code=502, detail="TTS returned no valid WAV")
         wav = min(candidates, key=len)
+    return wav
+
+
+@router.post("/dialogue-audio/{project_id}", summary="Generate and save dialogue audio")
+async def dialogue_audio(project_id: int, body: DialogueAudioIn,
+                         user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    wav = await run_in_threadpool(_synthesize_director_tts, body)
     root = STATIC_ROOT.resolve()
     audio_dir = director_state.project_dir(root, project_id) / "audio"
     audio_dir.mkdir(parents=True, exist_ok=True)

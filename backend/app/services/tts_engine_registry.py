@@ -3,7 +3,7 @@
 安全底線不變：SAPI／靜默降級永久封殺（由 ``tts_production_gate.assert_no_sapi`` 把關）。
 註冊表只決定「哪些開源引擎可作為正式成片語音」：
 
-* 預設內建 5 個引擎，僅 ``indextts2`` 預設啟用；其餘須明確 :meth:`TtsEngineRegistry.enable`。
+* Built-in selections enabled by default: IndexTTS-2, Qwen3-TTS, and Edge-TTS.
 * 外部 manifest（JSON）可註冊新引擎；引擎 id 嚴格白名單字元，且絕不可含 SAPI 標記。
 * 未註冊、未啟用、或 id 不合法 → 一律 fail-closed（拋 :class:`TtsRegistryError`）。
 """
@@ -57,12 +57,14 @@ def _reject_system_voice(identifier: str, display_name: str = "") -> None:
 
 _BUILTIN: tuple[TtsEngineSpec, ...] = (
     TtsEngineSpec("indextts2", "indextts2", "IndexTTS-2", "bilibili 自訂授權（商用門檻需自行確認）"),
+    TtsEngineSpec("qwen3-tts", "qwen3_tts", "Qwen3-TTS（本機 8190）", "Apache-2.0"),
+    TtsEngineSpec("edge-tts", "edge_tts", "Edge-TTS（微軟免費神經語音）"),
     TtsEngineSpec("qwen3_tts", "qwen3_tts", "Qwen3-TTS", "Apache-2.0"),
     TtsEngineSpec("cosyvoice3", "cosyvoice3", "CosyVoice 3", "Apache-2.0"),
     TtsEngineSpec("voxcpm2", "voxcpm2", "VoxCPM2", "Apache-2.0"),
     TtsEngineSpec("gpt_sovits", "gpt_sovits", "GPT-SoVITS", "MIT"),
 )
-_DEFAULT_ENABLED = frozenset({"indextts2"})
+_DEFAULT_ENABLED = frozenset({"indextts2", "qwen3-tts", "edge-tts"})
 
 
 class TtsEngineRegistry:

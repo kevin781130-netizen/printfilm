@@ -1,6 +1,7 @@
 """導演台逐鏡成果狀態：以專案目錄內的實際檔案為唯一來源（不另存 JSON，避免與檔案不一致）。"""
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
@@ -20,6 +21,39 @@ def project_dir(root: Path, project_id: int) -> Path:
     if pid <= 0:
         raise ValueError("project_id 必須為正整數")
     return Path(root) / "generated" / "director" / f"p{pid}"
+
+
+WORKSPACE_MAX_BYTES = 512 * 1024
+
+
+class WorkspaceTooLarge(ValueError):
+    pass
+
+
+def workspace_path(root: Path, project_id: int) -> Path:
+    return project_dir(root, project_id) / "workspace.json"
+
+
+def load_workspace(root: Path, project_id: int) -> dict[str, Any] | None:
+    try:
+        with workspace_path(root, project_id).open("rb") as stream:
+            raw = stream.read(WORKSPACE_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return None
+    if len(raw) > WORKSPACE_MAX_BYTES:
+        raise WorkspaceTooLarge("Workspace exceeds 512 KiB")
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Workspace must be a JSON object")
+    return data
+
+
+def save_workspace(root: Path, project_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(raw) > WORKSPACE_MAX_BYTES:
+        raise WorkspaceTooLarge("Workspace exceeds 512 KiB")
+    write_atomic(workspace_path(root, project_id), raw)
+    return data
 
 
 def shot_path(root: Path, project_id: int, shot_no: int) -> Path:

@@ -39,9 +39,9 @@ from app.services.upscale_stage_protocol import (
 
 
 # ---------------------------------------------------------------- TTS 註冊表
-def test_default_registry_allows_only_indextts2():
+def test_default_registry_allows_three_selectable_engines():
     r = TtsEngineRegistry()
-    assert r.enabled_ids() == frozenset({"indextts2"})
+    assert r.enabled_ids() == frozenset({"indextts2", "qwen3-tts", "edge-tts"})
     assert {s["engine_id"] for s in r.list_specs()} >= {"indextts2", "qwen3_tts", "cosyvoice3", "voxcpm2", "gpt_sovits"}
     assert_production_tts_allowed("indextts2", registry=r)
     with pytest.raises(TtsGateError) as ei:
@@ -66,7 +66,7 @@ def test_sapi_and_malformed_ids_can_never_be_registered(bad):
     r = TtsEngineRegistry()
     with pytest.raises(TtsRegistryError):
         r.register(TtsEngineSpec(bad, "okfamily", "x"), enabled=True)
-    assert r.enabled_ids() == frozenset({"indextts2"})
+    assert r.enabled_ids() == frozenset({"indextts2", "qwen3-tts", "edge-tts"})
 
 
 def test_sapi_still_blocked_even_if_everything_enabled():
@@ -520,7 +520,7 @@ def test_external_manifest_cannot_register_or_enable_system_voices(tmp_path, ent
     path = _manifest(tmp_path, [{"id": "valid_tts"}, {**entry, "enabled": True}])
     with pytest.raises(TtsRegistryError):
         registry.load_manifest(path, allow_enable=True)
-    assert registry.enabled_ids() == frozenset({"indextts2"})
+    assert registry.enabled_ids() == frozenset({"indextts2", "qwen3-tts", "edge-tts"})
     assert "valid_tts" not in {item["engine_id"] for item in registry.list_specs()}
 
 
@@ -654,3 +654,17 @@ def test_selection_retries_transient_windows_replace(tmp_path, monkeypatch):
     store = SelectionStore(tmp_path, ModelCatalog())
     assert store.set(7, {"music": "ace-step"}, expected_revision=0)["revision"] == 1
     assert attempts == 2
+
+def test_api_switches_between_enabled_tts_engines(client):
+    options = client.get("/api/projects/1/model-options").json()["capabilities"]
+    tts = next(item for item in options if item["capability"] == "tts")
+    assert {item["id"] for item in tts["options"] if item["available"]} == {
+        "indextts2", "qwen3-tts", "edge-tts",
+    }
+    for revision, engine in enumerate(("edge-tts", "qwen3-tts", "indextts2")):
+        response = client.put("/api/projects/1/model-selection", json={
+            "revision": revision, "selection": {"tts": engine},
+        })
+        assert response.status_code == 200, response.text
+        tts = next(item for item in response.json()["capabilities"] if item["capability"] == "tts")
+        assert tts["selected"] == engine
