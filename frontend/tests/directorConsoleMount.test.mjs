@@ -142,6 +142,9 @@ test('切換專案後重置：新專案空回傳不殘留舊專案後端鏡頭',
   }
   const h = await renderPage({ fetchImpl, initialPath: '/drama/projects/42/director-console' })
   try {
+    // W4217：production 舊路由僅當進階展開時才打——先展開進階再等後端鏡頭（切换重置意圖不變）。
+    await h.waitFor(() => Boolean(document.querySelector('[data-testid="advanced-toggle"]')), 'advanced toggle')
+    await act(async () => document.querySelector('[data-testid="advanced-toggle"]').click())
     await h.waitFor(() => h.text().includes('後端鏡頭甲'), 'project 42 backend shot')
     assert.match(h.text(), /後端鏡頭/)
     await act(async () => { await h.router.navigate('/drama/projects/43/director-console') })

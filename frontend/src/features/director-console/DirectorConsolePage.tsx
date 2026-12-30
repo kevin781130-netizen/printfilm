@@ -128,6 +128,8 @@ export default function DirectorConsolePage() {
   const [shotsConfirmedFp, setShotsConfirmedFp] = useState<string | null>(null)
   const [whiteboxConfirmation, setWhiteboxConfirmation] = useState<WhiteboxConfirmation | null>(null)
   const [whiteboxRevision, setWhiteboxRevision] = useState(0)
+  // W4217：白模折疊展開才載入最新預演（避免主流程載入時打 blocking/latest 舊路由）。
+  const [whiteboxOpen, setWhiteboxOpen] = useState(false)
   const [blockPreview, setBlockPreview] = useState<{ meta: BlockingPreviewMeta; url: string } | null>(null)
   const [blockStatus, setBlockStatus] = useState<'idle' | 'loading' | 'error'>('idle')
   const [blockError, setBlockError] = useState<string | null>(null)
@@ -166,6 +168,8 @@ export default function DirectorConsolePage() {
   const [characterRefs, setCharacterRefs] = useState<string[]>([])
   const [refmod, setRefmod] = useState({ name: '', strength: 1 })
   const [musicUrl, setMusicUrl] = useState('')
+  // W4217：台詞對嘴微調（ms，-200～+200，預設 0）；非零時組裝帶 audio_offset_ms（422 自動降級）。
+  const [audioOffsetMs, setAudioOffsetMs] = useState(0)
   const [dirStatus, setDirStatus] = useState<DirectorStatus | null>(null)
   // W4131 F1：production 鏡頭不可用時，改由 director-workflow status 建成果鏡頭卡。
   const [statusShots, setStatusShots] = useState(false)
@@ -289,7 +293,10 @@ export default function DirectorConsolePage() {
     const expected = shots.filter((s) => s.selected).map((s) => s.shot_no)
     setBarOpen(true)
     setAssembleStatus('loading')
-    assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, no_subtitles: noSubtitles, audio_mode: audioMode, ...(musicUrl.startsWith('/static/') ? { music_url: musicUrl.trim() } : {}) })
+    // W4221：短劇組裝的 audio_mode 依全片配樂是否選用——有選＝"bed"、未選＝"original"（保留原台詞音軌，T5 微調偏移才真正生效）；MV 維持原有行為。
+    const hasMusic = musicUrl.startsWith('/static/')
+    const assembleAudioMode = outputMode === 'short_drama' ? (hasMusic ? 'bed' : 'original') : audioMode
+    assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, no_subtitles: noSubtitles, audio_mode: assembleAudioMode, ...(hasMusic ? { music_url: musicUrl.trim() } : {}), ...(audioOffsetMs !== 0 ? { audio_offset_ms: audioOffsetMs } : {}) })
       .then(() => fetchDirectorStatus(projectId))
       .then((v) => { setDirStatus(v); setAssembleStatus('done') })
       .catch(() => setAssembleStatus('failed'))
@@ -425,8 +432,9 @@ export default function DirectorConsolePage() {
   useEffect(() => () => replaceBlockUrl(null), [])
 
   // 進入專案時載入該專案最近一次白模預覽（若有）；失敗只顯示缺口，不阻塞。
+  // W4217：僅當白模折疊展開時才載入（主流程載入零打 blocking/latest 舊路由）。
   useEffect(() => {
-    if (!projectId) return
+    if (!projectId || !whiteboxOpen) return
     const token = blockGuard.current.begin(projectId)
     void (async () => {
       try {
@@ -443,7 +451,7 @@ export default function DirectorConsolePage() {
         /* 無預覽或後端不可用：維持無預覽狀態 */
       }
     })()
-  }, [projectId])
+  }, [projectId, whiteboxOpen])
 
   const regenerateBlocking = () => {
     if (!projectId) return
@@ -535,7 +543,8 @@ export default function DirectorConsolePage() {
   }
 
   useEffect(() => {
-    if (!projectId) return
+    // W4217：production 舊路由（production/status）僅當進階展開時才打；主流程載入零打。
+    if (!projectId || !advOpen) return
     const controller = new AbortController()
     void fetchDirectorShots(projectId, (pid, signal) => productionApi.view(pid, signal), controller.signal)
       .then((backendShots) => {
@@ -558,12 +567,13 @@ export default function DirectorConsolePage() {
         }
       })
     return () => controller.abort()
-  }, [projectId, tryStatusShots])
+  }, [projectId, advOpen, tryStatusShots])
 
   // H3-1：節拍表唯讀載入；失敗時 fail-closed 為「尚未建立」，並隨專案切換重置。
+  // W4217：僅當進階展開時才打 production/status 舊路由。
   useEffect(() => {
     setBeats({ status: 'not_built', revision: 0, beats: [] })
-    if (!projectId) return
+    if (!projectId || !advOpen) return
     const controller = new AbortController()
     void fetchDirectorBeats(projectId, (pid, signal) => productionApi.view(pid, signal), controller.signal)
       .then((table) => {
@@ -571,7 +581,7 @@ export default function DirectorConsolePage() {
       })
       .catch(() => undefined)
     return () => controller.abort()
-  }, [projectId])
+  }, [projectId, advOpen])
 
   const editScript = (raw: string) => {
     dirtyRef.current = true
@@ -927,7 +937,8 @@ export default function DirectorConsolePage() {
         <main className="dc-body" aria-label={view === 'mv' ? 'AI MV 工作區' : 'AI 短劇工作區'}>
           <section className="pf-card dc-adv-panel" aria-label="進階設定" hidden={!advOpen} data-testid="advanced-panel">
             <GateStatusPanel title="確認腳本與分鏡" blockers={step1Blockers(gate)} />
-            <TurnaroundPreviewPanel
+            {/* W4217：三視圖舊面板（會打 /api/drama/assets）僅當進階展開時才掛載。 */}
+            {advOpen && <TurnaroundPreviewPanel
               projectId={projectId}
               locked={locked}
               onToggleLock={() => setLocked((value) => !value)}
@@ -945,11 +956,17 @@ export default function DirectorConsolePage() {
               onTurnaroundInvalidated={(pid, assetId) => {
                 if (pid === projectIdRef.current) setTurnaroundLocks((cur) => withoutTurnaroundLock(cur, assetId))
               }}
-            />
+            />}
             <div className="dc-adv-actions">
               <button type="button" className="pf-btn pf-btn-ghost" onClick={() => editShots(applyModeRhythm(shots, outputMode))} data-testid="apply-rhythm">套用 {OUTPUT_MODES[outputMode].minSec}–{OUTPUT_MODES[outputMode].maxSec} 秒節奏</button>
               <button type="button" className="pf-btn pf-btn-ghost" onClick={runPlan} disabled={planStatus === 'loading'} data-testid="plan-shots">{planStatus === 'loading' ? '規劃中…' : '乾跑預覽（不用 GPU）'}</button>
             </div>
+            {/* W4217：台詞對嘴微調（ms）；非零時組裝帶 audio_offset_ms（舊後端 422 自動降級）。 */}
+            <label className="dc-adv-offset">台詞對嘴微調（ms）
+              <input type="number" min={-200} max={200} step={10} value={audioOffsetMs} data-testid="dialogue-offset-ms"
+                aria-label="台詞對嘴微調（毫秒）"
+                onChange={(e) => setAudioOffsetMs(Math.max(-200, Math.min(200, Number(e.target.value) || 0)))} />
+            </label>
             <CastLockPanel refCap={refCap} onRefCap={changeRefCap} refmod={refmod} onRefmod={setRefmod} lockedRefCount={castUrls.length} />
             <BeatTablePanel beats={beats} shots={shots} />
           </section>
@@ -1084,7 +1101,7 @@ export default function DirectorConsolePage() {
           <BatchGeneratePanel shotCount={active.length} enabled={batchEnabled} running={batchRunning} done={batchPlan !== null} message={batchMessage} onStart={onStartBatch} />
           <GpuApprovalPanel projectId={projectId} batchPlan={batchPlan} videoModelId={models.capabilities.find((c) => c.capability === 'video')?.selected ?? null} />
           <OutputLayerPanel projectId={projectId} batchPlan={batchPlan} />
-          <details className="pf-card dc-fold">
+          <details className="pf-card dc-fold" onToggle={(e) => setWhiteboxOpen(e.currentTarget.open)}>
             <summary>白模走位預演（選用）</summary>
             <ShotAssessmentPanel
               shots={active}

@@ -83,11 +83,13 @@ export function applyActorToCast(cur: readonly CastSlot[], a: Actor, slot: numbe
 }
 
 // ── 4. 無字幕母帶交接包 ──
-export type ExportMaster = { master: string; handoff: string; shots: number }
+export type ExportMaster = { master: string; handoff: string; shots: number; endFrame?: string }
 export function parseExportMaster(raw: unknown): ExportMaster | null {
   const r = obj(raw)
   if (!r || !isStatic(r.master_video_url) || !isStatic(r.handoff_url)) return null
-  return { master: r.master_video_url, handoff: r.handoff_url, shots: num(r.shot_count) ?? 0 }
+  // W4217：後端 export_master 回傳 end_frame_url（下集首幀 PNG）時一併解析；無該欄位時向後相容。
+  return { master: r.master_video_url, handoff: r.handoff_url, shots: num(r.shot_count) ?? 0,
+    ...(isStatic(r.end_frame_url) ? { endFrame: r.end_frame_url as string } : {}) }
 }
 const EXPORT_REASONS: [RegExp, string][] = [
   [/Assembled video is required/i, '尚無成片，請先按「組裝成片」再匯出母帶。'],
