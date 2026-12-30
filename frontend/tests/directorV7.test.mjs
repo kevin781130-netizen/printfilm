@@ -190,9 +190,11 @@ test('V7 台詞：角色＋情緒＋台詞＋確定；dialogue-audio 帶頂部�
     await setValue(h.dom, line.querySelector('[data-testid="line-text"]'), '噓')
     await click(h.dom, line.querySelector('[data-testid="line-commit"]'))
     await wait()
-    assert.equal(calls.length, 2)
-    assert.deepEqual([calls[0].voice, calls[0].emotion, calls[0].role_slot], ['知性女聲', '緊張低語', 1])
-    assert.equal('emotion' in calls[1], false)
+    // W4179：預設 TTS 引擎也會帶上 → 降級鏈為 完整 → 去 tts_engine → 去 emotion。
+    assert.equal(calls.length, 3)
+    assert.deepEqual([calls[0].voice, calls[0].emotion, calls[0].role_slot, calls[0].tts_engine], ['知性女聲', '緊張低語', 1, 'indextts2'])
+    assert.deepEqual(['tts_engine' in calls[1], calls[1].emotion], [false, '緊張低語'])
+    assert.equal('emotion' in calls[2], false)
     assert.match(card.querySelector('[data-testid="media-row-1-audio"]').textContent, /音訊1·角色1/)
   } finally { await h.cleanup() }
 })
