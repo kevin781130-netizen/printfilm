@@ -102,15 +102,28 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
         cmd += ["-i", str(p)]
         clip_idx.append(idx)
         idx += 1
-    silent_idx: dict[int, int] = {}
+    original_audio_inputs: list[list[int]] = []
     video_durations: list[float] = []
     if audio_mode == "original":
-        for i, (_, p) in enumerate(ordered):
+        dialogue_dir = Path(out).parent / "audio"
+        for i, (shot_no, p) in enumerate(ordered):
             dur = max(1, round(_video_duration(ffmpeg, Path(p)) * FPS)) / FPS
             video_durations.append(dur)
-            if not _has_audio(ffmpeg, Path(p)):
+            dialogue = [dialogue_dir / f"shot_{shot_no:03d}_role{role_slot}.wav"
+                        for role_slot in (1, 2, 3)]
+            dialogue_inputs = []
+            for wav in dialogue:
+                if wav.is_file():
+                    cmd += ["-i", str(wav)]
+                    dialogue_inputs.append(idx)
+                    idx += 1
+            if dialogue_inputs:
+                original_audio_inputs.append(dialogue_inputs)
+            elif _has_audio(ffmpeg, Path(p)):
+                original_audio_inputs.append([clip_idx[i]])
+            else:
                 cmd += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
-                silent_idx[i] = idx
+                original_audio_inputs.append([idx])
                 idx += 1
 
     # ---- 影片：逐鏡正規化後串接 ----
@@ -119,8 +132,21 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
         for i in range(len(ordered))
     ]
     if audio_mode == "original":
-        for i in range(len(ordered)):
-            parts.append(f"[{silent_idx.get(i, clip_idx[i])}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad,atrim=duration={video_durations[i]:.9f}[a{i}]")
+        audio_format = "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
+        for i, inputs in enumerate(original_audio_inputs):
+            if len(inputs) == 1:
+                source = f"[{inputs[0]}:a:0]"
+                filters = f"{audio_format},"
+            else:
+                streams = []
+                for role_index, input_index in enumerate(inputs):
+                    label = f"[dialogue{i}_{role_index}]"
+                    parts.append(f"[{input_index}:a:0]{audio_format},asetpts=PTS-STARTPTS{label}")
+                    streams.append(label)
+                source = f"[dialogue{i}]"
+                parts.append(f"{''.join(streams)}concat=n={len(streams)}:v=0:a=1{source}")
+                filters = ""
+            parts.append(f"{source}{filters}apad,atrim=duration={video_durations[i]:.9f}[a{i}]")
         seq = "".join(f"[v{i}][a{i}]" for i in range(len(ordered)))
         parts.append(f"{seq}concat=n={len(ordered)}:v=1:a=1[v][oa]")
     else:
