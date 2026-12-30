@@ -87,6 +87,49 @@ def resolve_models(selected: Sequence[str], allowed: Sequence[str]) -> list[str]
     return ordered
 
 
+def _retain_refs(chars: list[str], extras: list[str], audio: list[str], video: list[str],
+                 ref_cap: Any) -> tuple[list[str], list[str], list[str], int]:
+    """W4231：build_shot_request 的實際圖片／影音保留邏輯（單一事實來源）；回傳 (refs, audio_refs, video_refs, dropped)。
+
+    混合影音（有音訊或影片參考）：圖≤IMG_CAP(9)、音≤AUDIO_CAP(3)、影≤VIDEO_CAP(3)、總和≤TOTAL_CAP(12)，
+    超額依優先序（影片→音訊→圖片）削頂並計入 dropped。
+    純圖：上限 clamp_ref_cap(ref_cap)（min(ref_cap, REF_MAX=15)、floor 1）。
+    """
+    img_all = chars + extras
+    if audio or video:
+        img = img_all[:IMG_CAP]
+        dropped = len(img_all) - len(img)
+        aud, vid = audio[:AUDIO_CAP], video[:VIDEO_CAP]
+        dropped += (len(audio) - len(aud)) + (len(video) - len(vid))
+        need = len(img) + len(aud) + len(vid) - TOTAL_CAP
+        if need > 0:  # 從最低優先序開始削：影片→音訊→圖片（extras 先於角色）
+            take = min(need, len(vid)); vid = vid[:len(vid) - take]; need -= take; dropped += take
+        if need > 0:
+            take = min(need, len(aud)); aud = aud[:len(aud) - take]; need -= take; dropped += take
+        if need > 0:
+            take = min(need, len(img)); img = img[:len(img) - take]; dropped += take
+        return img, aud, vid, dropped
+    limit = clamp_ref_cap(ref_cap)
+    refs = img_all[:limit]
+    dropped = max(0, len(img_all) - limit)
+    return refs, [], [], dropped
+
+
+def kept_image_refs(*, character_refs: Sequence[str], refs: Sequence[str], audio_refs: Sequence[str],
+                    video_refs: Sequence[str], ref_cap: Any) -> list[str]:
+    """W4231：共用 _retain_refs 的實際圖片保留邏輯——回傳實際送進引擎的圖片序列（角色圖在前、場景圖通常在尾端）。
+
+    混合影音（有音訊或影片參考）圖片上限 IMG_CAP(9) 並受 TOTAL_CAP(12) 總和削頂；純圖上限 clamp_ref_cap(ref_cap)。
+    供導演台近景裁切判定：僅當最後一張（kept[-1]）仍是該場景圖時才執行裁切。
+    """
+    chars = list(dict.fromkeys(str(r) for r in character_refs or []))
+    extras = [r for r in dict.fromkeys(str(r) for r in refs or []) if r not in chars]
+    audio = list(dict.fromkeys(str(r) for r in audio_refs or []))
+    video = list(dict.fromkeys(str(r) for r in video_refs or []))
+    kept, _, _, _ = _retain_refs(chars, extras, audio, video, ref_cap)
+    return kept
+
+
 def _merge_negative(parts: Sequence[str]) -> str:
     """把多段逗號分隔負向詞安全合併：去重（精確比對）、保序、以『, 』相連。"""
     seen: set[str] = set()
@@ -142,29 +185,8 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
     extras = [r for r in dict.fromkeys(str(r) for r in shot.get("refs") or []) if r not in chars]
     audio = list(dict.fromkeys(str(r) for r in shot.get("audio_refs") or []))
     video = list(dict.fromkeys(str(r) for r in shot.get("video_refs") or []))
-    aud: list[str] = []
-    vid: list[str] = []
-    if audio or video:
-        # W4145 嚴格 H3 多模態模式：圖≤9、音≤3、影≤3、總和≤12；超額依優先序截斷（角色→圖→音→影）並計入 dropped。
-        img_all = chars + extras
-        img = img_all[:IMG_CAP]
-        dropped = len(img_all) - len(img)
-        aud, vid = audio[:AUDIO_CAP], video[:VIDEO_CAP]
-        dropped += (len(audio) - len(aud)) + (len(video) - len(vid))
-        need = len(img) + len(aud) + len(vid) - TOTAL_CAP
-        if need > 0:  # 從最低優先序開始削：影片→音訊→圖片（extras 先於角色）
-            take = min(need, len(vid)); vid = vid[:len(vid) - take]; need -= take; dropped += take
-        if need > 0:
-            take = min(need, len(aud)); aud = aud[:len(aud) - take]; need -= take; dropped += take
-        if need > 0:
-            take = min(need, len(img)); img = img[:len(img) - take]; dropped += take
-        refs = img
-    else:
-        # 向後相容：未帶 audio/video refs 時維持既有 clamp_ref_cap 行為（上限 REF_MAX）。
-        limit = clamp_ref_cap(ref_cap)
-        refs_all = chars + extras
-        refs = refs_all[:limit]
-        dropped = max(0, len(refs_all) - limit)
+    # W4231：共用 _retain_refs 的實際圖片／影音保留邏輯（單一事實來源；kept_image_refs 亦用之）。
+    refs, aud, vid, dropped = _retain_refs(chars, extras, audio, video, ref_cap)
     # W4209：前端約定場景圖在原始 image_refs 最尾端；「場景圖是否在截斷後仍保留」的唯一精確條件＝
     # 原始 image_refs 的最後一張（orig_images[-1]）仍在最終送出的 image_refs 中（向後相容分支等價於
     # len(orig_images) <= ref_cap）。即使道具圖排在場景圖前，ref_cap 裁掉場景圖也絕不誤加防白底詞。

@@ -28,7 +28,7 @@ from app.api.director_core import _require_drama_project_access as require_proje
 from app.database import get_db
 from app.deps import get_current_user
 from app.services import director_assemble as asm
-from app.services import director_refs, director_skill, director_state
+from app.services import director_refs, director_scene_crop as scene_crop, director_skill, director_state
 from app.services import tela_serve_client as tela
 from app.services.storage import STATIC_ROOT
 
@@ -87,6 +87,35 @@ async def _authorize(user: Any, db: AsyncSession, project_id: int | None) -> Non
         await require_project_access(user, db, project_id)
 
 
+def _apply_closeup_scene_crop(data: dict[str, Any], shot: ShotIn, ref_cap: int, root: Path) -> None:
+    """W4225＋W4229＋W4231：近景／特寫且只有一張場景定稿圖時，以裁切放大局部背景替換原廣角場景圖。
+
+    條件：has_scene_ref、鏡別屬近景族、恰有一張場景圖（無手動加反打角），且共用 tela 的實際圖片
+    保留邏輯（kept_image_refs）——「character_refs＋image_refs」實際送進引擎的最後一張（kept[-1]）
+    仍是該場景圖時才裁切。混合影音圖片上限 min(ref_cap,9)、純圖 min(ref_cap,15)；尾端場景圖會被裁掉
+    即絕不裁切。檔不存在、stat 失敗、dest 越出 STATIC_ROOT 或裁切失敗保留原圖（fail-safe，絕不阻斷出片）。
+    """
+    refs = data["refs"]
+    if not shot.has_scene_ref or not scene_crop.is_closeup_size(shot.shot_size):
+        return
+    scene_idxs = [i for i, r in enumerate(refs) if scene_crop.is_scene_file(r)]
+    if len(scene_idxs) != 1:
+        return
+    scene_path = refs[scene_idxs[0]]
+    # W4231：共用 tela 實際圖片保留邏輯——最後一張實際送進引擎的圖仍是該場景圖才裁切。
+    kept = tela.kept_image_refs(character_refs=data["character_refs"], refs=refs,
+                                audio_refs=data["audio_refs"], video_refs=data["video_refs"], ref_cap=ref_cap)
+    if not kept or kept[-1] != scene_path:
+        return
+    src = Path(scene_path)
+    dest = scene_crop.closeup_dest_for(src)
+    if dest is None:
+        return  # W4229：stat 失敗 → 保留原圖
+    cropped = scene_crop.crop_closeup_scene_bg(src, dest, root=root)
+    if cropped is not None:
+        refs[scene_idxs[0]] = str(cropped)
+
+
 def _plans(body: PlanIn) -> list[tela.ShotPlan]:
     root = STATIC_ROOT
     try:
@@ -98,6 +127,8 @@ def _plans(body: PlanIn) -> list[tela.ShotPlan]:
             data["character_refs"] = [director_refs.resolve_static_ref(r, root) for r in s.character_refs]
             data["audio_refs"] = [director_refs.resolve_static_ref(r, root) for r in s.audio_refs]
             data["video_refs"] = [director_refs.resolve_static_ref(r, root) for r in s.video_refs]
+            # W4225：近景／特寫有場景圖→裁切放大局部背景替換原廣角場景圖（plan 與 render 共用）。
+            _apply_closeup_scene_crop(data, s, body.ref_cap, root)
             out.append(tela.build_shot_request(data, mode=body.mode, ref_cap=body.ref_cap, models=models,
                                                no_subtitles=body.no_subtitles))
         return out
@@ -180,6 +211,8 @@ class AssembleIn(BaseModel):
     # W4195：音畫微調與首尾靜音修剪（皆選填；預設完全向後相容）。
     audio_offset_ms: int = Field(default=0, ge=-500, le=500)
     trim_dialogue_silence: bool = True
+    # W4225：選配輕量去閃爍（預設 False 完全向後相容）；開啟時組裝視訊濾鏡加入 deflicker=mode=pm:size=5。
+    deflicker: bool = False
 
 
 @router.post("/assemble", summary="依 shot_no 串接成片並依模式混入配樂")
@@ -215,7 +248,8 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
         await run_in_threadpool(asm.assemble, clips, director_state.assembled_path(root, body.project_id),
                                 music=music, role=role, ffmpeg=ffmpeg,
                                 audio_mode=body.audio_mode, voiceover=voiceover,
-                                audio_offset_ms=body.audio_offset_ms, trim_dialogue_silence=body.trim_dialogue_silence)
+                                audio_offset_ms=body.audio_offset_ms, trim_dialogue_silence=body.trim_dialogue_silence,
+                                deflicker=body.deflicker)
     except asm.AssembleError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"music": spec["music"], "url": director_state.status(root, body.project_id)["assembled_url"]}

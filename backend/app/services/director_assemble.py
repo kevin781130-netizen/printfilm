@@ -6,6 +6,10 @@
 W4140 聲音模式（audio_mode，向後相容：未傳時維持 role 舊行為）：
 bed／lead 同上；original 保留各鏡原聲（無音軌的鏡以靜音安全補齊，不崩潰）；mute 輸出無音軌。
 voiceover（旁白）與背景（配樂或原聲）以 amix 混音，背景壓低至 VOICEOVER_BG_GAIN。
+
+W4225 輕量去閃爍（deflicker，向後相容：預設 False 完全不改動）：
+開啟時在串接後的視訊濾鏡加入 deflicker=mode=pm:size=5（power mean、5 幀窗口）
+平滑跨幀亮度微閃；重編碼為 yuv420p H.264，片長維持不變。
 """
 from __future__ import annotations
 
@@ -164,7 +168,7 @@ def _canvas(ffmpeg: str, clip: Path) -> tuple[int, int]:
 
 def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None, role: str, ffmpeg: str,
              timeout: int = 900, audio_mode: str | None = None, voiceover: Path | None = None,
-             audio_offset_ms: int = 0, trim_dialogue_silence: bool = True) -> Path:
+             audio_offset_ms: int = 0, trim_dialogue_silence: bool = True, deflicker: bool = False) -> Path:
     if audio_mode is not None and audio_mode not in AUDIO_MODES:
         raise AssembleError(f"未知聲音模式：{audio_mode}")
     if not -MAX_AUDIO_OFFSET_MS <= audio_offset_ms <= MAX_AUDIO_OFFSET_MS:
@@ -261,9 +265,15 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
                 filters = ""
             parts.append(f"{source}{filters}apad,atrim=duration={video_durations[i]:.9f}[a{i}]")
         seq = "".join(f"[v{i}][a{i}]" for i in range(len(ordered)))
-        parts.append(f"{seq}concat=n={len(ordered)}:v=1:a=1[v][oa]")
+        # W4225：deflicker 開啟時串接輸出先給中間標籤，稍後過 deflicker 再產 [v]。
+        v_label = "[vcat]" if deflicker else "[v]"
+        parts.append(f"{seq}concat=n={len(ordered)}:v=1:a=1{v_label}[oa]")
     else:
-        parts.append("".join(f"[v{i}]" for i in range(len(ordered))) + f"concat=n={len(ordered)}:v=1:a=0[v]")
+        v_label = "[vcat]" if deflicker else "[v]"
+        parts.append("".join(f"[v{i}]" for i in range(len(ordered))) + f"concat=n={len(ordered)}:v=1:a=0{v_label}")
+    # W4225：選配輕量去閃爍——power mean、5 幀窗口平滑跨幀亮度微閃（片長不變）。
+    if deflicker:
+        parts.append("[vcat]deflicker=mode=pm:size=5[v]")
 
     # ---- 音訊：背景（配樂或原聲）＋旁白 amix（背景壓低）----
     has_music_bg = music_idx is not None and audio_mode in (None, "bed", "lead")
