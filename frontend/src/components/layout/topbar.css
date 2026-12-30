@@ -168,3 +168,9 @@
 @media (prefers-reduced-motion: reduce) {
   .pf-topbar-link, .pf-topbar-create { transition: none; }
 }
+
+/* W4187 本機極簡頂欄：品牌＋首頁靠左、語言切換靠右；只有一個入口，任何寬度都直接顯示、不收進選單。 */
+.pf-app-topbar--local .pf-topbar-links { justify-content: flex-start; }
+.pf-app-topbar--local .pf-topbar-home { gap: 6px; }
+@media (max-width: 1023px) { .pf-app-topbar--local .pf-topbar-links { display: flex; } }
+@media (max-width: 767px) { .pf-app-topbar--local .pf-topbar-language { display: flex; } }

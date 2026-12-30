@@ -1,28 +1,81 @@
-.lh-page { max-width: 1120px; margin: 0 auto; padding: 56px 24px 64px; color: #14171c; }
-.lh-head h1 { margin: 0 0 8px; font-size: 34px; font-weight: 800; letter-spacing: -.01em; }
-.lh-head p { margin: 0 0 32px; font-size: 16px; color: #4a5160; }
-.lh-primary { display: grid; gap: 12px; margin-bottom: 20px; }
-.lh-card { display: flex; align-items: center; gap: 16px; padding: 22px 24px; border: 1px solid #d9dde5; border-radius: 16px; background: #fff; color: inherit; text-decoration: none; transition: border-color .15s, box-shadow .15s, transform .15s; }
-.lh-card:hover { border-color: #2a3fcf; box-shadow: 0 8px 24px rgba(42, 63, 207, .14); transform: translateY(-2px); }
-.lh-card:focus-visible { outline: 3px solid #2a3fcf; outline-offset: 2px; }
-.lh-icon { flex: none; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 12px; background: #eef1fe; color: #2a3fcf; }
-.lh-body { display: grid; gap: 4px; min-width: 0; flex: 1; }
-.lh-body strong { font-size: 19px; font-weight: 750; }
-.lh-body span { font-size: 14px; line-height: 1.5; color: #4a5160; }
-.lh-go { flex: none; color: #2a3fcf; }
-.lh-card--primary { padding: 32px 32px; background: #1f2f9e; border-color: #1f2f9e; color: #fff; }
-.lh-card--primary:hover { border-color: #c8f31d; box-shadow: 0 10px 30px rgba(31, 47, 158, .35); }
-.lh-card--primary .lh-icon { width: 64px; height: 64px; background: #c8f31d; color: #14171c; }
-.lh-card--primary .lh-body strong { font-size: 28px; }
-.lh-card--primary .lh-body span { font-size: 16px; color: #e3e8ff; }
-.lh-card--primary .lh-go { color: #c8f31d; }
-.lh-quick { display: flex; flex-wrap: wrap; gap: 10px; }
-.lh-quick a { padding: 8px 16px; border-radius: 999px; border: 1px solid #c3c9d6; background: #fff; color: #1f2f9e; font-size: 14px; font-weight: 650; text-decoration: none; }
-.lh-quick a:hover { background: #1f2f9e; border-color: #1f2f9e; color: #fff; }
-.lh-quick a:focus-visible { outline: 3px solid #2a3fcf; outline-offset: 2px; }
-.lh-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-.lh-grid .lh-card { flex-direction: column; align-items: flex-start; min-height: 168px; }
-.lh-grid .lh-body { flex: 1; }
-.lh-grid .lh-go { align-self: flex-end; }
-@media (max-width: 980px) { .lh-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 560px) { .lh-page { padding: 32px 16px 40px; } .lh-grid { grid-template-columns: 1fr; } .lh-card--primary { padding: 24px 20px; } }
+/* W4187 本機首頁：清透淺底＋不對稱 Bento（左深墨導演台主卡 54%｜右 2×2 次卡），1440×900 一屏收斂。 */
+.lh-page {
+  --lh-ink: #14161b;
+  --lh-mute: #6b7280;
+  --lh-line: #e4e5e1;
+  box-sizing: border-box;
+  display: flex; flex-direction: column;
+  height: calc(100dvh - var(--pf-content-top, 64px));
+  min-height: 560px;
+  max-width: 1320px; margin: 0 auto;
+  padding: clamp(24px, 4.2vh, 44px) clamp(24px, 3vw, 48px) clamp(24px, 4.2vh, 44px);
+  background: #f7f7f5; color: var(--lh-ink);
+}
+.pf-shell-main:has(> .lh-page) { background: #f7f7f5; }
+.lh-head { margin-bottom: clamp(18px, 3vh, 28px); }
+.lh-eyebrow { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .22em; color: #9a9d96; }
+.lh-head h1 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -.01em; }
+
+.lh-bento { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 54fr) minmax(0, 46fr); gap: 16px; }
+
+/* 主卡：電影暗房 */
+.lh-main {
+  position: relative; overflow: hidden; isolation: isolate;
+  display: flex; flex-direction: column; justify-content: space-between;
+  padding: 36px 40px 34px; border-radius: 22px;
+  background:
+    radial-gradient(120% 80% at 88% 0%, rgba(214, 190, 140, .16), transparent 55%),
+    radial-gradient(90% 70% at 0% 100%, rgba(90, 110, 160, .18), transparent 60%),
+    linear-gradient(155deg, #1b1f2a 0%, #111318 62%, #0d0f13 100%);
+  color: #f3f1ec; text-decoration: none;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .06) inset, 0 24px 48px -28px rgba(17, 19, 24, .55);
+  transition: transform .25s cubic-bezier(.2, .7, .2, 1), box-shadow .25s;
+}
+.lh-main:hover { transform: translateY(-2px); box-shadow: 0 1px 0 rgba(255, 255, 255, .08) inset, 0 32px 60px -28px rgba(17, 19, 24, .7); }
+.lh-main:focus-visible { outline: 2px solid #c9b48a; outline-offset: 3px; }
+/* 膠片齒孔（上下兩排細點） */
+.lh-main-film { position: absolute; inset: 14px 22px auto; height: calc(100% - 28px); z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(circle, rgba(255, 255, 255, .09) 1.6px, transparent 2px) top left / 22px 8px repeat-x,
+    radial-gradient(circle, rgba(255, 255, 255, .09) 1.6px, transparent 2px) bottom left / 22px 8px repeat-x; }
+/* 時間軸刻度 */
+.lh-main-timeline { position: absolute; left: 40px; right: 40px; top: 50%; z-index: -1; display: grid; grid-template-columns: 3fr 2fr 4fr 1.5fr 3fr 2fr 2.5fr; gap: 4px; height: 26px; transform: translateY(-50%); opacity: .55; }
+.lh-main-timeline i { border: 1px solid rgba(243, 241, 236, .14); border-radius: 4px; background: linear-gradient(180deg, rgba(255, 255, 255, .05), rgba(255, 255, 255, .01)); }
+.lh-main-timeline i:nth-child(3) { border-color: rgba(201, 180, 138, .45); background: rgba(201, 180, 138, .10); }
+.lh-main-timeline::after { content: ''; position: absolute; left: 41%; top: -10px; bottom: -10px; width: 1px; background: #c9b48a; box-shadow: 0 0 8px rgba(201, 180, 138, .6); }
+.lh-main-tag { font-size: 11px; font-weight: 500; letter-spacing: .18em; color: rgba(243, 241, 236, .55); }
+.lh-main-body { display: grid; gap: 12px; margin-top: auto; }
+.lh-main-body strong { font-size: clamp(44px, 6.2vh, 60px); font-weight: 650; letter-spacing: .02em; line-height: 1; }
+.lh-main-body span { max-width: 30em; font-size: 15px; line-height: 1.6; color: rgba(243, 241, 236, .68); }
+.lh-main-cta { align-self: flex-end; display: inline-flex; align-items: center; gap: 10px; margin-top: 28px; padding: 12px 20px 12px 22px; border: 1px solid rgba(243, 241, 236, .22); border-radius: 999px; background: rgba(243, 241, 236, .06); font-size: 14px; font-weight: 550; letter-spacing: .04em; backdrop-filter: blur(6px); transition: background .2s, border-color .2s, color .2s; }
+.lh-main:hover .lh-main-cta { background: #f3f1ec; border-color: #f3f1ec; color: #111318; }
+
+/* 次卡 2×2 */
+.lh-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 16px; min-height: 0; }
+.lh-card {
+  position: relative; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; min-width: 0;
+  padding: 24px 24px 22px; border: 1px solid var(--lh-line); border-radius: 18px;
+  background: #fff; color: var(--lh-ink); text-decoration: none;
+  box-shadow: 0 1px 2px rgba(20, 22, 27, .03);
+  transition: transform .22s cubic-bezier(.2, .7, .2, 1), border-color .22s, box-shadow .22s;
+}
+.lh-card:hover { transform: translateY(-2px); border-color: #c4c6c0; box-shadow: 0 14px 30px -18px rgba(20, 22, 27, .22); }
+.lh-card:focus-visible { outline: 2px solid var(--lh-ink); outline-offset: 3px; }
+.lh-card-top { display: flex; align-items: flex-start; justify-content: space-between; color: #3a3e46; }
+.lh-no { font-size: 11px; font-weight: 500; letter-spacing: .14em; color: #a6a8a2; font-variant-numeric: tabular-nums; }
+.lh-card-body { display: grid; gap: 4px; }
+.lh-card-body strong { font-size: 20px; font-weight: 650; letter-spacing: .01em; }
+.lh-card-body em { font-style: normal; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: #a6a8a2; }
+.lh-card-body span { margin-top: 6px; font-size: 13.5px; line-height: 1.55; color: var(--lh-mute); }
+.lh-go { position: absolute; right: 20px; bottom: 20px; color: #b4b6b0; transition: color .2s, transform .2s; }
+.lh-card:hover .lh-go { color: var(--lh-ink); transform: translate(2px, -2px); }
+
+@media (max-width: 1023px) {
+  .lh-page { height: auto; }
+  .lh-bento { grid-template-columns: 1fr; }
+  .lh-main { min-height: 340px; }
+  .lh-side { grid-template-rows: none; }
+  .lh-card { min-height: 170px; }
+}
+@media (max-width: 560px) { .lh-side { grid-template-columns: 1fr; } .lh-main { padding: 28px 24px; } }
+@media (prefers-reduced-motion: reduce) { .lh-main, .lh-card, .lh-go, .lh-main-cta { transition: none; } .lh-main:hover, .lh-card:hover { transform: none; } }
