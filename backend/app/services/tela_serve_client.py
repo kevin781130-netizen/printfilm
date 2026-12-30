@@ -7,7 +7,13 @@ GET /v1/videos/{id}/content 取 mp4。本模組只做請求建構與輪詢，傳
 """
 from __future__ import annotations
 
+import os
+import re
+import subprocess
+import tempfile
+import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
@@ -17,6 +23,17 @@ FPS = 24
 MIN_VIDEO_BYTES = 1024
 # W4140：無字幕鎖定的防字幕強約束（prompt 已含 "no subtitles" 時不重複附加）。
 NO_SUBTITLE_GUARD = "no subtitles, no captions, no text overlay, no watermark, clean frame without text"
+# W4145：MiniMax-H3 多模態參考上限——圖片（character_refs+refs）≤9、音訊 ≤3、影片 ≤3，三類總和硬上限 12。
+IMG_CAP = 9
+AUDIO_CAP = 3
+VIDEO_CAP = 3
+TOTAL_CAP = 12
+# W4145：tela 0.6.1 CLI 預設（與實測成功的 w4138 shim 一致：24 steps、無 LoRA、cfg 預設）。
+CLI_DEFAULT_EXE = r"D:\AI\wt-fp-rc1\engine\tela.exe"
+CLI_DEFAULT_MODELS = r"E:\FILMPRINT\models"
+CLI_DEFAULT_CHECKPOINT = "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors"
+CLI_DEFAULT_TOKENIZER = r"E:\FILMPRINT\ComfyUI\ComfyUI\comfy\text_encoders\qwen25_tokenizer"
+CLI_DEFAULT_STEPS = 24
 
 # 與前端 directorWorkflow.ts 的 OUTPUT_MODES 對齊：短劇 5–15s、配樂墊底；MV 5–8s、音樂主導。
 MODES: dict[str, dict[str, Any]] = {
@@ -72,11 +89,33 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         raise TelaRequestError("鏡頭提示詞不可為空")
     if no_subtitles and "no subtitles" not in prompt.lower():
         prompt = f"{prompt}, {NO_SUBTITLE_GUARD}"
-    limit = clamp_ref_cap(ref_cap)
     chars = list(dict.fromkeys(str(r) for r in shot.get("character_refs") or []))
     extras = [r for r in dict.fromkeys(str(r) for r in shot.get("refs") or []) if r not in chars]
-    refs_all = chars + extras
-    refs = refs_all[:limit]
+    audio = list(dict.fromkeys(str(r) for r in shot.get("audio_refs") or []))
+    video = list(dict.fromkeys(str(r) for r in shot.get("video_refs") or []))
+    aud: list[str] = []
+    vid: list[str] = []
+    if audio or video:
+        # W4145 嚴格 H3 多模態模式：圖≤9、音≤3、影≤3、總和≤12；超額依優先序截斷（角色→圖→音→影）並計入 dropped。
+        img_all = chars + extras
+        img = img_all[:IMG_CAP]
+        dropped = len(img_all) - len(img)
+        aud, vid = audio[:AUDIO_CAP], video[:VIDEO_CAP]
+        dropped += (len(audio) - len(aud)) + (len(video) - len(vid))
+        need = len(img) + len(aud) + len(vid) - TOTAL_CAP
+        if need > 0:  # 從最低優先序開始削：影片→音訊→圖片（extras 先於角色）
+            take = min(need, len(vid)); vid = vid[:len(vid) - take]; need -= take; dropped += take
+        if need > 0:
+            take = min(need, len(aud)); aud = aud[:len(aud) - take]; need -= take; dropped += take
+        if need > 0:
+            take = min(need, len(img)); img = img[:len(img) - take]; dropped += take
+        refs = img
+    else:
+        # 向後相容：未帶 audio/video refs 時維持既有 clamp_ref_cap 行為（上限 REF_MAX）。
+        limit = clamp_ref_cap(ref_cap)
+        refs_all = chars + extras
+        refs = refs_all[:limit]
+        dropped = max(0, len(refs_all) - limit)
     try:
         raw = float(shot.get("duration_s", spec["min_s"]))
     except (TypeError, ValueError):
@@ -85,13 +124,17 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
     body: dict[str, Any] = {"prompt": prompt, "frames": seconds * FPS}
     if refs:
         body["refs"] = refs
+    if aud:
+        body["audio_refs"] = aud
+    if vid:
+        body["video_refs"] = vid
     if shot.get("size"):
         body["size"] = str(shot["size"])
     if shot.get("seed") is not None:
         body["seed"] = int(shot["seed"])
     if shot.get("refmod"):
         body["options"] = [refmod_option(shot["refmod"])]
-    return ShotPlan(int(shot.get("shot_no", 0)), seconds, spec["music"], body, max(0, len(refs_all) - limit), list(models))
+    return ShotPlan(int(shot.get("shot_no", 0)), seconds, spec["music"], body, dropped, list(models))
 
 
 class Transport(Protocol):
@@ -142,6 +185,76 @@ class HttpTransport:
         r = self._http.get(self._base + path)
         r.raise_for_status()
         return r.content
+
+
+class CliTransport:
+    """tela 0.6.1 CLI 傳輸層（FILMPRINT_TELA_MODE=cli）：把 /v1/videos 請求直接轉成本機 tela.exe render 呼叫。
+
+    收編自實測成功的 w4138 shim（24 steps、無 LoRA、cfg 預設、每張參考圖一個 --ref）。runner 可注入（零 GPU 單測）；
+    鎖序列化任務（與 shim 單工作緒一致，避免 GPU 並行）。CLI 模式不支援 inpaint（/v1/images/generations）——呼叫即 fail-closed。
+    """
+
+    def __init__(self, exe: str, *, runner: Callable[..., Any] | None = None, steps: int = CLI_DEFAULT_STEPS,
+                 models: str = CLI_DEFAULT_MODELS, checkpoint: str = CLI_DEFAULT_CHECKPOINT,
+                 tokenizer: str = CLI_DEFAULT_TOKENIZER, out_dir: str | None = None) -> None:
+        self._exe = str(exe)
+        self._runner = runner or subprocess.run
+        self._steps = int(steps)
+        self._models = str(models)
+        self._checkpoint = str(checkpoint)
+        self._tokenizer = str(tokenizer)
+        self._out_dir = out_dir or tempfile.mkdtemp(prefix="tela_cli_")
+        self._files: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    def post(self, path: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        if path != "/v1/videos":
+            raise TelaRenderError(f"CliTransport 不支援 {path}（CLI 模式無 inpaint）")
+        prompt = str(body.get("prompt") or "").strip()
+        if not prompt:
+            raise TelaRenderError("prompt required")
+        jid = "vid_" + uuid.uuid4().hex[:12]
+        out = os.path.join(self._out_dir, jid + ".mp4")
+        cmd = [self._exe, "render", "--models", self._models, "--checkpoint", self._checkpoint,
+               "--tokenizer", self._tokenizer, "--prompt", prompt,
+               "--size", str(body.get("size", "480x832")),
+               "--frames", str(int(body.get("frames", 121))),
+               "--steps", str(body.get("steps", self._steps)),
+               "-o", out, "--preview", "off"]
+        for r in body.get("refs") or []:
+            cmd += ["--ref", str(r)]
+        if body.get("seed") is not None:
+            cmd += ["--seed", str(int(body["seed"]))]
+        with self._lock:
+            p = self._runner(cmd, capture_output=True)
+            rc = int(getattr(p, "returncode", 1))
+            size = os.path.getsize(out) if os.path.isfile(out) else 0
+        if rc != 0 or size < MIN_VIDEO_BYTES:
+            raw = getattr(p, "stderr", b"") or b""
+            text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+            raise TelaRenderError(f"tela CLI render failed: rc={rc} {text[-300:]}")
+        self._files[jid] = out
+        return {"id": jid}
+
+    def get_json(self, path: str) -> Mapping[str, Any]:
+        m = re.match(r"^/v1/videos/([\w-]+)$", path)
+        if not m or m.group(1) not in self._files:
+            raise TelaRenderError(f"unknown task: {path}")
+        return {"id": m.group(1), "status": "completed", "progress": 100}  # CLI 同步完成
+
+    def get_bytes(self, path: str) -> bytes:
+        m = re.match(r"^/v1/videos/([\w-]+)/content$", path)
+        if not m or m.group(1) not in self._files:
+            raise TelaRenderError(f"unknown task: {path}")
+        fp = self._files.pop(m.group(1))
+        try:
+            with open(fp, "rb") as fh:
+                return fh.read()
+        finally:
+            try:
+                os.unlink(fp)
+            except OSError:
+                pass
 
 
 import base64  # noqa: E402

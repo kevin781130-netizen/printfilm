@@ -41,6 +41,9 @@ class ShotIn(BaseModel):
     duration_s: float = 5
     refs: list[str] = Field(default_factory=list, max_length=200)
     character_refs: list[str] = Field(default_factory=list, max_length=200)
+    # W4145：MiniMax-H3 多模態參考（音訊／影片）；上限 9/3/3、總計 12 由 build_shot_request 嚴格校驗。
+    audio_refs: list[str] = Field(default_factory=list, max_length=200)
+    video_refs: list[str] = Field(default_factory=list, max_length=200)
     size: str | None = None
     seed: int | None = None
     refmod: RefModIn | None = None
@@ -72,6 +75,8 @@ def _plans(body: PlanIn) -> list[tela.ShotPlan]:
             data = s.model_dump(exclude_none=True)
             data["refs"] = [director_refs.resolve_static_ref(r, root) for r in s.refs]
             data["character_refs"] = [director_refs.resolve_static_ref(r, root) for r in s.character_refs]
+            data["audio_refs"] = [director_refs.resolve_static_ref(r, root) for r in s.audio_refs]
+            data["video_refs"] = [director_refs.resolve_static_ref(r, root) for r in s.video_refs]
             out.append(tela.build_shot_request(data, mode=body.mode, ref_cap=body.ref_cap, models=models,
                                                no_subtitles=body.no_subtitles))
         return out
@@ -84,6 +89,16 @@ def _view(plan: tela.ShotPlan) -> dict[str, Any]:
 
 
 def _client_factory() -> tela.Transport:
+    # W4145：FILMPRINT_TELA_MODE=cli 時直接走本機 tela.exe（免另開臨時墊片）；未設時維持原本 HTTP 行為不變。
+    mode = os.environ.get("FILMPRINT_TELA_MODE", "").strip().lower()
+    if mode == "cli":
+        return tela.CliTransport(
+            os.environ.get("FILMPRINT_TELA_CLI_EXE", tela.CLI_DEFAULT_EXE),
+            steps=int(os.environ.get("FILMPRINT_TELA_STEPS", str(tela.CLI_DEFAULT_STEPS))),
+            models=os.environ.get("FILMPRINT_TELA_MODELS", tela.CLI_DEFAULT_MODELS),
+            checkpoint=os.environ.get("FILMPRINT_TELA_CHECKPOINT", tela.CLI_DEFAULT_CHECKPOINT),
+            tokenizer=os.environ.get("FILMPRINT_TELA_TOKENIZER", tela.CLI_DEFAULT_TOKENIZER),
+        )
     base = os.environ.get("FILMPRINT_TELA_BASE_URL", "").strip()
     host = urlparse(base).hostname if base else None
     if host not in ("127.0.0.1", "localhost"):

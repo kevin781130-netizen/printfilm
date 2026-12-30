@@ -167,3 +167,107 @@ def test_plan_endpoint_passes_no_subtitles(monkeypatch, tmp_path):
     assert "no subtitles" in d["shots"][0]["body"]["prompt"]
     d2 = _client().post("/api/director-workflow/plan", json={**base, "no_subtitles": False}).json()
     assert d2["shots"][0]["body"]["prompt"] == "p"
+
+
+# ---- W4145：MiniMax-H3 多模態參考上限（9圖/3音/3影、總計 12）----
+def test_multimodal_refs_enforce_h3_caps():
+    shot = _shot(character_refs=[f"c{i}.png" for i in range(12)], refs=[f"e{i}.png" for i in range(5)],
+                 audio_refs=[f"a{i}.wav" for i in range(4)], video_refs=[f"v{i}.mp4" for i in range(4)])
+    plan = t.build_shot_request(shot, mode="short_drama")
+    assert len(plan.body["refs"]) <= 9          # 圖片上限 9
+    assert len(plan.body["audio_refs"]) == 3    # 音訊上限 3
+    assert len(plan.body.get("video_refs", [])) <= 3  # 影片上限 3（削至 0 時 key 省略）
+    total = len(plan.body["refs"]) + len(plan.body.get("audio_refs", [])) + len(plan.body.get("video_refs", []))
+    assert total <= 12                          # 三類總和硬上限 12
+    assert plan.dropped_refs > 0                # 超額截斷有記錄
+
+
+def test_multimodal_priority_trim_and_body_keys():
+    shot = _shot(character_refs=["c1.png"], refs=["e1.png"], audio_refs=["a1.wav"], video_refs=["v1.mp4"])
+    plan = t.build_shot_request(shot, mode="short_drama")
+    assert plan.body["refs"] == ["c1.png", "e1.png"]
+    assert plan.body["audio_refs"] == ["a1.wav"]
+    assert plan.body["video_refs"] == ["v1.mp4"]
+    assert plan.dropped_refs == 0
+
+
+def test_legacy_path_unchanged_without_audio_video():
+    """向後相容：未帶 audio/video refs 時維持既有 clamp 行為（cap 12→12、99→15、0→1），body 不帶新鍵。"""
+    refs = [f"e{i}.png" for i in range(20)]
+    plan = t.build_shot_request(_shot(refs=refs, character_refs=["c1.png", "c2.png"]), mode="short_drama", ref_cap=12)
+    assert len(plan.body["refs"]) == 12 and plan.dropped_refs == 10
+    assert "audio_refs" not in plan.body and "video_refs" not in plan.body
+    assert len(t.build_shot_request(_shot(refs=refs), mode="mv", ref_cap=99).body["refs"]) == 15
+
+
+def test_plan_endpoint_accepts_audio_video_refs_and_rejects_bad(monkeypatch, tmp_path):
+    """W4145：ShotIn 收 audio_refs/video_refs（過 resolve_static_ref）；缺檔 400。"""
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    (tmp_path / "r.png").write_bytes(b"x")
+    (tmp_path / "a.wav").write_bytes(b"x")
+    (tmp_path / "v.mp4").write_bytes(b"x")
+    base = {"mode": "mv", "models": ["a"], "allowed_models": ["a"],
+            "shots": [{"shot_no": 1, "prompt": "p", "duration_s": 5, "refs": ["/static/r.png"],
+                       "audio_refs": ["/static/a.wav"], "video_refs": ["/static/v.mp4"]}]}
+    r = _client().post("/api/director-workflow/plan", json=base)
+    assert r.status_code == 200, r.text
+    body = r.json()["shots"][0]["body"]
+    assert body["audio_refs"] and body["video_refs"]
+    bad = {**base, "shots": [{**base["shots"][0], "audio_refs": ["/static/nope.wav"]}]}
+    assert _client().post("/api/director-workflow/plan", json=bad).status_code == 400
+
+
+# ---- W4145：tela 0.6.1 CLI 收編（CliTransport，零 GPU 單測）----
+from types import SimpleNamespace  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+
+class _FakeRunner:
+    def __init__(self, rc=0):
+        self.rc = rc
+        self.calls = []
+
+    def __call__(self, cmd, **kw):
+        self.calls.append(cmd)
+        out = cmd[cmd.index("-o") + 1]
+        if self.rc == 0:
+            Path(out).write_bytes(b"m" * 2048)
+        return SimpleNamespace(returncode=self.rc, stdout=b"", stderr=b"" if self.rc == 0 else b"cli boom")
+
+
+def test_cli_transport_renders_with_default_steps_refs_and_no_lora():
+    fake = _FakeRunner()
+    tr = t.CliTransport(r"tela.exe", runner=fake)
+    res = tr.post("/v1/videos", {"prompt": "p", "frames": 121, "refs": ["r1.png", "r2.png"],
+                                 "size": "480x832", "seed": 7})
+    jid = res["id"]
+    assert tr.get_json(f"/v1/videos/{jid}")["status"] == "completed"
+    assert tr.get_bytes(f"/v1/videos/{jid}/content") == b"m" * 2048
+    cmd = fake.calls[0]
+    assert cmd[1] == "render"
+    assert cmd[cmd.index("--steps") + 1] == "24"          # 預設 24 steps
+    assert "--lora" not in cmd                             # 無 LoRA
+    assert cmd.count("--ref") == 2                         # 每張參考圖一個 --ref
+    assert cmd[cmd.index("--seed") + 1] == "7"
+    assert cmd[cmd.index("--models") + 1] == t.CLI_DEFAULT_MODELS
+    assert cmd[cmd.index("--checkpoint") + 1] == t.CLI_DEFAULT_CHECKPOINT
+
+
+def test_cli_transport_failure_and_unsupported_path():
+    tr = t.CliTransport(r"tela.exe", runner=_FakeRunner(rc=1))
+    with pytest.raises(t.TelaRenderError):
+        tr.post("/v1/videos", {"prompt": "p"})
+    tr2 = t.CliTransport(r"tela.exe", runner=_FakeRunner())
+    with pytest.raises(t.TelaRenderError):
+        tr2.post("/v1/images/generations", {"prompt": "p"})  # CLI 模式不支援 inpaint
+
+
+def test_client_factory_cli_mode_switch(monkeypatch):
+    monkeypatch.setenv("FILMPRINT_TELA_MODE", "cli")
+    monkeypatch.setenv("FILMPRINT_TELA_CLI_EXE", r"F:\tela.exe")
+    assert isinstance(dw._client_factory(), t.CliTransport)
+    # 未設 MODE：維持原本 HttpTransport／fail-closed 行為
+    monkeypatch.delenv("FILMPRINT_TELA_MODE")
+    monkeypatch.delenv("FILMPRINT_TELA_BASE_URL", raising=False)
+    with pytest.raises(Exception):
+        dw._client_factory()
