@@ -1,4 +1,4 @@
-// W4183：去商用化外殼——頂欄只剩品牌＋AI 短劇／AI MV／模型自選設定＋語言切換；無微信群鈕、無計費輪詢；Solo 根路由直達導演台。
+// W4183／W4187：去商用化外殼——頂欄只剩品牌＋首頁＋語言切換（AI 短劇／AI MV／模型自選設定只留在導演台頁首）；無微信群鈕、無計費輪詢。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
@@ -8,26 +8,14 @@ import { LOCAL_NAV, resolveLocalNavActive } from '../src/lib/siteNavigation.ts'
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
 
-test('LOCAL_NAV：首頁＋三個本機入口、路徑固定、label 走 i18n', () => {
-  assert.deepEqual(LOCAL_NAV, [
-    { key: 'home', path: '/', label: 'nav.home' },
-    { key: 'drama', path: '/director', label: 'nav.aiDrama' },
-    { key: 'mv', path: '/director?view=mv', label: 'nav.aiMv' },
-    { key: 'models', path: '/director?view=models', label: 'nav.modelSettings' },
-  ])
+test('LOCAL_NAV：頂欄只剩首頁一個入口，label 走 i18n', () => {
+  assert.deepEqual(LOCAL_NAV, [{ key: 'home', path: '/', label: 'nav.home' }])
 })
 
-test('resolveLocalNavActive：依 pathname＋view 高亮；非導演台頁不高亮', () => {
-  const dc = '/drama/projects/36/director-console'
-  assert.equal(resolveLocalNavActive('/director', ''), 'drama')
-  assert.equal(resolveLocalNavActive(dc, ''), 'drama')
-  assert.equal(resolveLocalNavActive(dc, '?view=drama'), 'drama')
-  assert.equal(resolveLocalNavActive(dc, '?view=mv'), 'mv')
-  assert.equal(resolveLocalNavActive(dc, '?view=models&x=1'), 'models')
-  assert.equal(resolveLocalNavActive('/director', '?view=bogus'), 'drama')
-  assert.equal(resolveLocalNavActive('/pricing', ''), undefined)
+test('resolveLocalNavActive：只有 / 高亮首頁，其他頁（含導演台）都不高亮', () => {
   assert.equal(resolveLocalNavActive('/', ''), 'home')
   assert.equal(resolveLocalNavActive('/', '?x=1'), 'home')
+  for (const p of ['/director', '/drama/projects/36/director-console', '/canvas', '/studio', '/drama', '/code-video', '/pricing']) assert.equal(resolveLocalNavActive(p, '?view=mv'), undefined, p)
 })
 
 test('App.tsx：不再掛微信群浮動鈕與計費提醒輪詢元件', () => {
@@ -56,27 +44,32 @@ async function harness() {
   return { dom, server, root, act, createElement, cleanup, calls }
 }
 
-test('SiteNav：只有首頁＋三個本機入口＋語言切換，沒有定價／漫劇／畫布／創作鈕／帳號選單／說明；不打 /api/me', async () => {
+const DUP = [/AI 短[剧劇]/, /AI MV/, /模型自[选選][设設]定/, /模型[设設]定/, /[导導][演]台|[导導]演臺/]
+
+test('SiteNav：只有品牌＋首頁＋語言切換，絕不重複放 AI 短劇／AI MV／模型自選設定；無漢堡選單；不打 /api/me', async () => {
   const h = await harness()
   try {
     const { default: SiteNav } = await h.server.ssrLoadModule('/src/components/layout/SiteNav.tsx')
     const { I18nProvider } = await h.server.ssrLoadModule('/src/i18n/index.ts')
     const { MemoryRouter } = await import('react-router-dom')
     const mount = (path) => h.act(async () => h.root.render(h.createElement(MemoryRouter, { key: path, initialEntries: [path] }, h.createElement(I18nProvider, null, h.createElement(SiteNav)))))
-    await mount('/drama/projects/36/director-console?view=mv')
-    const links = [...document.querySelectorAll('nav.pf-topbar-links a')]
-    assert.deepEqual(links.map((a) => a.getAttribute('href')), ['/', '/director', '/director?view=mv', '/director?view=models'])
-    assert.deepEqual(links.map((a) => a.getAttribute('aria-current')), [null, null, 'page', null])
-    assert.match(links[0].textContent, /首[页頁]/)
-    assert.match(links[1].textContent, /AI 短[剧劇]/)
-    assert.equal(links[2].textContent.trim(), 'AI MV')
-    assert.match(links[3].textContent, /模型自选设定|模型自選設定/)
-    assert.equal(document.querySelector('.pf-topbar-create'), null)
-    assert.equal(document.querySelector('.pf-topbar-help'), null)
-    assert.equal(document.querySelector('.pf-topbar-language') !== null, true)
-    const text = document.querySelector('header').textContent
-    for (const bad of ['定价', '定價', '漫剧', '漫劇', '自由画布', '自由畫布', '短视频', '短影片', '代码生', '程式碼', '开始创作', '開始創作']) assert.ok(!text.includes(bad), bad)
-    assert.equal(document.querySelector('header [aria-haspopup="menu"]'), null, '無帳號選單')
+    for (const path of ['/drama/projects/36/director-console?view=mv', '/canvas']) {
+      await mount(path)
+      const links = [...document.querySelectorAll('header a')]
+      const nav = [...document.querySelectorAll('nav.pf-topbar-links a')]
+      assert.deepEqual(nav.map((a) => a.getAttribute('href')), ['/'], path)
+      assert.match(nav[0].textContent, /首[页頁]/)
+      assert.equal(nav[0].getAttribute('aria-current'), null, path)
+      assert.ok(links.every((a) => a.getAttribute('href') === '/'), '頂欄所有連結（含品牌）都只回首頁')
+      const text = document.querySelector('header').textContent
+      for (const re of DUP) assert.doesNotMatch(text, re, String(re))
+      for (const bad of ['定价', '定價', '漫剧', '漫劇', '自由画布', '自由畫布', '短视频', '短影片', '代码生', '程式碼', '开始创作', '開始創作']) assert.ok(!text.includes(bad), bad)
+      assert.equal(document.querySelector('.pf-topbar-language') !== null, true)
+      assert.equal(document.querySelector('.pf-topbar-menu-toggle'), null, '只剩一個入口，不需要漢堡選單')
+      assert.equal(document.querySelector('header [aria-haspopup="menu"]'), null, '無帳號選單')
+    }
+    await mount('/')
+    assert.equal(document.querySelector('nav.pf-topbar-links a').getAttribute('aria-current'), 'page')
     await h.act(async () => { await new Promise((r) => setTimeout(r, 50)) })
     assert.deepEqual(h.calls.filter((u) => /\/api\/(me|auth|billing|marketplace)/.test(u)), [], '頂欄不再發任何商業／帳號請求')
   } finally { await h.cleanup() }
@@ -96,10 +89,15 @@ test('根路由 /（Solo）顯示本機首頁：5 張模式卡連到真實路由
     const cards = [...home.querySelectorAll('[data-testid="mode-card"]')]
     assert.deepEqual(cards.map((a) => a.getAttribute('href')), ['/director', '/canvas', '/studio', '/drama', '/code-video'])
     assert.equal(cards[0].getAttribute('data-primary'), 'true')
-    const quick = [...home.querySelectorAll('[data-testid="director-quick"]')].map((a) => a.getAttribute('href'))
-    assert.deepEqual(quick, ['/director', '/director?view=mv', '/director?view=models'])
+    assert.equal(home.querySelectorAll('[data-primary="true"]').length, 1)
+    const hrefs = [...document.querySelectorAll('a[href]')].map((a) => a.getAttribute('href'))
+    for (const p of ['/director', '/canvas', '/studio', '/drama', '/code-video']) assert.equal(hrefs.filter((x) => x === p).length, 1, `${p} 全頁只出現一次`)
+    assert.equal(hrefs.filter((x) => x.startsWith('/director')).length, 1, '不再有導演台次級膠囊')
+    assert.equal(home.querySelector('[data-testid="director-quick"]'), null)
+    assert.equal(home.querySelectorAll('.lh-bento .lh-side [data-testid="mode-card"]').length, 4, '右側 2×2 四張次卡')
+    assert.match(home.querySelector('[data-primary="true"]').textContent, /MAIN WORKSPACE · MiniMax-H3/)
     const text = home.textContent
-    for (const k of ['AI 短[剧劇]・AI MV', '节点式|節點式', '快速生成单条短视频|快速生成單條短影片', '多集漫[剧劇]', 'Remotion']) assert.match(text, new RegExp(k), k)
+    for (const k of ['AI 短[剧劇]、AI MV', '节点式|節點式', '单条短片快速生成|單條短片快速生成', '多集分[镜鏡]', 'Remotion']) assert.match(text, new RegExp(k), k)
     for (const bad of ['定价', '定價', '市集', '市场', '套餐', '方案', '微信', '客服', '客服', '开始创作', '開始創作']) assert.ok(!document.body.textContent.includes(bad), bad)
     assert.equal(document.querySelector('.pf-shell-footer'), null)
     assert.equal(document.querySelector('.pf-wx-fab-root'), null)
