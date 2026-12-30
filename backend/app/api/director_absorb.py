@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import subprocess
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -187,3 +190,38 @@ async def blocking_clips(project_id: int, user: Any = Depends(get_current_user),
     await workflow._authorize(user, db, project_id)
     source = blocking.get_service().project_root(project_id)
     return await run_in_threadpool(media.blocking_clips, STATIC_ROOT.resolve(), project_id, source)
+
+
+
+def _open_folder(path: Path) -> None:
+    if os.name == "nt":
+        os.startfile(str(path))
+    else:
+        subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+_OPEN_FOLDER = _open_folder
+
+
+def _open_project_output(project_id: int) -> Path:
+    root = STATIC_ROOT.resolve()
+    expected = director_state.project_dir(root, project_id)
+    folder = expected.resolve()
+    if not folder.is_relative_to(root) or folder != expected:
+        raise HTTPException(status_code=400, detail="專案輸出資料夾路徑無效。")
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder.resolve() != folder:
+        raise HTTPException(status_code=400, detail="專案輸出資料夾路徑無效。")
+    _OPEN_FOLDER(folder)
+    return folder
+
+
+@router.post("/open-output-folder/{project_id}")
+async def open_output_folder(project_id: int, user: Any = Depends(get_current_user),
+                             db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await workflow._authorize(user, db, project_id)
+    try:
+        folder = await run_in_threadpool(_open_project_output, project_id)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail="無法開啟輸出資料夾，請確認檔案總管可用後再試。") from exc
+    return {"ok": True, "path": str(folder)}
