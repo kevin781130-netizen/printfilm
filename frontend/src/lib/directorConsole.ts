@@ -28,6 +28,8 @@ export interface DirectorShot {
   beatId?: string
   /** W4144：導演手動改過的鏡位欄位名；自動預填與腳本重解析不得覆蓋。 */
   manualFields?: string[]
+  /** W4173：有影片 1（白模）時，導演手動改選、不再跟隨白模的鏡位欄位名。 */
+  blockoutOverride?: string[]
   /** W4131 F1：既有成果鏡頭的可播位址（/static/…）；無成果或無檔時為 null（不虛構）。 */
   videoUrl?: string | null
 }

@@ -38,6 +38,8 @@ export type H3ShotInput = {
   inheritPrev?: boolean
   /** W4157：鏡頭大小／機位角度／運鏡（不含節拍）。 */
   camera?: { shotSize?: ShotSize; cameraAngle?: CameraAngle; cameraMovement?: CameraMovement }
+  /** W4173：鏡位跟隨影片 1（白模）時，改強調構圖、機位、運鏡嚴格跟隨 <Video 1>。 */
+  followBlockout?: boolean
 }
 
 /** 依 MiniMax-H3 結構化格式把單鏡寫成提示詞，內建防搶話與防白模污染護欄。 */
@@ -64,7 +66,11 @@ export function formatH3ShotPrompt(input: H3ShotInput): string {
     const who = `${name}${look ? `（${look}）` : ''}`
     lines.push(`${pos ? `<Audio ${pos}>：僅由` : '台詞：由'}${who}以「${asEmotion(d.emotion)}」情緒（${emotionFace(d.emotion)}）開口說「${d.text.trim()}」，其他角色保持閉口不搶話。`)
   }
-  if (videos.length) lines.push('僅參考 <Video 1> 的人物走位與鏡頭運鏡，完全忽略灰模材質，外觀嚴格取自參考圖片，採電影寫實攝影。')
+  if (videos.length) {
+    lines.push(input.followBlockout
+      ? '構圖、機位與運鏡嚴格跟隨 <Video 1>，完全忽略灰模材質，外觀嚴格取自參考圖片，採電影寫實攝影。'
+      : '僅參考 <Video 1> 的人物走位與鏡頭運鏡，完全忽略灰模材質，外觀嚴格取自參考圖片，採電影寫實攝影。')
+  }
   if (input.inheritPrev) lines.push('首幀必須與上一鏡尾幀完全一致，人物位置、動作與光線自然接續。')
   return lines.join('\n')
 }

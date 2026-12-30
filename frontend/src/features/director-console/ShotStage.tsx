@@ -9,6 +9,7 @@ import {
 } from '../../lib/shotGrammar'
 import type { ShotMediaMap, MediaItem } from '../../lib/shotMedia'
 import ShotMediaStrip from './ShotMediaStrip'
+import { FOLLOW_BLOCKOUT, FOLLOW_BLOCKOUT_LABEL, FOLLOW_HINT, blockoutFollowedFields, cameraSelectValue, type CameraField } from '../../lib/directorV9'
 
 type GrammarPatch = Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>
 
@@ -19,6 +20,8 @@ type Props = {
   media: ShotMediaMap
   beats: BeatTable
   onGrammar: (id: string, patch: GrammarPatch) => void
+  /** W4173：影片 1（白模）存在時，下拉選「跟隨白模」或改選實際值。 */
+  onCamera?: (id: string, field: CameraField, value: string) => void
   onDuration: (id: string, sec: number) => void
   onNarration: (id: string, text: string) => void
   onToggle: (id: string) => void
@@ -51,7 +54,7 @@ type Props = {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
+export default function ShotStage({ shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
@@ -89,29 +92,33 @@ export default function ShotStage({ shots, media, onGrammar, onDuration, onNarra
             {!musicVideo && <ShotDialogue shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice}
               onLines={(lines) => onDialogues(shot.id, lines)} onCommit={(i) => onCommitLine(shot.id, i)} />}
             <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} />
-            <div className="dc-caps" aria-label={`鏡頭 ${shot.shot_no} 鏡位參數`}>
-              <label className={isAuto(shot, 'shotSize') ? 'dc-cap is-prefill' : 'dc-cap'}>
-                <span>鏡頭大小</span>
-                <select value={shot.shotSize ?? ''} onChange={(e) => onGrammar(shot.id, { shotSize: asShotSize(e.target.value) })}>
-                  <option value="">未標註</option>
-                  {Object.entries(SHOT_SIZES).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-                </select>
-              </label>
-              <label className={isAuto(shot, 'cameraAngle') ? 'dc-cap is-prefill' : 'dc-cap'}>
-                <span>機位角度</span>
-                <select value={shot.cameraAngle ?? ''} onChange={(e) => onGrammar(shot.id, { cameraAngle: asCameraAngle(e.target.value) })}>
-                  <option value="">未標註</option>
-                  {Object.entries(CAMERA_ANGLES).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-                </select>
-              </label>
-              <label className={isAuto(shot, 'cameraMovement') ? 'dc-cap is-prefill' : 'dc-cap'}>
-                <span>運鏡</span>
-                <select value={shot.cameraMovement ?? ''} onChange={(e) => onGrammar(shot.id, { cameraMovement: asCameraMovement(e.target.value) })}>
-                  <option value="">未標註</option>
-                  {Object.entries(CAMERA_MOVEMENTS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-                </select>
-              </label>
-            </div>
+            {(() => {
+              const items = media[shot.id] ?? []
+              const followed = blockoutFollowedFields(shot, items)
+              const hasVideo = items.some((it) => it.kind === 'video')
+              const fields: { field: CameraField; label: string; options: Record<string, string>; parse: (v: unknown) => string | undefined }[] = [
+                { field: 'shotSize', label: '鏡頭大小', options: SHOT_SIZES, parse: asShotSize },
+                { field: 'cameraAngle', label: '機位角度', options: CAMERA_ANGLES, parse: asCameraAngle },
+                { field: 'cameraMovement', label: '運鏡', options: CAMERA_MOVEMENTS, parse: asCameraMovement },
+              ]
+              return (
+                <>
+                  <div className="dc-caps" aria-label={`鏡頭 ${shot.shot_no} 鏡位參數`}>
+                    {fields.map(({ field, label, options, parse }) => (
+                      <label key={field} className={followed.includes(field) ? 'dc-cap is-follow' : isAuto(shot, field) ? 'dc-cap is-prefill' : 'dc-cap'}>
+                        <span>{label}</span>
+                        <select value={cameraSelectValue(shot, items, field)} onChange={(e) => (hasVideo && onCamera ? onCamera(shot.id, field, e.target.value) : onGrammar(shot.id, { [field]: parse(e.target.value) }))}>
+                          {hasVideo && <option value={FOLLOW_BLOCKOUT}>{FOLLOW_BLOCKOUT_LABEL}</option>}
+                          <option value="">未標註</option>
+                          {Object.entries(options).map(([k, text]) => <option key={k} value={k}>{text}</option>)}
+                        </select>
+                      </label>
+                    ))}
+                  </div>
+                  {followed.length > 0 && <small className="dc-follow-hint" data-testid="blockout-hint">{FOLLOW_HINT}</small>}
+                </>
+              )
+            })()}
             <div className="dc-card-foot">
               <button type="button" className="dc-chip" data-testid="regen-shot" disabled={regenId !== null} onClick={() => onRegen(shot.id)}>
                 <RotateCcw size={14} aria-hidden /> {regenId === shot.id ? '重生成中…' : '重生成此鏡'}

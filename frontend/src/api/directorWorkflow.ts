@@ -92,7 +92,7 @@ export function fetchDirectorLoras(): Promise<unknown> {
 }
 
 /** W4170：AI 生成角色三視圖（2304×1536 全身三視圖＋1024×1024 頭肩鎖臉，使用 GPU，須 confirm_gpu）。 */
-export function generateDirectorCharacter(projectId: number, body: { role_slot: number; name: string; description: string; confirm_gpu: true }): Promise<unknown> {
+export function generateDirectorCharacter(projectId: number, body: { role_slot: number; name: string; description: string; confirm_gpu: true; ref_image_url?: string }): Promise<unknown> {
   return request<unknown>(`/api/director-workflow/generate-character/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(body) })
 }
 

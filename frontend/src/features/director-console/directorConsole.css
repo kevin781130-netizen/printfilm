@@ -1243,3 +1243,15 @@ body:has(.dc-page) .pf-wx-fab-root {
 .dc-chargen textarea, .dc-chargen input, .dc-chargen select { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; }
 .dc-chargen-spec { color: var(--dc-muted, #8a8f98); font-size: 12px; }
 .dc-chargen-body > .dc-chip { justify-self: start; }
+
+/* W4173：圖生圖參考人物圖小縮圖＋模式徽章；跟隨白模提示 */
+.dc-chargen-ref { display: flex; align-items: center; gap: 10px; }
+.dc-chargen-add { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: 1px dashed currentColor; border-radius: 8px; font-size: 20px; font-weight: 800; cursor: pointer; }
+.dc-chargen-thumb { position: relative; width: 44px; height: 44px; flex: none; }
+.dc-chargen-thumb img { width: 44px; height: 44px; object-fit: cover; border-radius: 8px; display: block; }
+.dc-chargen-thumb button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; display: grid; place-items: center; padding: 0; border-radius: 50%; border: 1px solid currentColor; background: var(--dc-surface, #fff); color: inherit; cursor: pointer; }
+.dc-chargen-reftext { display: grid; gap: 3px; font-size: 13px; }
+.dc-mode-badge { justify-self: start; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid currentColor; }
+.dc-mode-badge.is-i2i { background: #0f5132; color: #fff; border-color: #0f5132; }
+.dc-cap.is-follow select { border-color: #0f5132; font-weight: 700; }
+.dc-follow-hint { display: block; margin-top: 4px; color: #333b49; font-size: 12.5px; }
