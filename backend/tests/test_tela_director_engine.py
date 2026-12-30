@@ -753,3 +753,44 @@ def test_cli_negative_prompt(tmp_path):
         return fake(cmd, **kwargs)
 
     t.CliTransport("tela.exe", runner=run, out_dir=str(tmp_path)).post("/v1/videos", body)
+
+
+# ---- W4261：tela serve 0.6.1 負向提示詞參數名（negative_prompt → prompt_neg，僅 HTTP 出口）----
+def test_to_tela_http_payload_renames_negative_prompt():
+    body = {"prompt": "p", "negative_prompt": "no subtitles", "frames": 121}
+    payload = t._to_tela_http_payload("/v1/videos", body)
+    assert payload["prompt_neg"] == "no subtitles"
+    assert "negative_prompt" not in payload
+    assert body == {"prompt": "p", "negative_prompt": "no subtitles", "frames": 121}  # 原 dict 不改
+    # 非 /v1/videos 路徑不轉名
+    other = t._to_tela_http_payload("/v1/images/generations", {"negative_prompt": "x"})
+    assert other["negative_prompt"] == "x" and "prompt_neg" not in other
+    # 無 negative_prompt 原樣帶過
+    assert t._to_tela_http_payload("/v1/videos", {"prompt": "p"}) == {"prompt": "p"}
+
+
+def test_http_transport_post_sends_prompt_neg():
+    captured = {}
+
+    class _FakeHttp:
+        def post(self, url, json=None, **kw):
+            captured["url"] = url
+            captured["json"] = json
+
+            class _R:
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {"id": "v1"}
+
+            return _R()
+
+    tr = t.HttpTransport("http://127.0.0.1:8765")
+    tr._http = _FakeHttp()
+    body = {"prompt": "p", "negative_prompt": "neg"}
+    assert tr.post("/v1/videos", body) == {"id": "v1"}
+    assert captured["url"] == "http://127.0.0.1:8765/v1/videos"
+    assert captured["json"]["prompt_neg"] == "neg"
+    assert "negative_prompt" not in captured["json"]
+    assert "negative_prompt" in body  # 傳入的 body 不被就地修改

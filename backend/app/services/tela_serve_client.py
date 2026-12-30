@@ -264,6 +264,16 @@ def render_shot(transport: Transport, plan: ShotPlan, *, sleep: Callable[[float]
     raise TelaRenderError("等待 tela 出片逾時")
 
 
+def _to_tela_http_payload(path: str, body: Mapping[str, Any]) -> dict[str, Any]:
+    """tela serve HTTP 出口的 payload（W4261）：0.6.1 的 /v1/videos 負向提示詞參數名是 prompt_neg
+    （送 negative_prompt 會 400 unknown_parameter；真機 tela.exe 0.6.1 實測驗證）。
+    內部契約 build_shot_request() 的 plan.body["negative_prompt"] 保持不動，只在出口轉名、不改動傳入 dict。"""
+    payload = dict(body)
+    if path == "/v1/videos" and "negative_prompt" in payload:
+        payload["prompt_neg"] = payload.pop("negative_prompt")
+    return payload
+
+
 class HttpTransport:
     """httpx 實作；僅允許本機 tela serve（預設 127.0.0.1:8765）。"""
 
@@ -274,7 +284,7 @@ class HttpTransport:
         self._http = httpx.Client(timeout=timeout, trust_env=False)
 
     def post(self, path: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
-        r = self._http.post(self._base + path, json=dict(body))
+        r = self._http.post(self._base + path, json=_to_tela_http_payload(path, body))
         r.raise_for_status()
         return r.json()
 
