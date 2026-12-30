@@ -424,6 +424,50 @@ _TTS_VOICE_ALIASES = {
 }
 
 
+_TTS_VOICE_CATALOGS = {
+    "qwen3-tts": {
+        "Vivian": "知性女聲（Vivian）",
+        "Serena": "溫柔女聲（Serena）",
+        "Uncle_Fu": "沉穩男聲（Uncle_Fu）",
+        "Dylan": "北京男聲（Dylan）",
+        "Eric": "四川男聲（Eric）",
+        "Ryan": "磁性男聲（Ryan）",
+        "Aiden": "陽光男聲（Aiden）",
+    },
+    "edge-tts": {
+        "zh-CN-XiaoxiaoNeural": "曉曉・溫柔女聲（Edge）",
+        "zh-CN-XiaoyiNeural": "曉伊・活潑女聲（Edge）",
+        "zh-TW-HsiaoChenNeural": "曉臻・台灣女聲（Edge）",
+        "zh-CN-YunxiNeural": "雲希・陽光男聲（Edge）",
+        "zh-CN-YunjianNeural": "雲健・沉穩男聲（Edge）",
+        "zh-CN-YunyangNeural": "雲揚・專業男聲（Edge）",
+        "zh-TW-YunJheNeural": "雲哲・台灣男聲（Edge）",
+    },
+    "indextts2": {
+        "female_warm": "溫暖女聲（IndexTTS-2）",
+        "female_bright": "明亮女聲（IndexTTS-2）",
+        "male_calm": "沉穩男聲（IndexTTS-2）",
+        "male_young": "年輕男聲（IndexTTS-2）",
+    },
+}
+_EDGE_BY_LEGACY_VOICE = {
+    "Vivian": "zh-CN-XiaoyiNeural",
+    "Serena": "zh-CN-XiaoxiaoNeural",
+    "Uncle_Fu": "zh-CN-YunjianNeural",
+    "Dylan": "zh-CN-YunxiNeural",
+    "Eric": "zh-CN-YunyangNeural",
+}
+
+
+@router.get("/tts-voices")
+async def tts_voices(engine: str | None = None, user: Any = Depends(get_current_user)) -> dict[str, Any]:
+    engine_id = "qwen3-tts" if engine is None else engine
+    catalog = _TTS_VOICE_CATALOGS.get(engine_id)
+    if catalog is None:
+        raise HTTPException(status_code=400, detail="Unsupported TTS engine")
+    return {"engine": engine_id, "voices": [{"id": voice_id, "label": label} for voice_id, label in catalog.items()]}
+
+
 class TtsPreviewIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=500)
@@ -503,14 +547,9 @@ def _edge_tts_synth(text: str, voice: str, emotion: str) -> bytes:
     if not ffmpeg:
         raise RuntimeError("ffmpeg unavailable")
     speaker = voice.strip()
-    if not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}-[A-Za-z]+Neural", speaker):
-        mapped = _resolve_tts_voice(speaker)
-        if mapped in ("Vivian", "Serena"):
-            speaker = "zh-CN-XiaoxiaoNeural"
-        elif mapped in ("Uncle_Fu", "Dylan", "Eric") and (speaker in _TTS_VOICE_ALIASES or speaker in TTS_VOICES):
-            speaker = "zh-CN-YunxiNeural"
-        else:
-            speaker = edge_tts_voice_for_speaker(speaker)
+    if not re.fullmatch(r"[a-z]{2,3}-[A-Z]{2}(?:-[A-Za-z0-9]+)+Neural", speaker):
+        legacy = _TTS_VOICE_ALIASES.get(speaker, speaker)
+        speaker = _EDGE_BY_LEGACY_VOICE.get(legacy) or edge_tts_voice_for_speaker(speaker)
     with tempfile.TemporaryDirectory(prefix="director_edge_tts_") as temp:
         mp3 = Path(temp) / "speech.mp3"
         wav = Path(temp) / "speech.wav"
@@ -534,7 +573,7 @@ def _synthesize_director_tts(body: TtsPreviewIn | DialogueAudioIn) -> bytes:
     from app.services.tts_production_gate import TtsGateError, assert_no_sapi
 
     engine = body.tts_engine or "qwen3-tts"
-    if engine not in ("qwen3-tts", "edge-tts", "indextts2"):
+    if engine not in _TTS_VOICE_CATALOGS:
         raise HTTPException(status_code=400, detail="Unsupported TTS engine")
     try:
         assert_no_sapi(body.voice)
