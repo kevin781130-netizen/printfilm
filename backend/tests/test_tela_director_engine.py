@@ -384,3 +384,132 @@ def test_h3_format_shot_minimal_and_validation():
     # 確定性：同輸入同輸出
     p2 = c.post("/api/director-workflow/h3-format-shot", json={"description": "空鏡頭"}).json()["prompt"]
     assert p2 == p
+
+
+# ---- W4158：本機 LoRA 清單 ----
+def test_loras_endpoint_scans_and_kinds(tmp_path, monkeypatch):
+    (tmp_path / "image_flux_x.safetensors").write_bytes(b"x")
+    (tmp_path / "plain.safetensors").write_bytes(b"x")
+    (tmp_path / "h3_video_v2.safetensors").write_bytes(b"x")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "wan_ltx_a.safetensors").write_bytes(b"x")
+    deep = sub / "deep"
+    deep.mkdir()
+    (deep / "too_deep.safetensors").write_bytes(b"x")  # 超過一層子目錄 → 不收
+    (tmp_path / "notes.txt").write_bytes(b"x")
+    monkeypatch.setenv("FILMPRINT_LORA_DIR", str(tmp_path))
+    r = _client().get("/api/director-workflow/loras")
+    assert r.status_code == 200, r.text
+    loras = {l["name"]: l for l in r.json()["loras"]}
+    assert loras["image_flux_x.safetensors"]["kind"] == "image"
+    assert loras["plain.safetensors"]["kind"] == "any"
+    assert loras["h3_video_v2.safetensors"]["kind"] == "video"
+    assert loras["wan_ltx_a.safetensors"]["kind"] == "video"
+    assert loras["wan_ltx_a.safetensors"]["rel_path"] == "sub/wan_ltx_a.safetensors"
+    assert "too_deep.safetensors" not in loras and "notes.txt" not in loras
+
+
+def test_loras_endpoint_missing_dir_empty(tmp_path, monkeypatch):
+    monkeypatch.setenv("FILMPRINT_LORA_DIR", str(tmp_path / "nope"))
+    assert _client().get("/api/director-workflow/loras").json() == {"loras": []}
+
+
+# ---- W4158：LoRA 參數與 Seed 真接線 ----
+def test_build_shot_request_passes_loras_and_seed():
+    shot = _shot(loras=[{"name": "mylora", "weight": 0.8}], seed=42)
+    plan = t.build_shot_request(shot, mode="short_drama")
+    assert plan.body["loras"] == [{"name": "mylora", "weight": 0.8}]
+    assert plan.body["seed"] == 42  # seed 仍正確透傳
+    plan2 = t.build_shot_request(_shot(), mode="short_drama")
+    assert "loras" not in plan2.body  # 空 loras 不寫鍵
+    with pytest.raises(t.TelaRequestError):
+        t.build_shot_request(_shot(loras=[{"name": "x", "weight": 3.0}]), mode="short_drama")
+    with pytest.raises(t.TelaRequestError):
+        t.build_shot_request(_shot(loras=[{"name": "", "weight": 1.0}]), mode="short_drama")
+
+
+def test_cli_transport_emits_lora_flags():
+    fake = _FakeRunner()
+    res = t.CliTransport(r"tela.exe", runner=fake).post(
+        "/v1/videos", {"prompt": "p", "frames": 121, "seed": 7,
+                       "loras": [{"name": "mylora", "weight": 0.75}]})
+    cmd = fake.calls[0]
+    assert "--lora" in cmd and cmd[cmd.index("--lora") + 1] == "mylora:0.75"
+    assert cmd[cmd.index("--seed") + 1] == "7"  # seed 仍透傳
+    fake2 = _FakeRunner()
+    t.CliTransport(r"tela.exe", runner=fake2).post("/v1/videos", {"prompt": "p"})
+    assert "--lora" not in fake2.calls[0]  # 空 loras 不傳（維持既有預設）
+    assert res["id"]
+
+
+def test_plan_endpoint_lora_weight_validation(monkeypatch, tmp_path):
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    base = {"mode": "mv", "models": ["a"], "allowed_models": ["a"],
+            "shots": [{"shot_no": 1, "prompt": "p", "duration_s": 5}]}
+    ok = _client().post("/api/director-workflow/plan", json={
+        **base, "shots": [{**base["shots"][0], "loras": [{"name": "l1", "weight": 0.5}]}]})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["shots"][0]["body"]["loras"] == [{"name": "l1", "weight": 0.5}]
+    bad = _client().post("/api/director-workflow/plan", json={
+        **base, "shots": [{**base["shots"][0], "loras": [{"name": "l1", "weight": 3.0}]}]})
+    assert bad.status_code == 422
+
+
+# ---- W4158：本機 Strata 文字模型自動生稿拆鏡 ----
+def test_generate_script_parses_json_block(monkeypatch):
+    import json as _json
+    captured = {}
+
+    def fake_post(url, payload):
+        captured.update(url=url, payload=payload)
+        content = ('```json\n{"shots": [{"shot_no": 9, "duration_s": 99, "narration": "甲", '
+                   '"shot_size": "全景", "camera_angle": "低", "camera_move": "推", '
+                   '"dialogues": [{"role_slot": 1, "text": "你好"}, {"role_slot": 9, "text": "bad"}, '
+                   '{"role_slot": 2, "text": "第二次"}]}]}\n```')
+        return _json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+    monkeypatch.setattr(dw, "_TEXT_POST", fake_post)
+    monkeypatch.delenv("LOCAL_TEXT_BASE_URL", raising=False)
+    monkeypatch.delenv("LOCAL_TEXT_MODEL", raising=False)
+    r = _client().post("/api/director-workflow/generate-script",
+                       json={"idea": "賽車手的故事", "shot_count": 2})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["model"] == "qwen4-35b-a3b-abliterated-ud"
+    shots = d["shots"]
+    assert len(shots) == 1
+    s = shots[0]
+    assert s["shot_no"] == 1                       # 重新編號
+    assert s["duration_s"] == 15                   # 99 → short_drama 上限 15
+    assert s["narration"] == "甲" and s["shot_size"] == "全景"
+    assert [x["role_slot"] for x in s["dialogues"]] == [1, 2]  # role_slot 9 剔除
+    assert captured["url"] == "http://127.0.0.1:1234/v1/chat/completions"
+    assert "賽車手的故事" in _json.dumps(captured["payload"], ensure_ascii=False)
+
+
+def test_generate_script_503_when_strata_down(monkeypatch):
+    monkeypatch.delenv("LOCAL_TEXT_BASE_URL", raising=False)
+
+    def boom(url, payload):
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(dw, "_TEXT_POST", boom)
+    r = _client().post("/api/director-workflow/generate-script", json={"idea": "x"})
+    assert r.status_code == 503
+    assert "Traceback" not in r.text and "Strata" in r.json()["detail"]  # 清楚中文、不噴堆疊
+
+
+def test_generate_script_rejects_non_local_base_and_validation():
+    import os as _os
+    c = _client()
+    url = "/api/director-workflow/generate-script"
+    _os.environ["LOCAL_TEXT_BASE_URL"] = "http://evil.example.com:1234/v1"
+    try:
+        assert c.post(url, json={"idea": "x"}).status_code == 400
+    finally:
+        _os.environ.pop("LOCAL_TEXT_BASE_URL", None)
+    assert c.post(url, json={"idea": ""}).status_code == 422
+    assert c.post(url, json={"idea": "x", "shot_count": 0}).status_code == 422
+    assert c.post(url, json={"idea": "x", "shot_count": 21}).status_code == 422
+    assert c.post(url, json={"idea": "x", "evil": 1}).status_code == 422

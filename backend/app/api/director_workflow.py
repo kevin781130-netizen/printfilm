@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -35,6 +36,12 @@ class RefModIn(BaseModel):
     strength: float = 1.0
 
 
+class LoraItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=128)
+    weight: float = Field(default=1.0, ge=0.0, le=2.0)
+
+
 class ShotIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     shot_no: int
@@ -42,6 +49,7 @@ class ShotIn(BaseModel):
     duration_s: float = 5
     refs: list[str] = Field(default_factory=list, max_length=200)
     character_refs: list[str] = Field(default_factory=list, max_length=200)
+    loras: list[LoraItem] = Field(default_factory=list)  # W4158：LoRA 參數（weight 0–2）
     # W4145：MiniMax-H3 多模態參考（音訊／影片）；上限 9/3/3、總計 12 由 build_shot_request 嚴格校驗。
     audio_refs: list[str] = Field(default_factory=list, max_length=200)
     video_refs: list[str] = Field(default_factory=list, max_length=200)
@@ -416,3 +424,169 @@ def _format_h3_prompt(body: H3FormatIn) -> str:
 @router.post("/h3-format-shot", summary="MiniMax-H3 逐鏡提示詞格式化（純確定性規則；零 LLM、零 GPU）")
 async def h3_format_shot(body: H3FormatIn, user: Any = Depends(get_current_user)) -> dict[str, Any]:
     return {"prompt": _format_h3_prompt(body)}
+
+
+# ---- W4158：本機 LoRA 清單（FILMPRINT_LORA_DIR；*.safetensors 含一層子目錄）----
+_LORA_IMAGE_HINTS = ("image", "flux", "sd")
+_LORA_VIDEO_HINTS = ("video", "h3", "wan", "ltx")
+LORA_DIR_DEFAULT = r"E:\FILMPRINT\models\loras"
+
+
+def _lora_kind(filename: str) -> str:
+    low = str(filename).lower()
+    if any(k in low for k in _LORA_IMAGE_HINTS):
+        return "image"
+    if any(k in low for k in _LORA_VIDEO_HINTS):
+        return "video"
+    return "any"
+
+
+@router.get("/loras", summary="本機 LoRA 清單（*.safetensors，含一層子目錄；目錄不存在回空）")
+async def list_loras(user: Any = Depends(get_current_user)) -> dict[str, Any]:
+    root = Path(os.environ.get("FILMPRINT_LORA_DIR", "").strip() or LORA_DIR_DEFAULT)
+    out: list[dict[str, str]] = []
+    if root.is_dir():
+        candidates = list(root.glob("*.safetensors"))
+        for sub in sorted(root.iterdir()):
+            if sub.is_dir():
+                candidates.extend(sub.glob("*.safetensors"))  # 僅一層子目錄
+        seen: set[str] = set()
+        for p in sorted(candidates, key=lambda x: x.relative_to(root).as_posix()):
+            rel = p.relative_to(root).as_posix()
+            if rel in seen:
+                continue
+            seen.add(rel)
+            out.append({"name": p.name, "rel_path": rel, "kind": _lora_kind(p.name)})
+    return {"loras": out}
+
+
+# ---- W4158：本機 Strata 文字模型自動生稿拆鏡（OpenAI 相容；零 GPU）----
+TEXT_DEFAULT_BASE = "http://127.0.0.1:1234/v1"
+TEXT_DEFAULT_MODEL = "qwen4-35b-a3b-abliterated-ud"
+
+
+class GenerateScriptIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    idea: str = Field(min_length=1, max_length=2000)
+    mode: str = "short_drama"
+    shot_count: int = Field(default=5, ge=1, le=20)
+    characters: list[str] = Field(default_factory=list, max_length=20)
+    text_base_url: str | None = None
+    text_model: str | None = None
+
+
+def _text_base_url(explicit: str | None) -> str:
+    """LOCAL_TEXT_BASE_URL（預設 127.0.0.1:1234/v1）；僅允許本機，否則 400。"""
+    base = str(explicit or "").strip() or os.environ.get("LOCAL_TEXT_BASE_URL", "").strip() or TEXT_DEFAULT_BASE
+    if urlparse(base).hostname not in ("127.0.0.1", "localhost"):
+        raise HTTPException(status_code=400, detail="LOCAL_TEXT_BASE_URL 僅允許 127.0.0.1/localhost")
+    return base.rstrip("/")
+
+
+def _text_model(explicit: str | None) -> str:
+    """LOCAL_TEXT_MODEL（預設 qwen4-35b-a3b-abliterated-ud）。"""
+    return str(explicit or "").strip() or os.environ.get("LOCAL_TEXT_MODEL", "").strip() or TEXT_DEFAULT_MODEL
+
+
+def _text_http_post(url: str, payload: dict[str, Any]) -> bytes:
+    """預設 HTTP 傳輸（測試可注入 _TEXT_POST 取代）：POST {base}/chat/completions。"""
+    import httpx
+
+    r = httpx.post(url, json=payload, timeout=180.0)
+    r.raise_for_status()
+    return r.content
+
+
+_TEXT_POST: Callable[[str, dict[str, Any]], bytes] = _text_http_post
+
+
+def _script_prompt(body: GenerateScriptIn) -> str:
+    mode_label = "短劇" if body.mode == "short_drama" else "MV"
+    chars = "、".join(c.strip() for c in body.characters if c.strip()) or "無指定角色"
+    return (
+        f"你是編劇助理。請把以下點子拆成 {body.shot_count} 鏡的{mode_label}腳本，只輸出 JSON、不要其他文字。"
+        '格式：{"shots": [{"shot_no": 1, "duration_s": 5, "narration": "旁白", '
+        '"shot_size": "景別", "camera_angle": "機位", "camera_move": "運鏡", '
+        '"dialogues": [{"role_slot": 1, "text": "台詞"}]}]}。'
+        "duration_s 用 5–15 的整數，role_slot 限 1–3。"
+        f"點子：{body.idea}。角色：{chars}。"
+    )
+
+
+def _parse_script_payload(raw: bytes) -> list[Any]:
+    """解析 OpenAI 相容回覆：choices[0].message.content（支援 ```json 區塊）→ shots 陣列。"""
+    data = json.loads(raw.decode("utf-8", "replace"))
+    content = ""
+    if isinstance(data, dict):
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            message = choices[0].get("message")
+            if isinstance(message, dict):
+                content = str(message.get("content") or "")
+    content = content.strip()
+    if content.startswith("```"):
+        content = re.sub(r"^```[a-zA-Z]*\s*", "", content)
+        content = re.sub(r"\s*```$", "", content)
+    parsed = json.loads(content)
+    if isinstance(parsed, dict):
+        parsed = parsed.get("shots")
+    if not isinstance(parsed, list):
+        raise ValueError("回覆沒有 shots 陣列")
+    return parsed
+
+
+def _normalize_shots(raw_shots: list[Any], body: GenerateScriptIn) -> list[dict[str, Any]]:
+    """正規化：shot_no 重新編號、duration 夾至模式範圍、dialogues 僅收 role_slot 1–3 且有字（≤3）。"""
+    spec = tela.MODES.get(body.mode, tela.MODES["short_drama"])
+    out: list[dict[str, Any]] = []
+    for item in raw_shots:
+        if not isinstance(item, dict) or len(out) >= body.shot_count:
+            continue
+        try:
+            duration = float(item.get("duration_s", spec["min_s"]))
+        except (TypeError, ValueError):
+            duration = float(spec["min_s"])
+        dialogues: list[dict[str, Any]] = []
+        for d in item.get("dialogues") or []:
+            if len(dialogues) >= 3:
+                break
+            if not isinstance(d, dict):
+                continue
+            try:
+                slot = int(d.get("role_slot"))
+            except (TypeError, ValueError):
+                continue
+            text = str(d.get("text") or "").strip()
+            if 1 <= slot <= 3 and text:
+                dialogues.append({"role_slot": slot, "text": text})
+        out.append({
+            "shot_no": len(out) + 1,
+            "duration_s": int(max(spec["min_s"], min(spec["max_s"], round(duration)))),
+            "narration": str(item.get("narration") or "").strip(),
+            "shot_size": str(item.get("shot_size") or "").strip(),
+            "camera_angle": str(item.get("camera_angle") or "").strip(),
+            "camera_move": str(item.get("camera_move") or "").strip(),
+            "dialogues": dialogues,
+        })
+    return out
+
+
+@router.post("/generate-script", summary="本機 Strata 文字模型自動生稿拆鏡（OpenAI 相容；零 GPU）")
+async def generate_script(body: GenerateScriptIn, user: Any = Depends(get_current_user)) -> dict[str, Any]:
+    base = _text_base_url(body.text_base_url)
+    model = _text_model(body.text_model)
+    payload = {"model": model, "stream": False, "temperature": 0.7,
+               "messages": [{"role": "user", "content": _script_prompt(body)}]}
+    try:
+        raw = _TEXT_POST(base + "/chat/completions", payload)
+    except HTTPException:
+        raise
+    except Exception:  # 未啟動／逾時／連線失敗：清楚中文、不外洩堆疊
+        raise HTTPException(status_code=503, detail="本機 Strata 文字模型未啟動或逾時")
+    try:
+        shots = _normalize_shots(_parse_script_payload(raw), body)
+    except Exception:
+        raise HTTPException(status_code=502, detail="本機 Strata 回覆無法解析為腳本 JSON")
+    if not shots:
+        raise HTTPException(status_code=502, detail="本機 Strata 回覆沒有可用鏡頭")
+    return {"shots": shots, "model": model}

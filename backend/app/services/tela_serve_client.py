@@ -116,6 +116,21 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         refs_all = chars + extras
         refs = refs_all[:limit]
         dropped = max(0, len(refs_all) - limit)
+    # W4158：LoRA 參數（name 必填、weight 0–2）；非空才進 body（空則維持既有預設）。
+    loras_out: list[dict[str, Any]] = []
+    for item in shot.get("loras") or []:
+        if not isinstance(item, Mapping):
+            raise TelaRequestError("LoRA 格式不合法")
+        lora_name = str(item.get("name") or "").strip()
+        if not lora_name:
+            raise TelaRequestError("LoRA 名稱不可為空")
+        try:
+            weight = float(item.get("weight", 1.0))
+        except (TypeError, ValueError) as exc:
+            raise TelaRequestError("LoRA 權重不合法") from exc
+        if not 0.0 <= weight <= 2.0:
+            raise TelaRequestError("LoRA 權重需在 0–2")
+        loras_out.append({"name": lora_name, "weight": weight})
     try:
         raw = float(shot.get("duration_s", spec["min_s"]))
     except (TypeError, ValueError):
@@ -128,6 +143,8 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         body["audio_refs"] = aud
     if vid:
         body["video_refs"] = vid
+    if loras_out:
+        body["loras"] = loras_out
     if shot.get("size"):
         body["size"] = str(shot["size"])
     if shot.get("seed") is not None:
@@ -223,6 +240,9 @@ class CliTransport:
                "-o", out, "--preview", "off"]
         for r in body.get("refs") or []:
             cmd += ["--ref", str(r)]
+        for l in body.get("loras") or []:  # W4158：LoRA → --lora name:weight（空則不傳）
+            if isinstance(l, Mapping):
+                cmd += ["--lora", f"{l.get('name', '')}:{l.get('weight', 1.0)}"]
         if body.get("seed") is not None:
             cmd += ["--seed", str(int(body["seed"]))]
         with self._lock:
