@@ -1,97 +1,29 @@
-import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  ChevronRight, CircleHelp, Clapperboard, CodeXml, CreditCard, House,
-  Film, Menu, Plus, Store,
-  Video, Workflow, X,
-} from 'lucide-react'
-import { api } from '../../api'
-import type { User } from '../../api'
+import { Link, useLocation } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Clapperboard, ChevronRight, Menu, SlidersHorizontal, Video, X } from 'lucide-react'
 import BrandMark from '../BrandMark'
-import CreateChoiceModal from '../ui/CreateChoiceModal'
-import { USER_UPDATED_EVENT } from '../../lib/userEvents'
-import { loadSessionUser } from '../../lib/sessionUser'
-import { isLocalSoloMode, localSoloUser } from '../../lib/solo'
-import { CODE_VIDEO_PATH } from '../../lib/siteLinks'
-import { HOME_NAV, DIRECTOR_NAV, CREATION_NAV, RESOURCE_NAV, PERSONAL_NAV, resolveNavActive, type NavActive } from '../../lib/siteNavigation'
+import { LOCAL_NAV, resolveLocalNavActive, type NavActive } from '../../lib/siteNavigation'
 import { useI18n } from '../../i18n'
 import LanguageSwitch from './LanguageSwitch'
-import AccountMenu from './AccountMenu'
-import { setWorkspaceTeam } from '../../features/teams/workspaceScope'
-import { useMarketplace } from '../../features/marketplace/hooks'
 
 export type { NavActive } from '../../lib/siteNavigation'
 
 type Props = { active?: NavActive }
-type NavItem = typeof HOME_NAV | typeof DIRECTOR_NAV | (typeof CREATION_NAV)[number] | (typeof RESOURCE_NAV)[number]
 
-const NAV_ICONS = {
-  home: House,
-  director: Film,
-  drama: Clapperboard,
-  canvas: Workflow,
-  kepu: Video,
-  pricing: CreditCard,
-}
+const NAV_ICONS = { drama: Clapperboard, mv: Video, models: SlidersHorizontal }
 
-/** 桌面与窄屏共用精简产品导航，个人入口由头像菜单承载。 */
-export default function SiteNav({ active }: Props) {
-  const { capabilities: marketplace } = useMarketplace()
-  const nav = useNavigate()
+/** 本機導演台精簡頂欄：品牌＋AI 短劇／AI MV／模型自選設定＋語言切換（無商業入口、無帳號選單、不發商業請求）。 */
+export default function SiteNav(_props: Props) {
   const location = useLocation()
   const { t, locale } = useI18n()
-  const selectTeam = setWorkspaceTeam
-  const [user, setUser] = useState<User | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [accountOpen, setAccountOpen] = useState(false)
-  const [createOpen, setCreateOpen] = useState(false)
   const menuRef = useRef<HTMLElement>(null)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
-  const current = resolveNavActive(location.pathname, active)
-  const inMarketplace = location.pathname === '/marketplace' || location.pathname.startsWith('/marketplace/')
-  const currentItem = [HOME_NAV, DIRECTOR_NAV, ...CREATION_NAV, ...RESOURCE_NAV, ...PERSONAL_NAV].find((item) => item.key === current)
-  const currentLabel = inMarketplace ? (locale === 'en' ? 'Marketplace' : '数字资产市场') : currentItem ? t(currentItem.label) : current ? t(`nav.${current === 'settings' ? 'profile' : current}`) : t('nav.home')
+  const current = resolveLocalNavActive(location.pathname, location.search)
+  const currentLabel = t(LOCAL_NAV.find((item) => item.key === current)?.label ?? LOCAL_NAV[0].label)
 
-  /** 产品菜单与头像菜单互斥，回调保持稳定以免重复移动焦点。 */
-  const changeAccountOpen = useCallback((open: boolean) => {
-    setAccountOpen(open)
-    if (open) setMenuOpen(false)
-  }, [])
-
-  useEffect(() => {
-    let active = true
-    let generation = 0
-    /** 只有当前请求的明确 401 可以清理会话，切空间导致的取消不会登出。 */
-    function refreshUser() {
-      const currentGeneration = ++generation
-      if (isLocalSoloMode()) { setUser(localSoloUser()); return }
-      if (!localStorage.getItem('token')) { setUser(null); return }
-      void loadSessionUser({
-        loadUser: () => api.me(),
-        getToken: () => localStorage.getItem('token'),
-        isCurrent: () => active && currentGeneration === generation,
-        onUser: setUser,
-        onUnauthorized: () => {
-          localStorage.removeItem('token')
-          setUser(null)
-          window.dispatchEvent(new Event(USER_UPDATED_EVENT))
-        },
-      })
-    }
-    /** 用户事件先废弃旧请求，避免旧账号覆盖新登录或最新资料。 */
-    const onUserUpdated = (event: Event) => {
-      generation += 1
-      const detail = (event as CustomEvent<User>).detail
-      if (detail && localStorage.getItem('token')) setUser(detail)
-      else refreshUser()
-    }
-    window.addEventListener(USER_UPDATED_EVENT, onUserUpdated)
-    refreshUser()
-    return () => { active = false; generation += 1; window.removeEventListener(USER_UPDATED_EVENT, onUserUpdated) }
-  }, [])
-
-  useEffect(() => { setMenuOpen(false); setAccountOpen(false) }, [location.pathname, location.search])
+  useEffect(() => { setMenuOpen(false) }, [location.pathname, location.search])
 
   useEffect(() => {
     const desktop = window.matchMedia('(min-width: 1024px)')
@@ -143,37 +75,8 @@ export default function SiteNav({ active }: Props) {
     }
   }, [menuOpen])
 
-  /** 根据会话打开创作选择或登录页。 */
-  function goCreate() {
-    setMenuOpen(false)
-    setAccountOpen(false)
-    selectTeam(null)
-    if (!user && !localStorage.getItem('token')) {
-      nav('/auth?next=/')
-      return
-    }
-    setCreateOpen(true)
-  }
-
-  /** 个人入口始终使用个人空间，清理原有团队选择。 */
-  function goPersonal() {
-    selectTeam(null)
-    setAccountOpen(false)
-  }
-
-  /** 沿用账户页的退出流程，同步所有会话订阅者。 */
-  function logout() {
-    if (isLocalSoloMode()) return
-    localStorage.removeItem('token')
-    setUser(null)
-    setAccountOpen(false)
-    selectTeam(null)
-    window.dispatchEvent(new Event(USER_UPDATED_EVENT))
-    nav('/')
-  }
-
-  /** 顶栏使用文字导航，展开菜单补充图标；所有入口沿用同一份路由配置。 */
-  function renderLink(item: NavItem, expanded = false) {
+  /** 三個本機入口：高亮依 pathname＋view，連結保留 query。 */
+  function renderLink(item: (typeof LOCAL_NAV)[number], expanded = false) {
     const Icon = NAV_ICONS[item.key]
     const selected = current === item.key
     return <Link
@@ -181,10 +84,7 @@ export default function SiteNav({ active }: Props) {
       to={item.path}
       className={`pf-topbar-link${expanded ? ' pf-topbar-menu-link' : ''}${selected ? ' is-active' : ''}`}
       aria-current={selected ? 'page' : undefined}
-      onClick={() => {
-        selectTeam(null)
-        setMenuOpen(false)
-      }}
+      onClick={() => setMenuOpen(false)}
     >
       {expanded && <Icon size={18} strokeWidth={1.8} aria-hidden />}
       <span>{t(item.label)}</span>
@@ -192,40 +92,15 @@ export default function SiteNav({ active }: Props) {
     </Link>
   }
 
-  function renderCodeVideo(expanded = false) {
-    return <Link to={CODE_VIDEO_PATH} className={`pf-topbar-link${expanded ? ' pf-topbar-menu-link' : ''}`} onClick={() => setMenuOpen(false)}>
-      {expanded && <CodeXml size={18} strokeWidth={1.8} aria-hidden />}
-      <span>{t('nav.codeVideo')}</span>
-    </Link>
-  }
-
-  /** 市场入口遵从服务端能力开关，进入个人市场时清理团队请求范围。 */
-  function renderMarketplace(expanded = false) {
-    if (!marketplace?.enabled) return null
-    return <Link to="/marketplace" className={`pf-topbar-link${expanded ? ' pf-topbar-menu-link' : ''}${inMarketplace ? ' is-active' : ''}`} aria-current={inMarketplace ? 'page' : undefined} onClick={() => { selectTeam(null); setMenuOpen(false) }}>
-      {expanded && <Store size={18} strokeWidth={1.8} aria-hidden />}
-      <span>{locale === 'en' ? 'Marketplace' : '数字资产市场'}</span>
-      {expanded && inMarketplace && <ChevronRight size={15} className="pf-topbar-link-arrow" aria-hidden />}
-    </Link>
-  }
-
   return <>
-    <header className={`pf-app-topbar${accountOpen ? ' pf-app-topbar--account-open' : ''}`} data-locale={locale}>
-      <div className="pf-topbar-brand" onClick={() => selectTeam(null)}><BrandMark /></div>
+    <header className="pf-app-topbar" data-locale={locale}>
+      <div className="pf-topbar-brand"><BrandMark /></div>
       <nav className="pf-topbar-links" aria-label={t('nav.main')}>
-        {renderLink(HOME_NAV)}
-        {renderLink(DIRECTOR_NAV)}
-        {CREATION_NAV.map((item) => renderLink(item))}
-        {renderMarketplace()}
-        {renderCodeVideo()}
-        {RESOURCE_NAV.map((item) => renderLink(item))}
+        {LOCAL_NAV.map((item) => renderLink(item))}
       </nav>
       <div className="pf-topbar-actions">
         <div className="pf-topbar-language"><LanguageSwitch /></div>
-        <Link to="/help" className={`pf-topbar-help${current === 'help' ? ' is-active' : ''}`} aria-label={t('nav.helpCenter')} aria-current={current === 'help' ? 'page' : undefined}><CircleHelp size={18} aria-hidden /><span>{t('nav.help')}</span></Link>
-        <AccountMenu user={user} open={accountOpen} marketplaceEnabled={Boolean(marketplace?.enabled)} onOpenChange={changeAccountOpen} onNavigate={goPersonal} onLogout={logout} />
-        <button type="button" className="pf-topbar-create" aria-label={t('nav.startCreate')} onClick={goCreate}><Plus size={17} aria-hidden /><span>{t('nav.startCreate')}</span></button>
-        <button ref={menuButtonRef} type="button" className="pf-topbar-menu-toggle" aria-label={t('nav.openMenu')} aria-controls="pf-topbar-menu" aria-expanded={menuOpen} onClick={() => { setAccountOpen(false); setMenuOpen(true) }}><Menu size={21} aria-hidden /></button>
+        <button ref={menuButtonRef} type="button" className="pf-topbar-menu-toggle" aria-label={t('nav.openMenu')} aria-controls="pf-topbar-menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={21} aria-hidden /></button>
       </div>
     </header>
     {menuOpen && <>
@@ -233,16 +108,12 @@ export default function SiteNav({ active }: Props) {
       <section ref={menuRef} id="pf-topbar-menu" className="pf-topbar-menu" role="dialog" aria-modal="true" aria-label={t('nav.mobileNav')}>
         <div className="pf-topbar-menu-heading"><div><span>{t('nav.main')}</span><strong>{currentLabel}</strong></div><button ref={closeButtonRef} type="button" className="pf-topbar-menu-close" aria-label={t('nav.closeMenu')} onClick={() => setMenuOpen(false)}><X size={20} aria-hidden /></button></div>
         <nav aria-label={t('nav.main')}>
-          <div className="pf-topbar-menu-home">{renderLink(HOME_NAV, true)}{renderLink(DIRECTOR_NAV, true)}</div>
-          <div className="pf-topbar-menu-group"><span>{t('nav.creation')}</span><div>{CREATION_NAV.map((item) => renderLink(item, true))}</div></div>
-          <div className="pf-topbar-menu-group"><div>{renderMarketplace(true)}{renderCodeVideo(true)}{RESOURCE_NAV.map((item) => renderLink(item, true))}</div></div>
+          <div className="pf-topbar-menu-group"><div>{LOCAL_NAV.map((item) => renderLink(item, true))}</div></div>
         </nav>
         <div className="pf-topbar-menu-footer">
           <LanguageSwitch />
-          <Link to="/help" onClick={() => setMenuOpen(false)}><CircleHelp size={17} aria-hidden /><span>{t('nav.help')}</span></Link>
         </div>
       </section>
     </>}
-    <CreateChoiceModal open={createOpen} onClose={() => setCreateOpen(false)} />
   </>
 }

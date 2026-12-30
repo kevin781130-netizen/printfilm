@@ -48,6 +48,9 @@ export const enShell = {
   nav: {
     home: 'Home',
     director: 'Director',
+    aiDrama: 'AI Short Drama',
+    aiMv: 'AI MV',
+    modelSettings: 'Model settings',
     drama: 'Drama',
     canvas: 'Free canvas',
     creation: 'CREATE',
