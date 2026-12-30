@@ -10,6 +10,7 @@ import {
   CAMERA_ANGLES, CAMERA_MOVEMENTS, SHOT_SIZES, asCameraAngle, asCameraMovement, asShotSize, type BeatTable,
 } from '../../lib/shotGrammar'
 import type { ShotMediaMap, MediaItem } from '../../lib/shotMedia'
+import type { MediaLibraryItem } from '../../api/drama'
 import ShotMediaStrip from './ShotMediaStrip'
 import { FOLLOW_BLOCKOUT, FOLLOW_BLOCKOUT_LABEL, FOLLOW_HINT, blockoutFollowedFields, cameraSelectValue, type CameraField } from '../../lib/directorV9'
 
@@ -60,12 +61,14 @@ type Props = {
   skillName?: string
   /** W4195：選配對嘴精修——僅該鏡已有影片＋音訊時顯示；預設不自動跑，走頁內 GpuConfirm。 */
   onLipsync?: (id: string) => void
+  /** W4219 漫劇 P4：既有素材目錄載入函式（僅在有傳入時顯示按鈕；點擊才打）。 */
+  fetchLibraryAssets?: () => Promise<MediaLibraryItem[]>
 }
 
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, voiceInfo, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName, onLipsync }: Props) {
+export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, voiceInfo, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName, onLipsync, fetchLibraryAssets }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
@@ -115,7 +118,7 @@ export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, sho
             )}
             {!musicVideo && <ShotDialogue shotNo={shot.shot_no} lines={dialogues[shot.id] ?? []} castCount={castCount} defaultVoice={defaultVoice} voiceInfo={voiceInfo}
               onLines={(lines) => onDialogues(shot.id, lines)} onCommit={(i) => onCommitLine(shot.id, i)} />}
-            <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} fetchBlocking={fetchBlocking} />
+            <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} fetchBlocking={fetchBlocking} fetchLibraryAssets={fetchLibraryAssets} />
             {(() => {
               const items = media[shot.id] ?? []
               const followed = blockoutFollowedFields(shot, items)

@@ -66,7 +66,7 @@ import SceneBible from './SceneBible'
 import { emptyScenes, placeSceneMedia, sameMedia, sceneSlotsOf, scenesFromStatus, type SceneSlot, type ShotScene } from '../../lib/directorV10'
 import { AUTOSAVE_MS, SAVE_LABELS, buildWorkspaceSnapshot, parseWorkspace, withStatusVideos, type RestoredWorkspace, type SaveState } from '../../lib/directorV11'
 import ActorLibrary from './ActorLibrary'
-import { fetchBatchStatus, fetchBlockingClips, saveActor, startBatchRender } from '../../api/directorAbsorb'
+import { fetchBatchStatus, fetchBlockingClips, fetchDirectorLibraryAssets, saveActor, startBatchRender } from '../../api/directorAbsorb'
 import { BATCH_POLL_MS, applyActorToCast, applyBatchResults, batchNote, buildBatchRenderBody, isBatchFinal, type BatchJob } from '../../lib/directorV12'
 import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
@@ -309,6 +309,8 @@ export default function DirectorConsolePage() {
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
           characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
+          // W4223：模型頁選定的畫幅與解析度隨每鏡送引擎合法 size。
+          aspectRatio: settings.aspectRatio, resolution: settings.resolution,
           promptFor: promptForShot, seeds, loras: settings.videoLoras, dialoguesFor: (sh) => (outputMode === 'mv' ? [] : dialogues[sh.id] ?? []),
         })
       : null
@@ -752,6 +754,10 @@ export default function DirectorConsolePage() {
     setNoSubtitles(r.noSubtitles)
     setMusicUrl(r.musicUrl)
     setMusicName(r.musicName)
+    // W4219 漫劇 P1：還原 workspace.json 的輸出畫幅與解析度（無該欄位時不覆蓋，向後相容）。
+    if (r.aspectRatio || r.resolution) {
+      setSettings({ ...settings, ...(r.aspectRatio ? { aspectRatio: r.aspectRatio } : {}), ...(r.resolution ? { resolution: r.resolution } : {}) })
+    }
   }
   useEffect(() => {
     setHydrated(null)
@@ -781,7 +787,7 @@ export default function DirectorConsolePage() {
       }))
     }
   }, [dirStatus])
-  const snapshotJson = JSON.stringify(buildWorkspaceSnapshot({ idea: script, shots, dialogues, confirmed: confirmedShots, inherit, seeds, skillPrompts, shotScenes, cast, scenes, shotMedia, noSubtitles, musicUrl, musicName }))
+  const snapshotJson = JSON.stringify(buildWorkspaceSnapshot({ idea: script, shots, dialogues, confirmed: confirmedShots, inherit, seeds, skillPrompts, shotScenes, cast, scenes, shotMedia, noSubtitles, musicUrl, musicName, aspectRatio: settings.aspectRatio, resolution: settings.resolution }))
   useEffect(() => {
     if (hydrated == null || hydrated !== projectId) return undefined
     if (baselineRef.current) { baselineRef.current = false; lastSavedRef.current = snapshotJson; return undefined } // 剛載入／還原：不回存
@@ -1009,6 +1015,7 @@ export default function DirectorConsolePage() {
           />
           <ShotStage
             fetchBlocking={projectId != null ? () => fetchBlockingClips(projectId) : undefined}
+            fetchLibraryAssets={projectId != null ? () => fetchDirectorLibraryAssets() : undefined}
             pick={pickFile}
             mode={outputMode}
             shots={shots}

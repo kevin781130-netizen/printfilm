@@ -8,6 +8,7 @@ import type { MediaItem, ShotMediaMap } from './shotMedia.ts'
 import type { CastSlot } from './castSlots.ts'
 import type { SceneSlot, ShotScene } from './directorV10.ts'
 import { asEmotion } from './directorV7.ts'
+import { pickDramaAspectRatio, pickDramaResolution, type DramaAspectRatio, type DramaResolution } from './dramaProjectOutputSettings.ts'
 
 export type WorkspaceDialogue = { roleSlot: 1 | 2 | 3; text: string; emotion: string; voice?: string }
 export type WorkspaceShot = {
@@ -27,6 +28,9 @@ export type WorkspaceSnapshot = {
   noSubtitles: boolean
   musicUrl: string
   musicName: string
+  /** W4219 漫劇 P1：輸出畫幅與解析度（存進 workspace.json，重整不遺失）。 */
+  aspectRatio: string
+  resolution: string
 }
 
 export type WorkspaceState = {
@@ -44,6 +48,9 @@ export type WorkspaceState = {
   noSubtitles: boolean
   musicUrl: string
   musicName: string
+  /** W4219 漫劇 P1：輸出畫幅與解析度。 */
+  aspectRatio: string
+  resolution: string
 }
 
 const keep = (u: unknown): u is string => typeof u === 'string' && u.startsWith('/static/')
@@ -73,6 +80,8 @@ export function buildWorkspaceSnapshot(s: WorkspaceState): WorkspaceSnapshot {
     noSubtitles: s.noSubtitles,
     musicUrl: keepOrEmpty(s.musicUrl),
     musicName: keep(s.musicUrl) ? s.musicName : '',
+    aspectRatio: s.aspectRatio,
+    resolution: s.resolution,
   }
 }
 
@@ -91,6 +100,9 @@ export type RestoredWorkspace = {
   noSubtitles: boolean
   musicUrl: string
   musicName: string
+  /** W4219 漫劇 P1：還原的輸出畫幅與解析度（無該欄位時為 null，向後相容）。 */
+  aspectRatio: DramaAspectRatio | null
+  resolution: DramaResolution | null
 }
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null)
@@ -159,9 +171,15 @@ export function parseWorkspace(raw: unknown, voiceFor: (slot: 1 | 2 | 3) => stri
     const c = w.scenes ? (w.scenes as unknown[]).map(obj).find((x) => x && Number(x.slot) === n) : null
     return { slot: n, name: str(c?.name), lighting: str(c?.lighting) || '自然日景', main: keepOrEmpty(c?.main), reverse: keepOrEmpty(c?.reverse) }
   }) : null
+  // W4219 漫劇 P1：還原輸出畫幅與解析度（複用純函式驗證；缺欄位／非法 → null，向後相容不覆蓋）。
+  const ratioRaw = typeof w.aspectRatio === 'string' ? w.aspectRatio.trim() : ''
+  const resRaw = typeof w.resolution === 'string' ? w.resolution.trim() : ''
+  const aspectRatio = ratioRaw && pickDramaAspectRatio({ aspect_ratio: ratioRaw }) === ratioRaw ? (ratioRaw as DramaAspectRatio) : null
+  const resolution = resRaw && pickDramaResolution({ resolution: resRaw }) === resRaw ? (resRaw as DramaResolution) : null
   return {
     idea: str(w.idea), shots, dialogues, confirmed, inherit, seeds, skillPrompts, shotScenes, cast: cast && cast.length ? cast : null, scenes, shotMedia,
     noSubtitles: w.noSubtitles !== false, musicUrl: keepOrEmpty(w.musicUrl), musicName: keep(w.musicUrl) ? str(w.musicName) : '',
+    aspectRatio, resolution,
   }
 }
 

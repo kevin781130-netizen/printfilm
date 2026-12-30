@@ -1,10 +1,37 @@
 /** W4184：導演台 V12 吸收的 5 項後端能力（/api/director-workflow/*，見 backend/app/api/director_absorb.py）。 */
 import { createJsonRequester } from './client'
 import { parseActors, parseBatchJob, parseBlockingClips, parseExportMaster, parseMvAnalysis, type Actor, type BatchJob, type BlockingClip, type ExportMaster, type MvAnalysis } from '../lib/directorV12'
+import { dramaApi, type MediaLibraryItem } from './drama'
+import type { MediaKind } from '../lib/shotMedia'
 
 const request = createJsonRequester()
 const pid = (n: number) => encodeURIComponent(String(n))
 const shape = () => new Error('後端回應格式不符')
+
+/** W4219 漫劇 P4：既有資產目錄（唯讀 GET /api/drama/library-assets）；僅點擊「既有素材」時才打。 */
+export async function fetchDirectorLibraryAssets(): Promise<MediaLibraryItem[]> {
+  const page = await dramaApi.listLibraryAssets({ type: 'all', page: 1, pageSize: 12 })
+  return Array.isArray(page.items) ? page.items : []
+}
+
+const VIDEO_URL_EXT = /\.(mp4|mov|webm)$/i
+const AUDIO_URL_EXT = /\.(wav|mp3|m4a|ogg)$/i
+const IMAGE_URL_EXT = /\.(png|jpe?g|webp|gif|bmp)$/i
+
+/** W4223 漫劇 P4 修正＋W4227：依真實 URL 副檔名分類既有素材——影片列只收 .mp4/.mov/.webm、音訊列只收 .wav/.mp3/.m4a/.ogg；
+ *  只有 PNG 封面、沒有影片 URL 的草稿，封面只當圖片候選，絕不塞進 video_refs。
+ *  W4227：僅取 URL 路徑部分（去除 ?query／#hash）判斷副檔名——杜絕 cover.png?name=clip.mp4 與 cover.png#sample.mp3
+ *  誤判成影片／音訊；回傳的本機媒體 URL 一律用純路徑，確保後端 resolve_static_ref 100% 可解析（不會因 ?t=1 被拒收）。
+ *  無任何可用位址回 null。 */
+export function libraryAssetMedia(asset: Pick<MediaLibraryItem, 'url' | 'cover'>): { kind: MediaKind; url: string } | null {
+  const url = (typeof asset.url === 'string' ? asset.url.trim() : '').split(/[?#]/)[0]
+  const cover = (typeof asset.cover === 'string' ? asset.cover.trim() : '').split(/[?#]/)[0]
+  if (url && VIDEO_URL_EXT.test(url)) return { kind: 'video', url }
+  if (url && AUDIO_URL_EXT.test(url)) return { kind: 'audio', url }
+  if (cover) return { kind: 'image', url: cover }
+  if (url && IMAGE_URL_EXT.test(url)) return { kind: 'image', url }
+  return null
+}
 
 export async function analyzeMvAudio(audioUrl: string, bpmHint?: number): Promise<MvAnalysis> {
   const body = { audio_url: audioUrl, ...(bpmHint && bpmHint >= 30 && bpmHint <= 300 ? { bpm_hint: bpmHint } : {}) }
