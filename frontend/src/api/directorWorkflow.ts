@@ -39,19 +39,47 @@ export async function fetchDirectorStatus(projectId: number): Promise<DirectorSt
 }
 
 /** 依 shot_no 串接成片，並依模式（短劇 bed／MV lead）混入配樂；musicUrl 需為 /static/ 位址。
- * W4221：422 時只拿掉後端不收的 no_subtitles，audio_mode 與 audio_offset_ms 完整保留（T5 微調偏移真正生效）。 */
-export async function assembleDirector(body: { project_id: number; mode: string; expected_shots: number[]; music_url?: string; audio_mode?: string; no_subtitles?: boolean; audio_offset_ms?: number }): Promise<{ music: 'bed' | 'lead'; url: string | null }> {
+ * W4221：422 時只拿掉後端不收的 no_subtitles，audio_mode 與 audio_offset_ms 完整保留（T5 微調偏移真正生效）。
+ * W4237：MV 卡點組裝附 shot_durations；舊後端不收 music_only／shot_durations（二次 422）時，
+ * 平滑降級為 MV 原行為（audio_mode "lead"＋music_url），絕不硬闖。 */
+export async function assembleDirector(body: { project_id: number; mode: string; expected_shots: number[]; music_url?: string; audio_mode?: string; no_subtitles?: boolean; audio_offset_ms?: number; shot_durations?: number[] }): Promise<{ music: 'bed' | 'lead'; url: string | null }> {
   const send = (payload: typeof body) => request<{ music: 'bed' | 'lead'; url: string | null }>('/api/director-workflow/assemble', { method: 'POST', body: JSON.stringify(payload) })
   try {
     return await send(body)
   } catch (cause) {
-    if ((cause as { status?: number })?.status === 422) {
-      const { no_subtitles: _n, ...rest } = body
-      void _n
-      return send(rest)
+    if ((cause as { status?: number })?.status !== 422) throw cause
+    const { no_subtitles: _n, ...rest } = body
+    void _n
+    try {
+      return await send(rest)
+    } catch (cause2) {
+      // W4237：舊後端不認得 music_only／shot_durations → 降級回 MV 原配樂行為（保留 music_url）。
+      if ((cause2 as { status?: number })?.status === 422 && rest.shot_durations !== undefined) {
+        const { shot_durations: _sd, ...rest2 } = rest
+        void _sd
+        return send({ ...rest2, audio_mode: 'lead' })
+      }
+      throw cause2
     }
-    throw cause
   }
+}
+
+/** W4237 MV V2：拍點自動切鏡（後端依 BPM 與密度切出對齊小節拍點的分鏡清單）。 */
+export type MvAutoShotsResult = {
+  duration_s: number
+  bpm: number
+  bpm_source: string
+  sections: { intro_s: number; verse_s: number; chorus_s: number; outro_s: number }
+  shots: { shot_no: number; start_s: number; end_s: number; duration_s: number; section: string; energy: string; shot_type: 'singing' | 'broll'; prompt_hint: string }[]
+}
+
+export function mvAutoShots(body: { audio_url: string; bpm_hint?: number; density?: 'slow' | 'normal' | 'fast'; max_shots?: number }): Promise<MvAutoShotsResult> {
+  return request<MvAutoShotsResult>('/api/director-workflow/mv-auto-shots', { method: 'POST', body: JSON.stringify(body) })
+}
+
+/** W4237 MV V2：歌手對唱——把該段原曲精準切片成 24kHz 單聲道 WAV（入該鏡音訊 1 做原曲對嘴）。 */
+export function mvSliceVocal(projectId: number, body: { audio_url: string; shot_no: number; start_s: number; end_s: number }): Promise<{ url: string; shot_no: number; duration_s: number }> {
+  return request<{ url: string; shot_no: number; duration_s: number }>(`/api/director-workflow/mv-slice-vocal/${encodeURIComponent(String(projectId))}`, { method: 'POST', body: JSON.stringify(body) })
 }
 
 /** 局部重繪（會用 GPU，必須 confirm_gpu=true；前端尚未提供遮罩繪製介面）。 */

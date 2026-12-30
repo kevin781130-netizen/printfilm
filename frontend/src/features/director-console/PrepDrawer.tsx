@@ -20,12 +20,30 @@ type Props = {
   generator?: ReactNode
   /** W4176：場景 1–3 定稿（與角色共用左欄，雙頁籤切換）。 */
   scenes?: ReactNode
+  /** W4237 MV V2：極簡模式——無角色／場景雙頁籤、無腳本文字框，左欄只有 2 格視覺錨點。 */
+  minimal?: boolean
 }
 
 /** 頂部「開拍前置」：角色鎖臉列＋腳本，定案後折成單行摘要。進階項目全部收在頁首「進階」。 */
-export default function PrepDrawer({ open, onToggle, summary, script, onScript, onFit, canFit, fitMessage, confirmed, onConfirm, canConfirm, cast, musicVideo, generator, scenes }: Props) {
+export default function PrepDrawer({ open, onToggle, summary, script, onScript, onFit, canFit, fitMessage, confirmed, onConfirm, canConfirm, cast, musicVideo, generator, scenes, minimal }: Props) {
   const [tab, setTab] = useState<'cast' | 'scenes'>('cast')
   const onScenes = !!scenes && tab === 'scenes'
+  if (minimal) {
+    return (
+      <section className="pf-card dc-prep" aria-label="開拍前置區" data-testid="prep-drawer" data-open={open}>
+        <div className="dc-prep-bar">
+          <h2>視覺錨點</h2>
+          <p className="dc-prep-summary" data-testid="prep-summary">{summary}{confirmed ? ' ｜ 已定案' : ''}</p>
+          <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={open} aria-controls="dc-prep-body" onClick={onToggle} data-testid="prep-toggle">
+            {open ? <>收合 <ChevronUp size={16} aria-hidden /></> : <>展開 <ChevronDown size={16} aria-hidden /></>}
+          </button>
+        </div>
+        <div id="dc-prep-body" className="dc-prep-body" hidden={!open}>
+          <div className="dc-prep-cast" data-testid="prep-cast">{cast}</div>
+        </div>
+      </section>
+    )
+  }
   return (
     <section className="pf-card dc-prep" aria-label="開拍前置區" data-testid="prep-drawer" data-open={open}>
       <div className="dc-prep-bar">

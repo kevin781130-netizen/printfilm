@@ -1,4 +1,6 @@
-import { EpisodeSidebar, MusicWorkbench } from './DirectorV3Panels'
+import { EpisodeSidebar } from './DirectorV3Panels'
+import MvStudioPanel from './MvStudioPanel'
+import MvVisualAnchors from './MvVisualAnchors'
 import { acceptDirectorFile } from './LocalFile'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
@@ -73,7 +75,7 @@ import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
 import { useGpuConfirm, regenErrorText } from './GpuConfirm'
-import { fetchTtsVoices, assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, fetchDirectorSkill, fetchDirectorWorkspace, saveDirectorWorkspace, type DirectorPlanResult } from '../../api/directorWorkflow'
+import { fetchTtsVoices, assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, fetchDirectorSkill, fetchDirectorWorkspace, saveDirectorWorkspace, mvSliceVocal, type DirectorPlanResult, type MvAutoShotsResult } from '../../api/directorWorkflow'
 import { effectiveSelection, effectiveSelections } from '../../lib/modelOptions'
 import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
@@ -168,6 +170,10 @@ export default function DirectorConsolePage() {
   const [characterRefs, setCharacterRefs] = useState<string[]>([])
   const [refmod, setRefmod] = useState({ name: '', strength: 1 })
   const [musicUrl, setMusicUrl] = useState('')
+  // W4237 MV V2：左側 2 格視覺錨點——主視覺定調（全片鎖色調）與歌手造型（僅貼 🎤 對唱鏡）。
+  const [mvKeyVisual, setMvKeyVisual] = useState<string | null>(null)
+  const [mvSinger, setMvSinger] = useState<string | null>(null)
+  const [mvSliceNote, setMvSliceNote] = useState<{ id: string; text: string; error: boolean } | null>(null)
   // W4217：台詞對嘴微調（ms，-200～+200，預設 0）；非零時組裝帶 audio_offset_ms（422 自動降級）。
   const [audioOffsetMs, setAudioOffsetMs] = useState(0)
   const [dirStatus, setDirStatus] = useState<DirectorStatus | null>(null)
@@ -293,6 +299,20 @@ export default function DirectorConsolePage() {
     const expected = shots.filter((s) => s.selected).map((s) => s.shot_no)
     setBarOpen(true)
     setAssembleStatus('loading')
+    // W4237：MV 卡點鎖原曲組裝——music_only＋主音軌＋各鏡秒數，100% 鎖死完整原曲；
+    // 舊後端不收 music_only／shot_durations（422）時由 assembleDirector 平滑降級回 MV 原行為。
+    if (outputMode === 'mv' && musicUrl.startsWith('/static/')) {
+      const chosen = shots.filter((s) => s.selected).sort((a, b) => a.shot_no - b.shot_no)
+      assembleDirector({
+        project_id: projectId, mode: 'mv', expected_shots: chosen.map((s) => s.shot_no),
+        audio_mode: 'music_only', music_url: musicUrl.trim(),
+        shot_durations: chosen.map((s) => Math.round(s.durationSec * 1000) / 1000),
+      })
+        .then(() => fetchDirectorStatus(projectId))
+        .then((v) => { setDirStatus(v); setAssembleStatus('done') })
+        .catch(() => setAssembleStatus('failed'))
+      return
+    }
     // W4221：短劇組裝的 audio_mode 依全片配樂是否選用——有選＝"bed"、未選＝"original"（保留原台詞音軌，T5 微調偏移才真正生效）；MV 維持原有行為。
     const hasMusic = musicUrl.startsWith('/static/')
     const assembleAudioMode = outputMode === 'short_drama' ? (hasMusic ? 'bed' : 'original') : audioMode
@@ -300,6 +320,43 @@ export default function DirectorConsolePage() {
       .then(() => fetchDirectorStatus(projectId))
       .then((v) => { setDirStatus(v); setAssembleStatus('done') })
       .catch(() => setAssembleStatus('failed'))
+  }
+  // W4237：拍點切鏡完成 → 回填全部 MV 鏡卡（時間碼／段落／能量／🎤 或 🎬 預設／畫面提示詞）。
+  const applyMvShots = (result: MvAutoShotsResult) => {
+    const base = Date.now()
+    const next: DirectorShot[] = result.shots.map((s, i) => ({
+      id: `mv-${base}-${i}`,
+      shot_no: s.shot_no,
+      narration: s.prompt_hint,
+      visual: s.prompt_hint,
+      durationSec: Math.round(s.duration_s * 1000) / 1000,
+      selected: true,
+      mv: { section: s.section, energy: s.energy, shotType: s.shot_type, startSec: s.start_s, endSec: s.end_s },
+    }))
+    syncScript(next)
+  }
+  // W4237：鏡卡二元切換——🎤 歌手對唱（可切原曲對嘴）／🎬 視覺空鏡（高動態畫面）。
+  const onMvShotType = (id: string, shotType: 'singing' | 'broll') => {
+    const row = shots.find((r) => r.id === id)
+    if (!row) return
+    const base = row.mv ?? { section: 'verse', energy: 'medium', shotType: 'broll' as const, startSec: 0, endSec: row.durationSec }
+    patchShot(id, { mv: { ...base, shotType } })
+  }
+  // W4237：「切入此段原曲對嘴」——把該段原曲切成 24kHz WAV 放進該鏡音訊 1（原曲對嘴）。
+  const runSliceVocal = (id: string) => {
+    const row = shots.find((r) => r.id === id)
+    if (!row || projectId == null || !musicUrl.startsWith('/static/')) return
+    const mv = row.mv ?? { section: 'verse', energy: 'medium', shotType: 'singing' as const, startSec: 0, endSec: row.durationSec }
+    setMvSliceNote({ id, text: '切片中…', error: false })
+    mvSliceVocal(projectId, { audio_url: musicUrl.trim(), shot_no: row.shot_no, start_s: mv.startSec, end_s: mv.endSec })
+      .then((r) => {
+        setShotMedia((cur) => {
+          const others = (cur[id] ?? []).filter((it) => it.kind !== 'audio')
+          return { ...cur, [id]: [...others, { id: `mv-slice-${row.shot_no}`, kind: 'audio', url: r.url, origin: 'manual', label: `原曲對唱段 ${row.shot_no}` }] }
+        })
+        setMvSliceNote({ id, text: `已切入原曲對唱段（音訊 1，${r.duration_s} 秒）。`, error: false })
+      })
+      .catch((e) => setMvSliceNote({ id, text: `切片失敗：${(e as Error)?.message || '請稍後再試'}`, error: true }))
   }
   const planRequestFor = (list: typeof shots) => {
     const video = models.capabilities.find((c) => c.capability === 'video')
@@ -311,6 +368,8 @@ export default function DirectorConsolePage() {
           characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
           // W4223：模型頁選定的畫幅與解析度隨每鏡送引擎合法 size。
           aspectRatio: settings.aspectRatio, resolution: settings.resolution,
+          // W4237：MV 視覺錨點——主視覺定調帶入每鏡圖片列尾端；歌手造型僅貼 🎤 對唱鏡。
+          ...(outputMode === 'mv' ? { mvAnchors: { keyVisual: mvKeyVisual, singer: mvSinger, shotTypeOf: (sh: DirectorShot) => sh.mv?.shotType } } : {}),
           promptFor: promptForShot, seeds, loras: settings.videoLoras, dialoguesFor: (sh) => (outputMode === 'mv' ? [] : dialogues[sh.id] ?? []),
         })
       : null
@@ -976,11 +1035,12 @@ export default function DirectorConsolePage() {
             <CastLockPanel refCap={refCap} onRefCap={changeRefCap} refmod={refmod} onRefmod={setRefmod} lockedRefCount={castUrls.length} />
             <BeatTablePanel beats={beats} shots={shots} />
           </section>
-          {outputMode === 'mv' ? <MusicWorkbench key={projectId} url={musicUrl} onUrl={setMusicUrl} pick={pickFile} />
+          {outputMode === 'mv' ? <MvStudioPanel key={projectId} url={musicUrl} onUrl={(url) => setMusicUrl(url)} pick={pickFile} onShots={applyMvShots} />
             : null}
           <PrepDrawer
             musicVideo={outputMode === "mv"}
-            scenes={<SceneBible projectId={projectId} pick={pickFile} scenes={scenes} onScenes={setScenes} />}
+            minimal={outputMode === "mv"}
+            scenes={outputMode === "mv" ? undefined : <SceneBible projectId={projectId} pick={pickFile} scenes={scenes} onScenes={setScenes} />}
             generator={outputMode === 'mv' ? undefined : <StrataGenerate busy={strataBusy} canRun={!!script.trim()} note={strataNote} onGenerate={runStrata} />}
             open={prepOpen}
             onToggle={() => setPrepOpen((v) => !v)}
@@ -993,13 +1053,22 @@ export default function DirectorConsolePage() {
             confirmed={shotsConfirmedFp === shotsFingerprint(shots)}
             canConfirm={shots.length > 0 && active.length > 0}
             onConfirm={() => { setShotsConfirmedFp(shotsFingerprint(shots)); setPrepOpen(false) }}
-            cast={
+            cast={outputMode === 'mv' ? (
+              <MvVisualAnchors
+                keyValue={mvKeyVisual}
+                singerUrl={mvSinger}
+                singingCount={shots.filter((s) => s.selected && s.mv?.shotType === 'singing').length}
+                pick={pickFile}
+                onKeyValue={(url) => setMvKeyVisual(url)}
+                onSingerUrl={(url) => setMvSinger(url)}
+              />
+            ) : (
               <>
-              {outputMode !== 'mv' && <CharGen projectId={projectId} pick={pickFile} onDone={(g) => setCast((cur) => applyGeneratedCharacter(cur, g))} />}
+              <CharGen projectId={projectId} pick={pickFile} onDone={(g) => setCast((cur) => applyGeneratedCharacter(cur, g))} />
               <ActorLibrary onUse={(a, slot) => setCast((cur) => applyActorToCast(cur, a, slot))} />
               <CastRow
                 pick={pickFile}
-                singer={outputMode === "mv"}
+                singer={false}
                 cast={cast}
                 onToggle={(id, enabled) => setCast((cur) => setCastField(cur, id, { enabled }))}
                 onField={(id, patch) => setCast((cur) => setCastField(cur, id, patch))}
@@ -1011,7 +1080,7 @@ export default function DirectorConsolePage() {
                 voiceNote={voiceNote}
               />
               </>
-            }
+            )}
           />
           <ShotStage
             fetchBlocking={projectId != null ? () => fetchBlockingClips(projectId) : undefined}
@@ -1041,6 +1110,9 @@ export default function DirectorConsolePage() {
             onSeedToggle={(id) => setSeeds((cur) => { if (cur[id] !== undefined) { const { [id]: _drop, ...rest } = cur; void _drop; return rest } return { ...cur, [id]: randomSeed() } })}
             onSeed={(id, seed) => setSeeds((cur) => ({ ...cur, [id]: seed }))}
             musicVideo={outputMode === 'mv'}
+            onMvShotType={outputMode === 'mv' ? onMvShotType : undefined}
+            onSliceVocal={outputMode === 'mv' ? runSliceVocal : undefined}
+            mvSliceNote={mvSliceNote}
             confirmed={confirmedShots}
             onConfirm={(id) => setConfirmedShots((cur) => ({ ...cur, [id]: !cur[id] }))}
             onRegen={runRegen}

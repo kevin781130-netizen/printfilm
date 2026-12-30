@@ -63,12 +63,28 @@ type Props = {
   onLipsync?: (id: string) => void
   /** W4219 漫劇 P4：既有素材目錄載入函式（僅在有傳入時顯示按鈕；點擊才打）。 */
   fetchLibraryAssets?: () => Promise<MediaLibraryItem[]>
+  /** W4237 MV V2：鏡卡二元切換（🎤 歌手對唱／🎬 視覺空鏡）與「切入此段原曲對嘴」。 */
+  onMvShotType?: (id: string, shotType: 'singing' | 'broll') => void
+  onSliceVocal?: (id: string) => void
+  /** W4237 MV V2：切片結果回饋（單鏡）。 */
+  mvSliceNote?: { id: string; text: string; error: boolean } | null
+}
+
+const MV_SECTION_LABELS: Record<string, string> = { intro: '前奏', verse: '主歌', chorus: '副歌', outro: '尾奏' }
+const MV_ENERGY_LABELS: Record<string, string> = { low: '低能量', medium: '中能量', high: '高能' }
+
+/** 秒數 → `mm:ss.d` 時間碼（如 4 → 00:04.0）。 */
+const mvTimecode = (sec: number) => {
+  const value = Math.max(0, Number.isFinite(sec) ? sec : 0)
+  const m = Math.floor(value / 60)
+  const s = value - m * 60
+  return `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`
 }
 
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, voiceInfo, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName, onLipsync, fetchLibraryAssets }: Props) {
+export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, voiceInfo, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName, onLipsync, fetchLibraryAssets, onMvShotType, onSliceVocal, mvSliceNote }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
@@ -105,6 +121,25 @@ export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, sho
                 <Trash2 size={16} aria-hidden />
               </button>
             </div>
+            {musicVideo && onMvShotType && (() => {
+              const activeBy = shot.mv ? shot.mv.shotType : 'broll'
+              return (
+                <div className="dc-mv-card-mode" data-testid="mv-card-mode">
+                  {shot.mv && <>
+                    <span className="dc-mv-timecode" data-testid="mv-timecode">{mvTimecode(shot.mv.startSec)} – {mvTimecode(shot.mv.endSec)}</span>
+                    <span className="dc-mv-capsule" data-testid="mv-section-capsule">{MV_SECTION_LABELS[shot.mv.section] ?? shot.mv.section} · {MV_ENERGY_LABELS[shot.mv.energy] ?? shot.mv.energy}</span>
+                  </>}
+                  <button type="button" className={activeBy === 'singing' ? 'dc-chip is-active' : 'dc-chip'} aria-pressed={activeBy === 'singing'}
+                    data-testid="mv-toggle-singing" onClick={() => onMvShotType(shot.id, 'singing')}>🎤 歌手對唱</button>
+                  <button type="button" className={activeBy === 'broll' ? 'dc-chip is-active' : 'dc-chip'} aria-pressed={activeBy === 'broll'}
+                    data-testid="mv-toggle-broll" onClick={() => onMvShotType(shot.id, 'broll')}>🎬 視覺空鏡</button>
+                  {activeBy === 'singing' && onSliceVocal && shot.mv && (
+                    <button type="button" className="dc-chip" data-testid="mv-slice-vocal" onClick={() => onSliceVocal(shot.id)}>切入此段原曲對嘴</button>
+                  )}
+                  {mvSliceNote?.id === shot.id && <small className={mvSliceNote.error ? 'dc-note is-error' : 'dc-note'} role="status" data-testid="mv-slice-note">{mvSliceNote.text}</small>}
+                </div>
+              )
+            })()}
             {shot.videoUrl && <video className="dc-shot-video" src={shot.videoUrl} controls preload="metadata" aria-label={`鏡 ${shot.shot_no} 成果預覽`} />}
             <div className="dc-sec-head"><span>畫面腳本</span>
               {shot.shot_no > 1 && <label className="dc-inherit"><input type="checkbox" data-testid="inherit-prev" checked={!!inherit[shot.id]} onChange={() => onInherit(shot.id)} /> 繼承上鏡尾幀</label>}
