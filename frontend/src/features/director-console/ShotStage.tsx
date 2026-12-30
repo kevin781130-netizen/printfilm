@@ -1,3 +1,5 @@
+import type { PickDirectorFile } from './LocalFile'
+import { OUTPUT_MODES, type OutputMode } from '../../lib/directorWorkflow'
 import { Plus, Trash2 } from 'lucide-react'
 import type { DirectorShot } from '../../lib/directorConsole'
 import {
@@ -9,6 +11,8 @@ import ShotMediaStrip, { type MediaSuggestion } from './ShotMediaStrip'
 type GrammarPatch = Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>
 
 type Props = {
+  pick: PickDirectorFile
+  mode: OutputMode
   shots: DirectorShot[]
   media: ShotMediaMap
   beats: BeatTable
@@ -25,7 +29,8 @@ type Props = {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, suggestions }: Props) {
+export default function ShotStage({ shots, media, beats, onGrammar, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, suggestions, pick, mode }: Props) {
+  const { minSec, maxSec } = OUTPUT_MODES[mode]
   const beatReady = beats.status === 'ready'
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
@@ -42,7 +47,7 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
                 <strong>#{String(shot.shot_no).padStart(2, '0')}</strong>
               </label>
               <label className="dc-card-sec">
-                <input type="number" min={2} max={15} step={0.5} value={shot.durationSec} aria-label={`鏡 ${shot.shot_no} 秒數`} onChange={(e) => onDuration(shot.id, Math.min(15, Math.max(2, Number(e.target.value) || 5)))} />
+                <input type="number" min={minSec} max={maxSec} step={0.5} value={shot.durationSec} aria-label={`鏡 ${shot.shot_no} 秒數`} onChange={(e) => onDuration(shot.id, Math.min(maxSec, Math.max(minSec, Number(e.target.value) || 5)))} />
                 <span>秒</span>
               </label>
               <button type="button" className="dc-icon-btn" aria-label={`刪除鏡頭 ${shot.shot_no}`} data-testid="remove-shot" onClick={() => onRemove(shot.id)}>
@@ -51,6 +56,7 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
             </div>
             {shot.videoUrl && <video className="dc-shot-video" src={shot.videoUrl} controls preload="metadata" aria-label={`鏡 ${shot.shot_no} 成果預覽`} />}
             <textarea className="dc-card-text" rows={2} value={shot.narration} aria-label={`鏡 ${shot.shot_no} 畫面描述`} onChange={(e) => onNarration(shot.id, e.target.value)} />
+            <ShotMediaStrip pick={pick} shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} suggestions={suggestions} />
             <div className="dc-caps" aria-label={`鏡頭 ${shot.shot_no} 鏡位參數`}>
               <label className={isAuto(shot, 'shotSize') ? 'dc-cap is-prefill' : 'dc-cap'}>
                 <span>鏡頭大小</span>
@@ -81,7 +87,7 @@ export default function ShotStage({ shots, media, beats, onGrammar, onDuration, 
                 </select>
               </label>
             </div>
-            <ShotMediaStrip shotNo={shot.shot_no} items={media[shot.id] ?? []} onChange={(items) => onMedia(shot.id, items)} suggestions={suggestions} />
+
           </li>
         ))}
         <li className="dc-shot-add">

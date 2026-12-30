@@ -1,3 +1,5 @@
+import { EpisodeSidebar, MusicWorkbench } from './DirectorV3Panels'
+import { acceptDirectorFile } from './LocalFile'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import AppShell from '../../components/layout/AppShell'
@@ -185,12 +187,13 @@ export default function DirectorConsolePage() {
     return () => { cancelled = true }
   }, [projectId, tryStatusShots])
   const progress = progressFromStatus(shots, dirStatus)
+  const pickFile = (file: File) => acceptDirectorFile(projectId, file)
   const runAssemble = () => {
     if (projectId == null) return
     const expected = shots.filter((s) => s.selected).map((s) => s.shot_no)
     setBarOpen(true)
     setAssembleStatus('loading')
-    assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, no_subtitles: noSubtitles, audio_mode: audioMode, ...(musicUrl.trim() ? { music_url: musicUrl.trim() } : {}) })
+    assembleDirector({ project_id: projectId, mode: outputMode, expected_shots: expected, no_subtitles: noSubtitles, audio_mode: audioMode, ...(musicUrl.startsWith('/static/') ? { music_url: musicUrl.trim() } : {}) })
       .then(() => fetchDirectorStatus(projectId))
       .then((v) => { setDirStatus(v); setAssembleStatus('done') })
       .catch(() => setAssembleStatus('failed'))
@@ -202,7 +205,7 @@ export default function DirectorConsolePage() {
           shots, mode: outputMode, refCap,
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
-          characterRefs: castUrls, extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
+          characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
         })
       : null
     if (!req) { setPlanStatus('failed'); return }
@@ -212,6 +215,8 @@ export default function DirectorConsolePage() {
   }
   const changeMode = (mode: OutputMode) => {
     setOutputMode(mode)
+    setAudioModeRaw(null)
+    setShots((current) => applyModeRhythm(current, mode))
     try { localStorage.setItem(`pf-output-mode:${projectId}`, mode) } catch { /* ignore */ }
   }
   const changeRefCap = (cap: number) => {
@@ -425,7 +430,7 @@ export default function DirectorConsolePage() {
   const patchShot = (id: string, patch: Partial<DirectorShot>) => editShots(shots.map((row) => (row.id === id ? { ...row, ...patch } : row)))
   const onGrammar = (id: string, patch: Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>) =>
     editShots(shots.map((row) => (row.id === id ? { ...markManual(row, Object.keys(patch)), ...patch } : row)))
-  const onAddShot = () => syncScript(addShot(shots))
+  const onAddShot = () => syncScript(applyModeRhythm(addShot(shots), outputMode))
   const onRemoveShot = (id: string) => {
     syncScript(removeShot(shots, id))
     setShotMedia((cur) => { const { [id]: _drop, ...rest } = cur; void _drop; return rest })
@@ -540,6 +545,7 @@ export default function DirectorConsolePage() {
           </div>
         </header>
 
+        <div className="dc-v3-grid">
         <main className="dc-body" aria-label="導演工作台">
           {modelOpen && <ModelSettingsPanel overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} />}
           <section className="pf-card dc-adv-panel" aria-label="進階設定" hidden={!advOpen} data-testid="advanced-panel">
@@ -566,7 +572,10 @@ export default function DirectorConsolePage() {
             <CastLockPanel refCap={refCap} onRefCap={changeRefCap} refmod={refmod} onRefmod={setRefmod} lockedRefCount={castUrls.length} />
             <BeatTablePanel beats={beats} shots={shots} />
           </section>
+          {outputMode === 'mv' ? <MusicWorkbench key={projectId} url={musicUrl} onUrl={setMusicUrl} pick={pickFile} />
+            : <section className="dc-v3-mode pf-card"><h2>劇情與對話</h2><p>角色鎖臉最多三位 · 每鏡 5–15 秒</p></section>}
           <PrepDrawer
+            musicVideo={outputMode === "mv"}
             open={prepOpen}
             onToggle={() => setPrepOpen((v) => !v)}
             summary={prepSummary}
@@ -582,6 +591,8 @@ export default function DirectorConsolePage() {
             onConfirm={() => { setShotsConfirmedFp(shotsFingerprint(shots)); setPrepOpen(false) }}
             cast={
               <CastRow
+                pick={pickFile}
+                singer={outputMode === "mv"}
                 cast={cast}
                 onToggle={(id, enabled) => setCast((cur) => setCastField(cur, id, { enabled }))}
                 onField={(id, patch) => setCast((cur) => setCastField(cur, id, patch))}
@@ -591,6 +602,8 @@ export default function DirectorConsolePage() {
             }
           />
           <ShotStage
+            pick={pickFile}
+            mode={outputMode}
             shots={shots}
             media={shotMedia}
             beats={beats}
@@ -604,8 +617,13 @@ export default function DirectorConsolePage() {
             suggestions={suggestions}
           />
         </main>
+        <EpisodeSidebar key={`${projectId}:${outputMode}`} status={dirStatus} mode={outputMode} projectId={projectId} />
+        </div>
 
         <GlobalBar
+          pick={pickFile}
+          voice={voice}
+          onVoice={setVoice}
           mode={outputMode}
           noSubtitles={noSubtitles}
           onNoSubtitles={setNoSubtitles}
@@ -620,7 +638,7 @@ export default function DirectorConsolePage() {
           planStatus={planStatus}
           onAssemble={runAssemble}
           assembleStatus={assembleStatus}
-          canAssemble={shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
+          canAssemble={!musicUrl.startsWith("blob:") && shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
           expanded={barOpen}
           onToggleExpanded={() => setBarOpen((v) => !v)}
         >

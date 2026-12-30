@@ -4,7 +4,7 @@ import { mergeParsedShots } from './shotMedia.ts'
 import type { BeatTable } from './shotGrammar.ts'
 
 export const MAX_CAST = 3
-export type CastSlot = { id: string; name: string; head: string; sheet: string; enabled: boolean }
+export type CastSlot = { id: string; name: string; head: string; sheet: string; enabled: boolean; voice?: string }
 
 const okUrl = (u: unknown): u is string => typeof u === 'string' && u.startsWith('/static/')
 
@@ -43,15 +43,15 @@ export function setCastField(cur: readonly CastSlot[], id: string, patch: Partia
   return cur.map((c) => {
     if (c.id !== id) return c
     const next = { ...c, ...patch }
-    if (patch.head !== undefined && patch.head !== '' && !okUrl(patch.head)) next.head = c.head
-    if (patch.sheet !== undefined && patch.sheet !== '' && !okUrl(patch.sheet)) next.sheet = c.sheet
+    if (patch.head !== undefined && patch.head !== '' && !(patch.head.startsWith('blob:') || okUrl(patch.head))) next.head = c.head
+    if (patch.sheet !== undefined && patch.sheet !== '' && !(patch.sheet.startsWith('blob:') || okUrl(patch.sheet))) next.sheet = c.sheet
     return next
   })
 }
 
 /** 依勾選角色展開鎖臉圖：每位先頭肩、再三視圖；2／4／6 張。 */
 export function castRefUrls(cast: readonly CastSlot[]): string[] {
-  return [...new Set(cast.filter((c) => c.enabled).flatMap((c) => [c.head, c.sheet]).filter(okUrl))]
+  return [...new Set(cast.filter((c) => c.enabled).flatMap((c) => [c.head, c.sheet]).filter(u => u.startsWith('blob:') || okUrl(u)))]
 }
 
 /** 《深夜便利店》5 鏡示範腳本（具象劇情＋景別／運鏡關鍵字，讓自動預填立刻看得出效果）。 */
