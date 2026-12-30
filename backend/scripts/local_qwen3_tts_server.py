@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import io
 import os
+import random
 import shutil
 import subprocess
 import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -40,6 +42,16 @@ class Engine(Protocol):
     def loaded(self) -> bool: ...
     def synthesize(self, text: str, voice: str, language: str, instruct: str | None = None) -> tuple[Any, int]: ...
     def release_if_idle(self) -> None: ...
+
+
+def _seed_speaker(voice: str) -> None:
+    import torch
+
+    seed = zlib.crc32(voice.encode("utf-8")) & 0x7FFFFFFF
+    random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 
 class QwenEngine:
@@ -86,10 +98,12 @@ class QwenEngine:
             self._last_used = time.monotonic()
             kwargs: dict[str, Any] = {"text": text, "language": language, "speaker": voice}
             instruct_arg = str(instruct).strip() if instruct else ""
+            _seed_speaker(voice)
             if instruct_arg:
                 try:
                     wavs, sr = self._model.generate_custom_voice(instruct=instruct_arg, **kwargs)
                 except TypeError:
+                    _seed_speaker(voice)
                     wavs, sr = self._model.generate_custom_voice(**kwargs)
             else:
                 wavs, sr = self._model.generate_custom_voice(**kwargs)

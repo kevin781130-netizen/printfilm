@@ -343,3 +343,37 @@ def test_original_preserves_last_video_with_short_audio(tmp_path):
     )
     asm.assemble([(1, first), (2, last)], out, music=None, role="bed", ffmpeg=FFMPEG, audio_mode="original")
     assert asm._video_duration(FFMPEG, out) == pytest.approx(3, abs=0.05)
+
+
+@need_ffmpeg
+def test_original_replaces_model_voices_and_preserves_empty_shot(tmp_path):
+    import array
+    import sys
+
+    audio = tmp_path / "audio"
+    audio.mkdir()
+    clips = []
+    for number, frequency in enumerate((220, 880, 660), start=1):
+        video = tmp_path / f"shot_{number:03d}.mp4"
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=24:d=1",
+                        "-f", "lavfi", "-i", f"sine=f={frequency}:d=1",
+                        "-c:v", "libx264", "-c:a", "aac", str(video)], check=True, capture_output=True)
+        clips.append((number, video))
+    for name, frequency in (("shot_001_role2", 550), ("shot_001_role1", 440), ("shot_002_role1", 440)):
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", f"sine=f={frequency}:d=0.25",
+                        str(audio / f"{name}.wav")], check=True, capture_output=True)
+    out = tmp_path / "assembled.mp4"
+    asm.assemble(clips, out, music=None, role="bed", ffmpeg=FFMPEG, audio_mode="original")
+    assert asm._video_duration(FFMPEG, out) == pytest.approx(3, abs=0.04)
+    decoded = subprocess.run([FFMPEG, "-v", "error", "-i", str(out), "-vn",
+                              "-ar", "8000", "-ac", "1", "-f", "s16le", "pipe:1"],
+                             check=True, capture_output=True)
+    samples = array.array("h", decoded.stdout)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    for at, expected in ((0.06, 440), (0.31, 550), (1.06, 440), (2.06, 660)):
+        start = round(at * 8000)
+        segment = samples[start:start + 800]
+        crossing_count = sum(a <= 0 < b for a, b in zip(segment, segment[1:]))
+        assert crossing_count * 10 == pytest.approx(expected, abs=15)
+    assert max(map(abs, samples[5200:6000])) < 80
