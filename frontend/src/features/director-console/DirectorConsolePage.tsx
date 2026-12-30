@@ -64,6 +64,9 @@ import { applyCameraChoice, applyGeneratedCharacter, blockoutFollowedFields, cam
 import SceneBible from './SceneBible'
 import { emptyScenes, placeSceneMedia, sameMedia, sceneSlotsOf, scenesFromStatus, type SceneSlot, type ShotScene } from '../../lib/directorV10'
 import { AUTOSAVE_MS, SAVE_LABELS, buildWorkspaceSnapshot, parseWorkspace, withStatusVideos, type RestoredWorkspace, type SaveState } from '../../lib/directorV11'
+import ActorLibrary from './ActorLibrary'
+import { fetchBatchStatus, fetchBlockingClips, saveActor, startBatchRender } from '../../api/directorAbsorb'
+import { BATCH_POLL_MS, applyActorToCast, applyBatchResults, batchNote, buildBatchRenderBody, isBatchFinal, type BatchJob } from '../../lib/directorV12'
 import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
@@ -228,6 +231,37 @@ export default function DirectorConsolePage() {
   }, [projectId, tryStatusShots])
   const progress = progressFromStatus(shots, dirStatus)
   const pickFile = (file: File) => acceptDirectorFile(projectId, file)
+  // ───── W4184：長劇背景批次出片（GPU 確認 → batch-render → 每 2 秒輪詢 batch-status，逐鏡回填，完成或失敗即停）─────
+  const [batch, setBatch] = useState<{ busy: boolean; text: string; error: boolean } | null>(null)
+  const batchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopBatch = () => { if (batchTimer.current) clearTimeout(batchTimer.current); batchTimer.current = null }
+  useEffect(() => { stopBatch(); setBatch(null); return stopBatch }, [projectId])
+  const runBatch = () => {
+    if (projectId == null || batch?.busy) return
+    const body = buildBatchRenderBody(planRequestFor(shots))
+    if (!body) { setBatch({ busy: false, text: '沒有可用的影片模型，無法批次出片。', error: true }); return }
+    if (!window.confirm(`背景批次出片會依序使用 GPU 生成 ${body.shots.length} 鏡，確定嗎？`)) return
+    const pid = projectId
+    const show = (job: BatchJob) => {
+      setShots((cur) => applyBatchResults(cur, job.results))
+      setBatch({ busy: !isBatchFinal(job), text: batchNote(job), error: job.status === 'failed' })
+    }
+    const poll = (jobId: string) => {
+      batchTimer.current = setTimeout(() => {
+        fetchBatchStatus(jobId)
+          .then((job) => {
+            show(job)
+            if (isBatchFinal(job)) { batchTimer.current = null; void fetchDirectorStatus(pid).then(setDirStatus).catch(() => undefined) }
+            else poll(jobId)
+          })
+          .catch(() => { batchTimer.current = null; setBatch({ busy: false, text: '批次進度查詢失敗，請稍後到成品區確認。', error: true }) })
+      }, BATCH_POLL_MS)
+    }
+    setBatch({ busy: true, text: '批次出片排隊中…', error: false })
+    startBatchRender(pid, body)
+      .then((job) => { show(job); if (!isBatchFinal(job)) poll(job.job_id) })
+      .catch((e) => setBatch({ busy: false, text: `批次出片失敗：${(e as Error)?.message || '請稍後再試'}`, error: true }))
+  }
   const runAssemble = () => {
     if (projectId == null) return
     const expected = shots.filter((s) => s.selected).map((s) => s.shot_no)
@@ -868,6 +902,7 @@ export default function DirectorConsolePage() {
             cast={
               <>
               {outputMode !== 'mv' && <CharGen projectId={projectId} pick={pickFile} onDone={(g) => setCast((cur) => applyGeneratedCharacter(cur, g))} />}
+              <ActorLibrary onUse={(a, slot) => setCast((cur) => applyActorToCast(cur, a, slot))} />
               <CastRow
                 pick={pickFile}
                 singer={outputMode === "mv"}
@@ -877,11 +912,13 @@ export default function DirectorConsolePage() {
                 onAdd={() => setCast((cur) => addCast(cur))}
                 onRemove={(id) => setCast((cur) => removeCast(cur, id))}
                 preview={preview}
+                onSaveActor={saveActor}
               />
               </>
             }
           />
           <ShotStage
+            fetchBlocking={projectId != null ? () => fetchBlockingClips(projectId) : undefined}
             pick={pickFile}
             mode={outputMode}
             shots={shots}
@@ -929,6 +966,10 @@ export default function DirectorConsolePage() {
           onMusicUrl={(url) => { setMusicUrl(url); if (!url) setMusicName('') }}
           musicName={musicName}
           onAssemble={runAssemble}
+          onBatch={projectId != null && shots.some((s) => s.selected) ? runBatch : undefined}
+          batchBusy={batch?.busy}
+          batchNote={batch?.text}
+          batchError={batch?.error}
           assembleStatus={assembleStatus}
           canAssemble={!musicUrl.startsWith("blob:") && shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}
           expanded={barOpen}

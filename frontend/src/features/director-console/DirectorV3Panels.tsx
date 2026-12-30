@@ -1,17 +1,29 @@
 import { useRef, useState } from 'react'
 import LocalFile, { type PickDirectorFile } from './LocalFile'
 import { episodeRows, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
+import { analyzeMvAudio, exportMaster } from '../../api/directorAbsorb'
+import { exportErrorText, mvNote, type ExportMaster } from '../../lib/directorV12'
 
 export function MusicWorkbench({ url, onUrl, pick }: { url: string; onUrl: (url: string) => void; pick: PickDirectorFile }) {
   const [bpm, setBpm] = useState(120)
   const player = useRef<HTMLAudioElement>(null)
   const [marks, setMarks] = useState<Record<string, number>>({})
+  // W4184：主音軌已上傳（/static）才能自動偵測節拍，回填 BPM 與四段起點。
+  const [beat, setBeat] = useState<{ busy: boolean; text: string; error: boolean } | null>(null)
+  const detect = () => {
+    setBeat({ busy: true, text: '偵測中…', error: false })
+    analyzeMvAudio(url, bpm)
+      .then((a) => { setBpm(a.bpm); setMarks((cur) => ({ ...cur, ...a.sections })); setBeat({ busy: false, text: mvNote(a), error: false }) })
+      .catch((e) => setBeat({ busy: false, text: `節拍偵測失敗：${(e as Error)?.message || '請稍後再試'}`, error: true }))
+  }
   return <section className="dc-v3-mode pf-card" data-testid="mv-workbench">
     <h2>音樂主導 · MV 節拍規劃</h2>
     <div className="dc-mv-controls">
       <LocalFile kind="audio" label="上傳歌曲／主音軌" pick={pick} onUrl={onUrl} />
       <label>BPM <input type="number" min={30} max={300} value={bpm || ''} onChange={e => setBpm(Number(e.target.value))} /></label>
       {bpm >= 30 && bpm <= 300 && <span>每拍 {(60 / bpm).toFixed(2)} 秒</span>}
+      {url.startsWith('/static/') && <button type="button" className="dc-chip" data-testid="mv-analyze" disabled={beat?.busy} onClick={detect}>自動偵測節拍</button>}
+      {beat && !beat.busy && <small className={beat.error ? 'dc-note is-error' : 'dc-note'} role="status" data-testid="mv-analyze-note">{beat.text}</small>}
     </div>
     <label>MV 風格 <input placeholder="例如：霓虹夜景、冷色調" /></label>
     {url && <audio ref={player} controls src={url} preload="metadata" />}
@@ -31,6 +43,7 @@ export function MusicWorkbench({ url, onUrl, pick }: { url: string; onUrl: (url:
 export function EpisodeSidebar({ status, mode, projectId }: { status: DirectorStatus | null; mode: OutputMode; projectId: number | null }) {
   const [expanded, setExpanded] = useState(true)
   const [selected, setSelected] = useState<number | null>(null)
+  const [exp, setExp] = useState<{ busy: boolean; result?: ExportMaster; error?: string } | null>(null)
   const key = `pf-code-director-drafts:${projectId}:${mode}`
   const [drafts, setDrafts] = useState<number[]>(() => {
     try {
@@ -49,7 +62,13 @@ export function EpisodeSidebar({ status, mode, projectId }: { status: DirectorSt
         {mode === 'mv' ? `版本 ${row.number}` : `第${({1:'一',2:'二',3:'三'} as Record<number,string>)[row.number] ?? row.number}集`}
       </button>)}</nav>
       {current?.url ? <><video controls src={current.url} preload="metadata" aria-label="成品影片" />
-        <a href={current.url} download>下載成品</a></> : <p>{current ? '本機草稿，尚無成品。' : '目前沒有成品。'}</p>}
+        <span className="dc-episode-dl"><a href={current.url} download>下載成品</a>
+          {projectId != null && <button type="button" className="dc-chip" data-testid="export-master" disabled={exp?.busy} onClick={() => {
+            setExp({ busy: true })
+            exportMaster(projectId).then((r) => setExp({ busy: false, result: r })).catch((e) => setExp({ busy: false, error: exportErrorText(e) }))
+          }}>{exp?.busy ? '匯出中…' : '匯出母帶交接包'}</button>}</span>
+        {exp?.error && <small className="dc-note is-error" role="status" data-testid="export-note">{exp.error}</small>}
+        {exp?.result && <span className="dc-export-links" data-testid="export-links"><a href={exp.result.master} download>母帶 MP4</a><a href={exp.result.handoff} download>cutpilot_handoff.json</a></span>}</> : <p>{current ? '本機草稿，尚無成品。' : '目前沒有成品。'}</p>}
       <button type="button" onClick={() => {
         const next = Math.max(0, ...rows.map(row => row.number)) + 1
         const updated = [...drafts, next]

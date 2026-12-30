@@ -3,6 +3,8 @@ import LocalFile, { type PickDirectorFile } from './LocalFile'
 import { Plus, Square, Volume2, X } from 'lucide-react'
 import type { VoicePreview } from './useVoicePreview'
 import { MAX_CAST, type CastSlot } from '../../lib/castSlots'
+import { useState } from 'react'
+import { actorBodyFromCast, type Actor } from '../../lib/directorV12'
 
 type Props = {
   singer?: boolean
@@ -13,6 +15,8 @@ type Props = {
   onAdd: () => void
   onRemove: (id: string) => void
   preview?: VoicePreview
+  /** W4184：有名稱＋頭肩＋三視圖（/static）的角色卡可存進跨專案演員庫。 */
+  onSaveActor?: (body: Omit<Actor, 'id'>) => Promise<unknown>
 }
 
 function Slot({ label, url, onUrl, pick }: { label: string; url: string; onUrl: (v: string) => void; pick: PickDirectorFile }) {
@@ -28,7 +32,8 @@ function Slot({ label, url, onUrl, pick }: { label: string; url: string; onUrl: 
 }
 
 /** 最多 3 位角色：每位「頭肩鎖臉＋全身三視圖」2 張縮圖，可勾選是否參與一鍵貼合。 */
-export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick, singer, preview }: Props) {
+export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick, singer, preview, onSaveActor }: Props) {
+  const [saved, setSaved] = useState<Record<string, string>>({})
   return (
     <div className="dc-cast-row" data-testid="cast-row">
       {cast.map((c, idx) => (
@@ -51,6 +56,17 @@ export default function CastRow({ cast, onToggle, onField, onAdd, onRemove, pick
               {preview.playing === c.id ? <><Square size={13} aria-hidden /> 停止</> : <><Volume2 size={14} aria-hidden /> 試聽</>}
             </button>}
           </div>}
+          {onSaveActor && (() => {
+            const body = actorBodyFromCast(c, castVoice(c.voice, idx + 1))
+            if (!body) return null
+            return <div className="dc-cast-save">
+              <button type="button" className="dc-mini-btn" data-testid="save-actor" disabled={saved[c.id] === '儲存中…'} onClick={() => {
+                setSaved((cur) => ({ ...cur, [c.id]: '儲存中…' }))
+                onSaveActor(body).then(() => setSaved((cur) => ({ ...cur, [c.id]: '已存進演員庫' }))).catch(() => setSaved((cur) => ({ ...cur, [c.id]: '存檔失敗' })))
+              }}>存進演員庫</button>
+              {saved[c.id] && saved[c.id] !== '儲存中…' && <small className={saved[c.id] === '存檔失敗' ? 'dc-note is-error' : 'dc-note'}>{saved[c.id]}</small>}
+            </div>
+          })()}
         </div>
       ))}
       {cast.length < MAX_CAST && (
