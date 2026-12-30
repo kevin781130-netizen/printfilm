@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import threading
 import uuid
@@ -44,7 +45,8 @@ class LipsyncShotIn(BaseModel):
 async def lipsync_shot(project_id: int, body: LipsyncShotIn, user: Any = Depends(get_current_user),
                        db: AsyncSession = Depends(get_db)):
     """真實導演台單鏡對嘴精修：驗 owner＋confirm_gpu，讀 shot_NNN.mp4 與 audio/shot_NNN_role*.wav，
-    呼叫可注入 _LIPSYNC_RUNNER 寫回 shot_NNN.mp4；未裝 runner 回 503 中文提示（不假裝成功）。"""
+    呼叫可注入 _LIPSYNC_RUNNER；W4205：無台詞 wav 直接回 400；runner 結果須存在且非空，
+    驗證後才原子覆寫成片（失敗不留半套）；未裝 runner 回 503 中文提示（不假裝成功）。"""
     await workflow._authorize(user, db, project_id)
     if not body.confirm_gpu:
         raise HTTPException(400, "對嘴精修需要 confirm_gpu=true")
@@ -52,17 +54,28 @@ async def lipsync_shot(project_id: int, body: LipsyncShotIn, user: Any = Depends
     video = director_state.resolve_shot_path(root, project_id, body.shot_no)
     if not video.is_file():
         raise HTTPException(409, f"鏡 {body.shot_no} 尚未有成片，無法對嘴精修。")
-    if _LIPSYNC_RUNNER is None:
-        raise HTTPException(503, "對嘴精修服務尚未接線（未安裝 runner）；請稍後再試或聯絡管理員。")
     audio_dir = director_state.project_dir(root, project_id) / "audio"
     audios = sorted(audio_dir.glob(f"shot_{body.shot_no:03d}_role*.wav"))
+    if not audios:
+        raise HTTPException(400, f"鏡 {body.shot_no} 沒有任何台詞語音（audio/shot_{body.shot_no:03d}_role*.wav 為空），無法對嘴精修。")
+    if _LIPSYNC_RUNNER is None:
+        raise HTTPException(503, "對嘴精修服務尚未接線（未安裝 runner）；請稍後再試或聯絡管理員。")
     try:
-        refined = await run_in_threadpool(_LIPSYNC_RUNNER, video, audios)
+        refined = Path(await run_in_threadpool(_LIPSYNC_RUNNER, video, audios))
     except Exception:
         logger.exception("Lipsync shot %s of project %s failed", body.shot_no, project_id)
         raise HTTPException(502, "對嘴精修處理失敗。") from None
-    if not Path(refined).is_file():
-        raise HTTPException(502, "對嘴精修沒有寫回成片。")
+    if not refined.is_file() or refined.stat().st_size == 0:
+        raise HTTPException(502, "對嘴精修結果不存在或為空，成片未被覆寫。")
+    staged = video.with_name(video.name + ".lipsync.tmp")
+    try:
+        shutil.copyfile(refined, staged)
+        os.replace(staged, video)
+    except OSError:
+        logger.exception("Lipsync shot %s of project %s publish failed", body.shot_no, project_id)
+        raise HTTPException(502, "對嘴精修寫回成片失敗。") from None
+    finally:
+        staged.unlink(missing_ok=True)
     return {"shot_no": body.shot_no, "audio_count": len(audios),
             "url": f"{director_state._URL.format(pid=int(project_id))}/shot_{body.shot_no:03d}.mp4"}
 

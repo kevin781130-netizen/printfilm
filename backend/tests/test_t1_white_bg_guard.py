@@ -43,6 +43,27 @@ def test_marker_without_any_image_ref_does_not_trigger():
     assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
 
 
+def test_ref_cap_cutting_scene_image_does_not_trigger():
+    """W4205 反例：ref_cap=1 把尾端場景圖裁掉 → 不加防白底負向詞與場景鎖定句。"""
+    plan = t.build_shot_request(
+        _shot(character_refs=["c1.png"], refs=["scene.png"], has_scene_ref=True),
+        mode="short_drama", ref_cap=1,
+    )
+    assert "white background" not in plan.body.get("negative_prompt", "")
+    assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
+    assert plan.dropped_refs == 1
+
+
+def test_ref_cap_keeping_scene_image_triggers():
+    """W4205：ref_cap=2 保留尾端場景圖 → 正常觸發護欄。"""
+    plan = t.build_shot_request(
+        _shot(character_refs=["c1.png"], refs=["scene.png"], has_scene_ref=True),
+        mode="short_drama", ref_cap=2,
+    )
+    assert "white background" in plan.body.get("negative_prompt", "")
+    assert "嚴禁純白或灰白素底背景" in plan.body["prompt"]
+
+
 def test_merge_negative_dedupes_no_subtitles_and_white_bg():
     """防白底詞與防字幕詞安全合併：去重、不重複 token。"""
     plan = t.build_shot_request(_shot(character_refs=["c1.png"], refs=["scene.png"], has_scene_ref=True), mode="short_drama")

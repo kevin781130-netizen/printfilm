@@ -53,7 +53,7 @@ def test_lipsync_shot_requires_confirm_gpu(client, tmp_path):
 
 
 def test_lipsync_shot_without_runner_returns_503_chinese(client, tmp_path):
-    _make_shot(tmp_path)
+    _make_shot(tmp_path, with_audio=True)
     r = client.post(URL, json={"shot_no": 1, "confirm_gpu": True})
     assert r.status_code == 503
     assert "對嘴精修" in r.text and "runner" in r.text
@@ -63,6 +63,14 @@ def test_lipsync_shot_missing_video_returns_409(client, tmp_path):
     r = client.post(URL, json={"shot_no": 9, "confirm_gpu": True})
     assert r.status_code == 409
     assert "成片" in r.text
+
+
+def test_lipsync_shot_without_dialogue_audio_returns_400(client, tmp_path):
+    """W4205：該鏡沒有任何台詞 wav（audio/shot_NNN_role*.wav 為空）→ 直接回 400 中文提示。"""
+    _make_shot(tmp_path)  # 有成片但無音訊
+    r = client.post(URL, json={"shot_no": 1, "confirm_gpu": True})
+    assert r.status_code == 400
+    assert "台詞" in r.text
 
 
 def test_lipsync_shot_with_runner_writes_back_and_returns_url(client, tmp_path, monkeypatch):
@@ -85,7 +93,7 @@ def test_lipsync_shot_with_runner_writes_back_and_returns_url(client, tmp_path, 
 
 
 def test_lipsync_shot_runner_failure_returns_502(client, tmp_path, monkeypatch):
-    _make_shot(tmp_path)
+    _make_shot(tmp_path, with_audio=True)
 
     def runner(v, audios):
         raise RuntimeError("boom")
@@ -94,3 +102,51 @@ def test_lipsync_shot_runner_failure_returns_502(client, tmp_path, monkeypatch):
     r = client.post(URL, json={"shot_no": 1, "confirm_gpu": True})
     assert r.status_code == 502
     assert "對嘴精修" in r.text
+
+
+def test_lipsync_shot_runner_missing_output_returns_502_keeps_old_video(client, tmp_path, monkeypatch):
+    """W4205：runner 回傳的檔案不存在 → 502 fail-closed，舊成片完全不被覆寫。"""
+    video = _make_shot(tmp_path, with_audio=True)
+    old = video.read_bytes()
+
+    def runner(v, audios):
+        return v.with_name("does-not-exist.mp4")
+
+    monkeypatch.setattr(absorb, "_LIPSYNC_RUNNER", runner)
+    r = client.post(URL, json={"shot_no": 1, "confirm_gpu": True})
+    assert r.status_code == 502
+    assert "對嘴精修" in r.text
+    assert video.read_bytes() == old
+
+
+def test_lipsync_shot_runner_empty_output_returns_502_keeps_old_video(client, tmp_path, monkeypatch):
+    """W4205：runner 回傳空檔 → 502 fail-closed，舊成片完全不被覆寫。"""
+    video = _make_shot(tmp_path, with_audio=True)
+    old = video.read_bytes()
+
+    def runner(v, audios):
+        out = v.with_name("empty-out.mp4")
+        out.write_bytes(b"")
+        return out
+
+    monkeypatch.setattr(absorb, "_LIPSYNC_RUNNER", runner)
+    r = client.post(URL, json={"shot_no": 1, "confirm_gpu": True})
+    assert r.status_code == 502
+    assert video.read_bytes() == old
+
+
+def test_lipsync_shot_runner_separate_file_published_atomically(client, tmp_path, monkeypatch):
+    """W4205：runner 寫到另一檔案 → 驗證非空後原子覆寫成片，且不留暫存殘檔。"""
+    video = _make_shot(tmp_path, with_audio=True)
+
+    def runner(v, audios):
+        out = v.with_name("refined-elsewhere.mp4")
+        out.write_bytes(b"\x00atomic-refined" * 64)
+        return out
+
+    monkeypatch.setattr(absorb, "_LIPSYNC_RUNNER", runner)
+    r = client.post(URL, json={"shot_no": 1, "confirm_gpu": True})
+    assert r.status_code == 200, r.text
+    assert video.read_bytes().startswith(b"\x00atomic-refined")
+    folder = state.project_dir(tmp_path, 2)
+    assert not list(folder.rglob("*.lipsync.tmp")), "暫存殘檔應已清理"

@@ -135,10 +135,9 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         prompt = f"{prompt}（{'、'.join(bits)}）"
     if no_subtitles and "no subtitles" not in prompt.lower():
         prompt = f"{prompt}, {NO_SUBTITLE_GUARD}"
-    # W4201：有場景圖（明確標記）時併入場景鎖定句，根治近景／特寫掉回灰白素底、跳開場景。
+    # W4201：有場景圖（明確標記）時準備場景鎖定句；W4205：是否真的併入，須等 ref_cap 截斷後
+    # 確認尾端場景圖仍在最終送出的 image_refs 裡（未被裁掉）才加，避免裁掉場景圖後仍誤加護欄。
     scene_present = _scene_image_present(shot)
-    if scene_present:
-        prompt = f"{prompt}。{SCENE_LOCK_GUARD}"
     chars = list(dict.fromkeys(str(r) for r in shot.get("character_refs") or []))
     extras = [r for r in dict.fromkeys(str(r) for r in shot.get("refs") or []) if r not in chars]
     audio = list(dict.fromkeys(str(r) for r in shot.get("audio_refs") or []))
@@ -166,6 +165,10 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
         refs_all = chars + extras
         refs = refs_all[:limit]
         dropped = max(0, len(refs_all) - limit)
+    # W4205：僅當截斷後尾端場景圖（非角色參考）真的仍在最終送出的 image_refs 裡，才併入場景鎖定句。
+    scene_survives = scene_present and any(r not in chars for r in refs)
+    if scene_survives:
+        prompt = f"{prompt}。{SCENE_LOCK_GUARD}"
     # W4158：LoRA 參數（name 必填、weight 0–2）；非空才進 body（空則維持既有預設）。
     loras_out: list[dict[str, Any]] = []
     for item in shot.get("loras") or []:
@@ -190,7 +193,7 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
     neg_parts: list[str] = []
     if no_subtitles:
         neg_parts.append(NO_SUBTITLES_NEGATIVE)
-    if scene_present:
+    if scene_survives:
         neg_parts.append(SCENE_WHITE_BG_NEGATIVE)
     if neg_parts:
         body["negative_prompt"] = _merge_negative(neg_parts)
