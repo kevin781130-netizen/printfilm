@@ -36,7 +36,7 @@ def test_resolve_static_ref_rejects_everything_else(tmp_path, bad):
 
 # ---- state ----
 def test_state_reflects_real_files_and_stale_assembly(tmp_path):
-    assert state.status(tmp_path, 7) == {"generated": [], "shots": [], "assembled_url": None, "assembled_stale": False}
+    assert state.status(tmp_path, 7) == {"generated": [], "shots": [], "character_refs": [], "assembled_url": None, "assembled_stale": False}
     state.save_shot(tmp_path, 7, 2, b"a" * 10)
     state.save_shot(tmp_path, 7, 1, b"b" * 10)
     assert state.status(tmp_path, 7)["generated"] == [1, 2]
@@ -101,6 +101,66 @@ def test_assemble_orders_by_shot_no_and_mixes_music_by_role(tmp_path):
     plain = tmp_path / "plain.mp4"
     asm.assemble([(1, a), (2, b)], plain, music=None, role="bed", ffmpeg=FFMPEG)
     assert "Audio:" not in subprocess.run([FFMPEG, "-i", str(plain)], capture_output=True, text=True).stderr
+
+
+def _clip_audio(path: Path, color="red", secs=2):
+    subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", f"color=c={color}:s=320x240:d={secs}:r=24",
+                    "-f", "lavfi", "-i", f"sine=frequency=440:d={secs}",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path)],
+                   check=True, capture_output=True)
+
+
+def _has_audio(path: Path) -> bool:
+    return "Audio:" in subprocess.run([FFMPEG, "-i", str(path)], capture_output=True, text=True).stderr
+
+
+@need_ffmpeg
+def test_audio_mode_mute_outputs_no_audio_track(tmp_path):
+    """W4140：mute 輸出無音軌。"""
+    a = tmp_path / "a.mp4"; _clip_audio(a, "red", 2)
+    out = tmp_path / "o.mp4"
+    asm.assemble([(1, a)], out, music=None, role="bed", ffmpeg=FFMPEG, audio_mode="mute")
+    assert out.is_file() and not _has_audio(out)
+
+
+@need_ffmpeg
+def test_audio_mode_original_keeps_and_safely_handles_missing_audio(tmp_path):
+    """W4140：original 保留鏡頭原聲；某鏡無音軌仍安全處理不崩潰。"""
+    a = tmp_path / "a.mp4"; _clip_audio(a, "red", 2)
+    b = tmp_path / "b.mp4"; _clip(b, "blue", 2)  # 無音軌
+    out = tmp_path / "o.mp4"
+    asm.assemble([(1, a), (2, b)], out, music=None, role="bed", ffmpeg=FFMPEG, audio_mode="original")
+    assert out.is_file() and _has_audio(out)
+
+
+@need_ffmpeg
+def test_audio_mode_bed_with_voiceover_mixes_audio(tmp_path):
+    """W4140：voiceover＋music 以 amix 混音（背景壓低）仍有音軌。"""
+    a = tmp_path / "a.mp4"; _clip(a, "red", 2)
+    m = tmp_path / "m.wav"; _music(m, 5)
+    v = tmp_path / "v.wav"; _music(v, 4)
+    out = tmp_path / "o.mp4"
+    asm.assemble([(1, a)], out, music=m, role="bed", ffmpeg=FFMPEG, audio_mode="bed", voiceover=v)
+    assert out.is_file() and _has_audio(out)
+
+
+@need_ffmpeg
+def test_audio_mode_rejects_unknown_and_missing_voiceover(tmp_path):
+    a = tmp_path / "a.mp4"; _clip(a)
+    with pytest.raises(asm.AssembleError):
+        asm.assemble([(1, a)], tmp_path / "o.mp4", music=None, role="bed", ffmpeg=FFMPEG, audio_mode="karaoke")
+    with pytest.raises(asm.AssembleError):
+        asm.assemble([(1, a)], tmp_path / "o.mp4", music=None, role="bed", ffmpeg=FFMPEG, voiceover=tmp_path / "nope.wav")
+
+
+@need_ffmpeg
+def test_legacy_role_signature_still_works(tmp_path):
+    """向後相容：不帶 audio_mode/voiceover 的舊呼叫行為不變。"""
+    a = tmp_path / "a.mp4"; _clip(a, "red", 1)
+    m = tmp_path / "m.wav"; _music(m, 3)
+    out = tmp_path / "o.mp4"
+    asm.assemble([(1, a)], out, music=m, role="lead", ffmpeg=FFMPEG)
+    assert out.is_file() and _has_audio(out)
 
 
 @need_ffmpeg

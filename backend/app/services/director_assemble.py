@@ -2,6 +2,10 @@
 
 短劇（bed）：配樂墊底，音量 0.25；MV（lead）：音樂主導，音量 1.0。
 各鏡自帶音軌不混入（避免雙聲）；沒有配樂則輸出無音軌成片。任何缺檔／重複序號／ffmpeg 失敗都 fail-closed。
+
+W4140 聲音模式（audio_mode，向後相容：未傳時維持 role 舊行為）：
+bed／lead 同上；original 保留各鏡原聲（無音軌的鏡以靜音安全補齊，不崩潰）；mute 輸出無音軌。
+voiceover（旁白）與背景（配樂或原聲）以 amix 混音，背景壓低至 VOICEOVER_BG_GAIN。
 """
 from __future__ import annotations
 
@@ -13,6 +17,8 @@ from pathlib import Path
 from typing import Sequence
 
 MUSIC_GAIN = {"bed": 0.25, "lead": 1.0}
+AUDIO_MODES = {"bed", "lead", "original", "mute"}
+VOICEOVER_BG_GAIN = 0.15  # 有旁白時背景（配樂／原聲）壓低至此時音量
 FPS = 24
 
 
@@ -26,6 +32,19 @@ def music_gain(role: str) -> float:
     return MUSIC_GAIN[role]
 
 
+def _has_audio(ffmpeg: str, path: Path) -> bool:
+    r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True, timeout=60)
+    return "Audio:" in r.stderr
+
+
+def _duration(ffmpeg: str, path: Path) -> float:
+    r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True, timeout=60)
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
+    if not m:
+        raise AssembleError(f"讀不到時長：{path.name}")
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
+
+
 def _canvas(ffmpeg: str, clip: Path) -> tuple[int, int]:
     r = subprocess.run([ffmpeg, "-hide_banner", "-i", str(clip)], capture_output=True, text=True, timeout=60)
     m = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", r.stderr)
@@ -35,7 +54,12 @@ def _canvas(ffmpeg: str, clip: Path) -> tuple[int, int]:
     return w, h
 
 
-def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None, role: str, ffmpeg: str, timeout: int = 900) -> Path:
+def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None, role: str, ffmpeg: str,
+             timeout: int = 900, audio_mode: str | None = None, voiceover: Path | None = None) -> Path:
+    if audio_mode is not None and audio_mode not in AUDIO_MODES:
+        raise AssembleError(f"未知聲音模式：{audio_mode}")
+    if voiceover is not None and not Path(voiceover).is_file():
+        raise AssembleError("旁白檔不存在")
     gain = music_gain(role)
     if not clips:
         raise AssembleError("沒有可組裝的鏡頭")
@@ -49,27 +73,82 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
     if music is not None and not Path(music).is_file():
         raise AssembleError("配樂檔不存在")
     w, h = _canvas(ffmpeg, Path(ordered[0][1]))
+
+    # ---- 輸入配置：配樂（若有）→ 旁白（若有）→ 各鏡 →（original 模式的靜音補齊）----
     cmd = [ffmpeg, "-hide_banner", "-y"]
+    idx = 0
+    music_idx = None
     if music is not None:
-        cmd += ["-stream_loop", "-1", "-i", str(music)]  # 配樂為 0 號輸入，影片從 1 起
+        cmd += ["-stream_loop", "-1", "-i", str(music)]
+        music_idx = idx
+        idx += 1
+    vo_idx = None
+    if voiceover is not None:
+        cmd += ["-i", str(voiceover)]
+        vo_idx = idx
+        idx += 1
+    clip_idx = []
     for _, p in ordered:
         cmd += ["-i", str(p)]
-    off = 1 if music is not None else 0
+        clip_idx.append(idx)
+        idx += 1
+    silent_idx: dict[int, int] = {}
+    if audio_mode == "original":
+        for i, (_, p) in enumerate(ordered):
+            if not _has_audio(ffmpeg, Path(p)):
+                dur = max(_duration(ffmpeg, Path(p)), 0.04)
+                cmd += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+                silent_idx[i] = idx
+                idx += 1
+
+    # ---- 影片：逐鏡正規化後串接 ----
     parts = [
-        f"[{i + off}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS}[v{i}]"
+        f"[{clip_idx[i]}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS}[v{i}]"
         for i in range(len(ordered))
     ]
-    parts.append("".join(f"[v{i}]" for i in range(len(ordered))) + f"concat=n={len(ordered)}:v=1:a=0[v]")
-    if music is not None:
-        parts.append(f"[0:a]volume={gain},afade=t=in:d=0.5[a]")
+    if audio_mode == "original":
+        for i in range(len(ordered)):
+            parts.append(f"[{silent_idx.get(i, clip_idx[i])}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a{i}]")
+        seq = "".join(f"[v{i}][a{i}]" for i in range(len(ordered)))
+        parts.append(f"{seq}concat=n={len(ordered)}:v=1:a=1[v][oa]")
+    else:
+        parts.append("".join(f"[v{i}]" for i in range(len(ordered))) + f"concat=n={len(ordered)}:v=1:a=0[v]")
+
+    # ---- 音訊：背景（配樂或原聲）＋旁白 amix（背景壓低）----
+    has_music_bg = music_idx is not None and audio_mode in (None, "bed", "lead")
+    bg = None
+    if has_music_bg:
+        base = MUSIC_GAIN[audio_mode] if audio_mode in ("bed", "lead") else gain
+        g = VOICEOVER_BG_GAIN if vo_idx is not None else base
+        parts.append(f"[{music_idx}:a]volume={g},afade=t=in:d=0.5[mus]")
+        bg = "[mus]"
+    if audio_mode == "original":
+        bg = "[oa]"
+    vo = None
+    if vo_idx is not None:
+        parts.append(f"[{vo_idx}:a]volume=1.0[voa]")
+        vo = "[voa]"
+    final_audio = None
+    if bg is not None and vo is not None:
+        src = bg
+        if audio_mode == "original":
+            parts.append(f"[oa]volume={VOICEOVER_BG_GAIN}[oad]")
+            src = "[oad]"
+        parts.append(f"{src}[voa]amix=inputs=2:duration=longest:normalize=0[a]")
+        final_audio = "[a]"
+    elif bg is not None:
+        final_audio = bg
+    elif vo is not None:
+        final_audio = vo
+
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=out.parent, suffix=".part.mp4")
     os.close(fd)
     tmp = Path(tmp_name)
     cmd += ["-filter_complex", ";".join(parts), "-map", "[v]"]
-    if music is not None:
-        cmd += ["-map", "[a]", "-c:a", "aac", "-shortest"]
+    if final_audio is not None:
+        cmd += ["-map", final_audio, "-c:a", "aac", "-shortest"]
     cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)

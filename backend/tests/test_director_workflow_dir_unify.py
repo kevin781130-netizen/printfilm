@@ -82,6 +82,40 @@ def test_status_shots_empty_when_no_files(tmp_path):
     assert s["generated"] == [] and s["shots"] == [] and s["assembled_url"] is None
 
 
+def test_status_includes_character_refs(tmp_path):
+    """W4140：status 回傳三視圖／參考圖（關鍵字優先；無關鍵字退回全部圖片；非圖片不收）。"""
+    d = tmp_path / "generated" / "director" / "p2"
+    d.mkdir(parents=True)
+    (d / "turnaround_front.png").write_bytes(b"x")
+    (d / "character_head.jpg").write_bytes(b"x")
+    (d / "random_frame.webp").write_bytes(b"x")
+    s = state.status(tmp_path, 2)
+    refs = s["character_refs"]
+    assert {r["label"] for r in refs} == {"turnaround_front", "character_head"}
+    assert {r["url"] for r in refs} == {"/static/generated/director/p2/turnaround_front.png",
+                                        "/static/generated/director/p2/character_head.jpg"}
+    d5 = tmp_path / "generated" / "director" / "p5"
+    d5.mkdir(parents=True)
+    (d5 / "frame1.png").write_bytes(b"x")
+    (d5 / "frame2.jpeg").write_bytes(b"x")
+    assert [r["label"] for r in state.status(tmp_path, 5)["character_refs"]] == ["frame1", "frame2"]
+    d6 = tmp_path / "generated" / "director" / "p6"
+    d6.mkdir(parents=True)
+    (d6 / "notes.txt").write_bytes(b"x")
+    assert state.status(tmp_path, 6)["character_refs"] == []
+
+
+def test_assemble_api_validates_audio_mode_and_voiceover(tmp_path, monkeypatch):
+    """W4140：audio_mode 只收四種（非法 422）；voiceover_url 缺檔 400。"""
+    db = FakeDB(projects={2: GENERAL_PROJECT})
+    make_legacy_project(tmp_path)
+    c = make_client(tmp_path, monkeypatch, db)
+    base = {"project_id": 2, "mode": "short_drama", "expected_shots": [1, 2]}
+    assert c.post("/api/director-workflow/assemble", json={**base, "audio_mode": "karaoke"}).status_code == 422
+    assert c.post("/api/director-workflow/assemble", json={**base, "audio_mode": "mute",
+                                                           "voiceover_url": "/static/nope.wav"}).status_code == 400
+
+
 def test_status_prefers_new_convention_shot(tmp_path):
     make_legacy_project(tmp_path)
     nd = tmp_path / "generated" / "director" / "p2"

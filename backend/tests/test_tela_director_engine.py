@@ -61,6 +61,17 @@ def test_empty_prompt_rejected():
         t.build_shot_request(_shot(prompt="  "), mode="mv")
 
 
+def test_no_subtitles_default_appends_guard_once():
+    """W4140：預設 no_subtitles=True 自動附加防字幕約束；已含則不重複；显式關閉則不附加。"""
+    plan = t.build_shot_request(_shot(prompt="雨夜街頭"), mode="short_drama")
+    assert plan.body["prompt"].startswith("雨夜街頭, no subtitles")
+    assert plan.body["prompt"].count("no subtitles") == 1
+    pre = t.build_shot_request(_shot(prompt="clean frame, no subtitles here"), mode="short_drama")
+    assert pre.body["prompt"].lower().count("no subtitles") == 1
+    off = t.build_shot_request(_shot(prompt="雨夜街頭"), mode="short_drama", no_subtitles=False)
+    assert off.body["prompt"] == "雨夜街頭"
+
+
 class _Fake:
     def __init__(self, statuses, content=b"x" * 2048):
         self.statuses, self.content, self.calls = list(statuses), content, []
@@ -145,3 +156,14 @@ def test_render_without_tela_base_url_fails_closed(monkeypatch):
         "mode": "mv", "models": ["a"], "allowed_models": ["a"], "confirm_gpu": True,
         "shots": [{"shot_no": 1, "prompt": "p", "duration_s": 5}]})
     assert r.status_code == 503
+
+
+def test_plan_endpoint_passes_no_subtitles(monkeypatch, tmp_path):
+    """W4140：PlanIn.no_subtitles 預設 True 進請求；显式 False 不附加。"""
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    base = {"mode": "mv", "models": ["a"], "allowed_models": ["a"],
+            "shots": [{"shot_no": 1, "prompt": "p", "duration_s": 5}]}
+    d = _client().post("/api/director-workflow/plan", json=base).json()
+    assert "no subtitles" in d["shots"][0]["body"]["prompt"]
+    d2 = _client().post("/api/director-workflow/plan", json={**base, "no_subtitles": False}).json()
+    assert d2["shots"][0]["body"]["prompt"] == "p"

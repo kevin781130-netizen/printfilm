@@ -15,6 +15,8 @@ REF_DEFAULT = 12
 REF_MAX = 15
 FPS = 24
 MIN_VIDEO_BYTES = 1024
+# W4140：無字幕鎖定的防字幕強約束（prompt 已含 "no subtitles" 時不重複附加）。
+NO_SUBTITLE_GUARD = "no subtitles, no captions, no text overlay, no watermark, clean frame without text"
 
 # 與前端 directorWorkflow.ts 的 OUTPUT_MODES 對齊：短劇 5–15s、配樂墊底；MV 5–8s、音樂主導。
 MODES: dict[str, dict[str, Any]] = {
@@ -60,13 +62,16 @@ def resolve_models(selected: Sequence[str], allowed: Sequence[str]) -> list[str]
     return ordered
 
 
-def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF_DEFAULT, models: Sequence[str] = ()) -> ShotPlan:
+def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF_DEFAULT, models: Sequence[str] = (),
+                       no_subtitles: bool = True) -> ShotPlan:
     spec = MODES.get(mode)
     if spec is None:
         raise TelaRequestError(f"未知產出模式：{mode}")
     prompt = str(shot.get("prompt") or "").strip()
     if not prompt:
         raise TelaRequestError("鏡頭提示詞不可為空")
+    if no_subtitles and "no subtitles" not in prompt.lower():
+        prompt = f"{prompt}, {NO_SUBTITLE_GUARD}"
     limit = clamp_ref_cap(ref_cap)
     chars = list(dict.fromkeys(str(r) for r in shot.get("character_refs") or []))
     extras = [r for r in dict.fromkeys(str(r) for r in shot.get("refs") or []) if r not in chars]

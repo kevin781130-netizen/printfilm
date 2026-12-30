@@ -9,7 +9,7 @@ import os
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -55,6 +55,7 @@ class PlanIn(BaseModel):
     shots: list[ShotIn] = Field(min_length=1, max_length=200)
     confirm_gpu: bool = False
     project_id: int | None = Field(default=None, gt=0)
+    no_subtitles: bool = True  # W4140：預設鎖定無字幕（prompt 自動附加防字幕約束）
 
 
 async def _authorize(user: Any, db: AsyncSession, project_id: int | None) -> None:
@@ -71,7 +72,8 @@ def _plans(body: PlanIn) -> list[tela.ShotPlan]:
             data = s.model_dump(exclude_none=True)
             data["refs"] = [director_refs.resolve_static_ref(r, root) for r in s.refs]
             data["character_refs"] = [director_refs.resolve_static_ref(r, root) for r in s.character_refs]
-            out.append(tela.build_shot_request(data, mode=body.mode, ref_cap=body.ref_cap, models=models))
+            out.append(tela.build_shot_request(data, mode=body.mode, ref_cap=body.ref_cap, models=models,
+                                               no_subtitles=body.no_subtitles))
         return out
     except tela.TelaRequestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -136,6 +138,9 @@ class AssembleIn(BaseModel):
     mode: str
     expected_shots: list[int] = Field(min_length=1, max_length=200)
     music_url: str | None = None
+    # W4140：聲音模式與旁白（皆選填；未傳 audio_mode 時維持 mode 的原有配樂行為）。
+    audio_mode: Literal["bed", "lead", "original", "mute"] | None = None
+    voiceover_url: str | None = None
 
 
 @router.post("/assemble", summary="依 shot_no 串接成片並依模式混入配樂")
@@ -156,12 +161,21 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
             music = Path(director_refs.resolve_static_ref(body.music_url, root))
         except tela.TelaRequestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    voiceover = None
+    if body.voiceover_url:
+        try:
+            voiceover = Path(director_refs.resolve_static_ref(body.voiceover_url, root))
+        except tela.TelaRequestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise HTTPException(status_code=503, detail="找不到 ffmpeg")
     clips = [(n, director_state.resolve_shot_path(root, body.project_id, n)) for n in expected]
+    role = body.audio_mode if body.audio_mode in ("bed", "lead") else spec["music"]
     try:
-        await run_in_threadpool(asm.assemble, clips, director_state.assembled_path(root, body.project_id), music=music, role=spec["music"], ffmpeg=ffmpeg)
+        await run_in_threadpool(asm.assemble, clips, director_state.assembled_path(root, body.project_id),
+                                music=music, role=role, ffmpeg=ffmpeg,
+                                audio_mode=body.audio_mode, voiceover=voiceover)
     except asm.AssembleError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"music": spec["music"], "url": director_state.status(root, body.project_id)["assembled_url"]}
