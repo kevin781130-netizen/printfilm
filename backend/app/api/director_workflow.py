@@ -338,3 +338,81 @@ async def tts_preview(body: TtsPreviewIn, user: Any = Depends(get_current_user))
     if not wav:
         raise HTTPException(status_code=502, detail="本機 TTS 回傳空音訊")
     return Response(content=wav, media_type="audio/wav")
+
+
+# ---- W4156：台詞語音生成存檔（複用 TTS 代理與音色映射；fail-closed）----
+class DialogueAudioIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shot_no: int = Field(gt=0)
+    role_slot: int = Field(ge=1, le=3)
+    text: str = Field(min_length=1, max_length=500)
+    voice: str = "Uncle_Fu"
+    language: str = "Chinese"
+
+
+@router.post("/dialogue-audio/{project_id}", summary="台詞語音生成存檔（本機 Qwen3-TTS 合成 wav；fail-closed）")
+async def dialogue_audio(project_id: int, body: DialogueAudioIn,
+                         user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    base = _tts_base_url()
+    payload = {"model": "qwen3-tts", "input": body.text, "voice": _resolve_tts_voice(body.voice),
+               "language": body.language, "response_format": "wav"}
+    try:
+        wav = _TTS_POST(base, payload)
+    except HTTPException:
+        raise
+    except Exception:  # 逾時／連線拒絕／上游錯誤：fail-closed，不外洩堆疊
+        raise HTTPException(status_code=502, detail="本機 TTS 合成失敗或逾時")
+    if not wav:
+        raise HTTPException(status_code=502, detail="本機 TTS 回傳空音訊")
+    root = STATIC_ROOT.resolve()
+    audio_dir = director_state.project_dir(root, project_id) / "audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    name = f"shot_{body.shot_no:03d}_role{body.role_slot}.wav"
+    director_state.write_atomic(audio_dir / name, wav)
+    return {"url": director_state.static_url(project_id, "audio", name),
+            "role_slot": body.role_slot, "name": f"角色{body.role_slot}台詞.wav"}
+
+
+# ---- W4156：MiniMax-H3 Skill 逐鏡提示詞格式化（純確定性規則；零 LLM、零 GPU）----
+class H3ShotBinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role_slot: int = Field(ge=1, le=3)
+    name: str = Field(min_length=1, max_length=64)
+    appearance: str = Field(min_length=1, max_length=200)
+
+
+class H3FormatIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    description: str = Field(min_length=1, max_length=1000)
+    shot_size: str = ""
+    camera_angle: str = ""
+    camera_movement: str = ""
+    bindings: list[H3ShotBinding] = Field(default_factory=list, max_length=3)
+    has_blockout_video: bool = False
+    inherit_prev_frame: bool = False
+    no_subtitles: bool = True  # 產品無字幕鎖定預設開啟（對齊 W4140）
+
+
+def _format_h3_prompt(body: H3FormatIn) -> str:
+    """確定性組裝：畫面描述＋鏡頭語言 → 角色綁定（外觀寫死＋Audio 防搶話）→ 三護欄。同輸入必同輸出。"""
+    scene = body.description.strip()
+    cam_bits = [x.strip() for x in (body.shot_size, body.camera_angle, body.camera_movement) if x.strip()]
+    if cam_bits:
+        scene = f"{scene}（{'、'.join(cam_bits)}）"
+    parts = [scene]
+    for b in sorted(body.bindings, key=lambda item: item.role_slot):
+        parts.append(f"<Picture {b.role_slot}> 是{b.name}，{b.appearance}；"
+                     f"{b.name}的台詞只從 <Audio {b.role_slot}> 發聲，其他角色不得搶話。")
+    if body.has_blockout_video:
+        parts.append("僅參考 <Video 1> 走位運鏡，完全忽略灰模材質，外觀嚴格取自參考圖片。")
+    if body.inherit_prev_frame:
+        parts.append("首幀承接前一鏡最後畫面，維持角色位置與光線連續。")
+    if body.no_subtitles:
+        parts.append(tela.NO_SUBTITLE_GUARD)
+    return " ".join(parts)
+
+
+@router.post("/h3-format-shot", summary="MiniMax-H3 逐鏡提示詞格式化（純確定性規則；零 LLM、零 GPU）")
+async def h3_format_shot(body: H3FormatIn, user: Any = Depends(get_current_user)) -> dict[str, Any]:
+    return {"prompt": _format_h3_prompt(body)}

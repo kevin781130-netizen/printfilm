@@ -339,3 +339,48 @@ def test_tts_preview_validation():
     assert c.post("/api/director-workflow/tts-preview", json={"text": ""}).status_code == 422
     assert c.post("/api/director-workflow/tts-preview", json={"text": "x" * 501}).status_code == 422
     assert c.post("/api/director-workflow/tts-preview", json={"text": "hi", "evil": 1}).status_code == 422
+
+
+# ---- W4156：MiniMax-H3 Skill 逐鏡提示詞格式化（純確定性、零 LLM、零 GPU）----
+def test_h3_format_shot_binds_characters_and_guardrails():
+    c = _client()
+    r = c.post("/api/director-workflow/h3-format-shot", json={
+        "description": "雨夜街頭，賽車駛過",
+        "shot_size": "全景", "camera_angle": "低角度", "camera_movement": "推軌",
+        "bindings": [
+            {"role_slot": 2, "name": "阿凱", "appearance": "短髮、皮夾克"},
+            {"role_slot": 1, "name": "小美", "appearance": "黑色長髮、紅色外套"},
+        ],
+        "has_blockout_video": True,
+        "inherit_prev_frame": True,
+        "no_subtitles": True,
+    })
+    assert r.status_code == 200, r.text
+    p = r.json()["prompt"]
+    assert "雨夜街頭" in p and "全景" in p and "低角度" in p and "推軌" in p
+    # 角色按 role_slot 排序＋外觀寫死＋Audio 綁定防搶話
+    assert "<Picture 1> 是小美，黑色長髮、紅色外套" in p
+    assert "<Picture 2> 是阿凱，短髮、皮夾克" in p
+    assert "<Audio 1>" in p and "<Audio 2>" in p and "不得搶話" in p
+    assert p.index("<Picture 1>") < p.index("<Picture 2>")  # 依 role_slot 排序
+    # 三護欄
+    assert "僅參考 <Video 1> 走位運鏡" in p and "完全忽略灰模材質" in p and "外觀嚴格取自參考圖片" in p
+    assert "首幀" in p
+    assert "no subtitles" in p
+
+
+def test_h3_format_shot_minimal_and_validation():
+    c = _client()
+    r = c.post("/api/director-workflow/h3-format-shot", json={"description": "空鏡頭"})
+    assert r.status_code == 200, r.text
+    p = r.json()["prompt"]
+    assert p.startswith("空鏡頭")
+    assert "<Video 1>" not in p and "首幀" not in p and "<Picture" not in p
+    assert "no subtitles" in p  # no_subtitles 預設 True（產品無字幕鎖定）
+    assert c.post("/api/director-workflow/h3-format-shot", json={"description": ""}).status_code == 422
+    assert c.post("/api/director-workflow/h3-format-shot", json={"description": "x", "evil": 1}).status_code == 422
+    assert c.post("/api/director-workflow/h3-format-shot", json={
+        "description": "x", "bindings": [{"role_slot": 4, "name": "a", "appearance": "b"}]}).status_code == 422
+    # 確定性：同輸入同輸出
+    p2 = c.post("/api/director-workflow/h3-format-shot", json={"description": "空鏡頭"}).json()["prompt"]
+    assert p2 == p

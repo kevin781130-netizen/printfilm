@@ -169,6 +169,58 @@ def test_upload_endpoint_requires_project_access(tmp_path, monkeypatch):
     assert c.post("/api/director-workflow/upload/2", files={"file": ("x.png", b"x", "image/png")}).status_code == 404
 
 
+# ---- W4156：台詞語音生成存檔 ----
+def test_dialogue_audio_saves_and_returns_url(tmp_path, monkeypatch):
+    monkeypatch.delenv("LOCAL_QWEN3_TTS_BASE_URL", raising=False)
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    captured = {}
+
+    def fake_post(base, payload):
+        captured.update(payload=payload)
+        return b"RIFF" + b"w" * 2048
+
+    monkeypatch.setattr(dw, "_TTS_POST", fake_post)
+    c = make_client(tmp_path, monkeypatch, FakeDB(projects={2: GENERAL_PROJECT}))
+    r = c.post("/api/director-workflow/dialogue-audio/2",
+               json={"shot_no": 3, "role_slot": 2, "text": "你好", "voice": "知性女聲"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"url": "/static/generated/director/p2/audio/shot_003_role2.wav",
+                        "role_slot": 2, "name": "角色2台詞.wav"}
+    assert captured["payload"]["voice"] == "Vivian"  # 音色映射複用
+    assert captured["payload"]["input"] == "你好" and captured["payload"]["response_format"] == "wav"
+    saved = tmp_path / "generated" / "director" / "p2" / "audio" / "shot_003_role2.wav"
+    assert saved.is_file() and saved.read_bytes() == b"RIFF" + b"w" * 2048
+    # 同鏡同槽重傳原子覆寫
+    assert c.post("/api/director-workflow/dialogue-audio/2",
+                  json={"shot_no": 3, "role_slot": 2, "text": "再試"}).status_code == 200
+
+
+def test_dialogue_audio_validation_and_fail_closed(tmp_path, monkeypatch):
+    monkeypatch.delenv("LOCAL_QWEN3_TTS_BASE_URL", raising=False)
+    monkeypatch.setattr(dw, "STATIC_ROOT", tmp_path)
+    c = make_client(tmp_path, monkeypatch, FakeDB(projects={2: GENERAL_PROJECT}))
+    base = {"shot_no": 1, "role_slot": 1, "text": "hi"}
+    url = "/api/director-workflow/dialogue-audio/2"
+    assert c.post(url, json={**base, "role_slot": 4}).status_code == 422
+    assert c.post(url, json={**base, "role_slot": 0}).status_code == 422
+    assert c.post(url, json={**base, "shot_no": 0}).status_code == 422
+    assert c.post(url, json={**base, "text": ""}).status_code == 422
+    assert c.post(url, json={**base, "evil": 1}).status_code == 422
+
+    def boom(b, payload):
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(dw, "_TTS_POST", boom)
+    r = c.post(url, json=base)
+    assert r.status_code == 502 and "Traceback" not in r.text  # fail-closed
+    # 非本機上游 → 503
+    monkeypatch.setenv("LOCAL_QWEN3_TTS_BASE_URL", "http://evil.example.com:8190")
+    assert c.post(url, json=base).status_code == 503
+    # authz
+    c2 = make_client(tmp_path, monkeypatch, FakeDB(projects={}))
+    assert c2.post(url, json=base).status_code == 404
+
+
 def test_status_prefers_new_convention_shot(tmp_path):
     make_legacy_project(tmp_path)
     nd = tmp_path / "generated" / "director" / "p2"
