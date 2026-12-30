@@ -125,30 +125,51 @@ def _replace_published(source: Path, target: Path) -> None:
     source.replace(target)
 
 
+def _backup_target(target: Path) -> Path | None:
+    """W4211：備份單一舊檔（可注入，供測試模擬備份失敗）；無舊檔回 None，回備份路徑。"""
+    if not target.is_file():
+        return None
+    backup = target.with_name(target.name + ".bak")
+    shutil.copyfile(target, backup)
+    return backup
+
+
 def _publish_with_rollback(pairs: Sequence[tuple[Path, Path]]) -> None:
-    """W4207：發布多檔——先備份舊檔；任一檔替換失敗即完整回滾還原所有舊檔，不留半套。"""
-    backups: list[Path] = []
-    done: list[tuple[Path, Path | None]] = []
+    """W4207／W4211：兩階段發布，不留半套。
+
+    階段一：先完成全部現有舊檔的備份——若任一備份失敗，立刻清理所有已建 .bak
+    並拋 MediaUnavailable，絕不進入階段二替換原檔；
+    階段二：再逐檔替換——若任一替換失敗，完整從備份回滾所有已替換檔並清理 .bak。
+    """
+    backups: list[Path | None] = [None] * len(pairs)
+    # ---- 階段一：備份 ----
     try:
-        for source, target in pairs:
-            backup: Path | None = None
-            if target.is_file():
-                backup = target.with_name(target.name + ".bak")
-                shutil.copyfile(target, backup)
-                backups.append(backup)
+        for i, (_, target) in enumerate(pairs):
+            backups[i] = _backup_target(target)
+    except OSError as exc:
+        for backup in backups:
+            if backup is not None:
+                backup.unlink(missing_ok=True)
+        raise MediaUnavailable(f"export backup failed (no replacement performed): {exc}") from exc
+    # ---- 階段二：替換 ----
+    done: list[int] = []
+    try:
+        for i, (source, target) in enumerate(pairs):
             try:
                 _replace_published(source, target)
-            except OSError:
-                for done_target, done_backup in reversed(done):
-                    if done_backup is not None:
-                        shutil.copyfile(done_backup, done_target)
+            except OSError as exc:
+                for j in reversed(done):
+                    old_target = pairs[j][1]
+                    if backups[j] is not None:
+                        shutil.copyfile(backups[j], old_target)
                     else:
-                        done_target.unlink(missing_ok=True)
-                raise
-            done.append((target, backup))
+                        old_target.unlink(missing_ok=True)
+                raise MediaUnavailable(f"export publish failed (rolled back): {exc}") from exc
+            done.append(i)
     finally:
         for backup in backups:
-            backup.unlink(missing_ok=True)
+            if backup is not None:
+                backup.unlink(missing_ok=True)
 
 
 def export_master(root: Path, project_id: int):
