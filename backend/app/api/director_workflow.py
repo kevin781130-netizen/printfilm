@@ -734,6 +734,12 @@ _EDGE_BY_LEGACY_VOICE = {
     "Eric": "zh-CN-YunyangNeural",
 }
 
+_QWEN_BY_EDGE_VOICE = {
+    **{edge.lower(): qwen for qwen, edge in _EDGE_BY_LEGACY_VOICE.items()},
+    "zh-tw-hsiaochenneural": "Vivian",
+    "zh-tw-yunjheneural": "Uncle_Fu",
+}
+
 
 @router.get("/tts-voices")
 async def tts_voices(engine: str | None = None, user: Any = Depends(get_current_user)) -> dict[str, Any]:
@@ -897,6 +903,7 @@ def _synthesize_director_tts(body: TtsPreviewIn | DialogueAudioIn) -> bytes:
     except TtsGateError as exc:
         raise HTTPException(status_code=400, detail="Unsupported TTS voice") from exc
 
+    requested_voice = body.voice
     if engine == "edge-tts":
         try:
             wav = _EDGE_TTS_SYNTH(body.text, body.voice, body.emotion)
@@ -912,6 +919,12 @@ def _synthesize_director_tts(body: TtsPreviewIn | DialogueAudioIn) -> bytes:
         except Exception as exc:
             raise HTTPException(status_code=502, detail="Edge-TTS synthesis failed") from exc
         engine = "qwen3-tts"
+        requested_voice = _QWEN_BY_EDGE_VOICE.get(body.voice.strip().lower(), body.voice)
+        try:
+            requested_voice = _resolve_tts_voice(requested_voice)
+        except HTTPException:
+            # Edge also accepts native voices outside the director catalog.
+            requested_voice = "Uncle_Fu"
 
     if engine == "indextts2":
         base = os.environ.get("LOCAL_INDEXTTS2_BASE_URL", "").strip().rstrip("/")
@@ -923,7 +936,7 @@ def _synthesize_director_tts(body: TtsPreviewIn | DialogueAudioIn) -> bytes:
         voice = body.voice
     else:
         base = _tts_base_url()
-        voice = _resolve_tts_voice(body.voice)
+        voice = _resolve_tts_voice(requested_voice)
 
     payload = {"model": engine, "input": body.text, "text": body.text, "voice": voice,
                "language": body.language, "response_format": "wav", "instruct": _emotion_instruct(body.emotion)}

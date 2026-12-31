@@ -472,7 +472,7 @@ def test_director_tts_engine_switches_transport(tmp_path, monkeypatch, endpoint,
     calls = []
 
     def local(base, payload):
-        calls.append((base, payload["model"], payload["instruct"]))
+        calls.append((base, payload["model"], payload["instruct"], payload["voice"]))
         return b"local-wav"
 
     def edge(text, voice, emotion):
@@ -491,7 +491,8 @@ def test_director_tts_engine_switches_transport(tmp_path, monkeypatch, endpoint,
     if engine == "indextts2":
         monkeypatch.setenv("LOCAL_INDEXTTS2_BASE_URL", "http://127.0.0.1:8191/")
     requested = {"edge-fallback": "edge-tts", "edge-429": "edge-tts", "index-unconfigured": "indextts2"}.get(engine, engine)
-    body = {"text": "Hello", "voice": "Vivian", "emotion": "happy", "tts_engine": requested}
+    voice = {"edge-fallback": "zh-TW-HsiaoChenNeural", "edge-429": "zh-CN-YunxiNeural"}.get(engine, "Vivian")
+    body = {"text": "Hello", "voice": voice, "emotion": "happy", "tts_engine": requested}
     if endpoint.startswith("dialogue"):
         body.update(shot_no=1, role_slot=1)
     response = client.post(f"/api/director-workflow/{endpoint}", json=body)
@@ -502,9 +503,10 @@ def test_director_tts_engine_switches_transport(tmp_path, monkeypatch, endpoint,
         return
     assert response.status_code == 200, response.text
     if engine.startswith("edge"):
-        assert calls[0] == ("Hello", "Vivian", "happy")
+        assert calls[0] == ("Hello", voice, "happy")
     if engine in ("edge-fallback", "edge-429"):
         assert calls[1][:2] == (dw.TTS_DEFAULT_BASE, "qwen3-tts")
+        assert calls[1][3] == ("Vivian" if engine == "edge-fallback" else "Dylan")
     if engine == "indextts2":
         assert calls[0][:2] == ("http://127.0.0.1:8191", "indextts2")
     if endpoint == "tts-preview":
@@ -638,3 +640,39 @@ def test_saved_dialogue_receipt_rejects_changed_script(tmp_path):
     data["input_sha256"] = hashlib.sha256(b"new line").hexdigest()
     receipt.write_text(json.dumps(data), encoding="utf8")
     dw._verify_dialogue_receipts(tmp_path, 2, [1])
+
+@pytest.mark.parametrize("mismatch", ["text", "wav"])
+def test_assemble_rejects_mismatched_dialogue_receipt(tmp_path, monkeypatch, mismatch):
+    import hashlib
+    import json
+
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    root = state.project_dir(tmp_path, 2)
+    audio = root / "audio"
+    audio.mkdir(parents=True)
+    (root / "shot_001.mp4").write_bytes(b"clip")
+    wav = audio / "shot_001_role1.wav"
+    wav.write_bytes(b"audio")
+    state.save_workspace(tmp_path, 2, {"shots": [{"id": "a", "shot_no": 1}],
+        "dialogues": {"a": [{"roleSlot": 1, "text": "current"}]}})
+    digest = lambda data: hashlib.sha256(data).hexdigest()
+    (audio / (wav.name + ".receipt.json")).write_text(json.dumps({
+        "input_sha256": digest(b"old" if mismatch == "text" else b"current"),
+        "wav_sha256": digest(b"old audio" if mismatch == "wav" else b"audio"),
+    }), encoding="utf8")
+    monkeypatch.setattr(dw.asm, "assemble", lambda *a, **kw: pytest.fail("Unexpected assembly"))
+    response = client.post("/api/director-workflow/assemble", json={
+        "project_id": 2, "mode": "short_drama", "expected_shots": [1], "audio_mode": "original",
+    })
+    assert response.status_code == 409
+    assert "dialogue audio does not match" in response.json()["detail"]
+
+
+def test_dialogue_audio_rejects_unknown_qwen_voice_before_synthesis(tmp_path, monkeypatch):
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    monkeypatch.setattr(dw, "_TTS_POST", lambda *a: pytest.fail("Unexpected synthesis"))
+    response = client.post("/api/director-workflow/dialogue-audio/2", json={
+        "shot_no": 1, "role_slot": 1, "text": "Example", "voice": "unknown-voice", "tts_engine": "qwen3-tts",
+    })
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Unsupported Qwen3-TTS voice"
