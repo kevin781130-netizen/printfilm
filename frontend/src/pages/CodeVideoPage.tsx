@@ -4,12 +4,14 @@ import { API_BASE } from '../api/client'
 import { listStudioEngines, renderWithStudioEngine } from '../api/tools'
 import { buildCodeVideoHandoff, canRenderCodeVideo, EXAMPLE_SEGMENTS, formatTimecode, makeCodeVideoPreview, moveSegment, segmentStarts } from '../lib/codeVideoWorkbench'
 import type { CodeVideoEngine, CodeVideoVisual, ScienceSegment } from '../lib/codeVideoWorkbench'
+import CodeVideoShotsPanel from '../features/code-video/CodeVideoShotsPanel'
 import './codeVideo.css'
 
 const engineNames = { remotion: 'Remotion', motion_canvas: 'Motion Canvas' }
 // W4291：段落視覺自選（僅 Remotion 引擎；Motion Canvas 維持內部 kind 循環）。
-const VISUAL_KEYS: CodeVideoVisual[] = ['accretion-disk', 'orbits', 'layers']
+const VISUAL_KEYS: CodeVideoVisual[] = ['accretion-disk', 'orbits', 'layers', 'aureole-lamp', 'prism-light', 'pulse-grid']
 const VISUAL_LABELS: Record<CodeVideoVisual, string> = {
+  'aureole-lamp': 'Aureole', 'prism-light': 'Prism', 'pulse-grid': 'Pulse Grid',
   'accretion-disk': '吸積盤粒子', orbits: '軌道暈光', layers: '光層漸隱',
 }
 const emptySegment = { title: '', seconds: 3, narration: '' }
@@ -115,6 +117,7 @@ export default function CodeVideoPage() {
   }
 
   function createPreview() {
+    if (incompatibleVisual) return
     invalidate()
     const next = engine ? makeCodeVideoPreview(engine, topic, segments) : null
     if (next) setPreview(next)
@@ -169,6 +172,7 @@ export default function CodeVideoPage() {
     }
   }
 
+  const incompatibleVisual = engine === 'motion_canvas' && segments.some(({ visual }) => visual)
   const starts = preview ? segmentStarts(preview.segments) : []
 
   return <main className="pf-code-video">
@@ -182,6 +186,8 @@ export default function CodeVideoPage() {
         {engines.length === 0 && <option value="">{loading ? '讀取中…' : '沒有可用引擎'}</option>}
         {engines.map((id) => <option key={id} value={id}>{engineNames[id]}</option>)}
       </select></label>
+      {!loading && !engines.includes('motion_canvas') && <p>Motion Canvas 不可用，請確認本機專案與分鏡規格已配置。</p>}
+      {incompatibleVisual && <p role="alert">Motion Canvas 不支援自訂視覺。請選擇 Remotion，或在 Remotion 清除自訂視覺後再切回。</p>}
       <label>科普主題<input maxLength={100} value={topic} onChange={(event) => {
         invalidate(); setTopic(event.target.value)
       }} /></label>
@@ -212,7 +218,7 @@ export default function CodeVideoPage() {
         <button type="button" disabled={segments.length >= 8} onClick={() => {
           invalidate(); setSegments([...segments, { ...emptySegment }])
         }}>新增段落</button>
-        <button type="button" disabled={!engine} onClick={createPreview}>預覽腳本與分鏡</button>
+        <button type="button" disabled={!engine || incompatibleVisual} onClick={createPreview}>預覽腳本與分鏡</button>
       </div>
     </fieldset>
     {preview && <section>
@@ -236,5 +242,7 @@ export default function CodeVideoPage() {
       <a href={previewUrl} download="science-video.mp4">下載 MP4</a>
       <button type="button" onClick={() => void exportHandoff()}>匯出 CutPilot 母帶交接包</button>
     </section>}
+    {/* W4371：逐鏡精修（僅 Remotion）：點鏡→靜幀→改時間點／相機→只重算該鏡→重新串接。 */}
+    {engine === 'remotion' && <CodeVideoShotsPanel topic={topic} segments={segments} />}
   </main>
 }

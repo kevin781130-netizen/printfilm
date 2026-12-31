@@ -283,3 +283,17 @@ export async function getGenerationConfig(): Promise<GenerationConfig> {
 export async function getToolRun(runId: number): Promise<ToolRunRecord> {
   return requestToolJson(`/api/tools/runs/${runId}`, '加载失败')
 }
+
+// W4371：程式碼影片逐鏡 API（/api/engine-selector/shots）。失敗時後端回 {ok:false, code, detail}。
+export type ShotApiFailure = { ok: false; code: string; detail: string | null }
+type ShotApi<T> = T | ShotApiFailure
+const shotJson = <T,>(path: string, method: string, body?: unknown) => requestToolJson<ShotApi<T>>(
+  `/api/engine-selector/shots${path}`, '逐鏡服務暫時無法使用',
+  { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) },
+)
+export const createShotPlan = <T,>(body: unknown) => shotJson<T>('/plans', 'POST', body)
+export const shotStill = (planId: string, shotId: string, at: number) => shotJson<{ ok: true; url: string; frame: number }>(`/plans/${planId}/shots/${shotId}/still`, 'POST', { at })
+export const saveShot = <T,>(planId: string, shotId: string, patch: unknown) => shotJson<{ ok: true; scene: T }>(`/plans/${planId}/shots/${shotId}`, 'PUT', patch)
+export const renderShots = <T,>(planId: string, body: { only?: string }) => shotJson<T>(`/plans/${planId}/render`, 'POST', body)
+export type ShotVoiceBody = { engine: 'windows_sapi' | 'qwen3_local'; voice?: string }
+export const voiceShots = <T,>(planId: string, body: ShotVoiceBody = { engine: 'windows_sapi' }) => shotJson<T>(`/plans/${planId}/voice`, 'POST', body)

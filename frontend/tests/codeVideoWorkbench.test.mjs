@@ -67,8 +67,12 @@ test('remotion 視覺選取：指定 visual 照用；未指定或非法值退回
   const plain = makeCodeVideoPreview('remotion', 't', EXAMPLE_SEGMENTS)
   const scenes = JSON.parse(plain.payload.input.props_json).script.scenes
   assert.deepEqual(scenes.map((s) => s.visual), ['accretion-disk', 'orbits', 'layers'], '未指定時維持循環')
-  const motion = makeCodeVideoPreview('motion_canvas', 't', [{ ...EXAMPLE_SEGMENTS[0], visual: 'orbits' }])
-  assert.doesNotMatch(JSON.stringify(motion.payload.input.props_json), /orbits/, 'motion_canvas 不吃 visual')
+  for (const visual of ['orbits', 'aureole-lamp', 'prism-light', 'pulse-grid']) {
+    const segments = [{ ...EXAMPLE_SEGMENTS[0], visual }]
+    assert.equal(makeCodeVideoPreview('motion_canvas', 't', segments), null)
+    assert.equal(JSON.parse(makeCodeVideoPreview('remotion', 't', segments).payload.input.props_json)
+      .script.scenes[0].visual, visual)
+  }
 })
 
 test('segmentStarts 給每段起訖秒；moveSegment 重排；formatTimecode 轉 m:ss', () => {

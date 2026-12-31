@@ -1,5 +1,5 @@
 export type CodeVideoEngine = 'remotion' | 'motion_canvas'
-export type CodeVideoVisual = 'accretion-disk' | 'orbits' | 'layers'
+export type CodeVideoVisual = 'accretion-disk' | 'orbits' | 'layers' | 'aureole-lamp' | 'prism-light' | 'pulse-grid'
 export type ScienceSegment = { title: string; seconds: number; narration: string; visual?: CodeVideoVisual }
 
 export const EXAMPLE_SEGMENTS: ScienceSegment[] = [
@@ -12,7 +12,7 @@ export const EXAMPLE_SEGMENTS: ScienceSegment[] = [
 const REMOTION_SPEC = { fps: 30, width: 1280, height: 720 }
 const MOTION_SPEC = { fps: 24, width: 640, height: 360 }
 const TICKS_PER_SECOND = 120000
-const VISUALS: readonly CodeVideoVisual[] = ['accretion-disk', 'orbits', 'layers']
+const VISUALS: readonly CodeVideoVisual[] = ['accretion-disk', 'orbits', 'layers', 'aureole-lamp', 'prism-light', 'pulse-grid']
 
 export function makeCodeVideoPreview(engine: CodeVideoEngine, topic: string, segments: ScienceSegment[]) {
   const normalized = segments.map(({ title, seconds, narration, visual }) => ({
@@ -24,6 +24,7 @@ export function makeCodeVideoPreview(engine: CodeVideoEngine, topic: string, seg
         !Number.isInteger(seconds) || seconds < 1 || seconds > 15)) return null
 
   const remotion = engine === 'remotion'
+  if (!remotion && normalized.some(({ visual }) => visual)) return null
   // Motion Canvas 引擎驗證上限：title ≤ 100、narration ≤ 500，超過就不送出無效 payload
   if (!remotion && normalized.some(({ title, narration }) => title.length > 100 || narration.length > 500)) return null
   const dimensions = remotion ? REMOTION_SPEC : MOTION_SPEC

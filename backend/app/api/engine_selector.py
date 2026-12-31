@@ -32,11 +32,36 @@ _MAX_PREVIEW_BYTES = 256 * 1024 * 1024
 _MANIFEST_FILES = {"remotion": "remotion/manifest.json", "motion_canvas": "motioncanvas/manifest.json"}
 
 
+def _motion_project_ready(root: str) -> bool:
+    project = Path(os.environ.get("FILMPRINT_MOTION_CANVAS_PROJECT_ROOT", "").strip() or root)
+    return all((project / name).is_file() for name in (
+        "montage/build.mjs", "montage/lib.mjs", "src/main.ts",
+    ))
+
+
+def _has_motion_visual(value: Any) -> bool:
+    # The configured montage schema supports title/bars/dot, with no visual override.
+    if isinstance(value, dict):
+        return (
+            bool(value.get("visual"))
+            or value.get("kind") in ("aureole-lamp", "prism-light", "pulse-grid")
+            or any(_has_motion_visual(child) for child in value.values())
+        )
+    if isinstance(value, list):
+        return any(_has_motion_visual(child) for child in value)
+    return False
+
+
 @router.get("/engines", summary="可用動畫引擎與版本（唯讀 manifest）")
 async def list_available_engines(_user=Depends(get_current_user)) -> dict:
     root = os.environ.get(client.ROOT_ENV, "").strip() or None
-    return {"selector_configured": client.command_from_env() is not None,
-            "engines": client.list_engines(root), "error_codes": list(client.ERROR_CODES)}
+    configured = client.command_from_env() is not None
+    engines = client.list_engines(root)
+    for engine in engines:
+        if engine["id"] == "motion_canvas":
+            engine["available"] = bool(configured and root and engine["available"] and _motion_project_ready(root))
+    return {"selector_configured": configured,
+            "engines": engines, "error_codes": list(client.ERROR_CODES)}
 
 
 class RenderRequest(BaseModel):
@@ -133,6 +158,17 @@ def _dispatch(body: RenderRequest) -> dict:
     manifest = _load_manifest(root, body.engine_id)
     if manifest is None:
         return _failure("ENGINE_UNAVAILABLE")
+    if body.engine_id == "motion_canvas":
+        if not _motion_project_ready(root):
+            return _failure("ENGINE_UNAVAILABLE")
+        props = body.input.get("props_json")
+        if isinstance(props, str):
+            try:
+                props = json.loads(props)
+            except (ValueError, RecursionError):
+                return _failure("INPUT_INVALID")
+        if _has_motion_visual(body.input) or _has_motion_visual(props):
+            return _failure("INPUT_INVALID")
     output_path = Path("out") / f"{uuid.uuid4().hex}.mp4"
     command = [*base, "--output-path", output_path.as_posix()]
     try:
@@ -171,3 +207,9 @@ def _dispatch(body: RenderRequest) -> dict:
 @router.post("/render", summary="導演台：經 selector 派發動畫引擎渲染（回 {ok, code, fallback}）")
 async def render_with_engine(body: RenderRequest, _user=Depends(get_current_user)) -> dict:
     return await run_in_threadpool(_dispatch, body)
+
+
+# W4371：逐鏡工作流（/engine-selector/shots/...）掛在同一個 selector 路由下，main.py 不用改。
+from app.api.code_video_shots import shots_router as _shots_router  # noqa: E402
+
+router.include_router(_shots_router)
