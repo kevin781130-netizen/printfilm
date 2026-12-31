@@ -18,7 +18,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 
-# 引擎根：優先讀環境變數；VERA 會清掉環境變數，所以再退回本機已知的通用動畫引擎 worktree，都沒有才 skip。
+# 引擎根：優先讀環境變數；VERA 會清掉環境變數，所以再退回本機已知的通用動畫引擎 worktree，都沒有就明確失敗（不 skip，避免靜默漏測）。
 _FALLBACK_ROOTS = ("D:/AI/wt-general-animation-engine", "D:/AI/wt-remotion-shots")
 
 
@@ -27,7 +27,7 @@ def _engine_root() -> Path:
     for raw in cands:
         if raw and (Path(raw) / "scripts" / "shots.mjs").is_file():
             return Path(raw)
-    pytest.skip("找不到含 scripts/shots.mjs 的引擎（設 FILMPRINT_REMOTION_PROJECT_ROOT）")
+    raise RuntimeError("找不到含 scripts/shots.mjs 的引擎（設 FILMPRINT_REMOTION_PROJECT_ROOT）")
 
 
 _spec = importlib.util.spec_from_file_location("qwen3_plan_voice", Path(__file__).resolve().parents[1] / "scripts" / "qwen3_plan_voice.py")
