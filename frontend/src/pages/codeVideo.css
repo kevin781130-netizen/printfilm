@@ -14,3 +14,25 @@
 .pf-code-video input:not([type=checkbox]), .pf-code-video select { display: block; margin-top: 4px; padding: 8px; }
 .pf-code-video button:disabled { opacity: .45; cursor: not-allowed; }
 .pf-code-video li { padding: 6px 12px; border-block-end: 1px solid #37415b; }
+
+/* W4371 逐鏡精修 */
+.cv-shots { margin-top: 24px; padding: 16px; border: 1px solid #2c3346; border-radius: 12px; background: #11151f; color: #e8ecf5; }
+.cv-shots__bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+.cv-shots__bar h2 { margin: 0; font-size: 18px; }
+.cv-shots__busy { color: #ffb866; font-size: 13px; }
+.cv-shots__msg { margin: 10px 0; padding: 8px 12px; border-radius: 8px; background: #1d2433; }
+.cv-shots__list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; list-style: none; padding: 0; margin: 12px 0; }
+/* 用 .cv-shots 前綴提高權重，蓋過全站 button 底色，確保狀態文字可讀 */
+.cv-shots .cv-shots__card { width: 100%; display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid #39425a; background: #1a2030; color: #e8ecf5; cursor: pointer; }
+.cv-shots .cv-shots__card span { font-size: 12px; color: #a9b3c9; }
+.cv-shots .cv-shots__card.is-active { border-color: #ffb866; box-shadow: 0 0 0 1px #ffb866 inset; }
+.cv-shots .cv-shots__card.is-changed span { color: #7ee2a8; }
+.cv-shots__detail { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 900px) { .cv-shots__detail { grid-template-columns: 1fr; } }
+.cv-shots__still img, .cv-shots__still video, .cv-shots__full video { width: 100%; border-radius: 8px; display: block; background: #000; }
+.cv-shots__ph { aspect-ratio: 16 / 9; display: grid; place-items: center; border: 1px dashed #39425a; border-radius: 8px; color: #7d879c; }
+.cv-shots__cue { border: 1px solid #2c3346; border-radius: 8px; margin: 0 0 8px; padding: 8px 10px; }
+.cv-shots__cue legend { font-size: 13px; color: #cfd6e6; }
+.cv-shots__objs { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; margin-top: 6px; }
+.cv-shots__cam { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+.cv-shots input[type='number'] { width: 90px; }
