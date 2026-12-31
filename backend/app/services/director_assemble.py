@@ -64,6 +64,78 @@ def _audio_seconds(ffmpeg: str, path: Path) -> float:
         return -1.0
 
 
+# W4377：引擎片段實際開口時間——引擎拿台詞 wav 當 audio_ref，會把同一句放在片段裡某個時間點；
+# 以 20ms RMS 包絡做正規化互相關找出位置（失敗再退回「第一段非靜音」），組裝時把台詞延後到那裡。
+ENV_RATE = 50  # 每秒包絡點數（20ms）
+SPEECH_RMS = 0.02  # ≈ -34 dBFS
+LOCATE_MIN_SCORE = 0.6
+MAX_LIP_LEAD_MS = 15000
+
+
+def _envelope(ffmpeg: str, path: Path, sr: int = 8000) -> list[float]:
+    try:
+        r = subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", str(sr),
+                            "-f", "s16le", "-"], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    raw = r.stdout
+    n = len(raw) // 2
+    hop = sr // ENV_RATE
+    vals = memoryview(raw).cast("h")[:n] if n else []
+    env = []
+    for i in range(0, n - hop + 1, hop):
+        chunk = vals[i:i + hop]
+        env.append((sum(v * v for v in chunk) / hop) ** 0.5 / 32768.0)
+    return env
+
+
+def _speech_bounds(env: list[float]) -> tuple[int, int] | None:
+    on = [i for i, v in enumerate(env) if v > SPEECH_RMS]
+    return (on[0], on[-1] + 1) if on else None
+
+
+def locate_dialogue(clip_env: list[float], wav_env: list[float]) -> tuple[int, float]:
+    """在 clip 包絡裡找 wav 包絡的位置：回 (lag 點數, 正規化相關分數 0..1)。"""
+    m = len(wav_env)
+    if m == 0 or len(clip_env) < m:
+        return 0, 0.0
+    wm = sum(wav_env) / m
+    w = [v - wm for v in wav_env]
+    wn = sum(v * v for v in w) ** 0.5
+    if wn == 0:
+        return 0, 0.0
+    best, best_lag = -1.0, 0
+    for lag in range(len(clip_env) - m + 1):
+        seg = clip_env[lag:lag + m]
+        sm = sum(seg) / m
+        c = [v - sm for v in seg]
+        cn = sum(v * v for v in c) ** 0.5
+        if cn == 0:
+            continue
+        score = sum(a * b for a, b in zip(c, w)) / (cn * wn)
+        if score > best:
+            best, best_lag = score, lag
+    return best_lag, max(0.0, best)
+
+
+def engine_dialogue_onset_ms(ffmpeg: str, clip: Path, wav: Path) -> int:
+    """引擎片段裡台詞實際開口時間（毫秒）；片段沒音軌或聽不到人聲回 0（維持從鏡頭開頭放）。"""
+    if not _has_audio(ffmpeg, Path(clip)):
+        return 0
+    clip_env = _envelope(ffmpeg, Path(clip))
+    wav_env = _envelope(ffmpeg, Path(wav))
+    wb = _speech_bounds(wav_env)
+    if not clip_env or wb is None:
+        return 0
+    lag, score = locate_dialogue(clip_env, wav_env[wb[0]:wb[1]])
+    if score < LOCATE_MIN_SCORE:
+        cb = _speech_bounds(clip_env)
+        if cb is None:
+            return 0
+        lag = cb[0]
+    return min(MAX_LIP_LEAD_MS, int(round(lag * 1000 / ENV_RATE)))
+
+
 # W4195／W4203／W4207：台詞 wav 前處理——修剪只修「最開頭＋最尾端」，絕不砍句中停頓
 # （silenceremove 修頭→反轉→silenceremove 修原尾→反轉回来）；一律處理到暫存複本，絕不覆寫原 wav；
 # fail-closed：修剪後異常空檔自動回退原 wav（因此同一支 wav 反復組裝時偏移絕不累積）。
@@ -75,7 +147,7 @@ MAX_AUDIO_OFFSET_MS = 500
 
 
 def prepare_dialogue_wav(ffmpeg: str, wav: Path, *, audio_offset_ms: int = 0, trim_dialogue_silence: bool = True,
-                         dest: Path | None = None, workdir: Path | None = None) -> Path:
+                         dest: Path | None = None, workdir: Path | None = None, lip_lead_ms: int = 0) -> Path:
     """修剪首尾死靜音並做音畫微調，產出到暫存複本；原 wav 完全不變（偏移絕不累積）。
 
     - `audio_offset_ms > 0`：`adelay` 延後台詞對齊嘴型；`< 0`：`atrim=start` 提前台詞。
@@ -89,10 +161,14 @@ def prepare_dialogue_wav(ffmpeg: str, wav: Path, *, audio_offset_ms: int = 0, tr
     # W4207：dest==src 一律拒絕（ValueError），絕不原地覆寫或刪除原檔。
     if dest is not None and Path(dest).resolve() == wav.resolve():
         raise ValueError("prepare_dialogue_wav：dest 與原 wav 相同，絕不原地覆寫或刪除原檔")
-    if audio_offset_ms == 0 and not trim_dialogue_silence:
+    if audio_offset_ms == 0 and not trim_dialogue_silence and lip_lead_ms == 0:
         return wav
     if not -MAX_AUDIO_OFFSET_MS <= audio_offset_ms <= MAX_AUDIO_OFFSET_MS:
         raise AssembleError(f"audio_offset_ms 需在 ±{MAX_AUDIO_OFFSET_MS}")
+    if not 0 <= lip_lead_ms <= MAX_LIP_LEAD_MS:
+        raise AssembleError(f"lip_lead_ms 需在 0–{MAX_LIP_LEAD_MS}")
+    # W4377：對嘴延後（引擎開口時間，可達數秒）＋使用者微調（±500）合併成一個位移。
+    total_ms = lip_lead_ms + audio_offset_ms
     if dest is not None:
         target = Path(dest)
     elif workdir is not None:
@@ -103,10 +179,10 @@ def prepare_dialogue_wav(ffmpeg: str, wav: Path, *, audio_offset_ms: int = 0, tr
     filters: list[str] = []
     if trim_dialogue_silence:
         filters.append(SILENCE_TRIM_FILTER)
-    if audio_offset_ms > 0:
-        filters.append(f"adelay={audio_offset_ms}|{audio_offset_ms}")
-    elif audio_offset_ms < 0:
-        filters.append(f"atrim=start={abs(audio_offset_ms) / 1000:.3f}")
+    if total_ms > 0:
+        filters.append(f"adelay={total_ms}|{total_ms}")
+    elif total_ms < 0:
+        filters.append(f"atrim=start={abs(total_ms) / 1000:.3f}")
     if not filters:
         return wav
     cmd = [ffmpeg, "-hide_banner", "-y", "-i", str(wav), "-af", ",".join(filters),
@@ -261,27 +337,29 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
                         for role_slot in (1, 2, 3)]
             existing = [Path(w) for w in dialogue if w.is_file()]
             if existing:
-                existing = [polish_dialogue_wav(ffmpeg, wav,
-                    Path(dialogue_tmp.name) / f"{wav.stem}_polished.wav", trim=trim_dialogue_silence)
-                    for wav in existing]
-                # W4203／W4207：處理到暫存複本（絕不覆寫原 wav；反復組裝偏移不累積）；
-                # 多角色先串接成單檔，再統一套一次 audio_offset_ms（不重複累加）。
-                use = existing[0]
-                if len(existing) > 1:
-                    if dialogue_tmp is None:
-                        dialogue_tmp = tempfile.TemporaryDirectory(prefix="director_dialogue_")
-                    use = concat_dialogue_wavs(ffmpeg, existing,
-                                               Path(dialogue_tmp.name) / f"shot_{shot_no:03d}_joined.wav")
-                if dialogue_tmp is not None:
-                    use = prepare_dialogue_wav(ffmpeg, use, audio_offset_ms=audio_offset_ms,
-                                              trim_dialogue_silence=False,
-                                              workdir=Path(dialogue_tmp.name))
+                workdir = Path(dialogue_tmp.name)
+                if len(existing) == 1:
+                    reference = existing[0]
+                else:
+                    reference = concat_dialogue_wavs(ffmpeg, existing, workdir / f"shot_{shot_no:03d}_reference.wav")
+                lead = engine_dialogue_onset_ms(ffmpeg, Path(p), reference)
+                polished = [
+                    polish_dialogue_wav(ffmpeg, wav, workdir / f"{wav.stem}_polished.wav",
+                                        trim=trim_dialogue_silence)
+                    for wav in existing
+                ]
+                use = polished[0] if len(polished) == 1 else concat_dialogue_wavs(
+                    ffmpeg, polished, workdir / f"shot_{shot_no:03d}_joined.wav")
+                if lead:
+                    line_ms = int(_audio_seconds(ffmpeg, use) * 1000)
+                    lead = max(0, min(lead, int(dur * 1000) - line_ms - 100))
+                use = prepare_dialogue_wav(ffmpeg, use, audio_offset_ms=audio_offset_ms,
+                                          workdir=workdir, lip_lead_ms=lead)
                 cmd += ["-i", str(use)]
                 original_audio_inputs.append([idx])
                 idx += 1
-            elif _has_audio(ffmpeg, Path(p)):
-                original_audio_inputs.append([clip_idx[i]])
             else:
+                # W4377：無台詞鏡一律靜音，不保留引擎自己生出的人聲（例：紙鶴空鏡冒出含糊人聲）。
                 cmd += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
                 original_audio_inputs.append([idx])
                 idx += 1

@@ -346,7 +346,7 @@ def test_original_preserves_last_video_with_short_audio(tmp_path):
 
 
 @need_ffmpeg
-def test_original_replaces_model_voices_and_preserves_empty_shot(tmp_path):
+def test_original_replaces_model_voices_and_adds_room_tone(tmp_path):
     import array
     import sys
 
@@ -371,10 +371,12 @@ def test_original_replaces_model_voices_and_preserves_empty_shot(tmp_path):
     samples = array.array("h", decoded.stdout)
     if sys.byteorder == "big":
         samples.byteswap()
-    for at, expected in ((0.06, 440), (0.31, 550), (1.06, 440), (2.06, 660)):
+    for at, expected in ((0.06, 440), (0.31, 550), (1.06, 440)):
         start = round(at * 8000)
         segment = samples[start:start + 800]
         crossing_count = sum(a <= 0 < b for a, b in zip(segment, segment[1:]))
         assert crossing_count * 10 == pytest.approx(expected, abs=15)
+    empty_shot = samples[round(2.06 * 8000):round(2.9 * 8000)]
+    assert 0 < max(map(abs, empty_shot)) < 300
     room = samples[5200:6000]
     assert 0 < max(map(abs, room)) < 300
