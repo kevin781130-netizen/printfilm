@@ -354,7 +354,8 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
                     line_ms = int(_audio_seconds(ffmpeg, use) * 1000)
                     lead = max(0, min(lead, int(dur * 1000) - line_ms - 100))
                 use = prepare_dialogue_wav(ffmpeg, use, audio_offset_ms=audio_offset_ms,
-                                          workdir=workdir, lip_lead_ms=lead)
+                                          workdir=workdir, lip_lead_ms=lead,
+                                          trim_dialogue_silence=trim_dialogue_silence)
                 cmd += ["-i", str(use)]
                 original_audio_inputs.append([idx])
                 idx += 1
