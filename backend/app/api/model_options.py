@@ -10,12 +10,12 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.director_core import _require_drama_project_access
 from app.database import get_db
 from app.deps import get_current_user
-from app.models import Project, User
+from app.models import User
 from app.services.model_options import ModelCatalog, ModelOptionsError, SelectionStore
 
 router = APIRouter(prefix="/projects", tags=["model-options"])
@@ -35,9 +35,9 @@ def get_store() -> SelectionStore:
 async def get_owned_project_id(
     project_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> int:
-    row = (await db.execute(select(Project.id).where(Project.id == project_id, Project.user_id == user.id))).first()
-    if row is None:
-        raise HTTPException(status_code=404, detail={"code": "PROJECT_NOT_FOUND"})
+    # W4350：仿 W4123——同時收 projects 表與 drama_projects（同 user／admin），
+    # Project 查不到時 fallback 查 drama_projects；model-selection PUT 同樣走此依賴。
+    await _require_drama_project_access(user, db, project_id)
     return project_id
 
 

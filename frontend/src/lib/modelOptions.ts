@@ -64,11 +64,12 @@ export const DEFAULT_MODEL_OVERVIEW: ModelOverview = {
       capability: 'tts',
       selected: null,
       options: [
-        { id: 'indextts2', name: 'IndexTTS-2', available: true, note: '' },
-        { id: 'qwen3_tts', name: 'Qwen3-TTS', available: false, note: '尚未啟用' },
-        { id: 'cosyvoice3', name: 'CosyVoice 3', available: false, note: '尚未啟用' },
-        { id: 'voxcpm2', name: 'VoxCPM2', available: false, note: '尚未啟用' },
-        { id: 'gpt_sovits', name: 'GPT-SoVITS', available: false, note: '尚未啟用' },
+        { id: 'indextts2', name: 'IndexTTS-2', available: true, note: '離線預設（尚未取得後端狀態）' },
+        // W4352：id 與後端一致（qwen3-tts）；離線預設不代表服務狀態，連上後端後以後端清單為準。
+        { id: 'qwen3-tts', name: 'Qwen3-TTS', available: false, note: '尚未取得後端狀態（離線預設）' },
+        { id: 'cosyvoice3', name: 'CosyVoice 3', available: false, note: '尚未取得後端狀態（離線預設）' },
+        { id: 'voxcpm2', name: 'VoxCPM2', available: false, note: '尚未取得後端狀態（離線預設）' },
+        { id: 'gpt_sovits', name: 'GPT-SoVITS', available: false, note: '尚未取得後端狀態（離線預設）' },
       ],
     },
     { capability: 'upscale', selected: null, options: [{ id: 'seedvr2', name: 'SeedVR2', available: true, note: '' }] },

@@ -88,7 +88,7 @@ test('ModelSettingsPanel and BatchGeneratePanel render and react to selection / 
     assert.deepStrictEqual(doc.querySelectorAll('select').length, 6)
     assert.ok(doc.body.textContent.includes('後端模型清單暫不可用'))
     const tts = doc.querySelector('select[data-capability="tts"]')
-    assert.ok([...tts.options].find((o) => o.value === 'qwen3_tts').disabled, '未啟用引擎不可選')
+    assert.ok([...tts.options].find((o) => o.value === 'qwen3-tts').disabled, '未啟用引擎不可選')
     const video = doc.querySelector('select[data-capability="video"]')
     video.value = 'minimax-h3-fl2va'
     await act(async () => video.dispatchEvent(new dom.window.Event('change', { bubbles: true })))

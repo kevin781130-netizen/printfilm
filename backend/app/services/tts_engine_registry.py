@@ -59,7 +59,6 @@ _BUILTIN: tuple[TtsEngineSpec, ...] = (
     TtsEngineSpec("indextts2", "indextts2", "IndexTTS-2", "bilibili 自訂授權（商用門檻需自行確認）"),
     TtsEngineSpec("qwen3-tts", "qwen3_tts", "Qwen3-TTS（本機 8190）", "Apache-2.0"),
     TtsEngineSpec("edge-tts", "edge_tts", "Edge-TTS（微軟免費神經語音）"),
-    TtsEngineSpec("qwen3_tts", "qwen3_tts", "Qwen3-TTS", "Apache-2.0"),
     TtsEngineSpec("cosyvoice3", "cosyvoice3", "CosyVoice 3", "Apache-2.0"),
     TtsEngineSpec("voxcpm2", "voxcpm2", "VoxCPM2", "Apache-2.0"),
     TtsEngineSpec("gpt_sovits", "gpt_sovits", "GPT-SoVITS", "MIT"),

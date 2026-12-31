@@ -79,7 +79,7 @@ import { fetchTtsVoices, assembleDirector, fetchDirectorStatus, planDirectorShot
 import { effectiveSelection, effectiveSelections } from '../../lib/modelOptions'
 import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
-import { DEMO_SCRIPT_LINES, addCast, bindScriptToShots, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
+import { addCast, castRefUrls, isPlaceholderNarration, removeCast, setCastField, syncPrimaryCast, type CastSlot } from '../../lib/castSlots'
 import { useVoicePreview } from './useVoicePreview'
 import { buildSingleShotRender, confirmProgress } from '../../lib/directorV4'
 import { lipsyncShot } from '../../api/directorWorkflow'
@@ -193,6 +193,17 @@ export default function DirectorConsolePage() {
   const preview = useVoicePreview(ttsEngine)
   // W4191：聲線清單跟著 TTS 引擎換。先放內建表（source=pending），後端回應後完全改用後端清單；後端沒有／離線則定案用內建表。
   // W4285：available 誠實反映本機 TTS 是否啟動；未啟動時聲線下拉與試聽／鎖定停用。
+  // W4352：模型清單／TTS 聲線只在專案或引擎切換時讀；頁面若在後端離線或剛修好前開啟，會一直停在離線預設。
+  // 離線預設（modelStatus=fallback）或 TTS 未啟動時，視窗取得焦點／分頁可見／每 15 秒自動重讀一次。
+  const [refreshTick, setRefreshTick] = useState(0)
+  const needsRefreshRef = useRef(false)
+  useEffect(() => {
+    const bump = () => { if (needsRefreshRef.current && document.visibilityState !== 'hidden') setRefreshTick((n) => n + 1) }
+    const timer = window.setInterval(bump, 15000)
+    window.addEventListener('focus', bump)
+    document.addEventListener('visibilitychange', bump)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', bump); document.removeEventListener('visibilitychange', bump) }
+  }, [])
   const [voiceList, setVoiceList] = useState<{ engine: string; voices: Voice[]; source: 'pending' | 'backend' | 'fallback'; available: boolean }>(() => ({ engine: engineKey(ttsEngine), voices: voicesForEngine(ttsEngine), source: 'pending', available: true }))
   const voices = voiceList.voices
   const [voiceNote, setVoiceNote] = useState<string | null>(null)
@@ -208,9 +219,10 @@ export default function DirectorConsolePage() {
       .catch(() => null)
       .then((r) => { if (!ctl.signal.aborted) setVoiceList({ engine, voices: r?.list ?? voicesForEngine(ttsEngine), source: r?.list ? 'backend' : 'fallback', available: r?.available ?? true }) })
     return () => ctl.abort()
-  }, [ttsEngine])
+  }, [ttsEngine, refreshTick])
   const [modelStatus, setModelStatus] = useState<ModelPanelStatus>('fallback')
   const [modelError, setModelError] = useState<string | null>(null)
+  needsRefreshRef.current = modelStatus === 'fallback' || !voiceList.available
 
   // 切換專案（同路由換參數、元件不重掛）時重置全部狀態，新專案不得殘留舊專案鏡頭／標記。
   useEffect(() => {
@@ -225,29 +237,22 @@ export default function DirectorConsolePage() {
     setShots(prefillShotParams(parseDirectorScript(SAMPLE_SCRIPT)))
   }, [projectId])
 
-  // W4131 F1：production 鏡頭載入失敗／空清單時，用 director-workflow/status 的 generated＋各鏡 URL 建卡；
-  // 失敗時改查 director-workflow status，範例只在專案完全無任何鏡頭時使用並標示「範例」。
+  // W4131 F1：production 鏡頭載入失敗／空清單時，status 結果僅在「有真實標題」時才作腳本來源；
+  // 完全無可用腳本資料（無結果或全部空殼）才顯示範例並標示「本機範例」。
   const tryStatusShots = useCallback(async (v: DirectorStatus | null, fallback: boolean) => {
     if (v == null || dirtyRef.current || shotLoadRef.current === 'loaded') return
     const cards = shotsFromStatus(v)
-    if (!cards.length) {
-      // 完全無成果鏡時，顯示範例並標示
+    if (!cards.length || cards.every((c) => isPlaceholderNarration(c.narration))) {
+      // 完全無可用腳本資料（無結果，或全部為空殼標題）：不把空殼降級成示範稿，
+      // 改顯示範例並標示「本機範例」（W4343：成果檔只作已生成成果疊加，不得當腳本來源）。
       if (fallback) {
         setShots(prefillShotParams(parseDirectorScript(SAMPLE_SCRIPT)))
         setScript(SAMPLE_SCRIPT)
-        setStatusShots(true)
       }
       return
     }
-    if (cards.every((c) => isPlaceholderNarration(c.narration))) {
-      // 後端只有「既有成果鏡 N」空殼標題：綁上《深夜便利店》示範腳本，讓自動拆鏡與預填一眼可見。
-      const lines = DEMO_SCRIPT_LINES.slice(0, cards.length)
-      setShots(bindScriptToShots(cards, lines.join('\n')))
-      setScript(lines.join('\n'))
-    } else {
-      setShots(prefillShotParams(cards))
-      setScript(shotsToScriptText(cards))
-    }
+    setShots(prefillShotParams(cards))
+    setScript(shotsToScriptText(cards))
     setStatusShots(true)
   }, [])
 
@@ -563,8 +568,11 @@ export default function DirectorConsolePage() {
   useEffect(() => {
     if (!projectId) return
     let cancelled = false
-    setModelStatus('loading')
-    setModelsSettled(false)
+    // 自動重試（refreshTick>0）時不閃回載入中，也不重設 settled，只在讀到後端清單時換掉離線預設。
+    if (refreshTick === 0) {
+      setModelStatus('loading')
+      setModelsSettled(false)
+    }
     void fetchModelOptions(projectId)
       .then((overview) => {
         if (cancelled) return
@@ -574,6 +582,7 @@ export default function DirectorConsolePage() {
       })
       .catch(() => {
         if (cancelled) return
+        if (refreshTick > 0) return // 自動重試失敗：維持現狀，等下一輪
         setModels(DEFAULT_MODEL_OVERVIEW)
         setModelStatus('fallback')
         setModelsSettled(true)
@@ -581,7 +590,7 @@ export default function DirectorConsolePage() {
     return () => {
       cancelled = true
     }
-  }, [projectId])
+  }, [projectId, refreshTick])
 
   /** 套用本機計算好的新選擇；後端可用時把整個複選清單（主模型在前）寫入專案同步。 */
   const applyModelChoice = (capability: string, local: ReturnType<typeof selectModel>) => {
@@ -621,8 +630,8 @@ export default function DirectorConsolePage() {
   }
 
   useEffect(() => {
-    // W4217：production 舊路由（production/status）僅當進階展開時才打；主流程載入零打。
-    if (!projectId || !advOpen) return
+    // W4343：production 鏡頭預設就載入（不再受「進階」展開門檻遮擋），專案有真資料時腳本框直接顯示。
+    if (!projectId) return
     const controller = new AbortController()
     void fetchDirectorShots(projectId, (pid, signal) => productionApi.view(pid, signal), controller.signal)
       .then((backendShots) => {
@@ -649,13 +658,13 @@ export default function DirectorConsolePage() {
         }
       })
     return () => controller.abort()
-  }, [projectId, advOpen, tryStatusShots, dirStatusRef.current])
+  }, [projectId, tryStatusShots, dirStatusRef.current])
 
   // H3-1：節拍表唯讀載入；失敗時 fail-closed 為「尚未建立」，並隨專案切換重置。
-  // W4217：僅當進階展開時才打 production/status 舊路由。
+  // W4343：節拍表預設就載入，不受「進階」展開門檻限制。
   useEffect(() => {
     setBeats({ status: 'not_built', revision: 0, beats: [] })
-    if (!projectId || !advOpen) return
+    if (!projectId) return
     const controller = new AbortController()
     void fetchDirectorBeats(projectId, (pid, signal) => productionApi.view(pid, signal), controller.signal)
       .then((table) => {
@@ -663,7 +672,7 @@ export default function DirectorConsolePage() {
       })
       .catch(() => undefined)
     return () => controller.abort()
-  }, [projectId, advOpen])
+  }, [projectId])
 
   const editScript = (raw: string) => {
     dirtyRef.current = true

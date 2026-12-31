@@ -57,9 +57,10 @@ async function mountPage(h) {
   await wait(250)
 }
 
-const OLD_ROUTES = (u) => u.includes('/api/drama/assets') || u.includes('/blocking/latest') || u.includes('/production/status')
+// W4343：production/status 改為預設載入（真資料不被「進階」遮擋）；其餘 2 支舊路由仍須零打。
+const OLD_ROUTES = (u) => u.includes('/api/drama/assets') || u.includes('/blocking/latest')
 
-test('W4217 ①：打開導演台主頁時 3 支舊路由零打紅，核心功能仍載入', async () => {
+test('W4217 ①／W4343：打開導演台主頁時 assets／blocking 舊路由零打，production/status 預設載入，核心功能仍載入', async () => {
   const calls = []
   const h = await harness(async (url, init) => {
     const u = String(url)
@@ -71,7 +72,8 @@ test('W4217 ①：打開導演台主頁時 3 支舊路由零打紅，核心功�
   try {
     await mountPage(h)
     const hits = calls.filter(OLD_ROUTES)
-    assert.deepEqual(hits, [], `3 支舊路由不得主動打：${hits.join(', ')}`)
+    assert.deepEqual(hits, [], `2 支舊路由不得主動打：${hits.join(', ')}`)
+    assert.ok(calls.some((u) => u.includes('/production/status')), 'W4343：production/status 預設就載入（不需展開進階）')
     assert.ok(calls.some((u) => u.includes('/director-workflow/status/')), '核心 status 仍載入')
     assert.ok(document.querySelector('[data-testid="shot-stage"]'), '分鏡主舞台仍渲染')
   } finally { await h.cleanup() }
@@ -222,3 +224,65 @@ test('W4221：頁面組裝契約——無配樂送 original、422 只拿 no_subt
     assert.equal(bodies[1].audio_offset_ms, 80, '降級保留 audio_offset_ms')
   } finally { await h.cleanup() }
 })
+test('W4343：專案完全無資料時顯示範例並標「本機範例」，不標成果鏡頭', async () => {
+  const empty = { generated: [], shots: [], character_refs: [], scene_refs: [], episodes: [], assembled_url: null, assembled_stale: false }
+  const h = await harness(async (url) => {
+    const u = String(url)
+    if (u.includes('/director-workflow/status/')) return Response.json(empty)
+    if (u.includes('/production/status')) return Response.json({ shots: {} })
+    return new Response('{}', { status: 404 })
+  })
+  try {
+    await mountPage(h)
+    const text = document.body.textContent || ''
+    assert.ok(text.includes('本機範例'), '標示「本機範例」')
+    assert.ok(!text.includes('成果鏡頭（production 不可用）'), '不誤標成果鏡頭')
+  } finally { await h.cleanup() }
+})
+
+const capBody = (capability, options, selected = null) => ({ capability, selected, selected_ids: selected ? [selected] : [], options })
+const modelsBody = () => ({
+  revision: 1,
+  capabilities: [
+    capBody('llm', [{ id: 'openai-compatible-router', name: 'LLM', available: true, note: '' }]),
+    capBody('image', [{ id: 'minimax-h3-image', name: 'Img', available: true, note: '' }]),
+    capBody('video', [{ id: 'minimax-h3-ref2va', name: 'Vid', available: true, note: '' }]),
+    capBody('tts', [{ id: 'edge-tts', name: 'Edge-TTS', available: true, note: '' }, { id: 'qwen3-tts', name: 'Qwen3-TTS（本機 8190）', available: true, note: '' }], 'qwen3-tts'),
+    capBody('upscale', [{ id: 'seedvr2', name: 'SeedVR2', available: true, note: '' }]),
+    capBody('music', [{ id: 'ace-step', name: 'ACE-Step', available: true, note: '' }]),
+  ],
+})
+
+test('W4352：模型清單先失敗落到離線預設（不再標「尚未啟用」），視窗取得焦點後自動重讀並顯示後端的 Qwen3-TTS', async () => {
+  let backendUp = false
+  let modelCalls = 0
+  const h = await harness(async (url) => {
+    const u = String(url)
+    if (u.includes('/model-options')) {
+      modelCalls += 1
+      return backendUp ? Response.json(modelsBody()) : new Response('{"detail":"unauthorized"}', { status: 401 })
+    }
+    if (u.includes('/director-workflow/status/')) return Response.json(statusBody)
+    if (u.includes('/director-workflow/workspace/')) return Response.json(workspaceBody)
+    return new Response('{}', { status: 404 })
+  })
+  try {
+    const { default: Page } = await h.server.ssrLoadModule('/src/features/director-console/DirectorConsolePage.tsx')
+    const { I18nProvider } = await h.server.ssrLoadModule('/src/i18n/index.ts')
+    const { MemoryRouter, Routes, Route } = await import('react-router-dom')
+    await act(async () => h.root.render(createElement(MemoryRouter, { initialEntries: ['/drama/projects/3/director-console?view=models'] },
+      createElement(I18nProvider, null, createElement(Routes, null, createElement(Route, { path: '/drama/projects/:projectId/director-console', element: createElement(Page) }))))))
+    await wait(250)
+    const page = () => document.querySelector('[data-testid="models-page"]')?.textContent ?? ''
+    assert.ok(page().includes('尚未取得後端狀態'), '離線預設誠實標示尚未取得後端狀態')
+    assert.ok(!page().includes('尚未啟用'), '不再硬標「尚未啟用」')
+    assert.ok(!page().includes('本機 8190'), '離線時不顯示後端才有的 Qwen3-TTS 本機 8190')
+    backendUp = true
+    await act(async () => { dom_focus(h.dom) })
+    await wait(300)
+    assert.ok(modelCalls >= 2, '焦點事件觸發重讀')
+    assert.ok(page().includes('Qwen3-TTS（本機 8190）'), '重讀後改用後端清單')
+    assert.ok(!page().includes('尚未取得後端狀態'), '離線預設標示消失')
+  } finally { await h.cleanup() }
+})
+function dom_focus(dom) { dom.window.dispatchEvent(new dom.window.Event('focus')) }

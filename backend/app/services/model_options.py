@@ -70,6 +70,30 @@ def _check_cap(capability: Any) -> str:
     return capability
 
 
+# W4350：舊 id qwen3_tts（去重前註冊過的另一份）映射為合併後的 qwen3-tts，
+# 舊選擇資料（selection JSON）與新 id 共用同一條目，不破壞既有資料。
+_TTS_LEGACY_IDS = {"qwen3_tts": "qwen3-tts"}
+
+
+def _canonical_option_id(capability: str, option_id: str) -> str:
+    if capability == "tts":
+        return _TTS_LEGACY_IDS.get(option_id, option_id)
+    return option_id
+
+
+def _normalize_stored_selection(sel: dict[str, Any]) -> dict[str, Any]:
+    """讀回持久化選擇時把舊 tts id（qwen3_tts）映射為合併後的 qwen3-tts。"""
+    out: dict[str, Any] = {}
+    for k, v in sel.items():
+        if k == "tts":
+            if isinstance(v, list):
+                v = [_canonical_option_id(k, item) for item in v]
+            elif isinstance(v, str):
+                v = _canonical_option_id(k, v)
+        out[k] = v
+    return out
+
+
 def _stored_value_ok(value: Any) -> bool:
     """持久化選擇值形狀：單值字串（舊檔向後相容）或非空字串清單（複選）。"""
     return type(value) is str or (type(value) is list and bool(value) and all(type(x) is str for x in value))
@@ -116,6 +140,8 @@ class ModelCatalog:
                 assert_no_sapi(option_id)
             except TtsGateError as exc:
                 raise ModelOptionsError("SAPI_FORBIDDEN_IN_PRODUCTION", "SAPI can never be selected") from exc
+        if cap == "tts" and option_id in _TTS_LEGACY_IDS:
+            option_id = _canonical_option_id(cap, option_id)  # W4350：舊 id qwen3_tts → qwen3-tts
         for opt in self.list_options(cap):
             if opt["id"] == option_id:
                 if not opt["available"]:
@@ -200,7 +226,7 @@ class SelectionStore:
                 raise ValueError("shape")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ModelOptionsError("SELECTION_FILE_CORRUPT", "stored selection is unreadable") from exc
-        return {"revision": rev, "selection": dict(sel)}
+        return {"revision": rev, "selection": _normalize_stored_selection(dict(sel))}
 
     def _validate_value(self, capability: str, value: Any) -> Any:
         """單值字串原樣驗證；清單逐項驗證、去重保序（主模型在前由呼叫端保證）。空清單拒絕。"""

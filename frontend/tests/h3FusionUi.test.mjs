@@ -104,27 +104,16 @@ test('V2 頁面：最多 3 位角色共 6 張，依勾選貼合（2／4／6）',
   } finally { await h.cleanup() }
 })
 
-test('V2 頁面：後端只有「既有成果鏡 N」空殼時自動綁上 5 鏡示範腳本與預填參數；空鏡不貼角色圖', async () => {
+test('V2 頁面：後端只有「既有成果鏡 N」空殼時不降級為示範稿（便利店），改顯示範例（SAMPLE_SCRIPT）並標「本機範例」', async () => {
   const placeholder = { ...statusBody, generated: [1, 2, 3, 4, 5], shots: [1, 2, 3, 4, 5].map((n) => ({ shot_no: n, url: `/static/g/shot_00${n}.mp4` })) }
   const h = await harness(async (url) => String(url).includes('/api/director-workflow/status/') ? Response.json(placeholder) : new Response('{}', { status: 404 }))
   try {
     await mountPage(h)
-    await h.waitFor(() => document.querySelectorAll('[data-testid="shot-card"]').length === 5, '5 shot cards')
-    await h.waitFor(() => document.querySelector('[data-testid="shot-card"] .dc-card-text').value.includes('便利店'), 'demo bound')
-    const texts = [...document.querySelectorAll('[data-testid="shot-card"] .dc-card-text')].map((t) => t.value)
-    assert.ok(texts.every((t) => t.length > 15 && !t.includes('既有成果鏡')))
-    assert.equal(document.querySelector('#dc-script').value.split('\n').length, 5)
-    const sel = (i) => [...document.querySelectorAll('[data-testid="shot-card"]')[i].querySelectorAll('.dc-caps select')].map((x) => x.value)
-    assert.deepEqual(sel(0).slice(0, 3), ['wide', 'eye_level', 'static'])
-    assert.deepEqual(sel(1).slice(0, 3), ['medium_close', 'eye_level', 'push_in'])
-    assert.equal(sel(4)[2], 'pull_out')
-    assert.equal(document.querySelectorAll('[data-testid="shot-card"] video').length >= 5, true, '成果影片仍綁在對應鏡')
-    await click(h.dom, document.querySelector('[data-testid="fit-all"]'))
-    assert.equal(document.querySelectorAll('[data-testid="auto-badge"]').length, 4 * 2, '鏡 1 是空鏡，只貼其餘 4 鏡')
-    // W4161 V7：腳本框改字即時綁回對應卡（不再有獨立的本地拆鏡鈕）
-    const ta = document.querySelector('#dc-script')
-    await setValue(h.dom, ta, ta.value.replace('小雨低頭整理關東煮', '小雨低頭整理雜誌'))
-    assert.ok(document.querySelectorAll('[data-testid="shot-card"] .dc-card-text')[2].value.includes('雜誌'))
+    await h.waitFor(() => document.querySelectorAll('[data-testid="shot-card"]').length === 4, '4 sample shot cards')
+    await h.waitFor(() => document.querySelector('#dc-script').value.includes('台北夜空'), 'sample script')
+    const text = document.body.textContent || ''
+    assert.ok(text.includes('本機範例'), '標示「本機範例」')
+    assert.ok(!text.includes('成果鏡頭（production 不可用）'), '不誤標成果鏡頭')
   } finally { await h.cleanup() }
 })
 

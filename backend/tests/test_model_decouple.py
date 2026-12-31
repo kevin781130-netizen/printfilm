@@ -42,17 +42,19 @@ from app.services.upscale_stage_protocol import (
 def test_default_registry_allows_three_selectable_engines():
     r = TtsEngineRegistry()
     assert r.enabled_ids() == frozenset({"indextts2", "qwen3-tts", "edge-tts"})
-    assert {s["engine_id"] for s in r.list_specs()} >= {"indextts2", "qwen3_tts", "cosyvoice3", "voxcpm2", "gpt_sovits"}
+    ids = {s["engine_id"] for s in r.list_specs()}
+    assert ids >= {"indextts2", "qwen3-tts", "cosyvoice3", "voxcpm2", "gpt_sovits"}
+    assert "qwen3_tts" not in ids  # W4350：qwen3-tts／qwen3_tts 合併為單一 qwen3-tts
     assert_production_tts_allowed("indextts2", registry=r)
     with pytest.raises(TtsGateError) as ei:
-        assert_production_tts_allowed("qwen3_tts", registry=r)  # 已註冊但未啟用
+        assert_production_tts_allowed("cosyvoice3", registry=r)  # 已註冊但未啟用
     assert ei.value.code == "TTS_PROVIDER_NOT_PRODUCTION"
 
 
 def test_enable_switch_and_disable_engines():
     r = TtsEngineRegistry()
-    r.enable("qwen3_tts")
-    assert_production_tts_allowed(" Qwen3_TTS ", registry=r)
+    r.enable("qwen3-tts")
+    assert_production_tts_allowed(" Qwen3-TTS ", registry=r)
     r.disable("indextts2")
     with pytest.raises(TtsGateError):
         assert_production_tts_allowed("indextts2", registry=r)
@@ -71,7 +73,7 @@ def test_sapi_and_malformed_ids_can_never_be_registered(bad):
 
 def test_sapi_still_blocked_even_if_everything_enabled():
     r = TtsEngineRegistry()
-    for e in ("qwen3_tts", "cosyvoice3", "voxcpm2", "gpt_sovits"):
+    for e in ("qwen3-tts", "cosyvoice3", "voxcpm2", "gpt_sovits"):
         r.enable(e)
     for provider, voice in (("indextts2", "Microsoft Huihui Desktop"), ("indextts2", "zh-TW-HanHanRUS")):
         with pytest.raises(TtsGateError) as ei:
@@ -137,7 +139,7 @@ def test_qc_gate_uses_explicit_snapshot_and_still_rejects_sapi():
     r.disable("cosyvoice3")
     res = aesthetic_qc_gate.evaluate_aesthetic_qc(rep, allowed_tts_engines=allowed)
     assert res.status == "PASS", res.reasons
-    for eng in ("qwen3_tts", "sapi", "SAPI", None, 3):
+    for eng in ("sapi", "SAPI", None, 3):
         rep["audio"]["tts_engine"] = eng
         assert "FORBIDDEN_TTS_ENGINE" in aesthetic_qc_gate.evaluate_aesthetic_qc(rep, allowed_tts_engines=allowed | {"sapi"}).reasons
 
@@ -151,10 +153,10 @@ def test_resolve_tts_model_uses_family_and_requires_enabled(tmp_path):
         {"category": "tts", "slot_id": "tts-qwen3_tts", "relative_path": "tts/qwen3", "family": "qwen3_tts", "capability": "['tts']"}]}), encoding="utf-8")
     r = TtsEngineRegistry()
     with pytest.raises(TtsGateError) as ei:
-        resolve_tts_model(idx, "qwen3_tts", registry=r)
+        resolve_tts_model(idx, "cosyvoice3", registry=r)  # 已註冊但未啟用
     assert ei.value.code == "TTS_PROVIDER_NOT_PRODUCTION"
-    r.enable("qwen3_tts")
-    assert resolve_tts_model(idx, "qwen3_tts", registry=r)["slot_id"] == "tts-qwen3_tts"
+    r.enable("qwen3-tts")
+    assert resolve_tts_model(idx, "qwen3-tts", registry=r)["slot_id"] == "tts-qwen3_tts"
     with pytest.raises(TtsGateError) as ei:
         resolve_tts_model(idx, "indextts2", registry=r)
     assert ei.value.code == "TTS_MODEL_MISSING"
@@ -204,20 +206,20 @@ def test_asr_mismatch_triggers_retry_then_passes(tmp_path):
 
 def test_persistent_failure_switches_to_fallback_engine(tmp_path):
     r = TtsEngineRegistry()
-    r.enable("qwen3_tts")
+    r.enable("qwen3-tts")
     synth, asr, calls = _runner({("indextts2", "*"): ["完全不對"]}, tmp_path)
-    res = synthesize_verified("今天天氣很好。", engines=["indextts2", "qwen3_tts"], synth=synth, asr=asr,
+    res = synthesize_verified("今天天氣很好。", engines=["indextts2", "qwen3-tts"], synth=synth, asr=asr,
                               out_dir=tmp_path, registry=r, max_retries=1)
-    assert res[0].engine == "qwen3_tts"
-    assert [c[0] for c in calls] == ["indextts2", "indextts2", "qwen3_tts"]  # 1+1 次重試後才換引擎
+    assert res[0].engine == "qwen3-tts"
+    assert [c[0] for c in calls] == ["indextts2", "indextts2", "qwen3-tts"]  # 1+1 次重試後才換引擎
 
 
 def test_all_engines_fail_is_fail_closed_and_leaves_no_wav(tmp_path):
     r = TtsEngineRegistry()
-    r.enable("qwen3_tts")
-    synth, asr, _ = _runner({("indextts2", "*"): ["錯"], ("qwen3_tts", "*"): ["錯"]}, tmp_path)
+    r.enable("qwen3-tts")
+    synth, asr, _ = _runner({("indextts2", "*"): ["錯"], ("qwen3-tts", "*"): ["錯"]}, tmp_path)
     with pytest.raises(TtsStabilityError) as ei:
-        synthesize_verified("第一句話。第二句話。", engines=["indextts2", "qwen3_tts"], synth=synth, asr=asr,
+        synthesize_verified("第一句話。第二句話。", engines=["indextts2", "qwen3-tts"], synth=synth, asr=asr,
                             out_dir=tmp_path, registry=r, max_retries=0)
     assert ei.value.code == "TTS_UNSTABLE_ALL_ENGINES_FAILED"
     assert list(tmp_path.glob("*.wav")) == []
@@ -240,7 +242,7 @@ def test_runner_exceptions_and_empty_output_count_as_failures(tmp_path):
 
 def test_stability_rejects_sapi_and_unenabled_engines_and_bad_params(tmp_path):
     synth, asr, calls = _runner({}, tmp_path)
-    for engines in (["sapi"], ["indextts2", "qwen3_tts"], [], "indextts2"):
+    for engines in (["sapi"], ["indextts2", "cosyvoice3"], [], "indextts2"):
         with pytest.raises(TtsStabilityError):
             synthesize_verified("你好。", engines=engines, synth=synth, asr=asr, out_dir=tmp_path, registry=TtsEngineRegistry())
     assert calls == []  # 驗證先於任何合成
@@ -346,7 +348,8 @@ def test_catalog_lists_six_capabilities(catalog, tmp_path):
     assert [c["capability"] for c in ov["capabilities"]] == ["llm", "image", "video", "tts", "upscale", "music"]
     tts = next(c for c in ov["capabilities"] if c["capability"] == "tts")
     assert {o["id"]: o["available"] for o in tts["options"]}["indextts2"] is True
-    assert {o["id"]: o["available"] for o in tts["options"]}["qwen3_tts"] is False
+    assert {o["id"]: o["available"] for o in tts["options"]}["qwen3-tts"] is True
+    assert [o["id"] for o in tts["options"]].count("qwen3-tts") == 1  # W4350：合併後只有單一 qwen3-tts
 
 
 def test_selection_persists_validates_and_versions(catalog, tmp_path):
@@ -364,15 +367,15 @@ def test_selection_persists_validates_and_versions(catalog, tmp_path):
 def test_selecting_tts_requires_enabled_and_sapi_never(catalog, tmp_path):
     st = SelectionStore(tmp_path, catalog)
     with pytest.raises(ModelOptionsError) as ei:
-        st.set(1, {"tts": "qwen3_tts"})
+        st.set(1, {"tts": "cosyvoice3"})
     assert ei.value.code == "OPTION_UNAVAILABLE"
-    catalog._tts.enable("qwen3_tts")
-    assert st.set(1, {"tts": "qwen3_tts"})["selection"]["tts"] == "qwen3_tts"
+    # W4350：舊 id qwen3_tts 映射為合併後的 qwen3-tts（單一可用選項）
+    assert st.set(1, {"tts": "qwen3_tts"})["selection"]["tts"] == "qwen3-tts"
     for bad in ("sapi", "pyttsx3", "Microsoft-Huihui"):
         with pytest.raises(ModelOptionsError) as ei:
             st.set(1, {"tts": bad})
         assert ei.value.code == "SAPI_FORBIDDEN_IN_PRODUCTION"
-    assert st.get(1)["selection"]["tts"] == "qwen3_tts"  # 失敗不改動
+    assert st.get(1)["selection"]["tts"] == "qwen3-tts"  # 失敗不改動
 
 
 def test_invalid_updates_write_nothing(catalog, tmp_path):
@@ -450,6 +453,16 @@ def test_legacy_single_value_file_still_readable(catalog, tmp_path):
     assert video["selected"] == "minimax-h3-fl2va" and video["selected_ids"] == ["minimax-h3-fl2va"]
 
 
+def test_legacy_qwen3_tts_selection_id_maps_to_qwen3_tts(catalog, tmp_path):
+    # W4350：舊選擇資料（tts = "qwen3_tts"）讀回時映射為合併後的 qwen3-tts
+    (tmp_path / "5.model_selection.json").write_text(
+        '{"revision": 1, "selection": {"tts": "qwen3_tts"}}', encoding="utf-8")
+    st = SelectionStore(tmp_path, catalog)
+    assert st.get(5)["selection"]["tts"] == "qwen3-tts"
+    tts = next(c for c in st.overview(5)["capabilities"] if c["capability"] == "tts")
+    assert "qwen3-tts" in tts["selected_ids"]
+
+
 # ---------------------------------------------------------------- HTTP API
 @pytest.fixture
 def client(tmp_path, monkeypatch):
@@ -481,12 +494,20 @@ def test_api_list_and_switch(client):
 
 def test_api_rejects_sapi_unknown_conflict_and_extra_fields(client):
     assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"tts": "sapi"}}).status_code == 422
-    assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"tts": "qwen3_tts"}}).json()["detail"]["code"] == "OPTION_UNAVAILABLE"
+    assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"tts": "cosyvoice3"}}).json()["detail"]["code"] == "OPTION_UNAVAILABLE"
     assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"video": "x"}, "evil": 1}).status_code == 422
     assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {}}).status_code == 422
     assert client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"music": "ace-step"}}).status_code == 200
     r = client.put("/api/projects/1/model-selection", json={"selection": {"music": "ace-step"}, "expected_revision": 0})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "REVISION_CONFLICT"
+
+
+def test_api_accepts_legacy_qwen3_tts_id(client):
+    # W4350：舊 id qwen3_tts 以 PUT model-selection 成功，存為 qwen3-tts
+    r = client.put("/api/projects/1/model-selection", json={"revision": 0, "selection": {"tts": "qwen3_tts"}})
+    assert r.status_code == 200, r.text
+    tts = next(c for c in r.json()["capabilities"] if c["capability"] == "tts")
+    assert "qwen3-tts" in tts["selected_ids"]
 
 
 def test_api_ownership_is_enforced(client):
