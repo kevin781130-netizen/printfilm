@@ -24,6 +24,7 @@ export function makeCodeVideoPreview(engine: CodeVideoEngine, topic: string, seg
         !Number.isInteger(seconds) || seconds < 1 || seconds > 15)) return null
 
   const remotion = engine === 'remotion'
+  if (!remotion && normalized.some(({ visual }) => visual)) return null
   // Motion Canvas 引擎驗證上限：title ≤ 100、narration ≤ 500，超過就不送出無效 payload
   if (!remotion && normalized.some(({ title, narration }) => title.length > 100 || narration.length > 500)) return null
   const dimensions = remotion ? REMOTION_SPEC : MOTION_SPEC

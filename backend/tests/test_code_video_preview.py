@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -16,6 +17,11 @@ from app.deps import get_current_user
 async def test_render_preview_is_served_only_from_engine_workspace(tmp_path, monkeypatch, kind):
     root = tmp_path / "engine"
     root.mkdir()
+    monkeypatch.setenv("FILMPRINT_MOTION_CANVAS_PROJECT_ROOT", str(root))
+    for name in ("montage/build.mjs", "montage/lib.mjs", "src/main.ts"):
+        path = root / name
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
     static = tmp_path / "static"
     static.mkdir()
     monkeypatch.setattr(route, "STATIC_ROOT", static, raising=False)
@@ -68,3 +74,53 @@ def test_frontend_code_video_node_contracts():
         cwd=frontend, capture_output=True, text=True, encoding="utf8", timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+@pytest.mark.asyncio
+async def test_motion_project_or_schema_missing_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setenv(route.client.ROOT_ENV, str(tmp_path))
+    monkeypatch.setenv("FILMPRINT_MOTION_CANVAS_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(route.client, "command_from_env", lambda: ["fake"])
+    manifests = tmp_path / "engines"
+    remotion = manifests / "remotion" / "manifest.json"
+    remotion.parent.mkdir(parents=True)
+    remotion.write_text(json.dumps({"engine": {"id": "remotion", "version": "1"}}), encoding="utf8")
+    schema = manifests / "motioncanvas" / "manifest.schema.json"
+    schema.parent.mkdir()
+    schema.write_text(json.dumps({"$defs": {"motion_canvas": {"properties": {
+        "id": {"const": "motion_canvas"}, "version": {"const": "1"},
+    }}}}), encoding="utf8")
+    monkeypatch.setattr(route.client, "run_selector", lambda *a, **kw: pytest.fail("must not dispatch"))
+    for name in ("montage/build.mjs", "src/main.ts"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    for missing in ("montage/lib.mjs", "src/main.ts"):
+        (tmp_path / missing).unlink(missing_ok=True)
+        result = await route.list_available_engines(object())
+        assert [entry["available"] for entry in result["engines"]] == [True, False]
+        body = route.RenderRequest(engine_id="motion_canvas", input={})
+        assert route._dispatch(body) == {"ok": False, "code": "ENGINE_UNAVAILABLE", "fallback": None}
+        (tmp_path / missing).touch()
+
+    ready = await route.list_available_engines(object())
+    assert [entry["available"] for entry in ready["engines"]] == [True, True]
+    schema.unlink()
+    result = await route.list_available_engines(object())
+    assert [entry["available"] for entry in result["engines"]] == [True, False]
+    assert route._dispatch(body) == {"ok": False, "code": "ENGINE_UNAVAILABLE", "fallback": None}
+
+
+@pytest.mark.parametrize("visual", ["aureole-lamp", "prism-light", "pulse-grid"])
+@pytest.mark.parametrize("encode", [False, True])
+def test_motion_rejects_explicit_visual_before_dispatch(tmp_path, monkeypatch, visual, encode):
+    monkeypatch.setenv(route.client.ROOT_ENV, str(tmp_path))
+    monkeypatch.setattr(route.client, "command_from_env", lambda: ["fake"])
+    monkeypatch.setattr(route, "_load_manifest", lambda *_: {})
+    monkeypatch.setattr(route, "_motion_project_ready", lambda _: True)
+    monkeypatch.setattr(route.client, "run_selector", lambda *a, **kw: pytest.fail("must not dispatch"))
+    props = {"script": {"scenes": [{"visual": visual}]}}
+    body = route.RenderRequest(engine_id="motion_canvas", input={
+        "props_json": json.dumps(props) if encode else props,
+    })
+    assert route._dispatch(body) == {"ok": False, "code": "INPUT_INVALID", "fallback": None}
+    assert not (tmp_path / "out").exists()

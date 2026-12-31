@@ -117,6 +117,7 @@ export default function CodeVideoPage() {
   }
 
   function createPreview() {
+    if (incompatibleVisual) return
     invalidate()
     const next = engine ? makeCodeVideoPreview(engine, topic, segments) : null
     if (next) setPreview(next)
@@ -171,6 +172,7 @@ export default function CodeVideoPage() {
     }
   }
 
+  const incompatibleVisual = engine === 'motion_canvas' && segments.some(({ visual }) => visual)
   const starts = preview ? segmentStarts(preview.segments) : []
 
   return <main className="pf-code-video">
@@ -184,6 +186,8 @@ export default function CodeVideoPage() {
         {engines.length === 0 && <option value="">{loading ? '讀取中…' : '沒有可用引擎'}</option>}
         {engines.map((id) => <option key={id} value={id}>{engineNames[id]}</option>)}
       </select></label>
+      {!loading && !engines.includes('motion_canvas') && <p>Motion Canvas 不可用，請確認本機專案與分鏡規格已配置。</p>}
+      {incompatibleVisual && <p role="alert">Motion Canvas 不支援自訂視覺。請選擇 Remotion，或在 Remotion 清除自訂視覺後再切回。</p>}
       <label>科普主題<input maxLength={100} value={topic} onChange={(event) => {
         invalidate(); setTopic(event.target.value)
       }} /></label>
@@ -214,7 +218,7 @@ export default function CodeVideoPage() {
         <button type="button" disabled={segments.length >= 8} onClick={() => {
           invalidate(); setSegments([...segments, { ...emptySegment }])
         }}>新增段落</button>
-        <button type="button" disabled={!engine} onClick={createPreview}>預覽腳本與分鏡</button>
+        <button type="button" disabled={!engine || incompatibleVisual} onClick={createPreview}>預覽腳本與分鏡</button>
       </div>
     </fieldset>
     {preview && <section>
