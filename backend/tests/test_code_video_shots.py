@@ -181,3 +181,26 @@ async def test_engine_root_without_shots_cli_is_unavailable(env, tmp_path, monke
     async with await _client(app) as c:
         r = (await c.post("/api/engine-selector/shots/plans", json={"topic": "t", "segments": SEGMENTS})).json()
     assert r["code"] == "ENGINE_UNAVAILABLE" and calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [None, {}, {"engine": "windows_sapi"}, {"engine": "windows_sapi", "voice": "Serena"}])
+async def test_voice_default_and_sapi_keep_old_behaviour(env, body):
+    app, calls, _ = env
+    async with await _client(app) as c:
+        pid = (await c.post("/api/engine-selector/shots/plans", json={"topic": "t", "segments": SEGMENTS})).json()["plan_id"]
+        kw = {} if body is None else {"json": body}
+        r = (await c.post(f"/api/engine-selector/shots/plans/{pid}/voice", **kw)).json()
+    assert r["ok"] and r["fitted"] == [] and r["cues_changed"] == ["shot-1"]
+    voice_calls = [a for a in calls if a[0] != "node"]
+    assert len(voice_calls) == 1 and "scripts/voice_sapi.py" in voice_calls[0] and voice_calls[0][-1] == "--fit"
+    assert "qwen3" not in " ".join(voice_calls[0]).lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"engine": "bogus"}, {"engine": "qwen3_local", "extra": 1}])
+async def test_voice_rejects_unknown_engine_or_fields(env, body):
+    app, _, _ = env
+    async with await _client(app) as c:
+        pid = (await c.post("/api/engine-selector/shots/plans", json={"topic": "t", "segments": SEGMENTS})).json()["plan_id"]
+        assert (await c.post(f"/api/engine-selector/shots/plans/{pid}/voice", json=body)).status_code == 422

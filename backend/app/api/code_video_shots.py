@@ -14,8 +14,10 @@ import sys
 import tempfile
 import threading
 import uuid
+import importlib.util
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi import Path as PathParam
@@ -67,6 +69,13 @@ class ShotPatch(BaseModel):
 class StillRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     at: float = Field(default=1.0, ge=0, le=60)
+
+
+class VoiceRequest(BaseModel):
+    """engine 預設 windows_sapi（舊行為不變）；qwen3_local 的 voice 只收 tts_provider 白名單內的音色。"""
+    model_config = ConfigDict(extra="forbid")
+    engine: Literal["windows_sapi", "qwen3_local"] = "windows_sapi"
+    voice: str | None = Field(default=None, max_length=40)
 
 
 class RenderRequest(BaseModel):
@@ -213,19 +222,42 @@ async def shot_still(plan_id: PlanId, shot_id: ShotId, body: StillRequest, _user
     return await _guard(_still)(plan_dir, shot_id, body.at)
 
 
-def _voice(plan_dir: Path) -> dict:
+def _qwen3_module():
+    path = Path(__file__).resolve().parents[2] / "scripts" / "qwen3_plan_voice.py"
+    spec = importlib.util.spec_from_file_location("qwen3_plan_voice", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _qwen3_base() -> str:
+    base = os.environ.get("LOCAL_QWEN3_TTS_BASE_URL", "").strip() or "http://127.0.0.1:8190"
+    if urlparse(base).hostname not in ("127.0.0.1", "localhost"):
+        raise EngineError("INPUT_INVALID", "LOCAL_QWEN3_TTS_BASE_URL 僅允許 127.0.0.1/localhost")
+    return base.rstrip("/")
+
+
+def _voice(plan_dir: Path, body: VoiceRequest) -> dict:
     root = _engine_root()
     with _lock(plan_dir.name):
-        v = _run_json([sys.executable, "-B", "scripts/voice_sapi.py", str(plan_dir), "--fit"], root, _timeout(600))
+        if body.engine == "qwen3_local":
+            mod = _qwen3_module()
+            try:
+                v = mod.run(plan_dir, body.voice, _qwen3_base(), fit=True)
+            except mod.VoiceError as exc:
+                raise EngineError("VOICE_FAILED", str(exc)[:300]) from exc
+        else:
+            v = _run_json([sys.executable, "-B", "scripts/voice_sapi.py", str(plan_dir), "--fit"], root, _timeout(600))
         cues = _node(root, "cues", str(plan_dir), "--srt", str(plan_dir / "narration.srt"))
     view = _view(root, plan_dir)
-    return {**view, "voice_seconds": v.get("seconds"), "fitted": v.get("fitted", []), "cues_changed": cues.get("changed", [])}
+    return {**view, "voice_seconds": v.get("seconds"), "fitted": v.get("fitted", []), "cues_changed": cues.get("changed", []),
+            "lines": v.get("lines"), "seconds": v.get("seconds"), "engine": body.engine}
 
 
-@shots_router.post("/plans/{plan_id}/voice", summary="本機配音並依字幕時間碼自動寫入旁白時間點")
-async def voice_and_cues(plan_id: PlanId, _user=Depends(get_current_user)) -> dict:
+@shots_router.post("/plans/{plan_id}/voice", summary="本機配音（Windows SAPI 或 Qwen3 本機）並依字幕時間碼自動寫入旁白時間點")
+async def voice_and_cues(plan_id: PlanId, body: VoiceRequest | None = None, _user=Depends(get_current_user)) -> dict:
     plan_dir = _plan_dir(plan_id)
-    return await _guard(_voice)(plan_dir)
+    return await _guard(_voice)(plan_dir, body or VoiceRequest())
 
 
 def _render(plan_dir: Path, only: str | None) -> dict:

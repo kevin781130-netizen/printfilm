@@ -3,7 +3,7 @@
 替代引擎 scripts/voice_sapi.py 的候選入口（SAPI 路徑不改）。時間碼契約與 voice_sapi.py 相同：
 cursor = 鏡頭起點 + lead；每句獨立合成並量出實際長度；SRT 為 HH:MM:SS,mmm；句子超出鏡頭長度即失敗；cursor += d + gap。
 
-用法：python scripts/qwen3_plan_voice.py <planDir> [--voice Serena] [--base http://127.0.0.1:8190] [--lead 0.3] [--gap 0.25]
+用法：python scripts/qwen3_plan_voice.py <planDir> [--voice Serena] [--base http://127.0.0.1:8190] [--lead 0.3] [--gap 0.25] [--fit]
 失敗（音色不在白名單、服務不可達、HTTP 非 200、回應不是 wav、超界）一律非 0 結束，且不寫出 narration.*。
 """
 from __future__ import annotations
@@ -63,7 +63,7 @@ def synthesize(base: str, speaker: str, text: str, out: Path, timeout: float = 1
     return frames / rate
 
 
-def run(plan_dir: Path, voice: str | None = None, base: str = DEFAULT_BASE, lead: float = 0.3, gap: float = 0.25) -> dict:
+def run(plan_dir: Path, voice: str | None = None, base: str = DEFAULT_BASE, lead: float = 0.3, gap: float = 0.25, fit: bool = False) -> dict:
     try:
         speaker = resolve_qwen3_speaker(voice)
     except ValueError as e:
@@ -72,16 +72,25 @@ def run(plan_dir: Path, voice: str | None = None, base: str = DEFAULT_BASE, lead
     scenes = [json.loads((plan_dir / "shots" / f"{i}.json").read_text(encoding="utf-8")) for i in plan["order"]]
     tmp = Path(tempfile.mkdtemp(prefix="w4392-voice-"))
     try:
-        srt, parts, at, n = [], [], 0.0, 0
+        srt, parts, at, n, fitted = [], [], 0.0, 0, []
         for sc in scenes:
-            cursor, end = at + lead, at + sc["durationSec"]
-            for line in SENTENCE_RE.findall(sc["narration"]) or [sc["narration"]]:
+            lines = SENTENCE_RE.findall(sc["narration"]) or [sc["narration"]]
+            clips = []
+            for line in lines:  # 每句只合成一次；--fit 與排時共用同一批音訊
                 n += 1
                 wav = tmp / f"{n:03d}.wav"
-                d = synthesize(base, speaker, line.strip("。！？"), wav)
+                clips.append((line, wav, synthesize(base, speaker, line.strip("。！？"), wav)))
+            if fit:  # 與引擎 voice_sapi.py --fit 同一公式：lead + Σd + 句間 gap + 尾 0.4，封頂 60
+                need = lead + sum(d + (gap if j < len(clips) - 1 else 0.4) for j, (_, _, d) in enumerate(clips))
+                need = min(60.0, round(need + 0.049, 1))
+                if need > sc["durationSec"]:
+                    sc["durationSec"] = need
+                    fitted.append(sc["id"])
+            cursor, end = at + lead, at + sc["durationSec"]
+            for line, wav, d in clips:
                 if cursor + d > end + 1e-6:
                     raise VoiceError(f"scene {sc['id']}: voice line overruns scene ({cursor + d:.2f}s > {end:.2f}s): {line}")
-                srt.append(f"{n}\n{_fmt(cursor)} --> {_fmt(cursor + d)}\n{line}\n")
+                srt.append(f"{len(srt) + 1}\n{_fmt(cursor)} --> {_fmt(cursor + d)}\n{line}\n")
                 parts.append((cursor, wav))
                 cursor += d + gap
             at = end
@@ -96,11 +105,15 @@ def run(plan_dir: Path, voice: str | None = None, base: str = DEFAULT_BASE, lead
         proc = subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(filt), "-map", "[out]", str(mixed)], capture_output=True)
         if proc.returncode != 0 or not mixed.exists():
             raise VoiceError(f"ffmpeg 混音失敗：{proc.stderr.decode('utf-8', 'replace')[:200]}")
+        # 全部成功後才落檔：失敗路徑不留半成品、不改任何鏡頭長度
+        for sc in scenes:
+            if sc["id"] in fitted:
+                (plan_dir / "shots" / f"{sc['id']}.json").write_text(json.dumps(sc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
         shutil.copyfile(mixed, plan_dir / "narration.wav")
         (plan_dir / "narration.srt").write_text("\n".join(srt), encoding="utf-8")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return {"ok": True, "lines": n, "seconds": total, "voice": speaker, "wav": str(plan_dir / "narration.wav"), "srt": str(plan_dir / "narration.srt")}
+    return {"ok": True, "lines": n, "seconds": total, "fitted": fitted, "voice": speaker, "wav": str(plan_dir / "narration.wav"), "srt": str(plan_dir / "narration.srt")}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -110,9 +123,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--base", default=DEFAULT_BASE)
     p.add_argument("--lead", type=float, default=0.3)
     p.add_argument("--gap", type=float, default=0.25)
+    p.add_argument("--fit", action="store_true", help="鏡頭放不下配音時，把該鏡 durationSec 延長到剛好放下（尾留 0.4 秒，封頂 60）")
     a = p.parse_args(argv)
     try:
-        res = run(Path(a.plan), a.voice, a.base, a.lead, a.gap)
+        res = run(Path(a.plan), a.voice, a.base, a.lead, a.gap, a.fit)
     except VoiceError as e:
         print(f"qwen3_plan_voice: {e}", file=sys.stderr)
         return 1

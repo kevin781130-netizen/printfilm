@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -17,7 +18,13 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 
-ENGINE = Path("D:/AI/wt-remotion-shots")
+def _engine_root() -> Path:
+    raw = os.environ.get("FILMPRINT_REMOTION_PROJECT_ROOT", "").strip()
+    if not raw or not (Path(raw) / "scripts" / "shots.mjs").is_file():
+        pytest.skip("FILMPRINT_REMOTION_PROJECT_ROOT 未指向含 scripts/shots.mjs 的引擎")
+    return Path(raw)
+
+
 _spec = importlib.util.spec_from_file_location("qwen3_plan_voice", Path(__file__).resolve().parents[1] / "scripts" / "qwen3_plan_voice.py")
 mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mod)
@@ -38,7 +45,7 @@ def _wav(seconds: float) -> bytes:
 
 class Stub:
     def __init__(self):
-        self.mode, self.seconds, self.bodies = "ok", 0.8, []
+        self.mode, self.seconds, self.bodies, self.fail_after = "ok", 0.8, [], None
         app = FastAPI()
 
         @app.get("/health")
@@ -48,6 +55,8 @@ class Stub:
         @app.post("/v1/audio/speech")
         async def speech(req: Request):
             self.bodies.append(await req.json())
+            if self.fail_after is not None and len(self.bodies) > self.fail_after:
+                return Response("boom", status_code=500)
             if self.mode == "400":
                 return Response("bad voice", status_code=400)
             if self.mode == "500":
@@ -82,11 +91,12 @@ def stub():
 
 
 @pytest.fixture
-def plan(tmp_path):
+def plan(tmp_path, monkeypatch):
+    engine = _engine_root()
     script = tmp_path / "script.json"
     script.write_text(json.dumps(SCRIPT, ensure_ascii=False), encoding="utf-8")
     d = tmp_path / "plan"
-    r = subprocess.run(["node", "scripts/shots.mjs", "split", str(script), str(d)], cwd=ENGINE, capture_output=True)
+    r = subprocess.run(["node", "scripts/shots.mjs", "split", str(script), str(d)], cwd=engine, capture_output=True)
     assert r.returncode == 0, r.stderr
     return d
 
@@ -105,7 +115,7 @@ def test_success_writes_srt_wav_and_engine_cues(stub, plan):
     assert "00:00:05,300 --> 00:00:06,100" in srt  # 第二鏡 at=5 + lead
     with wave.open(str(plan / "narration.wav")) as w:
         assert abs(w.getnframes() / w.getframerate() - 10.0) < 0.1
-    r = subprocess.run(["node", "scripts/shots.mjs", "cues", str(plan), "--srt", str(plan / "narration.srt")], cwd=ENGINE, capture_output=True, text=True)
+    r = subprocess.run(["node", "scripts/shots.mjs", "cues", str(plan), "--srt", str(plan / "narration.srt")], cwd=_engine_root(), capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert out["ok"] and out["changed"] == ["shot-1", "shot-2"]
@@ -166,3 +176,107 @@ def test_cli_failure_exit_nonzero_and_no_ok_output(stub, plan, capsys):
     cap = capsys.readouterr()
     assert '"ok"' not in cap.out and "qwen3_plan_voice" in cap.err
     _no_outputs(plan)
+
+
+def _shot(d: Path, sid: str) -> dict:
+    return json.loads((d / "shots" / f"{sid}.json").read_text(encoding="utf-8"))
+
+
+def test_fit_extends_only_short_shots_and_shifts_later_timecodes(stub, plan):
+    stub.seconds = 3.0  # shot-1: 0.3+3+0.25+3+0.4 = 6.95 -> 7.0；shot-2: 0.3+3+0.4 = 3.7 <= 5 不動
+    res = mod.run(plan, "Serena", stub.base, fit=True)
+    assert res["fitted"] == ["shot-1"] and res["seconds"] == 12.0
+    assert _shot(plan, "shot-1")["durationSec"] == 7.0 and _shot(plan, "shot-2")["durationSec"] == 5
+    srt = (plan / "narration.srt").read_text(encoding="utf-8")
+    assert "00:00:07,300 --> 00:00:10,300" in srt  # 第二鏡 at=7.0（延長後）+ lead
+    assert len(stub.bodies) == 3  # 每句只合成一次
+
+
+def test_fit_noop_when_everything_fits(stub, plan):
+    res = mod.run(plan, "Serena", stub.base, fit=True)
+    assert res["fitted"] == [] and _shot(plan, "shot-1")["durationSec"] == 5
+
+
+def test_without_fit_overrun_still_fails(stub, plan):
+    stub.seconds = 3.0
+    with pytest.raises(mod.VoiceError, match="overruns"):
+        mod.run(plan, "Serena", stub.base, fit=False)
+
+
+def test_fit_beyond_60s_is_infeasible_and_changes_nothing(stub, plan):
+    stub.seconds = 40.0  # shot-1 需要 80.95 秒，封頂 60 仍放不下
+    before = _shot(plan, "shot-1")
+    with pytest.raises(mod.VoiceError, match="overruns"):
+        mod.run(plan, "Serena", stub.base, fit=True)
+    assert _shot(plan, "shot-1") == before
+    _no_outputs(plan)
+
+
+def test_fit_failure_midway_leaves_shot_files_untouched(stub, plan):
+    stub.seconds, stub.fail_after = 3.0, 2  # shot-1 的兩句成功（會被延長），shot-2 失敗
+    before = [_shot(plan, "shot-1"), _shot(plan, "shot-2")]
+    with pytest.raises(mod.VoiceError, match="HTTP 500"):
+        mod.run(plan, "Serena", stub.base, fit=True)
+    assert [_shot(plan, "shot-1"), _shot(plan, "shot-2")] == before
+    _no_outputs(plan)
+
+
+def test_cli_fit_flag(stub, plan, capsys):
+    stub.seconds = 3.0
+    assert mod.main([str(plan), "--voice", "Serena", "--base", stub.base, "--fit"]) == 0
+    assert json.loads(capsys.readouterr().out)["fitted"] == ["shot-1"]
+
+
+# ---- _voice 入口（API）：engine 切換 ----
+@pytest.fixture
+def api(plan, tmp_path, monkeypatch, stub):
+    from app.api import code_video_shots as route
+    static = tmp_path / "static"
+    d = static / "generated" / "code_video_shots" / "0123456789abcdef0123456789abcdef"
+    d.parent.mkdir(parents=True)
+    shutil.copytree(plan, d)
+    monkeypatch.setattr(route, "STATIC_ROOT", static)
+    monkeypatch.setenv("LOCAL_QWEN3_TTS_BASE_URL", stub.base)
+    return route, d
+
+
+def test_api_qwen3_local_fits_and_writes_cues(stub, api):
+    route, d = api
+    stub.seconds = 3.0
+    out = route._voice(d, route.VoiceRequest(engine="qwen3_local", voice="Serena"))
+    assert out["ok"] and out["fitted"] == ["shot-1"] and out["engine"] == "qwen3_local" and out["lines"] == 3
+    assert out["cues_changed"] == ["shot-1", "shot-2"] and out["audio_url"]
+    assert all(b["voice"] == "Serena" for b in stub.bodies)
+    assert [c["atSec"] for c in _shot(d, "shot-2")["cues"]] == [0.3]  # cue 為鏡內相對秒數
+
+
+def test_api_qwen3_voice_outside_whitelist_is_voice_failed_without_service_call(stub, api):
+    route, d = api
+    with pytest.raises(route.EngineError) as e:
+        route._voice(d, route.VoiceRequest(engine="qwen3_local", voice="Ryan"))
+    assert e.value.code == "VOICE_FAILED" and stub.bodies == []
+    _no_outputs(d)
+
+
+def test_api_qwen3_service_error_is_voice_failed_and_leaves_no_outputs(stub, api):
+    route, d = api
+    stub.mode = "500"
+    with pytest.raises(route.EngineError) as e:
+        route._voice(d, route.VoiceRequest(engine="qwen3_local", voice="Serena"))
+    assert e.value.code == "VOICE_FAILED"
+    _no_outputs(d)
+
+
+def test_api_qwen3_rejects_non_local_base(stub, api, monkeypatch):
+    route, d = api
+    monkeypatch.setenv("LOCAL_QWEN3_TTS_BASE_URL", "http://example.com:8190")
+    with pytest.raises(route.EngineError) as e:
+        route._voice(d, route.VoiceRequest(engine="qwen3_local", voice="Serena"))
+    assert e.value.code == "INPUT_INVALID" and stub.bodies == []
+
+
+def test_api_unknown_engine_rejected_by_model():
+    from app.api import code_video_shots as route
+    with pytest.raises(Exception):
+        route.VoiceRequest(engine="gpt-sovits")
+    assert route.VoiceRequest().engine == "windows_sapi"

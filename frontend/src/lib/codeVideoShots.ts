@@ -58,3 +58,6 @@ export function changedShotIds(before: ReadonlyArray<{ id: string; video_url: st
   const old = new Map(before.map((s) => [s.id, s.video_url]))
   return after.filter((s) => s.video_url !== old.get(s.id)).map((s) => s.id)
 }
+
+// W4394：Qwen3 本機配音白名單（與後端 tts_provider.QWEN3_SPEAKERS 一致；service 端另有 4 個不開放）
+export const QWEN3_VOICES = ['Vivian', 'Serena', 'Uncle_Fu', 'Dylan', 'Eric'] as const

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { planRequest, validateShotDraft, changedShotIds, SHOT_OBJECTS, objectLabel } from '../src/lib/codeVideoShots.ts'
+import { planRequest, validateShotDraft, changedShotIds, SHOT_OBJECTS, objectLabel, QWEN3_VOICES } from '../src/lib/codeVideoShots.ts'
 
 const scene = { id: 'shot-2', title: '事件視界', narration: '這條界線叫事件視界。越過就無法返回。', durationSec: 11.4, visual: 'orbits' }
 
@@ -42,4 +42,14 @@ test('code video page mounts the shot panel for remotion and the panel uses the 
   for (const fn of ['createShotPlan', 'shotStill', 'saveShot', 'renderShots', 'voiceShots']) assert.match(panel, new RegExp(`${fn}(<\\w+>)?\\(`))
   assert.match(panel, /renderShots(<\w+>)?\(plan\.plan_id, \{ only: selected\.id \}\)/)
   assert.doesNotMatch(panel, /window\.confirm/)
+})
+
+test('W4394 panel lets the user pick the voice engine and sends it with the voice call', () => {
+  const panel = readFileSync(new URL('../src/features/code-video/CodeVideoShotsPanel.tsx', import.meta.url), 'utf8')
+  const tools = readFileSync(new URL('../src/api/tools.ts', import.meta.url), 'utf8')
+  assert.match(panel, /<option value="windows_sapi">Windows 配音<\/option>/)
+  assert.match(panel, /<option value="qwen3_local">Qwen3 本機<\/option>/)
+  assert.match(panel, /voiceEngine === 'qwen3_local' \? \{ engine: voiceEngine, voice: qwenVoice \} : \{ engine: voiceEngine \}/)
+  assert.match(tools, /voiceShots = <T,>\(planId: string, body: ShotVoiceBody = [^\n]*'POST', body\)/)
+  assert.deepEqual([...QWEN3_VOICES], ['Vivian', 'Serena', 'Uncle_Fu', 'Dylan', 'Eric'])
 })

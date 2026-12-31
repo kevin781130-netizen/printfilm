@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { API_BASE } from '../../api/client'
 import { createShotPlan, renderShots, saveShot, shotStill, voiceShots } from '../../api/tools'
 import type { ShotApiFailure } from '../../api/tools'
-import { changedShotIds, objectLabel, planRequest, SHOT_OBJECTS, splitSentences, validateShotDraft } from '../../lib/codeVideoShots'
+import { changedShotIds, objectLabel, planRequest, QWEN3_VOICES, SHOT_OBJECTS, splitSentences, validateShotDraft } from '../../lib/codeVideoShots'
 import type { PlanShot, ShotCue, ShotPlan, ShotScene } from '../../lib/codeVideoShots'
 import type { ScienceSegment } from '../../lib/codeVideoWorkbench'
 
@@ -12,6 +12,7 @@ const FAIL: Record<string, string> = {
   ENGINE_TIMEOUT: '渲染逾時，請重試。',
   INPUT_INVALID: '這一鏡的設定引擎不接受',
   ENGINE_FAILED: '引擎執行失敗',
+  VOICE_FAILED: '配音失敗',
 }
 const failText = (r: ShotApiFailure) => `${FAIL[r.code] ?? '操作失敗'}${r.detail ? `：${r.detail}` : ''}`
 const isFail = (r: unknown): r is ShotApiFailure => !!r && typeof r === 'object' && (r as { ok?: unknown }).ok === false
@@ -30,6 +31,8 @@ export default function CodeVideoShotsPanel({ topic, segments }: Props) {
   const [draft, setDraft] = useState<ReturnType<typeof draftOf> | null>(null)
   const [stillAt, setStillAt] = useState(3)
   const [stillUrl, setStillUrl] = useState('')
+  const [voiceEngine, setVoiceEngine] = useState<'windows_sapi' | 'qwen3_local'>('windows_sapi')
+  const [qwenVoice, setQwenVoice] = useState<string>('Vivian')
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('')
   const [changed, setChanged] = useState<string[] | null>(null)
@@ -62,9 +65,9 @@ export default function CodeVideoShotsPanel({ topic, segments }: Props) {
     setSelectedId(''); setDraft(null); setStillUrl(''); setChanged(null); setPlan(r)
   })
 
-  const voice = () => plan && run('配音並自動對時', () => voiceShots<ShotPlan>(plan.plan_id), (r) => {
+  const voice = () => plan && run('配音並自動對時', () => voiceShots<ShotPlan>(plan.plan_id, voiceEngine === 'qwen3_local' ? { engine: voiceEngine, voice: qwenVoice } : { engine: voiceEngine }), (r) => {
     adopt(r)
-    setMessage(`已用本機配音對時：${(r.cues_changed ?? []).length} 鏡的旁白時間點已更新${r.fitted?.length ? `，${r.fitted.length} 鏡依配音延長` : ''}。`)
+    setMessage(`已用本機配音對時（${voiceEngine === 'qwen3_local' ? `Qwen3 ${qwenVoice}` : 'Windows'}）：${(r.cues_changed ?? []).length} 鏡的旁白時間點已更新${r.fitted?.length ? `，${r.fitted.length} 鏡依配音延長` : ''}。`)
   })
 
   const still = () => plan && selected && run('出靜幀', () => shotStill(plan.plan_id, selected.id, stillAt), (r) => setStillUrl(API_BASE + r.url))
@@ -103,6 +106,15 @@ export default function CodeVideoShotsPanel({ topic, segments }: Props) {
       <h2>4. 逐鏡精修</h2>
       <div className="cv-controls">
         <button type="button" disabled={disabled || !topic.trim()} onClick={() => void create()}>建立逐鏡方案</button>
+        <label>配音引擎<select value={voiceEngine} disabled={disabled} aria-label="配音引擎"
+          onChange={(e) => setVoiceEngine(e.target.value as 'windows_sapi' | 'qwen3_local')}>
+          <option value="windows_sapi">Windows 配音</option>
+          <option value="qwen3_local">Qwen3 本機</option>
+        </select></label>
+        {voiceEngine === 'qwen3_local' && <label>Qwen3 音色<select value={qwenVoice} disabled={disabled} aria-label="Qwen3 音色"
+          onChange={(e) => setQwenVoice(e.target.value)}>
+          {QWEN3_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
+        </select></label>}
         <button type="button" disabled={disabled || !plan} onClick={() => void voice()}>配音並自動對時</button>
         <button type="button" disabled={disabled || !plan} onClick={() => void renderAll()}>重新串成整支</button>
       </div>

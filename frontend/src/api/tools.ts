@@ -295,4 +295,5 @@ export const createShotPlan = <T,>(body: unknown) => shotJson<T>('/plans', 'POST
 export const shotStill = (planId: string, shotId: string, at: number) => shotJson<{ ok: true; url: string; frame: number }>(`/plans/${planId}/shots/${shotId}/still`, 'POST', { at })
 export const saveShot = <T,>(planId: string, shotId: string, patch: unknown) => shotJson<{ ok: true; scene: T }>(`/plans/${planId}/shots/${shotId}`, 'PUT', patch)
 export const renderShots = <T,>(planId: string, body: { only?: string }) => shotJson<T>(`/plans/${planId}/render`, 'POST', body)
-export const voiceShots = <T,>(planId: string) => shotJson<T>(`/plans/${planId}/voice`, 'POST', {})
+export type ShotVoiceBody = { engine: 'windows_sapi' | 'qwen3_local'; voice?: string }
+export const voiceShots = <T,>(planId: string, body: ShotVoiceBody = { engine: 'windows_sapi' }) => shotJson<T>(`/plans/${planId}/voice`, 'POST', body)
