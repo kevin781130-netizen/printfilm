@@ -18,11 +18,16 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 
+# 引擎根：優先讀環境變數；VERA 會清掉環境變數，所以再退回本機已知的通用動畫引擎 worktree，都沒有才 skip。
+_FALLBACK_ROOTS = ("D:/AI/wt-general-animation-engine", "D:/AI/wt-remotion-shots")
+
+
 def _engine_root() -> Path:
-    raw = os.environ.get("FILMPRINT_REMOTION_PROJECT_ROOT", "").strip()
-    if not raw or not (Path(raw) / "scripts" / "shots.mjs").is_file():
-        pytest.skip("FILMPRINT_REMOTION_PROJECT_ROOT 未指向含 scripts/shots.mjs 的引擎")
-    return Path(raw)
+    cands = [os.environ.get("FILMPRINT_REMOTION_PROJECT_ROOT", "").strip(), *_FALLBACK_ROOTS]
+    for raw in cands:
+        if raw and (Path(raw) / "scripts" / "shots.mjs").is_file():
+            return Path(raw)
+    pytest.skip("找不到含 scripts/shots.mjs 的引擎（設 FILMPRINT_REMOTION_PROJECT_ROOT）")
 
 
 _spec = importlib.util.spec_from_file_location("qwen3_plan_voice", Path(__file__).resolve().parents[1] / "scripts" / "qwen3_plan_voice.py")
@@ -237,6 +242,7 @@ def api(plan, tmp_path, monkeypatch, stub):
     shutil.copytree(plan, d)
     monkeypatch.setattr(route, "STATIC_ROOT", static)
     monkeypatch.setenv("LOCAL_QWEN3_TTS_BASE_URL", stub.base)
+    monkeypatch.setenv("FILMPRINT_REMOTION_PROJECT_ROOT", str(_engine_root()))
     return route, d
 
 
