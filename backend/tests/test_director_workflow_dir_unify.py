@@ -605,3 +605,36 @@ def test_tts_voices_available_probe(tmp_path, monkeypatch):
     # indextts2 未設定本機服務 → False
     monkeypatch.delenv("LOCAL_INDEXTTS2_BASE_URL", raising=False)
     assert client.get(url, params={"engine": "indextts2"}).json()["available"] is False
+
+def test_qwen_legacy_labels_do_not_collapse_to_same_voice():
+    from fastapi import HTTPException
+
+    assert dw._resolve_tts_voice("male_young") == "Uncle_Fu"
+    assert dw._resolve_tts_voice("female_warm") == "Vivian"
+    with pytest.raises(HTTPException) as error:
+        dw._resolve_tts_voice("unknown-voice")
+    assert error.value.status_code == 400
+
+def test_saved_dialogue_receipt_rejects_changed_script(tmp_path):
+    import hashlib
+    import json
+    from fastapi import HTTPException
+
+    root = state.project_dir(tmp_path, 2)
+    audio = root / "audio"
+    audio.mkdir(parents=True)
+    wav = audio / "shot_001_role1.wav"
+    wav.write_bytes(b"mock")
+    state.save_workspace(tmp_path, 2, {"shots": [{"id": "a", "shot_no": 1}],
+        "dialogues": {"a": [{"roleSlot": 1, "text": "new line"}]}})
+    dw._verify_dialogue_receipts(tmp_path, 2, [1])
+    receipt = audio / (wav.name + ".receipt.json")
+    data = {"input_sha256": hashlib.sha256(b"old line").hexdigest(),
+            "wav_sha256": hashlib.sha256(b"mock").hexdigest()}
+    receipt.write_text(json.dumps(data), encoding="utf8")
+    with pytest.raises(HTTPException) as error:
+        dw._verify_dialogue_receipts(tmp_path, 2, [1])
+    assert error.value.status_code == 409
+    data["input_sha256"] = hashlib.sha256(b"new line").hexdigest()
+    receipt.write_text(json.dumps(data), encoding="utf8")
+    dw._verify_dialogue_receipts(tmp_path, 2, [1])

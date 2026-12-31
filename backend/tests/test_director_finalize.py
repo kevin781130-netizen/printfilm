@@ -376,4 +376,5 @@ def test_original_replaces_model_voices_and_preserves_empty_shot(tmp_path):
         segment = samples[start:start + 800]
         crossing_count = sum(a <= 0 < b for a, b in zip(segment, segment[1:]))
         assert crossing_count * 10 == pytest.approx(expected, abs=15)
-    assert max(map(abs, samples[5200:6000])) < 80
+    room = samples[5200:6000]
+    assert 0 < max(map(abs, room)) < 300

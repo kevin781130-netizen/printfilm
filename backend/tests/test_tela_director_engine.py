@@ -284,7 +284,9 @@ def test_tts_preview_voice_mapping():
     assert dw._resolve_tts_voice("四川男聲") == "Eric"
     assert dw._resolve_tts_voice("Vivian") == "Vivian"        # 已知 ID 直收
     assert dw._resolve_tts_voice("uncle_fu") == "Uncle_Fu"    # 大小寫不敏感
-    assert dw._resolve_tts_voice("mystery-voice") == "Uncle_Fu"  # 未知退回
+    with pytest.raises(dw.HTTPException) as error:
+        dw._resolve_tts_voice("mystery-voice")
+    assert error.value.status_code == 400
     assert dw._resolve_tts_voice("") == "Uncle_Fu"
 
 

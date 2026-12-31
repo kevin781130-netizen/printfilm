@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import hashlib
 import json
 import os
 import re
@@ -220,6 +221,37 @@ class AssembleIn(BaseModel):
     shot_durations: list[Annotated[float, Field(ge=0.5, le=15.0)]] | None = None
 
 
+def _verify_dialogue_receipts(root: Path, project_id: int, expected: list[int]) -> None:
+    workspace = director_state.load_workspace(root, project_id)
+    if not workspace:
+        return
+    by_shot = {shot["shot_no"]: shot["id"] for shot in workspace.get("shots", [])
+               if isinstance(shot, dict) and "shot_no" in shot and "id" in shot}
+    dialogues = workspace.get("dialogues", {})
+    audio = director_state.project_dir(root, project_id) / "audio"
+    for number in expected:
+        shot_id = by_shot.get(number)
+        if shot_id is None:
+            continue
+        for role in (1, 2, 3):
+            wav = audio / f"shot_{number:03d}_role{role}.wav"
+            receipt = audio / (wav.name + ".receipt.json")
+            if not receipt.is_file():
+                continue
+            lines = [line["text"].strip() for line in dialogues.get(shot_id, [])
+                     if line.get("roleSlot") == role and isinstance(line.get("text"), str)
+                     and line["text"].strip()]
+            try:
+                saved = json.loads(receipt.read_text(encoding="utf-8"))
+                matched = (len(lines) == 1 and wav.is_file()
+                           and saved["input_sha256"] == hashlib.sha256(lines[0].encode("utf-8")).hexdigest()
+                           and saved["wav_sha256"] == hashlib.sha256(wav.read_bytes()).hexdigest())
+            except (KeyError, OSError, ValueError, TypeError):
+                matched = False
+            if not matched:
+                raise HTTPException(status_code=409, detail=f"Shot {number}, role {role}: dialogue audio does not match the saved script. Regenerate the line.")
+
+
 @router.post("/assemble", summary="依 shot_no 串接成片並依模式混入配樂")
 async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     await _authorize(user, db, body.project_id)
@@ -262,6 +294,8 @@ async def assemble(body: AssembleIn, user: Any = Depends(get_current_user), db: 
     if not ffmpeg:
         raise HTTPException(status_code=503, detail="找不到 ffmpeg")
     clips = [(n, director_state.resolve_shot_path(root, body.project_id, n)) for n in expected]
+    if body.audio_mode == "original":
+        await run_in_threadpool(_verify_dialogue_receipts, root, body.project_id, expected)
     role = body.audio_mode if body.audio_mode in ("bed", "lead") else spec["music"]
     try:
         await run_in_threadpool(asm.assemble, clips, director_state.assembled_path(root, body.project_id),
@@ -722,18 +756,17 @@ class TtsPreviewIn(BaseModel):
 
 
 def _resolve_tts_voice(voice: str) -> str:
-    """前端中文標籤／已知音色 ID（大小寫不敏感）→ Qwen3-TTS 音色；未知退回 Uncle_Fu。"""
     v = str(voice or "").strip()
-    if v in TTS_VOICES:
-        return v
-    mapped = _TTS_VOICE_ALIASES.get(v)
+    if not v:
+        return "Uncle_Fu"
+    aliases = {**_TTS_VOICE_ALIASES, "male_young": "Uncle_Fu", "female_warm": "Vivian"}
+    mapped = aliases.get(v, aliases.get(v.lower()))
     if mapped is not None:
         return mapped
-    lowered = v.lower()
     for known in TTS_VOICES:
-        if lowered == known.lower():
+        if v.lower() == known.lower():
             return known
-    return "Uncle_Fu"
+    raise HTTPException(status_code=400, detail="Unsupported Qwen3-TTS voice")
 
 
 def _tts_base_url() -> str:
@@ -924,6 +957,12 @@ async def dialogue_audio(project_id: int, body: DialogueAudioIn,
     audio_dir.mkdir(parents=True, exist_ok=True)
     name = f"shot_{body.shot_no:03d}_role{body.role_slot}.wav"
     director_state.write_atomic(audio_dir / name, wav)
+    # Tie the receipt to the returned bytes: legacy WAVs have no provenance receipt.
+    receipt = {"input_sha256": hashlib.sha256(body.text.encode("utf-8")).hexdigest(),
+               "wav_sha256": hashlib.sha256(wav).hexdigest(),
+               "requested_voice": body.voice, "requested_engine": body.tts_engine or "qwen3-tts"}
+    director_state.write_atomic(audio_dir / (name + ".receipt.json"),
+                                json.dumps(receipt, ensure_ascii=False).encode("utf-8"))
     return {"url": director_state.static_url(project_id, "audio", name),
             "role_slot": body.role_slot, "name": f"角色{body.role_slot}台詞.wav"}
 

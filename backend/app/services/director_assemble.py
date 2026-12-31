@@ -125,6 +125,23 @@ def prepare_dialogue_wav(ffmpeg: str, wav: Path, *, audio_offset_ms: int = 0, tr
     return target
 
 
+def polish_dialogue_wav(ffmpeg: str, source: Path, dest: Path, *, trim: bool = True) -> Path:
+    """Normalize each line separately, with a short edge fade before shot alignment."""
+    use = prepare_dialogue_wav(ffmpeg, source, trim_dialogue_silence=trim, workdir=dest.parent) if trim else source
+    seconds = _audio_seconds(ffmpeg, use)
+    if seconds <= 0:
+        raise AssembleError("Unable to measure dialogue WAV")
+    fade = min(0.04, seconds / 2)
+    filters = (f"loudnorm=I=-20:TP=-2:LRA=7,afade=t=in:d={fade:.6f},"
+               f"afade=t=out:st={seconds-fade:.6f}:d={fade:.6f}")
+    result = subprocess.run([ffmpeg, "-v", "error", "-y", "-i", str(use), "-af", filters,
+                             "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", str(dest)],
+                            capture_output=True, timeout=120)
+    if result.returncode or not dest.is_file() or dest.stat().st_size <= 44:
+        raise AssembleError("Unable to normalize dialogue WAV")
+    return dest
+
+
 def concat_dialogue_wavs(ffmpeg: str, wavs: Sequence[Path], dest: Path) -> Path:
     """W4207：多角色台詞先串接成單檔（統一取樣率／聲道）；之後統一套一次偏移，不重複累加。"""
     dest = Path(dest)
@@ -236,8 +253,7 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
     dialogue_tmp = None
     if audio_mode == "original":
         dialogue_dir = Path(out).parent / "audio"
-        if audio_offset_ms != 0 or trim_dialogue_silence:
-            dialogue_tmp = tempfile.TemporaryDirectory(prefix="director_dialogue_")
+        dialogue_tmp = tempfile.TemporaryDirectory(prefix="director_dialogue_")
         for i, (shot_no, p) in enumerate(ordered):
             dur = max(1, round(_video_duration(ffmpeg, Path(p)) * FPS)) / FPS
             video_durations.append(dur)
@@ -245,6 +261,9 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
                         for role_slot in (1, 2, 3)]
             existing = [Path(w) for w in dialogue if w.is_file()]
             if existing:
+                existing = [polish_dialogue_wav(ffmpeg, wav,
+                    Path(dialogue_tmp.name) / f"{wav.stem}_polished.wav", trim=trim_dialogue_silence)
+                    for wav in existing]
                 # W4203／W4207：處理到暫存複本（絕不覆寫原 wav；反復組裝偏移不累積）；
                 # 多角色先串接成單檔，再統一套一次 audio_offset_ms（不重複累加）。
                 use = existing[0]
@@ -255,7 +274,7 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
                                                Path(dialogue_tmp.name) / f"shot_{shot_no:03d}_joined.wav")
                 if dialogue_tmp is not None:
                     use = prepare_dialogue_wav(ffmpeg, use, audio_offset_ms=audio_offset_ms,
-                                              trim_dialogue_silence=trim_dialogue_silence,
+                                              trim_dialogue_silence=False,
                                               workdir=Path(dialogue_tmp.name))
                 cmd += ["-i", str(use)]
                 original_audio_inputs.append([idx])
@@ -306,7 +325,11 @@ def assemble(clips: Sequence[tuple[int, Path]], out: Path, *, music: Path | None
                 source = f"[dialogue{i}]"
                 parts.append(f"{''.join(streams)}concat=n={len(streams)}:v=0:a=1{source}")
                 filters = ""
-            parts.append(f"{source}{filters}apad,atrim=duration={video_durations[i]:.9f}[a{i}]")
+            seconds = video_durations[i]
+            parts.append(f"{source}{filters}apad,atrim=duration={seconds:.9f}[dry{i}]")
+            parts.append(f"anoisesrc=color=pink:amplitude=0.017:r=44100:d={seconds:.9f}:seed={i+10},"
+                         f"{audio_format}[room{i}]")
+            parts.append(f"[dry{i}][room{i}]amix=inputs=2:duration=first:normalize=0[a{i}]")
         seq = "".join(f"[v{i}][a{i}]" for i in range(len(ordered)))
         # W4225：deflicker 開啟時串接輸出先給中間標籤，稍後過 deflicker 再產 [v]。
         v_label = "[vcat]" if deflicker else "[v]"
