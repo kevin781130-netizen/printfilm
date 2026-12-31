@@ -171,3 +171,9 @@ def _dispatch(body: RenderRequest) -> dict:
 @router.post("/render", summary="導演台：經 selector 派發動畫引擎渲染（回 {ok, code, fallback}）")
 async def render_with_engine(body: RenderRequest, _user=Depends(get_current_user)) -> dict:
     return await run_in_threadpool(_dispatch, body)
+
+
+# W4371：逐鏡工作流（/engine-selector/shots/...）掛在同一個 selector 路由下，main.py 不用改。
+from app.api.code_video_shots import shots_router as _shots_router  # noqa: E402
+
+router.include_router(_shots_router)

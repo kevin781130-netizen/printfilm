@@ -4,12 +4,14 @@ import { API_BASE } from '../api/client'
 import { listStudioEngines, renderWithStudioEngine } from '../api/tools'
 import { buildCodeVideoHandoff, canRenderCodeVideo, EXAMPLE_SEGMENTS, formatTimecode, makeCodeVideoPreview, moveSegment, segmentStarts } from '../lib/codeVideoWorkbench'
 import type { CodeVideoEngine, CodeVideoVisual, ScienceSegment } from '../lib/codeVideoWorkbench'
+import CodeVideoShotsPanel from '../features/code-video/CodeVideoShotsPanel'
 import './codeVideo.css'
 
 const engineNames = { remotion: 'Remotion', motion_canvas: 'Motion Canvas' }
 // W4291：段落視覺自選（僅 Remotion 引擎；Motion Canvas 維持內部 kind 循環）。
-const VISUAL_KEYS: CodeVideoVisual[] = ['accretion-disk', 'orbits', 'layers']
+const VISUAL_KEYS: CodeVideoVisual[] = ['accretion-disk', 'orbits', 'layers', 'aureole-lamp', 'prism-light', 'pulse-grid']
 const VISUAL_LABELS: Record<CodeVideoVisual, string> = {
+  'aureole-lamp': 'Aureole', 'prism-light': 'Prism', 'pulse-grid': 'Pulse Grid',
   'accretion-disk': '吸積盤粒子', orbits: '軌道暈光', layers: '光層漸隱',
 }
 const emptySegment = { title: '', seconds: 3, narration: '' }
@@ -236,5 +238,7 @@ export default function CodeVideoPage() {
       <a href={previewUrl} download="science-video.mp4">下載 MP4</a>
       <button type="button" onClick={() => void exportHandoff()}>匯出 CutPilot 母帶交接包</button>
     </section>}
+    {/* W4371：逐鏡精修（僅 Remotion）：點鏡→靜幀→改時間點／相機→只重算該鏡→重新串接。 */}
+    {engine === 'remotion' && <CodeVideoShotsPanel topic={topic} segments={segments} />}
   </main>
 }
