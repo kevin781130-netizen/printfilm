@@ -140,7 +140,11 @@ export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, sho
                 </div>
               )
             })()}
-            {shot.videoUrl && <video className="dc-shot-video" src={shot.videoUrl} controls preload="metadata" aria-label={`鏡 ${shot.shot_no} 成果預覽`} />}
+            {shot.videoUrl && <>
+              <video key={shot.videoUrl} className="dc-shot-video" src={shot.videoUrl} controls preload="metadata"
+                muted={mode === 'short_drama' && !musicVideo} aria-label={`鏡 ${shot.shot_no} 成果預覽`} />
+              {mode === 'short_drama' && !musicVideo && <small>單鏡預覽預設靜音，可用播放器開啟原生音軌。</small>}
+            </>}
             <div className="dc-sec-head"><span>畫面腳本</span>
               {shot.shot_no > 1 && <label className="dc-inherit"><input type="checkbox" data-testid="inherit-prev" checked={!!inherit[shot.id]} onChange={() => onInherit(shot.id)} /> 繼承上鏡尾幀</label>}
             </div>

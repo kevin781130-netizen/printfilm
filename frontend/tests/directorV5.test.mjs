@@ -39,46 +39,46 @@ test('formatH3ShotPrompt: 結構化逐鏡格式含 Picture 對應與防搶話（
   const p = formatH3ShotPrompt({ shotNo: 2, narration: '店員抬頭微笑', media: [img(1, 'character_auto'), img(2, 'character_auto'), dlg(2)], cast, dialogues: [{ roleSlot: 2, text: '歡迎光臨' }] })
   assert.match(p, /\[Shot 2\]/)
   assert.match(p, /店員抬頭微笑/)
-  assert.match(p, /<Picture 1>.*角色 1/)
-  assert.match(p, /<Picture 2>.*角色 2/)
-  assert.match(p, /<Audio 1>.*角色 2.*<Picture 2>.*長髮白外套/)
-  assert.match(p, /歡迎光臨/)
-  assert.match(p, /其他角色.*閉口/)
+  assert.match(p, /<Picture 1>.*character 1/)
+  assert.match(p, /<Picture 2>.*character 2/)
+  assert.match(p, /character 2 in <Picture 2> to <Audio 1> only/)
+  assert.doesNotMatch(p, /歡迎光臨|長髮白外套/)
+  assert.match(p, /Keep all other mouths closed/)
   assert.doesNotMatch(p, /<Video/)
 })
 
 test('formatH3ShotPrompt: 有影片 1 白模時寫入防塑膠污染護欄；無則不寫', () => {
   const p = formatH3ShotPrompt({ shotNo: 1, narration: '跟拍', media: [img(1), vid(1)], cast, dialogues: [] })
-  assert.match(p, /僅參考 <Video 1> 的人物走位與鏡頭運鏡/)
-  assert.match(p, /完全忽略灰模材質/)
-  assert.match(p, /外觀嚴格取自參考圖片/)
-  assert.match(p, /電影寫實攝影/)
-  assert.doesNotMatch(formatH3ShotPrompt({ shotNo: 1, narration: '跟拍', media: [img(1)], cast, dialogues: [] }), /灰模/)
+  assert.match(p, /Use <Video 1> for blocking and camera movement only/)
+  assert.match(p, /Ignore blockout materials/)
+  assert.match(p, /use image references/)
+  assert.match(p, /cinematic realism/)
+  assert.doesNotMatch(formatH3ShotPrompt({ shotNo: 1, narration: '跟拍', media: [img(1)], cast, dialogues: [] }), /blockout materials/)
 })
 
 test('formatH3ShotPrompt: 繼承上鏡尾幀只在開啟時寫入首幀接續', () => {
   const base = { shotNo: 3, narration: '轉身', media: [], cast, dialogues: [] }
-  assert.match(formatH3ShotPrompt({ ...base, inheritPrev: true }), /首幀.*上一鏡尾幀/)
-  assert.doesNotMatch(formatH3ShotPrompt(base), /上一鏡尾幀/)
+  assert.match(formatH3ShotPrompt({ ...base, inheritPrev: true }), /Match the previous final frame/)
+  assert.doesNotMatch(formatH3ShotPrompt(base), /previous final frame/)
 })
 
 test('formatH3ShotPrompt: 台詞角色沒放圖時仍綁角色名，不亂指 Picture', () => {
   const p = formatH3ShotPrompt({ shotNo: 1, narration: 'x', media: [dlg(1)], cast, dialogues: [{ roleSlot: 1, text: '嗨' }] })
-  assert.match(p, /<Audio 1>.*角色 1/)
+  assert.match(p, /character 1 to <Audio 1> only/)
   assert.doesNotMatch(p, /<Picture/)
 })
 
 test('W4195 formatH3ShotPrompt: 有場景定稿圖時併入防白底護欄；無場景圖不寫', () => {
   const scene = { id: 'sc1', kind: 'image', url: '/static/sc1.png', origin: 'scene_auto', label: '場景 1 雨夜街' }
   const withScene = formatH3ShotPrompt({ shotNo: 2, narration: '近景特寫', media: [img(1, 'character_auto'), scene], cast, dialogues: [] })
-  assert.match(withScene, /嚴禁純白或灰白素底背景/)
-  assert.match(withScene, /近景或特寫/)
-  assert.match(withScene, /場景定稿圖的真實環境背景/)
+  assert.match(withScene, /No plain white or gray backdrop/)
+  assert.match(withScene, /even in close-ups/)
+  assert.match(withScene, /Keep the reference environment/)
   const noScene = formatH3ShotPrompt({ shotNo: 2, narration: '近景特寫', media: [img(1, 'character_auto')], cast, dialogues: [] })
-  assert.doesNotMatch(noScene, /嚴禁純白或灰白素底背景/)
+  assert.doesNotMatch(noScene, /No plain white or gray backdrop/)
   // 場景圖存在時護欄只寫一次（不隨 main+reverse 重複堆疊）
   const twoScene = formatH3ShotPrompt({ shotNo: 2, narration: 'x', media: [scene, { ...scene, id: 'sc2', url: '/static/sc2.png' }], cast, dialogues: [] })
-  assert.equal(twoScene.split('嚴禁純白或灰白素底背景').length - 1, 1)
+  assert.equal(twoScene.split('No plain white or gray backdrop').length - 1, 1)
 })
 
 test('placeholderWav: 產出合法 RIFF/WAVE 標頭', () => {

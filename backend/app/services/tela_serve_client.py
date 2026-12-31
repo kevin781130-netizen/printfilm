@@ -39,7 +39,7 @@ NO_SUBTITLES_NEGATIVE = "subtitles, captions, title card, text overlay, watermar
 # W4195：有場景圖（角色圖＋場景圖）時併入防白底負向詞，根治近景／特寫掉回灰白素底、跳開場景。
 SCENE_WHITE_BG_NEGATIVE = "white background, plain background, solid gray background, studio backdrop, empty white wall"
 # W4195：場景鎖定句——近景／特寫仍須保留場景定稿圖的真實環境背景、色溫與淺景深散景。
-SCENE_LOCK_GUARD = "嚴禁純白或灰白素底背景；即使在近景或特寫構圖下，人物身後與肩部周圍仍必須保留場景定稿圖的真實環境背景、色溫與淺景深散景"
+SCENE_LOCK_GUARD = "Keep the reference environment, color temperature, and shallow-focus background even in close-ups. No plain white or gray backdrop."
 CLI_DEFAULT_STEPS = 24
 _CHARACTER_PUBLISH_LOCK = threading.Lock()
 
@@ -156,6 +156,28 @@ def _scene_image_present(shot: Mapping[str, Any]) -> bool:
     return len(chars) + len(extras) >= 1
 
 
+_CAMERA_DIRECTIONS = {
+    "shot_size": {
+        "close_up": "close-up", "特寫": "close-up", "大特寫": "extreme close-up",
+        "medium_close": "medium close-up", "近景": "medium close-up", "中近景": "medium close-up",
+        "medium": "medium shot", "中景": "medium shot", "wide": "wide shot", "全景": "wide shot", "遠景": "long shot",
+    },
+    "camera_angle": {
+        "high": "high angle", "俯": "high angle", "俯角": "high angle", "高角度": "high angle", "俯拍": "high angle",
+        "low": "low angle", "仰": "low angle", "仰角": "low angle", "低角度": "low angle", "仰拍": "low angle",
+        "eye_level": "eye level", "平": "eye level", "平角": "eye level", "平視角": "eye level", "平視": "eye level",
+        "dutch": "Dutch angle", "荷蘭角": "Dutch angle", "過肩": "over the shoulder",
+    },
+    "camera_move": {
+        "static": "locked-off", "固定": "locked-off", "固定鏡": "locked-off",
+        "push_in": "push in", "推": "push in", "推鏡": "push in", "推軌": "push in",
+        "pull_out": "pull back", "拉": "pull back", "拉鏡": "pull back",
+        "pan": "pan", "搖": "pan", "搖鏡": "pan",
+        "track": "tracking shot", "移": "tracking shot", "移鏡": "tracking shot", "橫移": "lateral tracking shot",
+    },
+}
+
+
 def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF_DEFAULT, models: Sequence[str] = (),
                        no_subtitles: bool = True) -> ShotPlan:
     spec = MODES.get(mode)
@@ -164,18 +186,17 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
     prompt = str(shot.get("prompt") or "").strip()
     if not prompt:
         raise TelaRequestError("鏡頭提示詞不可為空")
-    # W4162：鏡位／情緒保底併入 prompt（僅當 prompt 尚未包含對應語言）
-    bits: list[str] = []
-    for key in ("shot_size", "camera_angle", "camera_move"):
-        v = str(shot.get(key) or "").strip()
-        if v and v not in prompt and v not in bits:
-            bits.append(v)
-    for e in shot.get("emotions") or []:
-        e = str(e or "").strip()
-        if e and e not in prompt and e not in bits:
-            bits.append(e)
-    if bits:
-        prompt = f"{prompt}（{'、'.join(bits)}）"
+    # Workbench prompts already carry their camera direction. Older entry points
+    # can still supply camera metadata without an assembled prompt.
+    if not any(line.lstrip().lower().startswith("camera:") for line in prompt.splitlines()):
+        directions = []
+        for field, aliases in _CAMERA_DIRECTIONS.items():
+            value = str(shot.get(field) or "").strip()
+            direction = aliases.get(value)
+            if direction and value not in prompt and direction.lower() not in prompt.lower():
+                directions.append(direction)
+        if directions:
+            prompt = f"Camera: {', '.join(directions)}.\n{prompt}"
     if no_subtitles and "no subtitles" not in prompt.lower():
         prompt = f"{prompt}, {NO_SUBTITLE_GUARD}"
     # W4201：有場景圖（明確標記）時準備場景鎖定句；W4205：是否真的併入，須等 ref_cap 截斷後
@@ -192,8 +213,8 @@ def build_shot_request(shot: Mapping[str, Any], *, mode: str, ref_cap: Any = REF
     # len(orig_images) <= ref_cap）。即使道具圖排在場景圖前，ref_cap 裁掉場景圖也絕不誤加防白底詞。
     orig_images = chars + extras
     scene_survives = scene_present and bool(orig_images) and orig_images[-1] in refs
-    if scene_survives:
-        prompt = f"{prompt}。{SCENE_LOCK_GUARD}"
+    if scene_survives and SCENE_LOCK_GUARD not in prompt:
+        prompt = f"{prompt}\n{SCENE_LOCK_GUARD}"
     # W4158：LoRA 參數（name 必填、weight 0–2）；非空才進 body（空則維持既有預設）。
     loras_out: list[dict[str, Any]] = []
     for item in shot.get("loras") or []:

@@ -25,9 +25,9 @@ test('情緒清單：平靜／開心／生氣／悲傷／緊張低語／驚訝�
 })
 
 test('formatH3ShotPrompt: 台詞帶情緒與微表情', () => {
-  const p = formatH3ShotPrompt({ shotNo: 1, narration: 'x', media: [], cast: [], dialogues: [{ roleSlot: 1, text: '太好了', emotion: '開心' }] })
-  assert.match(p, /角色 1.*開心.*嘴角/)
-  assert.match(formatH3ShotPrompt({ shotNo: 1, narration: 'x', media: [], cast: [], dialogues: [{ roleSlot: 1, text: '嗯' }] }), /平靜/)
+  const p = formatH3ShotPrompt({ shotNo: 1, narration: 'x', media: [{ kind: 'audio', dialogueSlot: 1 }], cast: [], dialogues: [{ roleSlot: 1, text: '太好了', emotion: '開心' }] })
+  assert.match(p, /character 1 to <Audio 1> only\. Delivery: cheerful/)
+  assert.match(formatH3ShotPrompt({ shotNo: 1, narration: 'x', media: [{ kind: 'audio', dialogueSlot: 1 }], cast: [], dialogues: [{ roleSlot: 1, text: '嗯' }] }), /Delivery: calm/)
 })
 
 test('parseGeneratedScript: 後端回中文鏡位標籤（近景／仰／推）也能對上；情緒缺省平靜；帶秒數', () => {
@@ -226,17 +226,17 @@ test('V7 重生成：render 先帶鏡位＋情緒，422 降級拿掉鏡位情緒
     await setValue(h.dom, card.querySelector('.dc-caps select'), 'close_up', 'change')
     const after = card.querySelector('.dc-card-text').value
     assert.ok(after.startsWith('特寫'), after)
-    assert.equal(after.replace(/^[^：]*：/, ''), before.replace(/^[^：]*：/, ''), '正文不動')
+    assert.equal(after.replace(/^[^：]*：/, ''), before, '正文不動')
     await click(h.dom, card.querySelector('[data-testid="seed-toggle"]'))
     await setValue(h.dom, card.querySelector('[data-testid="seed-value"]'), '99')
     await click(h.dom, card.querySelector('[data-testid="regen-shot"]'))
     await wait()
     assert.equal(bodies.length, 2)
     assert.equal(bodies[0].shots[0].shot_size, '特寫')
-    assert.match(bodies[0].shots[0].prompt, /鏡位：特寫/)
+    assert.match(bodies[0].shots[0].prompt, /Camera: close-up/)
     assert.equal('shot_size' in bodies[1].shots[0], false)
     assert.equal(bodies[1].shots[0].seed, 99)
-    assert.match(bodies[1].shots[0].prompt, /鏡位：特寫/)
+    assert.match(bodies[1].shots[0].prompt, /Camera: close-up/)
   } finally { await h.cleanup() }
 })
 

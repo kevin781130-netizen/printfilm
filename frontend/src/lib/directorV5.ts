@@ -4,13 +4,20 @@
  */
 import { canAdd, type MediaItem } from './shotMedia.ts'
 import { SCENE_GUARD, SCENE_WHITE_BG_GUARD } from './directorV10.ts'
-import { asEmotion, emotionFace } from './directorV7.ts'
-import { angleWord, moveWord } from './directorV8.ts'
-import { SHOT_SIZES, type CameraAngle, type CameraMovement, type ShotSize } from './shotGrammar.ts'
+import { asEmotion, type Emotion } from './directorV7.ts'
+import { syncCameraPrefixToScript } from './directorV8.ts'
+import { type CameraAngle, type CameraMovement, type ShotSize } from './shotGrammar.ts'
 
 export type RoleSlot = 1 | 2 | 3
 export type DialogueLine = { roleSlot: RoleSlot; text: string; voice?: string; /** W4161：台詞情緒（平靜／開心…），預設平靜。 */ emotion?: string }
 export type CastRef = { slot: number; name: string; urls: readonly string[]; traits?: string }
+
+const SHOT_DIRECTION: Record<ShotSize, string> = { close_up: 'close-up', medium_close: 'medium close-up', medium: 'medium shot', wide: 'wide shot' }
+const ANGLE_DIRECTION: Record<CameraAngle, string> = { high: 'high angle', low: 'low angle', eye_level: 'eye level', dutch: 'Dutch angle' }
+const MOVE_DIRECTION: Record<CameraMovement, string> = { static: 'locked-off', push_in: 'push in', pull_out: 'pull back', pan: 'pan', track: 'tracking shot' }
+const DELIVERY: Record<Emotion, string> = {
+  平靜: 'calm', 開心: 'cheerful', 生氣: 'angry', 悲傷: 'sad', 緊張低語: 'tense whisper', 驚訝: 'surprised',
+}
 
 const audioOrder = (it: MediaItem) => it.dialogueSlot ?? 9
 
@@ -49,38 +56,37 @@ export function formatH3ShotPrompt(input: H3ShotInput): string {
   const audios = input.media.filter((it) => it.kind === 'audio')
   const videos = input.media.filter((it) => it.kind === 'video')
   const pictureOf = (c: CastRef) => images.findIndex((it) => c.urls.includes(it.url)) + 1
-  const lines: string[] = [`[Shot ${input.shotNo}] ${input.narration.trim()}`]
+  const lines: string[] = [`[Shot ${input.shotNo}] ${syncCameraPrefixToScript(input.narration, {}).trim()}`]
   const cam = input.camera
-  const camParts = cam ? [cam.shotSize && SHOT_SIZES[cam.shotSize], cam.cameraAngle && angleWord(cam.cameraAngle), cam.cameraMovement && moveWord(cam.cameraMovement)].filter(Boolean) : []
-  if (camParts.length) lines.push(`鏡位：${camParts.join('／')}`)
+  const camParts = cam ? [cam.shotSize && SHOT_DIRECTION[cam.shotSize], cam.cameraAngle && ANGLE_DIRECTION[cam.cameraAngle], cam.cameraMovement && MOVE_DIRECTION[cam.cameraMovement]].filter(Boolean) : []
+  if (camParts.length) lines.push(`Camera: ${camParts.join(', ')}.`)
   images.forEach((it, i) => {
     // W4176：場景定稿空景（含光影標籤）＋防黏背景融合護欄
     if (it.origin === 'scene_auto') {
-      lines.push(`<Picture ${i + 1}>：場景定稿空景（${it.label}）`)
+      lines.push(`<Picture ${i + 1}>: locked environment reference.`)
       lines.push(`<Picture ${i + 1}> ${SCENE_GUARD}`)
       return
     }
     const c = input.cast.find((x) => x.urls.includes(it.url))
-    lines.push(`<Picture ${i + 1}>：${c ? `${c.name} 鎖臉參考${c.traits ? `（${c.traits}）` : ''}` : '場景／道具參考'}`)
+    lines.push(`<Picture ${i + 1}>: ${c ? `identity reference for character ${c.slot}` : 'environment or prop reference'}.`)
   })
   // W4195：有場景定稿圖時併入防白底護欄，讓「檢視生效 SKILL 提示詞」即時可見。
   if (images.some((it) => it.origin === 'scene_auto')) lines.push(SCENE_WHITE_BG_GUARD)
   for (const d of input.dialogues) {
     if (!d.text.trim()) continue
     const c = input.cast.find((x) => x.slot === d.roleSlot)
-    const name = c?.name ?? `角色 ${d.roleSlot}`
     const pic = c ? pictureOf(c) : 0
-    const look = [pic ? `<Picture ${pic}>` : '', c?.traits ? `外觀：${c.traits}` : ''].filter(Boolean).join('，')
     const pos = audios.findIndex((it) => it.dialogueSlot === d.roleSlot) + 1
-    const who = `${name}${look ? `（${look}）` : ''}`
-    lines.push(`${pos ? `<Audio ${pos}>：僅由` : '台詞：由'}${who}以「${asEmotion(d.emotion)}」情緒（${emotionFace(d.emotion)}）開口說「${d.text.trim()}」，其他角色保持閉口不搶話。`)
+    if (!pos) continue
+    const actor = pic ? `character ${d.roleSlot} in <Picture ${pic}>` : `character ${d.roleSlot}`
+    lines.push(`Lip sync: ${actor} to <Audio ${pos}> only. Delivery: ${DELIVERY[asEmotion(d.emotion)]}. Keep all other mouths closed.`)
   }
   if (videos.length) {
     lines.push(input.followBlockout
-      ? '構圖、機位與運鏡嚴格跟隨 <Video 1>，完全忽略灰模材質，外觀嚴格取自參考圖片，採電影寫實攝影。'
-      : '僅參考 <Video 1> 的人物走位與鏡頭運鏡，完全忽略灰模材質，外觀嚴格取自參考圖片，採電影寫實攝影。')
+      ? 'Match framing, camera angle, and movement to <Video 1>. Ignore blockout materials; use image references for cinematic realism.'
+      : 'Use <Video 1> for blocking and camera movement only. Ignore blockout materials; use image references for cinematic realism.')
   }
-  if (input.inheritPrev) lines.push('首幀必須與上一鏡尾幀完全一致，人物位置、動作與光線自然接續。')
+  if (input.inheritPrev) lines.push('Match the previous final frame; continue character positions, movement, and lighting.')
   return lines.join('\n')
 }
 

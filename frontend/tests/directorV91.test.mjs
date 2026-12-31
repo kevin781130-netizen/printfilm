@@ -77,10 +77,10 @@ test('沒影片時的改選就是一般改值，不留跟隨痕跡', () => {
 test('H3 提示詞：跟隨白模時強調嚴格跟隨 <Video 1>，且不含中文鏡位行', () => {
   const input = { shotNo: 1, narration: '小雨抬頭。', media: [vid], cast: [], dialogues: [] }
   const follow = formatH3ShotPrompt({ ...input, camera: cameraForPrompt(shot(), [vid]), followBlockout: true })
-  assert.match(follow, /構圖、機位與運鏡嚴格跟隨 <Video 1>，完全忽略灰模材質/)
-  assert.doesNotMatch(follow, /鏡位：/)
+  assert.match(follow, /Match framing, camera angle, and movement to <Video 1>. Ignore blockout materials/)
+  assert.doesNotMatch(follow, /Camera:/)
   const plain = formatH3ShotPrompt({ ...input, camera: { shotSize: 'close_up' } })
-  assert.match(plain, /鏡位：特寫/)
+  assert.match(plain, /Camera: close-up/)
   assert.doesNotMatch(plain, /嚴格跟隨/)
 })
 
@@ -147,5 +147,26 @@ test('ShotStage：有影片時三下拉選「跟隨白模」並顯示提示；�
     assert.deepEqual(after.map((s) => s.value), ['close_up', 'low', 'push_in'])
     assert.ok(after.every((s) => ![...s.options].some((o) => o.value === 'follow_blockout')))
     assert.equal(document.querySelector('[data-testid="blockout-hint"]'), null)
+
+    const output = { ...shot(), videoUrl: '/static/preview.mp4' }
+    const show = (overrides) => h.act(async () => h.root.render(h.createElement(ShotStage, {
+      ...props([]), shots: [output], ...overrides,
+    })))
+    await show({ regenId: output.id, shots: [shot()] })
+    assert.equal(document.querySelector('.dc-shot-video'), null, '生成中無現有結果時不顯示播放器')
+    await show({})
+    const video = () => document.querySelector('.dc-shot-video')
+    assert.equal(video().muted, true, '短劇空鏡預設靜音')
+    assert.equal(video().controls, true)
+    await show({ dialogues: { s1: [{ id: 'd1', roleSlot: 1, text: 'x' }] } })
+    assert.equal(video().muted, true, '有台詞的短劇亦預設靜音')
+    video().muted = false
+    await show({ regenId: output.id })
+    assert.equal(video().muted, false, '重算期間保留既有播放器選擇')
+    await show({ shots: [{ ...output, videoUrl: '/static/refreshed.mp4' }] })
+    assert.equal(video().muted, true, '新成果預設靜音')
+    await show({ mode: 'mv', musicVideo: true })
+    assert.equal(video().muted, false, 'MV 保留原音')
+
   } finally { await h.cleanup() }
 })

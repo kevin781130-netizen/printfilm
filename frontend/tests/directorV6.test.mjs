@@ -48,7 +48,14 @@ test('loadSettings: 壞資料回預設並夾數值', () => {
 
 test('formatH3ShotPrompt: 寫入鏡頭大小／機位／運鏡，不寫節拍', () => {
   const p = formatH3ShotPrompt({ shotNo: 1, narration: '抬頭', media: [], cast: [], dialogues: [], camera: { shotSize: 'medium_close', cameraAngle: 'low', cameraMovement: 'push_in' } })
-  assert.match(p, /鏡位：近景.*仰.*推/)
+  assert.match(p, /Camera: medium close-up, low angle, push in/)
+  const withLegacyPrefix = formatH3ShotPrompt({
+    shotNo: 1, narration: '中近景／平視角／固定鏡：Rain hits the umbrella.',
+    media: [], cast: [], dialogues: [],
+    camera: { shotSize: 'medium_close', cameraAngle: 'eye_level', cameraMovement: 'static' },
+  })
+  assert.match(withLegacyPrefix, /^\[Shot 1\] Rain hits the umbrella\.\nCamera: medium close-up, eye level, locked-off\.$/)
+
   assert.doesNotMatch(p, /節拍/)
 })
 
@@ -239,7 +246,7 @@ test('V6 單鏡重生成：送 H3 prompt（含鏡位）＋鎖定 seed＋影片 l
     const body = JSON.parse(sent[0][1])
     const s = body.shots[0]
     assert.match(s.prompt, /\[Shot \d+\]/)
-    assert.match(s.prompt, /鏡位：/)
+    assert.match(s.prompt, /Camera:/)
     assert.equal(s.seed, 777)
     assert.deepEqual(s.loras, [{ name: 'film_grain', weight: 0.6 }])
   } finally { await h.cleanup() }

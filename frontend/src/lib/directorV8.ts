@@ -14,9 +14,9 @@ export const moveWord = (m: CameraMovement) => `${CAMERA_MOVEMENTS[m]}鏡`
 
 // 只認鏡位詞組成的前綴（含生稿常見寫法），正文裡「小雨說：」這類冒號不會被當成前綴。
 const PREFIX_WORDS = [...new Set([
-  ...Object.values(SHOT_SIZES), '大特寫', '遠景', '大遠景',
-  ...Object.values(ANGLE_PREFIX), ...Object.values(CAMERA_ANGLES).map((a) => (a.endsWith('角') ? a : `${a}角`)), '平拍', '俯視', '仰視',
-  ...Object.values(CAMERA_MOVEMENTS), ...Object.values(CAMERA_MOVEMENTS).map((m) => `${m}鏡`), '跟拍', '跟',
+  ...Object.values(SHOT_SIZES), '大特寫', '中近景', '遠景', '大遠景',
+  ...Object.values(ANGLE_PREFIX), ...Object.values(CAMERA_ANGLES).map((a) => (a.endsWith('角') ? a : `${a}角`)), '平拍', '俯視', '仰視', '平視角', '低角度', '高角度',
+  ...Object.values(CAMERA_MOVEMENTS), ...Object.values(CAMERA_MOVEMENTS).map((m) => `${m}鏡`), '跟拍', '跟', '推軌', '橫移',
 ])].sort((a, b) => b.length - a.length)
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const WORD = `(?:${PREFIX_WORDS.map(esc).join('|')})`
@@ -29,13 +29,13 @@ export function syncCameraPrefixToScript(narration: string, cam: CameraPick): st
   return parts.length ? `${parts.join('、')}：${body}` : body
 }
 
-export const NO_SUBTITLE_LINE = '畫面不得出現任何字幕、文字或浮水印（no subtitles, no text, no watermark）。'
+export const NO_SUBTITLE_LINE = 'No subtitles, text overlays, or watermarks.'
 
 /** 實際送進 /plan、/render 的提示詞：H3 逐鏡提示詞＋生稿回傳的 skill_prompt（第二行）＋無字幕護欄。 */
 export function effectiveShotPrompt(h3: string, opts: { skillPrompt?: string; noSubtitles?: boolean }): string {
   const lines = h3.split('\n')
   const skill = opts.skillPrompt?.trim()
-  if (skill && !h3.includes(skill)) lines.splice(1, 0, `SKILL：${skill}`)
+  if (skill && !h3.includes(skill)) lines.splice(1, 0, `SKILL: ${skill}`)
   if (opts.noSubtitles && !/no subtitles/i.test(h3)) lines.push(NO_SUBTITLE_LINE)
   return lines.join('\n')
 }

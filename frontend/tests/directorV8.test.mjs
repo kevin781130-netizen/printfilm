@@ -22,9 +22,9 @@ test('syncCameraPrefixToScript：加前綴、替換舊前綴、不疊字、不�
 
 test('effectiveShotPrompt：整合 skill_prompt＋無字幕護欄，不重複', () => {
   const p = effectiveShotPrompt('[Shot 1] 雨夜\n鏡位：特寫', { skillPrompt: '冷色霓虹、手持呼吸感', noSubtitles: true })
-  assert.match(p, /^\[Shot 1\] 雨夜\nSKILL：冷色霓虹、手持呼吸感\n鏡位：特寫/)
-  assert.match(p, /no subtitles/)
-  assert.doesNotMatch(effectiveShotPrompt('[Shot 1] a', { noSubtitles: false }), /no subtitles/)
+  assert.match(p, /^\[Shot 1\] 雨夜\nSKILL: 冷色霓虹、手持呼吸感\n鏡位：特寫/)
+  assert.match(p, /no subtitles/i)
+  assert.doesNotMatch(effectiveShotPrompt('[Shot 1] a', { noSubtitles: false }), /no subtitles/i)
   assert.equal(effectiveShotPrompt('[Shot 1] a', {}), '[Shot 1] a')
 })
 
@@ -130,7 +130,7 @@ test('V8 自動拆鏡後自動逐句合成台詞塞進音訊 1/2，render 帶 au
     await click(h.dom, card.querySelector('[data-testid="regen-shot"]'))
     await wait()
     assert.deepEqual(renders[0].shots[0].audio_refs, ['/static/generated/director/p35/s1_r1.wav', '/static/generated/director/p35/s1_r2.wav'])
-    assert.match(renders[0].shots[0].prompt, /<Audio 1>：僅由/)
+    assert.match(renders[0].shots[0].prompt, /to <Audio 1> only/)
   } finally { await h.cleanup() }
 })
 
@@ -171,16 +171,16 @@ test('V8 改鏡位下拉：腳本開頭即時改、不疊字；SKILL 折疊列�
     assert.ok(text().endsWith(body.replace(/^[^：]*：/, '')), '正文保留')
     const fold = card.querySelector('[data-testid="skill-fold"]')
     assert.ok(fold && fold.tagName === 'DETAILS' && !fold.open, '預設收合')
-    assert.match(fold.querySelector('summary').textContent, /查看生效 SKILL 提示詞（目前：my_noir\.md）/)
+    assert.match(fold.querySelector('summary').textContent, /檢視生效 SKILL 提示詞（目前：my_noir\.md）/)
     const pre = () => fold.querySelector('[data-testid="skill-prompt"]').textContent
-    assert.match(pre(), /鏡位：全景／仰角/)
-    assert.match(pre(), /no subtitles/)
+    assert.match(pre(), /Camera: wide shot, low angle/)
+    assert.match(pre(), /no subtitles/i)
     await setValue(h.dom, size, 'medium', 'change')
-    assert.match(pre(), /鏡位：中景／仰角/, '即時連動')
+    assert.match(pre(), /Camera: medium shot, low angle/, '即時連動')
     await click(h.dom, card.querySelector('[data-testid="add-line"]'))
     const line = card.querySelector('[data-testid="dialogue-line"]')
     await setValue(h.dom, line.querySelector('[data-testid="line-text"]'), '別走')
     await setValue(h.dom, line.querySelector('[data-testid="line-emotion"]'), '悲傷', 'change')
-    assert.match(pre(), /「悲傷」情緒.*別走/)
+    assert.doesNotMatch(pre(), /悲傷|別走|Lip sync:/)
   } finally { await h.cleanup() }
 })

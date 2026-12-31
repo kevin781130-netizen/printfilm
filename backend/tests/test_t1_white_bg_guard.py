@@ -16,7 +16,7 @@ def test_pure_character_two_refs_without_marker_does_not_trigger():
     """W4201 反例：純角色 2 圖、has_scene_ref=False（預設）→ 不誤觸發防白底。"""
     plan = t.build_shot_request(_shot(character_refs=["c1.png", "c2.png"]), mode="short_drama")
     assert "white background" not in plan.body.get("negative_prompt", "")
-    assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
+    assert "No plain white or gray backdrop" not in plan.body["prompt"]
 
 
 def test_single_scene_image_with_marker_triggers():
@@ -25,22 +25,22 @@ def test_single_scene_image_with_marker_triggers():
     neg = plan.body.get("negative_prompt", "")
     assert "white background" in neg and "plain background" in neg and "studio backdrop" in neg
     assert "solid gray background" in neg and "empty white wall" in neg
-    assert "嚴禁純白或灰白素底背景" in plan.body["prompt"]
-    assert "近景或特寫" in plan.body["prompt"]
+    assert "No plain white or gray backdrop" in plan.body["prompt"]
+    assert "even in close-ups" in plan.body["prompt"]
 
 
 def test_marker_with_character_and_scene_refs_triggers():
     """角色圖＋場景圖且 has_scene_ref=True → 觸發。"""
     plan = t.build_shot_request(_shot(character_refs=["c1.png"], refs=["scene.png"], has_scene_ref=True), mode="short_drama")
     assert "white background" in plan.body.get("negative_prompt", "")
-    assert "嚴禁純白或灰白素底背景" in plan.body["prompt"]
+    assert "No plain white or gray backdrop" in plan.body["prompt"]
 
 
 def test_marker_without_any_image_ref_does_not_trigger():
     """has_scene_ref=True 但實際沒有任何圖片參考 → 不觸發（image_refs 須非空）。"""
     plan = t.build_shot_request(_shot(has_scene_ref=True), mode="short_drama")
     assert "white background" not in plan.body.get("negative_prompt", "")
-    assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
+    assert "No plain white or gray backdrop" not in plan.body["prompt"]
 
 
 def test_ref_cap_cutting_scene_image_does_not_trigger():
@@ -50,7 +50,7 @@ def test_ref_cap_cutting_scene_image_does_not_trigger():
         mode="short_drama", ref_cap=1,
     )
     assert "white background" not in plan.body.get("negative_prompt", "")
-    assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
+    assert "No plain white or gray backdrop" not in plan.body["prompt"]
     assert plan.dropped_refs == 1
 
 
@@ -61,7 +61,7 @@ def test_ref_cap_keeping_scene_image_triggers():
         mode="short_drama", ref_cap=2,
     )
     assert "white background" in plan.body.get("negative_prompt", "")
-    assert "嚴禁純白或灰白素底背景" in plan.body["prompt"]
+    assert "No plain white or gray backdrop" in plan.body["prompt"]
 
 
 def test_prop_before_scene_with_ref_cap_one_does_not_trigger():
@@ -72,7 +72,7 @@ def test_prop_before_scene_with_ref_cap_one_does_not_trigger():
         mode="short_drama", ref_cap=1,
     )
     assert "white background" not in plan.body.get("negative_prompt", "")
-    assert "嚴禁純白或灰白素底背景" not in plan.body["prompt"]
+    assert "No plain white or gray backdrop" not in plan.body["prompt"]
     assert plan.dropped_refs == 1
 
 
@@ -83,7 +83,7 @@ def test_prop_then_scene_with_ref_cap_two_triggers():
         mode="short_drama", ref_cap=2,
     )
     assert "white background" in plan.body.get("negative_prompt", "")
-    assert "嚴禁純白或灰白素底背景" in plan.body["prompt"]
+    assert "No plain white or gray backdrop" in plan.body["prompt"]
 
 
 def test_merge_negative_dedupes_no_subtitles_and_white_bg():
@@ -130,11 +130,11 @@ def test_h3_format_shot_scene_lock_guard_when_has_scene_image():
             "bindings": [{"role_slot": 1, "name": "小美", "appearance": "黑色長髮"}],
         })
         assert r.status_code == 200, r.text
-        assert "嚴禁純白或灰白素底背景" in r.json()["prompt"]
+        assert "No plain white or gray backdrop" in r.json()["prompt"]
 
 
 def test_h3_format_shot_no_scene_lock_without_scene_image():
     with _Client() as c:
         r = c.post("/api/director-workflow/h3-format-shot", json={"description": "雨夜街頭近景"})
         assert r.status_code == 200, r.text
-        assert "嚴禁純白或灰白素底背景" not in r.json()["prompt"]
+        assert "No plain white or gray backdrop" not in r.json()["prompt"]

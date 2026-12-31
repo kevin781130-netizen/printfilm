@@ -641,12 +641,13 @@ def test_tts_preview_emotion_maps_to_instruct(monkeypatch):
 def test_build_shot_request_appends_shot_language_fallback():
     shot = _shot(shot_size="全景", camera_angle="低角度", camera_move="推軌", emotions=["緊張", "開心"])
     p = t.build_shot_request(shot, mode="short_drama").body["prompt"]
-    for bit in ("全景", "低角度", "推軌", "緊張", "開心"):
+    for bit in ("wide shot", "low angle", "push in"):
         assert bit in p
+    assert not any(bit in p for bit in ("全景", "低角度", "推軌", "緊張", "開心", "（"))
     # prompt 已含 → 不重複併入
     p2 = t.build_shot_request(_shot(prompt="全景街頭", shot_size="全景", camera_angle="低角度"),
                               mode="short_drama").body["prompt"]
-    assert p2.count("全景") == 1 and "低角度" in p2
+    assert p2.count("全景") == 1 and "Camera: low angle." in p2
     # 未傳 → prompt 完全不變（既有行為）
     p3 = t.build_shot_request(_shot(), mode="short_drama").body["prompt"]
     assert "（" not in p3 and p3.startswith("雨夜街頭")
@@ -660,7 +661,7 @@ def test_plan_endpoint_shot_language_fields(monkeypatch, tmp_path):
     r = _client().post("/api/director-workflow/plan", json={**base, "shots": [shot]})
     assert r.status_code == 200, r.text
     p = r.json()["shots"][0]["body"]["prompt"]
-    for bit in ("特寫", "過肩", "橫移", "緊張"):
+    for bit in ("close-up", "over the shoulder", "lateral tracking shot"):
         assert bit in p
     # 型別錯誤 → 422
     bad = {**base, "shots": [{**shot, "emotions": [5]}]}
