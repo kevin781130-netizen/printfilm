@@ -9,8 +9,9 @@ import './codeVideo.css'
 
 const engineNames = { remotion: 'Remotion', motion_canvas: 'Motion Canvas' }
 // W4291：段落視覺自選（僅 Remotion 引擎；Motion Canvas 維持內部 kind 循環）。
-const VISUAL_KEYS: CodeVideoVisual[] = ['accretion-disk', 'orbits', 'layers']
+const VISUAL_KEYS: CodeVideoVisual[] = ['accretion-disk', 'orbits', 'layers', 'aureole-lamp', 'prism-light', 'pulse-grid']
 const VISUAL_LABELS: Record<CodeVideoVisual, string> = {
+  'aureole-lamp': 'Aureole', 'prism-light': 'Prism', 'pulse-grid': 'Pulse Grid',
   'accretion-disk': '吸積盤粒子', orbits: '軌道暈光', layers: '光層漸隱',
 }
 const emptySegment = { title: '', seconds: 3, narration: '' }

@@ -10,6 +10,9 @@ export type ShotDraft = { cues?: ShotCue[]; camera?: ShotCamera }
 
 // 與 remotion-science src/schema.mjs 的 OBJECTS 一致
 export const SHOT_OBJECTS: Record<CodeVideoVisual, string[]> = {
+  'aureole-lamp': ['accent'],
+  'prism-light': ['accent'],
+  'pulse-grid': ['accent'],
   'accretion-disk': ['photon-ring', 'disk', 'jets'],
   orbits: ['arcs', 'infall', 'particles', 'label', 'lens'],
   layers: ['arcs', 'infall', 'particles', 'label', 'lens'],

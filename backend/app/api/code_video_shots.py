@@ -49,7 +49,7 @@ class Segment(BaseModel):
     title: str = Field(min_length=1, max_length=100)
     seconds: float = Field(ge=1, le=60)
     narration: str = Field(min_length=1, max_length=500)
-    visual: str = Field(default="orbits", pattern=r"^(accretion-disk|orbits|layers)$")
+    visual: str = Field(default="orbits", pattern=r"^(accretion-disk|orbits|layers|aureole-lamp|prism-light|pulse-grid)$")
 
 
 class CreatePlan(BaseModel):
