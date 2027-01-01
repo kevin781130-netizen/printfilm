@@ -62,6 +62,7 @@ class Source(Strict):
     anchors: dict[str, dict[str, list[float]]]
     cast_positions: dict[str, dict[str, list[float]]]
     cues: dict[str, BeatCue] = Field(default_factory=dict)
+    props: dict[str, dict[str, dict]] = Field(default_factory=dict)
     dialogue_frames: dict[str, list[int]] = Field(default_factory=dict)
 
 
@@ -237,9 +238,11 @@ def _validate_decision(source, cast, decision, frames):
         or entrance.actor_id in (axis.anchor_a, axis.anchor_b)
     ):
         _reject(decision, "DIRECTOR_UNSUPPORTED", "entrance")
-    if not present or not 1 <= len(present) <= 6:
+    props = source.props.get(decision.scene_id, {})
+    if len(present) > 6 or (not present and (not props or emphasis.kind == "character")):
         _reject(decision, "DIRECTOR_UNSUPPORTED", "empty_cast")
-    if emphasis.kind == "prop" or emphasis.target_id not in (present if emphasis.kind == "character" else anchors):
+    if (emphasis.target_id not in (present if emphasis.kind == "character" else anchors)
+            or emphasis.kind == "prop" and emphasis.target_id not in props):
         _reject(decision, "DIRECTOR_UNSUPPORTED", "emphasis_point")
     if (decision.camera_move.kind == "track" or frames >= 6 * FPS) and decision.blocking != "whitebox":
         _reject(decision, "DIRECTOR_WHITEBOX_REQUIRED", "blocking")
@@ -486,6 +489,7 @@ def compile_director_plan(validated, shot_ids=None):
         raise DirectorPlanError("DIRECTOR_PREVIEW_LIMIT")
     spec = {"spec_version": 2, "fps": FPS, "duration_sec": cursor / FPS,
             "scene": {"width_m": 12.0, "depth_m": 10.0},
+            "props": [{**prop, "name": name} for name, prop in source.props.get(selected_scene, {}).items()],
             "characters": [{"id": actor, "color": "#a0b8e8", "path": path} for actor, path in paths.items()],
             "camera": {"lens_mm": stages[0]["lens_mm"], "path": camera},
             "direction": {"source_digest": plan.source_digest, "shots": stages}}
