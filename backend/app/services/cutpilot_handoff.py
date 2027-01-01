@@ -249,8 +249,10 @@ def concat_shots_to_master(shot_paths: list[str], out_path: Path, *, ffmpeg: str
         "".join(f"file '{str(Path(p).as_posix()).replace(chr(39), chr(39) * 2)}'\n" for p in shot_paths),
         encoding="utf-8")
     try:
+        # Keep the concat timeline at PTS 0 instead of rebasing it to the
+        # first packet (AAC encoder priming can have a negative timestamp).
         proc = subprocess.run(
-            [ffmpeg, "-nostdin", "-v", "error", "-f", "concat", "-safe", "0",
+            [ffmpeg, "-nostdin", "-v", "error", "-copyts", "-f", "concat", "-safe", "0",
              "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(out_path)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     except (OSError, subprocess.TimeoutExpired) as exc:

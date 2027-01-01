@@ -93,6 +93,27 @@ def test_filmprint_handoff_passes_cutpilot_import(tmp_path, cutpilot_loader):
     assert [s["shot_id"] for s in handoff.document["shots"]] == ["s1", "s2"]
 
 
+def test_concat_aac_priming_preserves_zero_start(tmp_path, cutpilot_loader):
+    shots = []
+    for index in range(2):
+        shot = tmp_path / f"shot-{index}.mp4"
+        _ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=1",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=1",
+                "-c:v", "libx264", "-c:a", "aac", str(shot))
+        shots.append(str(shot))
+
+    master = tmp_path / "master" / "clean_feed.mp4"
+    concat_shots_to_master(shots, master)
+    manifest = write_cutpilot_handoff(tmp_path, build_cutpilot_handoff(**_build_spec(master)))
+    assert cutpilot_loader(manifest).duration_ticks == 240000
+    probe = subprocess.check_output([
+        FFPROBE, "-v", "error", "-show_entries", "stream=codec_type,start_pts",
+        "-of", "json", str(master),
+    ])
+    assert {stream["codec_type"]: stream["start_pts"]
+            for stream in json.loads(probe)["streams"]} == {"video": 0, "audio": 0}
+
+
 def test_tampered_sha256_fails_cutpilot_import(tmp_path, cutpilot_loader):
     master = _make_master(tmp_path)
     doc = build_cutpilot_handoff(**_build_spec(master))
