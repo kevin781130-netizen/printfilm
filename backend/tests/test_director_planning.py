@@ -107,6 +107,27 @@ def test_declared_visible_cross_requires_whitebox():
         compile_director_plan(draft_director_plan(ws, decisions))
 
 
+def test_real_cross_without_transition_evidence_is_rejected():
+    # W4625: A-type counterexample (Solar W4615 F2) — geometry really crosses the axis + mode cross,
+    # but without transition evidence: must be rejected by _axis_check's cross-transition requirement (DIRECTOR_AXIS);
+    # with e3 it must pass. The old cross_without_evidence param only changes mode without creating geometry crossing,
+    # it gets blocked by the geometry branch, can't kill the "delete transition requirement" mutation (M2) —
+    # this test supplements both the negative and positive halves of a real axis crossing.
+    ws = workspace()
+    decisions = draft_director_plan(ws).plan.model_dump()["shots"]
+    crossing = decisions[-1]
+    crossing["camera_start"] = [-4.0, -2.0, 1.5]
+    crossing["camera_end"] = [-4.0, 2.0, 1.5]
+    crossing["camera_move"].update(kind="track", direction="forward", amount=4.0)
+    crossing["axis_rule"].update(mode="cross", expected_side=1, transition_evidence_id=None)
+    crossing["blocking"] = "whitebox"
+    with pytest.raises(DirectorPlanError, match="DIRECTOR_AXIS"):
+        compile_director_plan(draft_director_plan(ws, decisions))
+    crossing["axis_rule"]["transition_evidence_id"] = "e3"
+    spec, _ = compile_director_plan(draft_director_plan(ws, decisions))
+    assert spec["camera"]["path"][-1]["position"][1] == 2.0
+
+
 
 def test_schema_guards_lens_cut_cover():
     spec, _ = compile_director_plan(draft_director_plan(workspace()))
