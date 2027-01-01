@@ -235,12 +235,12 @@ def _propose_decisions(workspace, source):
     # The caller provides the script beat, observable action, screen side and staging.
     # Only the camera treatment is proposed here.
     treatments = {
-        "establish": ("wide", "steady", 7.0, "??????????"),
-        "reveal": ("close_up", "hold", 1.8, "????????????"),
-        "react": ("close_up", "hold", 1.8, "????????????"),
-        "escalate": ("medium", "accelerate", 4.5, "???????????"),
-        "resolve": ("medium", "hold", 4.0, "????????"),
-        "transition": ("wide", "steady", 7.0, "?????????"),
+        "establish": ("wide", "steady", 7.0, "建立鏡交代環境與空間關係，讓觀眾先定位場景"),
+        "reveal": ("close_up", "hold", 1.8, "特寫揭示關鍵細節，強調證據中的可觀察變化"),
+        "react": ("close_up", "hold", 1.8, "特寫捕捉角色反應，落在情緒轉折上"),
+        "escalate": ("medium", "accelerate", 4.5, "中景加速節奏，把張力推向高點"),
+        "resolve": ("medium", "hold", 4.0, "中景停留收尾，讓情緒落點有呼吸"),
+        "transition": ("wide", "steady", 7.0, "全景作為轉場，銜接前后兩拍"),
     }
     for shot in workspace.get("shots") or []:
         sid = shot.get("id") if isinstance(shot, dict) else None
@@ -293,7 +293,7 @@ def _propose_decisions(workspace, source):
             "emphasis_point": {"kind": "character" if actor else "scene_anchor", "target_id": cue.target_id,
                                "evidence_id": cue.evidence_id, "observable_change": cue.observable_change,
                                "frame_in_shot": cue.frame_in_shot},
-            "rationale": {"text": f"{evidence.quote}?{reason}?", "evidence_ids": [cue.evidence_id]},
+            "rationale": {"text": f"{evidence.quote}；{reason}", "evidence_ids": [cue.evidence_id]},
             "character_ids": cue.character_ids, "blocking": "whitebox" if duration >= 6 else "review",
         }
 
