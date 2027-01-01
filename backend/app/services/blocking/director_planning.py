@@ -32,7 +32,15 @@ class Evidence(Strict):
     requires_actor_motion: bool = False
 
 
+class Entrance(Strict):
+    actor_id: str
+    start_frame: int = Field(ge=0)
+    arrival_frame: int = Field(gt=0)
+    origin: list[float] = Field(min_length=3, max_length=3)
+
+
 class BeatCue(Strict):
+    entrance: Entrance | None = None
     beat_id: str
     goal: Literal["establish", "reveal", "react", "escalate", "resolve", "transition"]
     evidence_id: str
@@ -99,6 +107,7 @@ class Reason(Strict):
 
 
 class Decision(Strict):
+    entrance: Entrance | None = None
     shot_id: str
     beat_id: str
     scene_id: str
@@ -202,7 +211,10 @@ def _validate_decision(source, cast, decision, frames):
         ev = source.evidence.get(ref)
         if ev is None or (ev.scene_id, ev.beat_id) != (decision.scene_id, decision.beat_id):
             _reject(decision, "DIRECTOR_EVIDENCE", ref)
-        if ev.requires_actor_motion:
+        if ev.requires_actor_motion and (
+            decision.entrance is None or emphasis.kind != "character"
+            or decision.entrance.actor_id != emphasis.target_id or emphasis.target_id not in ev.targets
+        ):
             _reject(decision, "DIRECTOR_UNSUPPORTED", "actor_motion")
         block = source.blocks.get(ev.block_id, "").encode()
         if ev.start >= ev.end or ev.end > len(block) or block[ev.start:ev.end] != ev.quote.encode():
@@ -216,6 +228,15 @@ def _validate_decision(source, cast, decision, frames):
     anchors = source.anchors.get(decision.scene_id, {})
     if len(set(present)) != len(present) or not set(present) <= cast & positions.keys():
         _reject(decision, "DIRECTOR_UNSUPPORTED", "character_ids")
+    entrance = decision.entrance
+    if entrance is not None and (
+        entrance.actor_id not in present
+        or not entrance.start_frame < entrance.arrival_frame < frames
+        or not source.evidence[emphasis.evidence_id].requires_actor_motion
+        or entrance.origin[:2] == positions[entrance.actor_id][:2]
+        or entrance.actor_id in (axis.anchor_a, axis.anchor_b)
+    ):
+        _reject(decision, "DIRECTOR_UNSUPPORTED", "entrance")
     if not present or not 1 <= len(present) <= 6:
         _reject(decision, "DIRECTOR_UNSUPPORTED", "empty_cast")
     if emphasis.kind == "prop" or emphasis.target_id not in (present if emphasis.kind == "character" else anchors):
@@ -278,6 +299,7 @@ def _propose_decisions(workspace, source):
             return [point[0]+radius*normal[0], point[1]+radius*normal[1], point[2]]
         amount = 1.0 if cue.goal == "escalate" else 0.0
         yield {
+            "entrance": cue.entrance.model_dump() if cue.entrance else None,
             "shot_id": sid, "beat_id": cue.beat_id, "scene_id": scene, "primary": cue.primary,
             "beat_intent": {"goal": cue.goal, "pace": pace, "frame_in_shot": cue.frame_in_shot,
                             "evidence_ids": [cue.evidence_id]},
@@ -447,8 +469,14 @@ def compile_director_plan(validated, shot_ids=None):
             _reject(decision, "DIRECTOR_UNSUPPORTED", "cast_visibility_changes")
         for actor in decision.character_ids:
             x, y, yaw = cast[actor]
+            entrance = decision.entrance
+            points = {cursor: [x, y, yaw], end: [x, y, yaw]}
+            if entrance is not None and entrance.actor_id == actor:
+                points = {cursor: entrance.origin, cursor + entrance.start_frame: entrance.origin,
+                          cursor + entrance.arrival_frame: [x, y, yaw], end: [x, y, yaw]}
             paths.setdefault(actor, []).extend(
-                {"frame": f, "position": [x, y], "yaw_deg": yaw} for f in (cursor, end))
+                {"frame": frame, "position": point[:2], "yaw_deg": point[2]}
+                for frame, point in sorted(points.items()))
         camera.extend(keys)
         stages.append({**decision.model_dump(), "start_frame": cursor, "end_frame": end,
                        "shot_no": ids.index(decision.shot_id)+1, "characters": decision.character_ids,
