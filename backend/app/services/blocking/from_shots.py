@@ -72,7 +72,11 @@ def _in_shot(shot: dict, cast: list[dict], lines: list[dict]) -> tuple[list[int]
     return sorted(idx), speaker
 
 
-def shots_to_blocking_spec(workspace: dict, shot_ids: list[str] | None = None) -> tuple[dict, list[dict]]:
+def shots_to_blocking_spec(workspace: dict, shot_ids: list[str] | None = None, *,
+                           director_plan=None) -> tuple[dict, list[dict]]:
+    if director_plan is not None:
+        from .director_planning import compile_director_plan
+        return compile_director_plan(director_plan, shot_ids)
     shots = [s for s in (workspace.get("shots") or []) if isinstance(s, dict) and s.get("id")]
     if shot_ids is not None:
         by_id = {s["id"]: s for s in shots}

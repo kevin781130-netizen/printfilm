@@ -21,6 +21,9 @@ from pydantic import BaseModel, ConfigDict
 
 from app.api.model_options import get_owned_project_id
 from app.services import director_state
+from app.services.blocking.director_planning import (
+    DirectorPlanError, draft_director_plan, plan_confirmation_digest, validate_director_plan,
+)
 from app.services.blocking.from_shots import ShotsConversionError, shots_to_blocking_spec
 from app.services.storage import STATIC_ROOT
 from app.services.blocking.runner import BlockingRenderError
@@ -58,6 +61,8 @@ async def create_blocking_preview(
     project_id: int = Depends(get_owned_project_id),
     service: BlockingJobService = Depends(get_service),
 ) -> dict[str, Any]:
+    if "direction" in body.spec or "spec_version" in body.spec:
+        raise HTTPException(status_code=422, detail={"code": "DIRECTOR_USE_FROM_SHOTS"})
     if _LOCK.locked():
         raise HTTPException(status_code=429, detail={"code": "BLOCKING_BUSY", "message": "another preview is running"})
     async with _LOCK:
@@ -98,6 +103,40 @@ async def latest_blocking_video(
     return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
 
+async def _saved_workspace(project_id: int) -> dict:
+    try:
+        workspace = await run_in_threadpool(director_state.load_workspace, STATIC_ROOT.resolve(), project_id)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail={"code": "WORKSPACE_UNREADABLE", "message": "unable to read workspace"}) from exc
+    if not workspace:
+        raise HTTPException(status_code=404, detail={"code": "WORKSPACE_NOT_FOUND"})
+    return workspace
+
+
+class DirectorDraftBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shots: list[dict[str, Any]] | None = None
+
+
+def _director_http(exc: DirectorPlanError) -> HTTPException:
+    status = 409 if exc.detail["code"] in {"DIRECTOR_PLAN_STALE", "DIRECTOR_PLAN_UNCONFIRMED"} else 422
+    return HTTPException(status_code=status, detail=exc.detail)
+
+
+@router.post("/{project_id}/blocking/director-plan")
+async def create_director_draft(body: DirectorDraftBody, project_id: int = Depends(get_owned_project_id)):
+    workspace = await _saved_workspace(project_id)
+    try:
+        draft = draft_director_plan(workspace, body.shots)
+        spec, stages = shots_to_blocking_spec(workspace, director_plan=draft)
+    except DirectorPlanError as exc:
+        raise _director_http(exc) from exc
+    except BlockingSpecError as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": str(exc)}) from exc
+    return {"plan": draft.plan.model_dump(), "review_digest": plan_confirmation_digest(draft.plan),
+            "spec": spec, "stages": stages, "status": "pending_review"}
+
+
 class FromShotsBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     shot_ids: list[str] | None = None   # 省略＝workspace 內全部分鏡（總長需 ≤ 60 秒）；給了就照給的順序
@@ -110,14 +149,19 @@ async def blocking_from_shots(
     project_id: int = Depends(get_owned_project_id),
     service: BlockingJobService = Depends(get_service),
 ) -> dict[str, Any]:
+    workspace = await _saved_workspace(project_id)
     try:
-        workspace = await run_in_threadpool(director_state.load_workspace, STATIC_ROOT.resolve(), project_id)
-    except (OSError, ValueError) as exc:
-        raise HTTPException(status_code=500, detail={"code": "WORKSPACE_UNREADABLE", "message": "unable to read workspace"}) from exc
-    if not workspace:
-        raise HTTPException(status_code=404, detail={"code": "WORKSPACE_NOT_FOUND"})
-    try:
-        spec, stages = shots_to_blocking_spec(workspace, body.shot_ids)
+        if any(key in workspace for key in ("director_source", "director_plan", "director_review_digest")):
+            plan = validate_director_plan(workspace)
+            if workspace.get("director_review_digest") != plan_confirmation_digest(plan.plan):
+                raise DirectorPlanError("DIRECTOR_PLAN_UNCONFIRMED")
+            spec, stages = shots_to_blocking_spec(workspace, body.shot_ids, director_plan=plan)
+        else:
+            spec, stages = shots_to_blocking_spec(workspace, body.shot_ids)
+    except DirectorPlanError as exc:
+        raise _director_http(exc) from exc
+    except BlockingSpecError as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": str(exc)}) from exc
     except ShotsConversionError as exc:
         raise HTTPException(status_code=422, detail={"code": exc.code, "message": str(exc)}) from exc
     if not body.preview:

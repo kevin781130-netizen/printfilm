@@ -40,7 +40,7 @@ MAX_PIXEL = 4096
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 _TOP_REQUIRED = frozenset({"fps", "duration_sec", "scene", "characters", "camera"})
-_TOP_OPTIONAL = frozenset({"resolution", "props"})
+_TOP_OPTIONAL = frozenset({"resolution", "props", "spec_version", "direction"})
 _TOP_KEYS = _TOP_REQUIRED | _TOP_OPTIONAL
 _SCENE_KEYS = frozenset({"width_m", "depth_m"})
 _PROP_REQUIRED = frozenset({"position", "size_m"})
@@ -259,7 +259,40 @@ def validate_spec(data: Any) -> dict[str, Any]:
         "path": _validate_keyframes(camera_in["path"], "camera.path", total_frames, camera=True),
     }
 
+    direction_out = {}
+    if "spec_version" in spec or "direction" in spec:
+        if not _is_int(spec.get("spec_version")) or spec["spec_version"] != 2:
+            raise _fail("INVALID_DIRECTION", "expected BlockingSpec version 2")
+        direction = _require_keys(spec.get("direction"), frozenset({"source_digest", "shots"}), what="direction")
+        digest = direction["source_digest"]
+        shots = direction["shots"]
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise _fail("INVALID_DIRECTION", "direction.source_digest must be SHA-256")
+        if not isinstance(shots, list) or not shots:
+            raise _fail("INVALID_DIRECTION", "direction.shots must be non-empty")
+        cursor = 0
+        ids = set()
+        camera_frames = {key["frame"] for key in camera_out["path"]}
+        for shot in shots:
+            required = {"shot_id", "beat_id", "scene_id", "start_frame", "end_frame", "lens_mm",
+                        "beat_intent", "shot_size", "camera_move", "axis_rule", "emphasis_point", "rationale"}
+            if not isinstance(shot, dict) or not required <= shot.keys():
+                raise _fail("INVALID_DIRECTION", "direction shot missing fields")
+            left, right, sid = shot["start_frame"], shot["end_frame"], shot["shot_id"]
+            if (not _is_int(left) or not _is_int(right) or not cursor == left <= right < total_frames
+                    or left not in camera_frames or right not in camera_frames
+                    or not isinstance(sid, str) or not sid or sid in ids):
+                raise _fail("INVALID_DIRECTION", "direction shots must cover the camera timeline once")
+            ids.add(sid)
+            cursor = right + 1
+            _number(shot["lens_mm"], MIN_LENS_MM, MAX_LENS_MM, "direction.shot.lens_mm")
+        if cursor != total_frames:
+            raise _fail("INVALID_DIRECTION", "direction shots must cover the full timeline")
+        import copy
+        direction_out = {"spec_version": 2, "direction": copy.deepcopy(direction)}
+
     return {
+        **direction_out,
         "fps": FPS,
         "duration_sec": duration,
         "resolution": resolution,

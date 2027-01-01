@@ -150,15 +150,7 @@ def main() -> None:
     camera = bpy.data.objects.new("blocking_camera", cam_data)
     scene.collection.objects.link(camera)
     scene.camera = camera
-    for kf in spec["camera"]["path"]:
-        frame = int(kf["frame"]) + 1
-        camera.location = tuple(kf["position"])
-        camera.rotation_euler = Euler(
-            (math.radians(90.0 + kf["pitch_deg"]), 0.0, math.radians(kf["yaw_deg"]))
-        )
-        camera.keyframe_insert(data_path="location", frame=frame)
-        camera.keyframe_insert(data_path="rotation_euler", frame=frame)
-    _set_linear(camera)
+    _animate_camera(camera, cam_data, spec, Euler)
 
     # ---- 渲染设定：Workbench 平光、24fps、PNG 序列 ----
     total_frames = total_frames_for(spec)
@@ -205,7 +197,26 @@ def main() -> None:
     bpy.ops.wm.save_as_mainfile(filepath=str(out_dir / "blocking.blend"))
 
 
-def _set_linear(obj: "bpy.types.Object") -> None:
+def _animate_camera(camera, cam_data, spec, euler):
+    shots = spec.get("direction", {}).get("shots", [])
+    cuts = {shot["end_frame"] + 1 for shot in shots[:-1]}
+    for shot in shots:
+        cam_data.lens = float(shot["lens_mm"])
+        cam_data.keyframe_insert(data_path="lens", frame=shot["start_frame"] + 1)
+    if shots:
+        _set_linear(cam_data, all_constant=True)
+    for kf in spec["camera"]["path"]:
+        frame = int(kf["frame"]) + 1
+        camera.location = tuple(kf["position"])
+        camera.rotation_euler = euler(
+            (math.radians(90.0 + kf["pitch_deg"]), 0.0, math.radians(kf["yaw_deg"]))
+        )
+        camera.keyframe_insert(data_path="location", frame=frame)
+        camera.keyframe_insert(data_path="rotation_euler", frame=frame)
+    _set_linear(camera, constant_after=cuts)
+
+
+def _set_linear(obj: "bpy.types.Object", *, constant_after=(), all_constant=False) -> None:
     """所有 F-curve 设为 LINEAR（走位/运镜匀速，符合预演用途）。
 
     Blender 5.x 採分層 Action（action.fcurves 已移除）：經
@@ -230,7 +241,7 @@ def _set_linear(obj: "bpy.types.Object") -> None:
                     fcurves.extend(channelbag.fcurves)
     for fcurve in fcurves:
         for point in fcurve.keyframe_points:
-            point.interpolation = "LINEAR"
+            point.interpolation = "CONSTANT" if all_constant or point.co[0] in constant_after else "LINEAR"
         fcurve.update()
 
 
