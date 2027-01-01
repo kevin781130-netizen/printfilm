@@ -229,8 +229,9 @@ def validate_spec(data: Any) -> dict[str, Any]:
         props_out.append(entry)
 
     raw_characters = spec["characters"]
-    if not isinstance(raw_characters, (list, tuple)) or not raw_characters:
-        raise _fail("INVALID_CHARACTERS", "characters must be a non-empty list")
+    # W4627①：允許空列表（零角色／道具主體鏡）；empty_cast 守門留在 director_planning 層。
+    if not isinstance(raw_characters, (list, tuple)):
+        raise _fail("INVALID_CHARACTERS", "characters must be a list")
     if len(raw_characters) > MAX_CHARACTERS:
         raise _fail("TOO_MANY_CHARACTERS", f"characters has more than {MAX_CHARACTERS} entries")
     characters_out: list[dict[str, Any]] = []

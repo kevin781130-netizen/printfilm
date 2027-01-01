@@ -87,8 +87,7 @@ def shots_to_blocking_spec(workspace: dict, shot_ids: list[str] | None = None, *
     if not shots:
         raise ShotsConversionError("NO_SHOTS", "no shots to convert")
     cast = [c for c in _cast(workspace) if c.get("enabled", True) is not False][:MAX_CHARACTERS]
-    if not cast:
-        raise ShotsConversionError("NO_CAST", "cast is empty")
+    # W4627① 零角色：允許空 cast（機位朝場景中心、不產生人物路徑）。
     frames = [max(2, int(round(float(s.get("duration_s") or 1) * FPS))) for s in shots]
     total = sum(frames)
     if total / FPS > MAX_DURATION_SEC:
@@ -133,6 +132,8 @@ def shots_to_blocking_spec(workspace: dict, shot_ids: list[str] | None = None, *
 
         def focus(pos: dict) -> tuple[float, float]:
             ids = [speaker] if speaker is not None else present
+            if not ids:
+                return (0.0, 0.0)  # 零角色：機位朝場景中心
             return (sum(pos[i][0] for i in ids) / len(ids), sum(pos[i][1] for i in ids) / len(ids))
 
         for tag, frame, pos, d, yaw_off in (("s", f0, start, d0, -pan), ("e", f1, end, d1, pan)):

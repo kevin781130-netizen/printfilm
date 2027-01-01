@@ -154,7 +154,6 @@ def _make_non_monotonic(spec: dict) -> None:
         (lambda s: s["props"][0].update(color="green"), "INVALID_COLOR"),
         (lambda s: s["props"][0].update(size_m=0.0), "OUT_OF_RANGE"),
         (lambda s: s["props"][0].update(position="xy"), "INVALID_POINT"),
-        (lambda s: s.update(characters=[]), "INVALID_CHARACTERS"),
         (lambda s: s["characters"][1].update(id="A"), "DUPLICATE_CHARACTER_ID"),
         (lambda s: s["characters"][0].update(color="#GGGGGG"), "INVALID_COLOR"),
         (lambda s: s["characters"][0].update(path=[]), "EMPTY_PATH"),
@@ -190,6 +189,13 @@ def test_invalid_specs_rejected(mutate, code):
     with pytest.raises(BlockingSpecError) as excinfo:
         validate_spec(spec)
     assert excinfo.value.code == code
+
+
+def test_empty_characters_allowed_for_zero_cast():
+    """W4627①：characters=[] 為合法契約（零角色／道具主體鏡）；empty_cast 守門在 director_planning 層。"""
+    spec = _spec()
+    spec["characters"] = []
+    validate_spec(spec)
 
 
 def test_too_many_characters_rejected():

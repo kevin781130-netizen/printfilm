@@ -118,6 +118,17 @@ def test_shot_ids_subset_keeps_requested_order_and_no_engine_text_leak():
     assert "narration" not in json.dumps(spec)
 
 
+def test_zero_cast_yields_camera_only_contract():
+    """W4627① 零角色：空 cast → 僅機位契約（characters=[]、機位朝場景中心、無人物路徑）。"""
+    w = {"shots": [shot(1, "wide", "static", 2, 1)], "cast": [], "dialogues": {}, "scenes": []}
+    spec, stages = shots_to_blocking_spec(w)
+    validate_spec(spec)
+    assert spec["characters"] == []
+    assert stages[0]["characters"] == []
+    assert len(spec["camera"]["path"]) == 2
+    assert spec["camera"]["path"][0]["position"][:2] == [0.0, 0.0] or spec["camera"]["path"][0]["position"][1] < 0
+
+
 # ------------------------------------------------------------------ API
 
 @pytest.fixture
