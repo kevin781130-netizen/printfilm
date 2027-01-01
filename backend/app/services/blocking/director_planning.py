@@ -148,7 +148,11 @@ def source_digest(workspace):
 
 
 def plan_confirmation_digest(plan):
-    body = json.dumps(plan.model_dump(), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    payload = plan.model_dump()
+    for shot in payload["shots"]:
+        if shot["entrance"] is None:
+            del shot["entrance"]
+    body = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()
 
 
@@ -448,7 +452,7 @@ def compile_director_plan(validated, shot_ids=None):
     camera, stages, paths = [], [], {}
     cursor = 0
     previous_axis = {}
-    selected_scene = plan.shots[first].scene_id
+    scenes = {}
     for decision, count in zip(plan.shots, frames):
         scene = decision.scene_id
         anchors = source.anchors.get(scene, {})
@@ -466,10 +470,7 @@ def compile_director_plan(validated, shot_ids=None):
         keys = _camera_keys(decision, target, cursor, end)
         if decision.shot_id not in selected:
             continue
-        if scene != selected_scene:
-            _reject(decision, "DIRECTOR_UNSUPPORTED", "mixed_scene_preview")
-        if paths and paths.keys() != set(decision.character_ids):
-            _reject(decision, "DIRECTOR_UNSUPPORTED", "cast_visibility_changes")
+        scenes[scene] = {"width_m": 12.0, "depth_m": 10.0}
         for actor in decision.character_ids:
             x, y, yaw = cast[actor]
             entrance = decision.entrance
@@ -489,8 +490,9 @@ def compile_director_plan(validated, shot_ids=None):
         raise DirectorPlanError("DIRECTOR_PREVIEW_LIMIT")
     spec = {"spec_version": 2, "fps": FPS, "duration_sec": cursor / FPS,
             "scene": {"width_m": 12.0, "depth_m": 10.0},
-            "props": [{**prop, "name": name} for name, prop in source.props.get(selected_scene, {}).items()],
+            "props": [{**prop, "name": name, "scene_id": scene}
+                      for scene in scenes for name, prop in source.props.get(scene, {}).items()],
             "characters": [{"id": actor, "color": "#a0b8e8", "path": path} for actor, path in paths.items()],
             "camera": {"lens_mm": stages[0]["lens_mm"], "path": camera},
-            "direction": {"source_digest": plan.source_digest, "shots": stages}}
+            "direction": {"source_digest": plan.source_digest, "shots": stages, "scenes": scenes}}
     return validate_spec(spec), stages

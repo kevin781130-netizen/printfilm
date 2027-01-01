@@ -92,6 +92,11 @@ def main() -> None:
 
     # ---- 道具／場景幾何：長方塊（W4280，與 W4277 scene_blender 同一邏輯）----
     # size_m scalar＝等立方（置於地面）；[x, y, z]＝長方塊；z0＝底面高度（可疊層／懸空）；name＝物件標籤。
+    direction = spec.get("direction", {})
+    shot_stages = direction.get("shots", [])
+    scenes = direction.get("scenes", {})
+    scoped_props = []
+    actor_meshes = {}
     for index, prop in enumerate(spec["props"]):
         size = prop["size_m"]
         if isinstance(size, (list, tuple)):
@@ -105,6 +110,8 @@ def main() -> None:
         cube.scale = (sx, sy, sz)
         color = hex_to_rgb01(prop["color"]) if prop.get("color") else (0.6, 0.6, 0.62)
         _assign(cube, _material(f"prop_{index}", color))
+        if "scene_id" in prop:
+            scoped_props.append((prop["scene_id"], cube))
 
     # ---- 角色：膠囊身＋球頭＋朝向楔形（無四肢）＋色標 ----
     # 比例（米）：身体椭球半高 0.62、中心 z=0.75；头球 r=0.15、z=1.52；楔形在头前方。
@@ -142,7 +149,9 @@ def main() -> None:
             root.rotation_euler = Euler((0.0, 0.0, math.radians(kf["yaw_deg"])))
             root.keyframe_insert(data_path="location", frame=frame)
             root.keyframe_insert(data_path="rotation_euler", frame=frame)
-        _set_linear(root)
+        cuts = {shot["end_frame"] + 1 for shot in shot_stages[:-1]}
+        _set_linear(root, constant_after=cuts)
+        actor_meshes[cid] = (body, head, wedge)
 
     # ---- 摄影机：焦段＋推拉摇移（yaw 0 面朝 +Y；pitch 正＝抬头） ----
     cam_data = bpy.data.cameras.new("blocking_camera")
@@ -170,8 +179,19 @@ def main() -> None:
     # ---- 逐帧渲染＋亮度统计（回读 PNG，numpy 在 Blender 内建） ----
     means: list[float] = []
     files: list[str] = []
+    stage_by_start = {shot["start_frame"] + 1: shot for shot in shot_stages}
     for frame in range(1, total_frames + 1):
         scene.frame_set(frame)
+        if scenes and frame in stage_by_start:
+            shot = stage_by_start[frame]
+            scene_id = shot["scene_id"]
+            dims = scenes[scene_id]
+            ground.scale = (dims["width_m"], dims["depth_m"], 1.0)
+            for cid, meshes in actor_meshes.items():
+                for obj in meshes:
+                    obj.hide_render = cid not in shot["characters"]
+            for owner_scene, obj in scoped_props:
+                obj.hide_render = owner_scene != scene_id
         scene.render.filepath = str(out_dir / f"frame_{frame:04d}")
         bpy.ops.render.render(write_still=True)
         png = out_dir / f"frame_{frame:04d}.png"

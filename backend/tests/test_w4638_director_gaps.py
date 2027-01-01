@@ -37,3 +37,16 @@ def test_prop_only_shot_keeps_explicit_prop_geometry():
     spec, _ = compile_director_plan(draft_director_plan(data))
     assert spec["characters"] == []
     assert spec["props"][0]["name"] == "door"
+
+def test_multiple_scenes_restage_shared_actor_at_cut():
+    data = workspace()
+    src = data["director_source"]
+    src["beats"]["b3"] = src["evidence"]["e3"]["scene_id"] = "entrance"
+    src["cast_positions"]["entrance"] = {"lin": [1, 0, -90], "wu": [2, 0, 90]}
+    src["cues"]["s3"]["character_ids"] = ["lin"]
+    spec, stages = compile_director_plan(draft_director_plan(data))
+    assert [stage["scene_id"] for stage in stages] == ["hall", "hall", "entrance"]
+    assert stages[2]["characters"] == ["lin"] and stages[2]["start_frame"] == 96
+    lin = next(c for c in spec["characters"] if c["id"] == "lin")
+    points = {key["frame"]: key["position"] for key in lin["path"]}
+    assert points[95] == [0, 0] and points[96] == [1, 0]

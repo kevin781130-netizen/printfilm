@@ -45,7 +45,7 @@ _TOP_KEYS = _TOP_REQUIRED | _TOP_OPTIONAL
 _SCENE_KEYS = frozenset({"width_m", "depth_m"})
 _PROP_REQUIRED = frozenset({"position", "size_m"})
 # W4280 場景雕塑：size_m 可為 scalar（等立方）或 [x, y, z] 長方塊；z0＝底面高度；name＝幾何標籤。
-_PROP_OPTIONAL = frozenset({"color", "z0", "name"})
+_PROP_OPTIONAL = frozenset({"color", "z0", "name", "scene_id"})
 _CHARACTER_KEYS = frozenset({"id", "color", "path"})
 _CHARACTER_OPTIONAL = frozenset({"scale"})  # W4280：人偶縮放（預設 1.0，不入契約）
 _KEYFRAME_KEYS = frozenset({"frame", "position", "yaw_deg"})
@@ -226,6 +226,11 @@ def validate_spec(data: Any) -> dict[str, Any]:
             if not isinstance(name, str) or not 1 <= len(name.strip()) <= 32:
                 raise _fail("INVALID_NAME", f"props[{index}].name must be a string of 1-32 chars")
             entry["name"] = name.strip()
+        if "scene_id" in prop:
+            scene_id = prop["scene_id"]
+            if not isinstance(scene_id, str) or not scene_id:
+                raise _fail("INVALID_DIRECTION", "prop.scene_id must be a nonempty string")
+            entry["scene_id"] = scene_id
         props_out.append(entry)
 
     raw_characters = spec["characters"]
@@ -264,13 +269,25 @@ def validate_spec(data: Any) -> dict[str, Any]:
     if "spec_version" in spec or "direction" in spec:
         if not _is_int(spec.get("spec_version")) or spec["spec_version"] != 2:
             raise _fail("INVALID_DIRECTION", "expected BlockingSpec version 2")
-        direction = _require_keys(spec.get("direction"), frozenset({"source_digest", "shots"}), what="direction")
+        direction = _require_keys(spec.get("direction"), frozenset({"source_digest", "shots"}), frozenset({"scenes"}), what="direction")
         digest = direction["source_digest"]
         shots = direction["shots"]
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise _fail("INVALID_DIRECTION", "direction.source_digest must be SHA-256")
         if not isinstance(shots, list) or not shots:
             raise _fail("INVALID_DIRECTION", "direction.shots must be non-empty")
+        scenes = direction.get("scenes")
+        if scenes is not None:
+            if not isinstance(scenes, dict) or not scenes:
+                raise _fail("INVALID_DIRECTION", "direction.scenes must be a nonempty map")
+            for scene_id, dims in scenes.items():
+                if not isinstance(scene_id, str) or not scene_id:
+                    raise _fail("INVALID_DIRECTION", "invalid scene id")
+                _require_keys(dims, _SCENE_KEYS, what="direction.scenes")
+                for field in _SCENE_KEYS:
+                    _number(dims[field], 1.0, MAX_SCENE_SIZE_M, field)
+        if any("scene_id" in p and (scenes is None or p["scene_id"] not in scenes) for p in props_out):
+            raise _fail("INVALID_DIRECTION", "prop scene is unknown")
         cursor = 0
         ids = set()
         camera_frames = {key["frame"] for key in camera_out["path"]}
@@ -284,6 +301,19 @@ def validate_spec(data: Any) -> dict[str, Any]:
                     or left not in camera_frames or right not in camera_frames
                     or not isinstance(sid, str) or not sid or sid in ids):
                 raise _fail("INVALID_DIRECTION", "direction shots must cover the camera timeline once")
+            if scenes is not None:
+                scene_id = shot["scene_id"]
+                cast = shot.get("characters")
+                if not isinstance(scene_id, str) or scene_id not in scenes:
+                    raise _fail("INVALID_DIRECTION", "shot scene is unknown")
+                if not isinstance(cast, list) or any(not isinstance(cid, str) or cid not in seen_ids for cid in cast):
+                    raise _fail("INVALID_DIRECTION", "shot cast is unknown")
+                emphasis = shot["emphasis_point"]
+                if not isinstance(emphasis, dict):
+                    raise _fail("INVALID_DIRECTION", "shot emphasis must be an object")
+                if not cast and (emphasis.get("kind") not in ("prop", "scene_anchor")
+                                 or not any(p.get("scene_id") == scene_id for p in props_out)):
+                    raise _fail("INVALID_DIRECTION", "empty shot cast requires grounded scene geometry")
             ids.add(sid)
             cursor = right + 1
             _number(shot["lens_mm"], MIN_LENS_MM, MAX_LENS_MM, "direction.shot.lens_mm")
