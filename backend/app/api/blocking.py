@@ -3,6 +3,8 @@
 * ``POST /projects/{id}/blocking/preview``：驗證契約 → Blender headless 渲染 → 回傳任務資訊（同時間只允許 1 個任務）。
 * ``GET  /projects/{id}/blocking/latest``：最新成功任務（含當時使用的契約）；沒有則 404。
 * ``GET  /projects/{id}/blocking/latest/video``：最新預演 MP4。
+* ``POST /projects/{id}/blocking/from-shots``（W4566）：把導演台已存的分鏡（workspace）轉成上述契約；
+  ``preview=true``（預設）再走同一個預演服務與同一把鎖。
 不回傳任何本機路徑。
 """
 from __future__ import annotations
@@ -18,6 +20,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
 
 from app.api.model_options import get_owned_project_id
+from app.services import director_state
+from app.services.blocking.from_shots import ShotsConversionError, shots_to_blocking_spec
+from app.services.storage import STATIC_ROOT
 from app.services.blocking.runner import BlockingRenderError
 from app.services.blocking.schema import BlockingSpecError
 from app.services.blocking.service import BlockingJobService, BlockingServiceError
@@ -91,3 +96,41 @@ async def latest_blocking_video(
     if path is None or not path.is_file():
         raise HTTPException(status_code=404, detail={"code": "BLOCKING_NOT_FOUND"})
     return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+
+class FromShotsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shot_ids: list[str] | None = None   # 省略＝workspace 內全部分鏡（總長需 ≤ 60 秒）；給了就照給的順序
+    preview: bool = True                # False＝只回轉換後契約與每鏡影格範圍，不渲染
+
+
+@router.post("/{project_id}/blocking/from-shots", summary="導演台分鏡 → 白模預演契約（可直接預演）")
+async def blocking_from_shots(
+    body: FromShotsBody,
+    project_id: int = Depends(get_owned_project_id),
+    service: BlockingJobService = Depends(get_service),
+) -> dict[str, Any]:
+    try:
+        workspace = await run_in_threadpool(director_state.load_workspace, STATIC_ROOT.resolve(), project_id)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=500, detail={"code": "WORKSPACE_UNREADABLE", "message": "unable to read workspace"}) from exc
+    if not workspace:
+        raise HTTPException(status_code=404, detail={"code": "WORKSPACE_NOT_FOUND"})
+    try:
+        spec, stages = shots_to_blocking_spec(workspace, body.shot_ids)
+    except ShotsConversionError as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": str(exc)}) from exc
+    if not body.preview:
+        return {"spec": spec, "stages": stages}
+    if _LOCK.locked():
+        raise HTTPException(status_code=429, detail={"code": "BLOCKING_BUSY", "message": "another preview is running"})
+    async with _LOCK:
+        try:
+            meta = await run_in_threadpool(service.create_preview, project_id, spec)
+        except BlockingSpecError as exc:
+            raise HTTPException(status_code=422, detail={"code": exc.code, "message": str(exc)}) from exc
+        except BlockingRenderError as exc:
+            raise _render_http(exc) from exc
+        except BlockingServiceError as exc:
+            raise HTTPException(status_code=500, detail={"code": exc.code, "message": str(exc)}) from exc
+    return {"spec": spec, "stages": stages, "preview": meta}
