@@ -4,7 +4,7 @@ import { effectiveSelection } from '../../lib/modelOptions'
 
 type Props = {
   shots: DirectorShot[]
-  whiteboxMode: 'approved' | 'skipped'
+  whiteboxMode: 'approved' | 'skipped' | 'pending'
   whiteboxShotCount: number
   burnSubtitles: boolean
   models: ModelOverview
@@ -22,7 +22,7 @@ export default function BatchSummaryPanel({ shots, whiteboxMode, whiteboxShotCou
         <dt>鏡頭</dt>
         <dd>{shots.length} 鏡 · 總長 {formatDuration(totalDuration(shots))}</dd>
         <dt>白模</dt>
-        <dd data-testid="summary-whitebox">{whiteboxMode === 'approved' ? `已確認（${whiteboxShotCount} 鏡使用白模）` : '不使用白模（文字運鏡）'}</dd>
+        <dd data-testid="summary-whitebox">{whiteboxMode === 'approved' ? `已確認（${whiteboxShotCount} 鏡使用白模）` : whiteboxMode === 'skipped' ? '不使用白模（文字運鏡）' : '白模尚未確認'}</dd>
         <dt>字幕</dt>
         <dd data-testid="summary-subtitle">{burnSubtitles ? '本層自動上字幕' : '無字幕純淨片（交給 CutPilot）'}</dd>
         {models.capabilities.map((cap) => (

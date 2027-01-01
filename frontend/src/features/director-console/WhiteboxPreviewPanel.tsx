@@ -1,8 +1,11 @@
+import type { BlockingStage } from '../../api/blocking'
 import { Clapperboard, RefreshCw } from 'lucide-react'
 import type { DirectorShot, WhiteboxMode } from '../../lib/directorConsole'
 
 type Props = {
   shots: DirectorShot[]
+  stages?: BlockingStage[]
+  canGenerate?: boolean
   /** 白模走位影片網址；後端尚無白模 API 時為 null，面板如實顯示缺口。 */
   previewUrl: string | null
   confirmed: boolean
@@ -18,14 +21,14 @@ type Props = {
 }
 
 /** Step 2：Blender 白模走位預演。顯示白模預覽與各鏡運鏡摘要；確認前不得進入成片生成。 */
-export default function WhiteboxPreviewPanel({ shots, previewUrl, confirmed, confirmedMode, onRegenerate, onConfirm, onConfirmSkip, status = 'idle', errorText = null, previewCurrent = true }: Props) {
+export default function WhiteboxPreviewPanel({ shots, previewUrl, confirmed, confirmedMode, onRegenerate, onConfirm, onConfirmSkip, status = 'idle', errorText = null, previewCurrent = false, stages = [], canGenerate = true }: Props) {
   return (
     <section className="pf-card dc-whitebox" aria-label="白模走位預演">
       <div className="pf-section-head">
         <h2>白模走位預演</h2>
         <p>用 Blender 白模確認人物走位、構圖與運鏡節奏；白模只控制走位與運鏡，不代表最終材質。</p>
       </div>
-      <p className="dc-hint">目前預覽使用「預設佈局」（兩名角色相向＋緩推鏡頭），時長取自已選分鏡；尚未提供逐鏡走位編排。</p>
+      <p className="dc-hint">依已選分鏡生成逐鏡站位與機位，送出前會先儲存工作台。</p>
       {status === 'error' && errorText ? <p className="dc-hint dc-error" role="alert">{errorText}</p> : null}
       {status === 'loading' ? <p className="dc-hint" role="status">白模預演生成中（CPU 渲染，請稍候）…</p> : null}
       {previewUrl && !previewCurrent ? <p className="dc-hint" role="status">分鏡已變更，下方預覽已過期；請重新生成後再確認。</p> : null}
@@ -37,15 +40,18 @@ export default function WhiteboxPreviewPanel({ shots, previewUrl, confirmed, con
         </p>
       )}
       <ol className="dc-whitebox-shots" aria-label="分鏡運鏡摘要">
-        {shots.map((shot) => (
+        {shots.map((shot) => {
+          const stage = stages.find(({ shot_id }) => shot_id === shot.id)
+          return (
           <li key={shot.id}>
             <strong>#{shot.shot_no}</strong> {shot.narration}
             {shot.visual ? <span> — {shot.visual}</span> : null} <em>{shot.durationSec}s</em>
+            {stage && previewCurrent && <small>｜{stage.shot_size} · {stage.lens_mm} mm · 幀 {stage.start_frame}–{stage.end_frame}｜走位 {stage.characters.join('、')}{stage.focus ? `｜焦點 ${stage.focus}` : ''}</small>}
           </li>
-        ))}
+        )})}
       </ol>
       <div className="dc-whitebox-actions">
-        <button type="button" className="pf-btn pf-btn-ghost" disabled={status === 'loading'} onClick={onRegenerate}>
+        <button type="button" className="pf-btn pf-btn-ghost" disabled={!canGenerate || status === 'loading'} onClick={onRegenerate}>
           <RefreshCw size={16} aria-hidden /> {previewUrl ? '重新生成白模' : '生成白模預演'}
         </button>
         <button type="button" className="pf-btn pf-btn-lime" disabled={!previewUrl || !previewCurrent || status === 'loading'} onClick={onConfirm}>
@@ -56,7 +62,7 @@ export default function WhiteboxPreviewPanel({ shots, previewUrl, confirmed, con
         </button>
       </div>
       <p className={confirmed ? 'dc-lock-state is-locked' : 'dc-lock-state'} role="status">
-        {confirmed ? (confirmedMode === 'skipped' ? '已確認：不使用白模，以文字運鏡生成' : '已確認白模走位') : '尚未確認白模走位'}
+        {confirmed ? '已確認白模走位' : confirmedMode === 'skipped' ? '使用文字運鏡，白模仍未確認' : '尚未確認白模走位'}
       </p>
     </section>
   )

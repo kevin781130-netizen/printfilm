@@ -68,7 +68,7 @@ test('parseBlockingMeta rejects malformed responses', () => {
 test('page wiring: preview must be current to enable gate; batch stays non-dispatching; skip kept', () => {
   const page = readFileSync(new URL('../src/features/director-console/DirectorConsolePage.tsx', import.meta.url), 'utf8')
   assert.match(page, /whiteboxHasPreview:\s*blockCurrent/)
-  assert.match(page, /specsEqual\(blockPreview\.meta\.spec, buildDefaultBlockingSpec\(shots\)\)/)
+  assert.match(page, /blockPreview\.projectId === projectId && blockPreview\.version === blockVersion/)
   assert.match(page, /if \(!blockCurrent\) return/)
   assert.match(page, /mode: 'skipped'/)
   assert.match(page, /blockGuard\.current\.isCurrent\(token, projectIdRef\.current\)/)

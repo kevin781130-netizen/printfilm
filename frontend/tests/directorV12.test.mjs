@@ -473,3 +473,69 @@ test('生成服務不可用：啟動批次時後端 503／連線失敗會顯示�
     assert.equal(document.querySelector('[data-testid="batch-render"]').disabled, false)
   } finally { await h.cleanup() }
 })
+
+test('three-shot whitebox requires a saved snapshot, a matching job and a current video', async () => {
+  let workspace = null
+  let preview
+  let kind = 'ok'
+  let calls = []
+  const h = await harness(api((url, init) => {
+    if (url.includes('/workspace/35')) {
+      if (init?.method === 'PUT') {
+        workspace = JSON.parse(init.body).workspace
+        calls.push('save')
+      }
+      return json({ workspace })
+    }
+    if (url.endsWith('/blocking/from-shots')) {
+      const body = JSON.parse(init.body)
+      calls.push('preview')
+      assert.equal(body.preview, true)
+      assert.equal(body.shot_ids.length, 3)
+      assert.ok(body.shot_ids.every((id) => workspace.shots.some((shot) => shot.id === id)))
+      if (kind === 'error') return json({ detail: { code: 'BLOCKING_BUSY' } }, 429)
+      const spec = { fps: 24, characters: [{ id: 'c1' }], camera: { lens_mm: 35 } }
+      preview = { spec: { ...spec, resolution: { width: 640, height: 360 }, props: [] }, job_id: 'a'.repeat(32), created_at: 1, duration_sec: 15, frame_count: 360 }
+      return json({ spec, preview, stages: kind === 'empty' ? [] : body.shot_ids.map((id, i) => ({
+        shot_id: id, shot_no: i + 1, start_frame: i * 120, end_frame: i * 120 + 119,
+        shot_size: 'medium', lens_mm: 35 + i, characters: ['c1'], focus: 'c1',
+      })) })
+    }
+    if (url.endsWith('/blocking/latest/video')) {
+      calls.push('video')
+      return new Response('fixture bytes', { headers: { 'content-type': 'video/mp4' } })
+    }
+    if (url.endsWith('/blocking/latest')) return json(kind === 'stale' ? { ...preview, job_id: 'b'.repeat(32) } : preview)
+  }))
+  try {
+    await mountPage(h)
+    await click(h.dom, document.querySelector('[data-testid="bar-toggle"]'))
+    const panel = document.querySelector('[aria-label="白模走位預演"]')
+    const [generate, confirm, skip] = panel.querySelectorAll('button')
+    const cards = [...document.querySelectorAll('[data-testid="shot-card"]')]
+    for (const card of cards.slice(3)) await click(h.dom, card.querySelector('input[aria-label*="進入成片"]'))
+    assert.equal(confirm.disabled, true)
+    await click(h.dom, skip)
+    assert.match(panel.textContent, /白模仍未確認/)
+    await click(h.dom, generate)
+    await wait()
+    assert.deepEqual(calls.slice(0, 3), ['save', 'preview', 'video'])
+    assert.match(panel.textContent, /36 mm/)
+    assert.equal(confirm.disabled, false)
+    await click(h.dom, confirm)
+    assert.match(panel.textContent, /已確認白模走位/)
+    await setValue(h.dom, cards[0].querySelector('textarea'), 'Changed camera notes')
+    assert.equal(confirm.disabled, true)
+    assert.match(panel.textContent, /已過期/)
+    for (const failure of ['empty', 'error', 'stale']) {
+      kind = failure
+      calls = []
+      await click(h.dom, generate)
+      await wait()
+      assert.equal(confirm.disabled, true, failure)
+      assert.equal(panel.querySelector('video'), null, failure)
+      assert.ok(panel.querySelector('[role="alert"]'), failure)
+      assert.ok(!calls.includes('video'), failure)
+    }
+  } finally { await h.cleanup() }
+})

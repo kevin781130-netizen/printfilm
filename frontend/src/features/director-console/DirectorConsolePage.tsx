@@ -33,8 +33,8 @@ import {
 } from '../../lib/directorConsole'
 import { describeSaveError, moduleSaveState, type SaveStep } from '../../lib/modelModuleSave'
 import { DEFAULT_MODEL_OVERVIEW, selectModel, toggleExtraModel, type ModelOverview } from '../../lib/modelOptions'
-import { buildDefaultBlockingSpec, specsEqual, type BlockingPreviewMeta } from '../../lib/blockingSpec'
-import { fetchBlockingVideoUrl, fetchLatestBlocking, requestBlockingPreview } from '../../api/blocking'
+import { specsEqual, type BlockingPreviewMeta } from '../../lib/blockingSpec'
+import { requestShotBlockingPreview, type BlockingStage } from '../../api/blocking'
 import { createBatchGenerate } from '../../api/batchGenerate'
 import {
   buildBatchRequest,
@@ -134,8 +134,7 @@ export default function DirectorConsolePage() {
   const [whiteboxConfirmation, setWhiteboxConfirmation] = useState<WhiteboxConfirmation | null>(null)
   const [whiteboxRevision, setWhiteboxRevision] = useState(0)
   // W4217：白模折疊展開才載入最新預演（避免主流程載入時打 blocking/latest 舊路由）。
-  const [whiteboxOpen, setWhiteboxOpen] = useState(false)
-  const [blockPreview, setBlockPreview] = useState<{ meta: BlockingPreviewMeta; url: string } | null>(null)
+  const [blockPreview, setBlockPreview] = useState<{ meta: BlockingPreviewMeta; url: string; stages: BlockingStage[]; version: string; projectId: number } | null>(null)
   const [blockStatus, setBlockStatus] = useState<'idle' | 'loading' | 'error'>('idle')
   const [blockError, setBlockError] = useState<string | null>(null)
   const blockGuard = useRef(createScopedRequestGuard())
@@ -574,55 +573,15 @@ export default function DirectorConsolePage() {
   }
   useEffect(() => () => replaceBlockUrl(null), [])
 
-  // 進入專案時載入該專案最近一次白模預覽（若有）；失敗只顯示缺口，不阻塞。
-  // W4217：僅當白模折疊展開時才載入（主流程載入零打 blocking/latest 舊路由）。
-  useEffect(() => {
-    if (!projectId || !whiteboxOpen) return
-    const token = blockGuard.current.begin(projectId)
-    void (async () => {
-      try {
-        const meta = await fetchLatestBlocking(projectId)
-        if (!meta) return
-        const url = await fetchBlockingVideoUrl(projectId)
-        if (!blockGuard.current.isCurrent(token, projectIdRef.current)) {
-          URL.revokeObjectURL(url)
-          return
-        }
-        replaceBlockUrl(url)
-        setBlockPreview({ meta, url })
-      } catch {
-        /* 無預覽或後端不可用：維持無預覽狀態 */
-      }
-    })()
-  }, [projectId, whiteboxOpen])
-
-  const regenerateBlocking = () => {
-    if (!projectId) return
-    setWhiteboxRevision((v) => v + 1)
-    setWhiteboxConfirmation(null)
-    const token = blockGuard.current.begin(projectId)
-    setBlockStatus('loading')
-    setBlockError(null)
-    void (async () => {
-      try {
-        const meta = await requestBlockingPreview(projectId, buildDefaultBlockingSpec(shots))
-        const url = await fetchBlockingVideoUrl(projectId)
-        if (!blockGuard.current.isCurrent(token, projectIdRef.current)) {
-          URL.revokeObjectURL(url)
-          return
-        }
-        replaceBlockUrl(url)
-        setBlockPreview({ meta, url })
-        setBlockStatus('idle')
-      } catch (cause) {
-        if (!blockGuard.current.isCurrent(token, projectIdRef.current)) return
-        setBlockStatus('error')
-        setBlockError(cause instanceof Error && cause.message ? `白模預演失敗：${cause.message}` : '白模預演失敗')
-      }
-    })()
-  }
-
-  const blockCurrent = blockPreview !== null && specsEqual(blockPreview.meta.spec, buildDefaultBlockingSpec(shots))
+  const blockVersion = JSON.stringify([
+    shots.map((shot) => [shot.id, shot.shot_no, shot.narration, shot.visual, shot.selected,
+      shot.durationSec, shot.shotSize, shot.cameraAngle, shot.cameraMovement]),
+    cast.map(({ id, name, enabled }) => [id, name, enabled]), dialogues, shotScenes, inherit,
+  ])
+  const blockVersionRef = useRef(blockVersion)
+  blockVersionRef.current = blockVersion
+  const blockCurrent = blockStatus === 'idle' && blockPreview !== null &&
+    blockPreview.projectId === projectId && blockPreview.version === blockVersion
 
   // 模型清單：後端不可用時優雅退回離線預設，不崩潰。
   useEffect(() => {
@@ -872,7 +831,7 @@ export default function DirectorConsolePage() {
     if (!canStartBatch(gate, batchRunning)) return
     if (!projectId) return
     // 只建立並落盤批量計畫（後端標記 queued_awaiting_gpu_approval）；本頁絕不啟動任何生成／GPU。
-    const built = buildBatchRequest(gate, { burnSubtitles, blockingJobId: blockPreview?.meta.job_id ?? null, decisions: blockingDecisions })
+    const built = buildBatchRequest(gate, { burnSubtitles, blockingJobId: blockCurrent && whiteboxConfirmation?.mode === 'whitebox' ? blockPreview?.meta.job_id ?? null : null, decisions: blockingDecisions })
     if (!built.ok) {
       setBatchMessage(
         built.code === 'DURATION_OUT_OF_RANGE' ? '有鏡頭秒數超出 0–15 秒，請先修正分鏡。' : built.code === 'BLOCKING_JOB_UNKNOWN' ? '找不到白模任務，請重新生成白模。' : '確認閘門尚未全部通過。',
@@ -926,6 +885,12 @@ export default function DirectorConsolePage() {
 
   // ───── W4179：GET/PUT /workspace 完整還原與 600ms 防抖自動儲存 ─────
   const [hydrated, setHydrated] = useState<number | null>(null)
+  const workspaceWriteRef = useRef<Promise<unknown>>(Promise.resolve())
+  const persistWorkspace = (pid: number, snapshot: string) => {
+    const write = workspaceWriteRef.current.catch(() => {}).then(() => saveDirectorWorkspace(pid, JSON.parse(snapshot)))
+    workspaceWriteRef.current = write
+    return write
+  }
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const baselineRef = useRef(true)
   const lastSavedRef = useRef('')
@@ -994,12 +959,51 @@ export default function DirectorConsolePage() {
     const pid = hydrated
     const timer = setTimeout(() => {
       setSaveState('saving')
-      saveDirectorWorkspace(pid, JSON.parse(snapshotJson))
+      persistWorkspace(pid, snapshotJson)
         .then(() => { lastSavedRef.current = snapshotJson; setSaveState('saved') })
         .catch(() => setSaveState('error'))
     }, AUTOSAVE_MS)
     return () => clearTimeout(timer)
   }, [snapshotJson, hydrated, projectId])
+  const regenerateBlocking = () => {
+    if (!projectId || hydrated !== projectId || blockStatus === 'loading' || !active.length) return
+    const version = blockVersion
+    const snapshot = JSON.parse(snapshotJson)
+    const token = blockGuard.current.begin(projectId)
+    setWhiteboxRevision((v) => v + 1)
+    setWhiteboxConfirmation(null)
+    replaceBlockUrl(null)
+    setBlockPreview(null)
+    setBlockStatus('loading')
+    setBlockError(null)
+    const current = () => blockGuard.current.isCurrent(token, projectIdRef.current)
+    const assertCurrent = () => {
+      if (!current() || blockVersionRef.current !== version) throw new Error('分鏡已變更，請重新生成預演')
+    }
+    void (async () => {
+      try {
+        const savedBefore = await persistWorkspace(projectId, snapshotJson) as { workspace?: unknown } | null
+        assertCurrent()
+        if (!savedBefore || !specsEqual(savedBefore.workspace, snapshot)) throw new Error('?????????????')
+        const { meta, stages, blob } = await requestShotBlockingPreview(projectId, active.map((shot) => shot.id))
+        assertCurrent()
+        const saved = await fetchDirectorWorkspace(projectId) as { workspace?: unknown } | null
+        assertCurrent()
+        if (!saved || !specsEqual(saved.workspace, snapshot)) throw new Error('工作台版本已變更或無法確認')
+        const url = URL.createObjectURL(blob)
+        replaceBlockUrl(url)
+        setBlockPreview({ meta, stages, url, version, projectId })
+        setBlockStatus('idle')
+      } catch (cause) {
+        if (!current()) return
+        setBlockStatus('error')
+        const message = cause instanceof Error ? cause.message : ''
+        setBlockError(/^[A-Z0-9_]+$/.test(message) ? `白模預演失敗（${message}）` :
+          message === '分鏡已變更，請重新生成預演' || message === '工作台版本已變更或無法確認' ? message :
+          '白模預演失敗，請確認工作台已儲存且本機預演服務可用')
+      }
+    })()
+  }
   const castUrls = castRefUrls(cast)
 
   const shotRows = shots.filter((row) => row.selected).map((row) => ({ shotNo: row.shot_no, title: row.narration, ready: dirStatus?.generated.includes(row.shot_no) ?? false }))
@@ -1351,7 +1355,7 @@ export default function DirectorConsolePage() {
           />
           <BatchSummaryPanel
             shots={active}
-            whiteboxMode={whiteboxConfirmation?.mode === 'whitebox' && !whiteboxNotNeeded(gate) ? 'approved' : 'skipped'}
+            whiteboxMode={blockCurrent && whiteboxConfirmation?.mode === 'whitebox' ? 'approved' : whiteboxConfirmed(gate) ? 'skipped' : 'pending'}
             whiteboxShotCount={active.filter((s) => blockingDecisions[s.id] === 'use').length}
             burnSubtitles={burnSubtitles}
             models={models}
@@ -1359,7 +1363,7 @@ export default function DirectorConsolePage() {
           <BatchGeneratePanel shotCount={active.length} enabled={batchEnabled} running={batchRunning} done={batchPlan !== null} message={batchMessage} onStart={onStartBatch} />
           <GpuApprovalPanel projectId={projectId} batchPlan={batchPlan} videoModelId={models.capabilities.find((c) => c.capability === 'video')?.selected ?? null} />
           <OutputLayerPanel projectId={projectId} batchPlan={batchPlan} />
-          <details className="pf-card dc-fold" onToggle={(e) => setWhiteboxOpen(e.currentTarget.open)}>
+          <details className="pf-card dc-fold">
             <summary>白模走位預演（選用）</summary>
             <ShotAssessmentPanel
               shots={active}
@@ -1370,9 +1374,11 @@ export default function DirectorConsolePage() {
               shots={active}
               previewUrl={blockPreview?.url ?? null}
               previewCurrent={blockCurrent}
+              stages={blockPreview?.stages ?? []}
+              canGenerate={hydrated === projectId && active.length > 0}
               status={blockStatus}
               errorText={blockError}
-              confirmed={whiteboxConfirmed(gate)}
+              confirmed={blockCurrent && whiteboxConfirmation?.mode === 'whitebox' && whiteboxConfirmed(gate)}
               confirmedMode={whiteboxNotNeeded(gate) ? 'skipped' : (whiteboxConfirmation?.mode ?? null)}
               onRegenerate={regenerateBlocking}
               onConfirm={() => {

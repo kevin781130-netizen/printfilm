@@ -10,7 +10,7 @@ export type BlockingSpec = Record<string, unknown>
 
 export interface BlockingPreviewMeta {
   job_id: string
-  created_at?: string
+  created_at?: string | number
   frame_count: number
   duration_sec: number
   spec: BlockingSpec
@@ -78,5 +78,5 @@ export function parseBlockingMeta(raw: unknown): BlockingPreviewMeta | null {
   if (typeof r.job_id !== 'string' || !/^[0-9a-f]{32}$/.test(r.job_id)) return null
   if (!r.spec || typeof r.spec !== 'object' || Array.isArray(r.spec)) return null
   if (typeof r.frame_count !== 'number' || typeof r.duration_sec !== 'number') return null
-  return { job_id: r.job_id, created_at: typeof r.created_at === 'string' ? r.created_at : undefined, frame_count: r.frame_count, duration_sec: r.duration_sec, spec: r.spec as BlockingSpec }
+  return { job_id: r.job_id, created_at: typeof r.created_at === 'string' || typeof r.created_at === 'number' ? r.created_at : undefined, frame_count: r.frame_count, duration_sec: r.duration_sec, spec: r.spec as BlockingSpec }
 }

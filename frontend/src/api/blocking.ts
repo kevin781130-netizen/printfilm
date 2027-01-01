@@ -1,7 +1,7 @@
 /** 白模預演 REST 層（對齊後端 POST blocking/preview、GET blocking/latest、GET blocking/latest/video）。
  *  放在 src/api/：導演台目錄守衛禁止功能目錄內出現寫入呼叫。 */
 import { createJsonRequester, requestResponse } from './client'
-import { parseBlockingMeta, type BlockingPreviewMeta, type BlockingSpec } from '../lib/blockingSpec'
+import { parseBlockingMeta, specsEqual, type BlockingPreviewMeta, type BlockingSpec } from '../lib/blockingSpec'
 
 const request = createJsonRequester()
 
@@ -20,7 +20,7 @@ export async function requestBlockingPreview(projectId: number, spec: BlockingSp
 /** 尚無預覽（404）回 null；其他錯誤照常拋出。 */
 export async function fetchLatestBlocking(projectId: number): Promise<BlockingPreviewMeta | null> {
   try {
-    const parsed = parseBlockingMeta(await request<unknown>(`${base(projectId)}/latest`))
+    const parsed = parseBlockingMeta(await request<unknown>(`${base(projectId)}/latest`, { cache: 'no-store' }))
     if (!parsed) throw new BlockingApiError('BLOCKING_RESPONSE_UNRECOGNIZED')
     return parsed
   } catch (cause) {
@@ -33,4 +33,47 @@ export async function fetchLatestBlocking(projectId: number): Promise<BlockingPr
 export async function fetchBlockingVideoUrl(projectId: number): Promise<string> {
   const res = await requestResponse(`${base(projectId)}/latest/video`)
   return URL.createObjectURL(await res.blob())
+}
+
+export type BlockingStage = {
+  shot_id: string; shot_no: number; start_frame: number; end_frame: number
+  shot_size: string; lens_mm: number; characters: string[]; focus: string | null
+}
+
+export async function requestShotBlockingPreview(projectId: number, shotIds: string[]) {
+  const result = await request<{ spec?: BlockingSpec; stages?: BlockingStage[]; preview?: unknown }>(
+    `${base(projectId)}/from-shots`, { method: 'POST', body: JSON.stringify({ shot_ids: shotIds, preview: true }) },
+  )
+  const meta = parseBlockingMeta(result?.preview)
+  const stages = result?.stages
+  // The renderer adds validated defaults (resolution and props) to the raw spec.
+  const submittedSpec = result?.spec
+  const renderedSpec = meta && submittedSpec && Object.fromEntries(
+    Object.keys(submittedSpec).map((key) => [key, meta.spec[key]]),
+  )
+  if (!meta || !submittedSpec?.camera || !submittedSpec?.characters || !Number.isFinite(meta.duration_sec) || meta.duration_sec <= 0 ||
+      !Number.isInteger(meta.frame_count) || meta.frame_count <= 0 ||
+      !specsEqual(renderedSpec, submittedSpec) || !Array.isArray(stages) || !stages.length ||
+      stages.length !== shotIds.length ||
+      stages.some((stage, index) => !stage || stage.shot_id !== shotIds[index] ||
+        !Number.isInteger(stage.shot_no) || stage.shot_no < 1 ||
+        stage.start_frame !== (index ? stages[index - 1].end_frame + 1 : 0) ||
+        !Number.isInteger(stage.end_frame) || stage.end_frame < stage.start_frame ||
+        typeof stage.shot_size !== 'string' || !Number.isFinite(stage.lens_mm) || stage.lens_mm <= 0 ||
+        !Array.isArray(stage.characters) || stage.characters.some((id) => typeof id !== 'string') ||
+        (stage.focus !== null && typeof stage.focus !== 'string')) ||
+      stages.at(-1)?.end_frame !== meta.frame_count - 1) {
+    throw new BlockingApiError('BLOCKING_RESPONSE_UNRECOGNIZED')
+  }
+
+  const assertLatest = async () => {
+    const latest = await fetchLatestBlocking(projectId)
+    if (!latest || !specsEqual(meta, latest)) throw new BlockingApiError('BLOCKING_PREVIEW_REPLACED')
+  }
+  await assertLatest()
+  const response = await requestResponse(`${base(projectId)}/latest/video`, { cache: 'no-store' })
+  const blob = await response.blob()
+  if (!blob.size || blob.type !== 'video/mp4') throw new BlockingApiError('BLOCKING_VIDEO_EMPTY_OR_INVALID')
+  await assertLatest()
+  return { meta, stages, blob }
 }
