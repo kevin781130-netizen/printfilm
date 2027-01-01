@@ -50,12 +50,6 @@ def _formation(n: int) -> list[tuple[float, float, float]]:
     return [(round(x, 3), 0.0, -90.0 if x < -1e-9 else 90.0 if x > 1e-9 else 180.0) for x in xs]
 
 
-def _unwrap(prev: float | None, value: float) -> float:
-    if prev is None:
-        return value
-    return prev + ((value - prev + 180.0) % 360.0 - 180.0)
-
-
 def _cast(workspace: dict) -> list[dict]:
     cast = [c for c in (workspace.get("cast") or []) if isinstance(c, dict) and c.get("id")]
     return cast
@@ -140,12 +134,12 @@ def shots_to_blocking_spec(workspace: dict, shot_ids: list[str] | None = None) -
         for tag, frame, pos, d, yaw_off in (("s", f0, start, d0, -pan), ("e", f1, end, d1, pan)):
             fx, fy = focus(pos)
             cam_path.append({"frame": frame, "position": [round(fx, 3), round(fy - d, 3), height],
-                             "yaw_deg": _unwrap(cam_path[-1]["yaw_deg"] if cam_path else None, yaw_off),
+                             "yaw_deg": yaw_off,
                              "pitch_deg": pitch})
             for i in range(len(cast)):
                 path = char_paths[i]
                 path.append({"frame": frame, "position": [round(pos[i][0], 3), round(pos[i][1], 3)],
-                             "yaw_deg": _unwrap(path[-1]["yaw_deg"] if path else None, pos[i][2])})
+                             "yaw_deg": pos[i][2]})
         state = end
         stages.append({"shot_id": shot["id"], "shot_no": shot.get("shot_no"), "start_frame": f0, "end_frame": f1,
                        "shot_size": size, "lens_mm": lens, "characters": [cast[i]["id"] for i in present],
