@@ -1330,3 +1330,46 @@ body:has(.dc-page) .pf-wx-fab-root {
 /* 聲線列：下拉獨占一行（長聲線名不截斷），試聽與鎖定在下一行，角色卡維持原寬並排 */
 .dc-cast-voice { flex-wrap: wrap; max-width: 196px; }
 .dc-cast-voice select { flex: 1 1 100%; width: 100%; font-size: 12px; text-overflow: ellipsis; }
+
+/* W4364 模型頁模組標題列：標題｜狀態徽章｜儲存鈕（與導演台區塊標題列同一語彙：細、清楚、不搶版面） */
+.dc-module-bar { display: flex; align-items: center; gap: 10px; min-height: 34px; padding-bottom: 10px; border-bottom: 1px solid #e6eaf2; }
+.dc-module-bar.is-sub { min-height: 30px; padding-bottom: 6px; border-bottom-style: dashed; }
+.dc-module-title { display: flex; align-items: center; gap: 8px; margin: 0 auto 0 0; min-width: 0; font-size: 16px; font-weight: 800; color: var(--dc-ink); line-height: 1.3; }
+.dc-module-bar.is-sub .dc-module-title { font-size: 14px; }
+.dc-module-group { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; font-weight: 800; }
+.dc-module-sub { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid #e6eaf2; border-radius: 10px; background: #fafbfd; }
+.dc-save-pill { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; border: 1px solid transparent; }
+.dc-save-pill > i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.dc-save-pill.is-saved { background: #ecfdf3; border-color: #abefc6; color: #067647; }
+.dc-save-pill.is-dirty { background: #fffaeb; border-color: #fedf89; color: #b54708; }
+.dc-save-pill.is-unset { background: #f2f4f7; border-color: #e4e7ec; color: #475467; }
+.dc-save-pill.is-saving { background: #eef4ff; border-color: #c7d7fe; color: #3538cd; }
+.dc-save-pill.is-error { background: #fef3f2; border-color: #fecdca; color: #b42318; }
+.dc-save-pill.is-unavailable { background: #f2f4f7; border-color: #e4e7ec; color: #667085; cursor: help; }
+.dc-save-btn { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid #2a3fcf; background: #2a3fcf; color: #fff; font-size: 13px; font-weight: 700; white-space: nowrap; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+.dc-save-btn:hover:not(:disabled) { background: #2234b0; border-color: #2234b0; }
+.dc-save-btn:focus-visible { outline: 3px solid #9aa8f5; outline-offset: 2px; }
+.dc-save-btn.is-unset { background: #fff; color: #2a3fcf; }
+.dc-save-btn.is-unset:hover:not(:disabled) { background: #eef1fe; color: #2234b0; }
+.dc-save-btn.is-error { border-color: #b42318; background: #fff; color: #b42318; }
+.dc-save-btn.is-error:hover:not(:disabled) { background: #fef3f2; }
+.dc-save-btn:disabled { cursor: not-allowed; border-color: #e4e7ec; background: #f2f4f7; color: #98a2b3; }
+.dc-module-error { display: flex; gap: 6px; margin: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid #fecdca; background: #fef3f2; color: #912018; font-size: 12.5px; line-height: 1.55; }
+.dc-spin { animation: dc-spin 1s linear infinite; }
+@keyframes dc-spin { to { transform: rotate(360deg); } }
+@media (max-width: 560px) {
+  .dc-module-bar { flex-wrap: wrap; row-gap: 6px; }
+  .dc-module-title { flex: 1 1 100%; }
+  .dc-save-btn { margin-left: auto; }
+}
+@media (prefers-reduced-motion: reduce) { .dc-spin { animation: none; } }
+/* 卡片內 h2/h3 的既有 margin:0 會蓋掉標題的 margin-right:auto，這裡提高權重讓徽章與按鈕靠右。 */
+.dc-model-card .dc-module-bar .dc-module-title { margin: 0 auto 0 0; }
+/* W4301 每鏡 LoRA：預設「跟隨全域」，自訂時以主色徽章標示 */
+.dc-shot-lora { margin: 6px 0; border: 1px dashed var(--dc-line, #d7dbe7); border-radius: 10px; padding: 4px 8px; }
+.dc-shot-lora.is-custom { border-style: solid; border-color: var(--dc-accent); background: #f5f7ff; }
+.dc-shot-lora > summary { cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.dc-lora-badge { margin-left: auto; padding: 1px 8px; border-radius: 999px; background: #eef0f6; color: #5b6275; font-size: 12px; }
+.dc-lora-badge.is-custom { background: var(--dc-accent); color: #fff; }
+.dc-shot-lora-body { display: grid; gap: 4px; padding: 6px 0 4px; }
+.dc-shot-lora-body input:disabled { opacity: 0.55; }

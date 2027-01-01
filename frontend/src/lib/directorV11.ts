@@ -8,6 +8,8 @@ import type { MediaItem, ShotMediaMap } from './shotMedia.ts'
 import type { CastSlot } from './castSlots.ts'
 import type { SceneSlot, ShotScene } from './directorV10.ts'
 import { asEmotion } from './directorV7.ts'
+import { cleanLoraPicks, type ShotLoraOverrides } from './directorShotLora.ts'
+import type { LoraPick } from './directorV6.ts'
 import { pickDramaAspectRatio, pickDramaResolution, type DramaAspectRatio, type DramaResolution } from './dramaProjectOutputSettings.ts'
 
 export type WorkspaceDialogue = { roleSlot: 1 | 2 | 3; text: string; emotion: string; voice?: string }
@@ -53,6 +55,8 @@ export type WorkspaceState = {
   /** W4219 漫劇 P1：輸出畫幅與解析度。 */
   aspectRatio: string
   resolution: string
+  /** W4301：每鏡自訂 LoRA 覆蓋（沒有該鏡＝跟隨全域；空陣列＝這鏡不掛）。 */
+  loraOverrides?: ShotLoraOverrides
 }
 
 const keep = (u: unknown): u is string => typeof u === 'string' && u.startsWith('/static/')
@@ -70,6 +74,8 @@ export function buildWorkspaceSnapshot(s: WorkspaceState): WorkspaceSnapshot {
       ...(Number.isSafeInteger(s.seeds[x.id]) ? { seed: s.seeds[x.id] } : {}), seed_locked: Number.isSafeInteger(s.seeds[x.id]),
       scene_slot: s.shotScenes[x.id]?.slot ?? 0, include_reverse: !!s.shotScenes[x.id]?.reverse,
       ...(s.skillPrompts[x.id] ? { skill_prompt: s.skillPrompts[x.id] } : {}),
+      // W4301：只有自訂的鏡才寫 loras（含空陣列＝明確不掛）；沒有＝跟隨全域，舊檔相容。
+      ...(s.loraOverrides && Object.prototype.hasOwnProperty.call(s.loraOverrides, x.id) ? { loras: cleanLoraPicks(s.loraOverrides[x.id]) } : {}),
       // W4241：MV 鏡 metadata 持久化（🎤/🎬 與時間碼），重整不遺失。
       ...(x.mv ? { mv: { shot_type: x.mv.shotType, section: x.mv.section, energy: x.mv.energy, start_s: x.mv.startSec, end_s: x.mv.endSec } } : {}),
     })),
@@ -107,6 +113,8 @@ export type RestoredWorkspace = {
   /** W4219 漫劇 P1：還原的輸出畫幅與解析度（無該欄位時為 null，向後相容）。 */
   aspectRatio: DramaAspectRatio | null
   resolution: DramaResolution | null
+  /** W4301：還原的每鏡自訂 LoRA（以鏡頭 id 為鍵；缺欄位＝跟隨全域）。 */
+  loraOverrides: Record<string, LoraPick[]>
 }
 
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null)
@@ -126,6 +134,7 @@ export function parseWorkspace(raw: unknown, voiceFor: (slot: 1 | 2 | 3) => stri
   const seeds: Record<string, number> = {}
   const skillPrompts: Record<string, string> = {}
   const shotScenes: Record<string, ShotScene> = {}
+  const loraOverrides: Record<string, LoraPick[]> = {}
   const noToId = new Map<number, string>()
   w.shots.forEach((rawShot, i) => {
     const s = obj(rawShot)
@@ -151,6 +160,7 @@ export function parseWorkspace(raw: unknown, voiceFor: (slot: 1 | 2 | 3) => stri
     if (s.inherit_prev === true) inherit[id] = true
     if (s.seed_locked !== false && Number.isSafeInteger(s.seed)) seeds[id] = s.seed as number
     if (str(s.skill_prompt).trim()) skillPrompts[id] = str(s.skill_prompt)
+    if (Array.isArray(s.loras)) loraOverrides[id] = cleanLoraPicks(s.loras)
     const sc = slot3(s.scene_slot)
     if (sc) shotScenes[id] = { slot: sc, reverse: s.include_reverse === true }
   })
@@ -190,7 +200,7 @@ export function parseWorkspace(raw: unknown, voiceFor: (slot: 1 | 2 | 3) => stri
   return {
     idea: str(w.idea), shots, dialogues, confirmed, inherit, seeds, skillPrompts, shotScenes, cast: cast && cast.length ? cast : null, scenes, shotMedia,
     noSubtitles: w.noSubtitles !== false, musicUrl: keepOrEmpty(w.musicUrl), musicName: keep(w.musicUrl) ? str(w.musicName) : '',
-    aspectRatio, resolution,
+    aspectRatio, resolution, loraOverrides,
   }
 }
 

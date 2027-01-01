@@ -230,8 +230,12 @@ test('V12 白模：影片列「帶入白模」→ 無產物顯示提示；有產
 
 test('V12 背景批次出片：GPU 確認 → batch-render（confirm_gpu）→ 每 2 秒輪詢、逐鏡回填、完成即停止', async () => {
   const posts = []
+  const single = []
+  const saved = [{ name: "film_grain", weight: 0.6 }]
   let polls = 0
   const h = await harness(api((url, init) => {
+    if (url.includes('/lora-settings/35')) return json({ settings: { videoLoras: saved } })
+    if (url.endsWith('/director-workflow/render')) { single.push(JSON.parse(init.body)); return json({ results: [] }) }
     if (url.includes('/batch-render/35')) { posts.push(JSON.parse(init.body)); return json({ job_id: 'j1', status: 'queued', total: 2, completed: 0, current_shot: null, results: [], error: null }, 202) }
     if (url.includes('/batch-status/j1')) {
       polls += 1
@@ -244,6 +248,11 @@ test('V12 背景批次出片：GPU 確認 → batch-render（confirm_gpu）→ �
     let asked = 0
     answerGpuConfirm(h.dom, () => { asked += 1; return asked > 1 })
     await mountPage(h)
+    const cards = [...document.querySelectorAll('[data-testid="shot-card"]')]
+    assert.ok(cards.length >= 2)
+    const second = cards[1]
+    await click(h.dom, second.querySelector('[data-testid="shot-lora-custom"]'))
+    await click(h.dom, second.querySelector('input[aria-label="鏡 2 film_grain"]'))
     const go = document.querySelector('[data-testid="batch-render"]')
     const bar = document.querySelector('[data-testid="global-bar"]')
     assert.ok([...bar.querySelectorAll('button')].indexOf(go) < [...bar.querySelectorAll('button')].indexOf(bar.querySelector('[data-testid="assemble"]')), '在組裝成片左側')
@@ -254,7 +263,7 @@ test('V12 背景批次出片：GPU 確認 → batch-render（confirm_gpu）→ �
     await wait()
     assert.equal(posts[0].confirm_gpu, true)
     assert.equal('audio_mode' in posts[0], false)
-    assert.ok(posts[0].shots.length >= 1)
+    assert.deepEqual(posts[0].shots.map((shot) => shot.loras), posts[0].shots.map((shot) => shot.shot_no === 2 ? undefined : saved))
     await wait(2200)
     assert.equal(document.querySelector('[data-testid="batch-note"]').textContent, '批次出片 1/2 鏡…')
     assert.equal(document.querySelector('[data-testid="shot-card"] video')?.getAttribute('src'), '/static/p35/b1.mp4', '逐鏡回填')
@@ -262,6 +271,13 @@ test('V12 背景批次出片：GPU 確認 → batch-render（confirm_gpu）→ �
     assert.equal(document.querySelector('[data-testid="batch-note"]').textContent, '批次出片完成 2/2 鏡')
     await wait(2300)
     assert.equal(polls, 2, '完成後停止輪詢')
+    await click(h.dom, second.querySelector('[data-testid="regen-shot"]'))
+    await wait()
+    assert.deepEqual(single[0].shots.map((shot) => [shot.shot_no, shot.loras]), [[2, undefined]])
+    await click(h.dom, second.querySelector('[data-testid="shot-lora-follow"]'))
+    await click(h.dom, second.querySelector('[data-testid="regen-shot"]'))
+    await wait()
+    assert.deepEqual(single[1].shots.map((shot) => [shot.shot_no, shot.loras]), [[2, saved]])
   } finally { await h.cleanup() }
 })
 
@@ -339,5 +355,121 @@ test('成品卡開啟輸出資料夾：送出專案 POST 並顯示成功與失�
       ['/api/director-workflow/open-output-folder/35', 'POST'],
       ['/api/director-workflow/open-output-folder/35', 'POST'],
     ])
+  } finally { await h.cleanup() }
+})
+
+// ---- W4453：批次取消與生成服務不可用的降級 ----
+test('批次取消：解析 cancelled／cancel_requested／error_code；終止判定與中文提示', () => {
+  const base = { job_id: 'j9', total: 3, completed: 1, current_shot: null, results: [], error: null }
+  const cancelled = parseBatchJob({ ...base, status: 'cancelled', cancel_requested: true, error_code: null })
+  assert.equal(cancelled.status, 'cancelled')
+  assert.equal(isBatchFinal(cancelled), true)
+  assert.equal(batchNote(cancelled), '批次已取消（已完成 1/3 鏡，已出成品保留）')
+  const cancelling = parseBatchJob({ ...base, status: 'running', cancel_requested: true })
+  assert.equal(cancelling.cancelRequested, true)
+  assert.equal(isBatchFinal(cancelling), false)
+  assert.match(batchNote(cancelling), /取消中/)
+  const down = parseBatchJob({ ...base, status: 'failed', error: 'Shot 2 failed', error_code: 'engine_unavailable' })
+  assert.match(batchNote(down), /生成引擎無法連線.*已完成 1\/3/)
+  assert.doesNotMatch(batchNote(down), /Shot 2 failed/)
+  assert.match(batchNote(parseBatchJob({ ...base, status: 'failed', error: 'Shot 2 failed', error_code: 'render_failed' })), /Shot 2 failed/)
+  assert.equal(parseBatchJob({ ...base, status: 'bogus' }), null)
+})
+
+async function startedBatch(h, extra = {}) {
+  answerGpuConfirm(h.dom, () => true)
+  await mountPage(h)
+  await click(h.dom, document.querySelector('[data-testid="batch-render"]'))
+  await wait()
+}
+
+test('批次取消 UI：進行中出現「取消批次」；點下去送 batch-cancel、顯示已取消、保留已回填的鏡頭、停止輪詢並可重新出片', async () => {
+  const calls = []
+  let polls = 0
+  const running = { job_id: 'j2', status: 'running', total: 2, completed: 1, current_shot: 2, results: [{ shot_no: 1, url: '/static/p35/b1.mp4' }], error: null, error_code: null, cancel_requested: false }
+  const h = await harness(api((url, init) => {
+    if (url.includes('/batch-render/35')) { calls.push('start'); return json({ ...running, status: 'queued', completed: 0, results: [] }, 202) }
+    if (url.includes('/batch-cancel/j2')) { calls.push('cancel'); return json({ ...running, cancel_requested: true }) }
+    if (url.includes('/batch-status/j2')) { polls += 1; return json(calls.includes('cancel') ? { ...running, status: 'cancelled', current_shot: null, cancel_requested: true } : running) }
+  }))
+  try {
+    await startedBatch(h)
+    assert.ok(document.querySelector('[data-testid="batch-cancel"]'), '任務建立後即可取消（含排隊中）')
+    await wait(2200)
+    const cancel = document.querySelector('[data-testid="batch-cancel"]')
+    assert.ok(cancel && !cancel.disabled, '進行中顯示取消按鈕')
+    assert.equal(document.querySelector('[data-testid="batch-render"]').disabled, true)
+    await click(h.dom, cancel)
+    await wait(2300)
+    assert.deepEqual(calls.filter((c) => c === 'cancel'), ['cancel'])
+    assert.equal(document.querySelector('[data-testid="batch-note"]').textContent, '批次已取消（已完成 1/2 鏡，已出成品保留）')
+    assert.equal(document.querySelector('[data-testid="shot-card"] video')?.getAttribute('src'), '/static/p35/b1.mp4', '已完成的鏡頭保留')
+    assert.equal(document.querySelector('[data-testid="batch-cancel"]'), null, '收尾後取消鈕消失')
+    assert.equal(document.querySelector('[data-testid="batch-render"]').disabled, false, '可重新出片')
+    const seen = polls
+    await wait(2300)
+    assert.equal(polls, seen, '取消完成後停止輪詢')
+  } finally { await h.cleanup() }
+})
+
+test('生成服務不可用：單次輪詢失敗會重試；連續失敗或任務消失時顯示中文狀態並解鎖，不卡死', async () => {
+  let mode = 'flaky'
+  let polls = 0
+  const job = { job_id: 'j3', status: 'running', total: 2, completed: 0, current_shot: 1, results: [], error: null, error_code: null, cancel_requested: false }
+  const h = await harness(api((url) => {
+    if (url.includes('/batch-render/35')) return json({ ...job, status: 'queued' }, 202)
+    if (url.includes('/batch-status/j3')) {
+      polls += 1
+      if (mode === 'flaky') return polls === 1 ? json({ detail: 'x' }, 503) : json({ ...job, status: 'done', completed: 2, results: [] })
+      if (mode === 'gone') return json({ detail: 'Batch job not found' }, 404)
+      return json({ detail: 'down' }, 503)
+    }
+  }))
+  try {
+    await startedBatch(h)
+    await wait(2200)
+    assert.equal(document.querySelector('[data-testid="batch-render"]').disabled, true, '一次失敗不放棄，仍在輪詢')
+    await wait(2300)
+    assert.equal(document.querySelector('[data-testid="batch-note"]').textContent, '批次出片完成 2/2 鏡', '重試後恢復')
+  } finally { await h.cleanup() }
+  mode = 'gone'; polls = 0
+  const h2 = await harness(api((url) => {
+    if (url.includes('/batch-render/35')) return json({ ...job, status: 'queued' }, 202)
+    if (url.includes('/batch-status/j3')) return json({ detail: 'Batch job not found' }, 404)
+  }))
+  try {
+    await startedBatch(h2)
+    await wait(2300)
+    const note = document.querySelector('[data-testid="batch-note"]')
+    assert.match(note.textContent, /批次任務已不存在.*已完成的鏡頭保留/)
+    assert.ok(note.className.includes('is-error'))
+    assert.equal(document.querySelector('[data-testid="batch-render"]').disabled, false, '解鎖')
+    assert.equal(document.querySelector('[data-testid="batch-cancel"]'), null)
+  } finally { await h2.cleanup() }
+  let down = 0
+  const h3 = await harness(api((url) => {
+    if (url.includes('/batch-render/35')) return json({ ...job, status: 'queued' }, 202)
+    if (url.includes('/batch-status/j3')) { down += 1; return json({ detail: 'down' }, 503) }
+  }))
+  try {
+    await startedBatch(h3)
+    await wait(7200)
+    assert.equal(down, 3, '連續 3 次失敗才放棄')
+    assert.match(document.querySelector('[data-testid="batch-note"]').textContent, /無法取得批次進度.*稍後/)
+    assert.equal(document.querySelector('[data-testid="batch-render"]').disabled, false)
+    await wait(2300)
+    assert.equal(down, 3, '放棄後不再輪詢')
+  } finally { await h3.cleanup() }
+})
+
+test('生成服務不可用：啟動批次時後端 503／連線失敗會顯示中文原因並解鎖', async () => {
+  const h = await harness(api((url) => {
+    if (url.includes('/batch-render/35')) return json({ detail: '未設定本機 tela 引擎（FILMPRINT_TELA_BASE_URL）' }, 503)
+  }))
+  try {
+    await startedBatch(h)
+    const note = document.querySelector('[data-testid="batch-note"]')
+    assert.match(note.textContent, /批次出片失敗.*tela/)
+    assert.equal(document.querySelector('[data-testid="batch-render"]').disabled, false)
   } finally { await h.cleanup() }
 })

@@ -104,16 +104,16 @@ const emotionsOf = (lines: readonly { roleSlot: number; text: string; emotion?: 
   return list.length ? { emotions: list } : {}
 }
 
-/** W4223：畫幅×解析度→引擎合法 size（H3/tela 的 ShotIn.size）。768p 無對應引擎層，就近取 720p 層；非法值回 9:16/480p 預設層。 */
+/** W4223：畫幅×解析度→引擎合法 size（H3/tela 的 ShotIn.size）。768p 為獨立一層（9:16=768x1376，W4379 修正：原就近取 720p 層導致 576x1024）；非法值回 9:16/480p 預設層。 */
 const ENGINE_SIZE_TABLE: Record<string, Record<string, string>> = {
-  '9:16': { '480p': '480x832', '720p': '576x1024', '1080p': '720x1280' },
-  '16:9': { '480p': '832x480', '720p': '1024x576', '1080p': '1280x720' },
-  '1:1': { '480p': '512x512', '720p': '768x768', '1080p': '1024x1024' },
+  '9:16': { '480p': '480x832', '720p': '576x1024', '768p': '768x1376', '1080p': '720x1280' },
+  '16:9': { '480p': '832x480', '720p': '1024x576', '768p': '1376x768', '1080p': '1280x720' },
+  '1:1': { '480p': '512x512', '720p': '768x768', '768p': '768x768', '1080p': '1024x1024' },
 }
 export function engineSizeFor(aspectRatio: unknown, resolution: unknown): string {
   const ratio = typeof aspectRatio === 'string' && Object.prototype.hasOwnProperty.call(ENGINE_SIZE_TABLE, aspectRatio) ? aspectRatio : '9:16'
   const res = typeof resolution === 'string' ? resolution : ''
-  const tier = res === '768p' ? '720p' : Object.prototype.hasOwnProperty.call(ENGINE_SIZE_TABLE[ratio], res) ? res : '480p'
+  const tier = Object.prototype.hasOwnProperty.call(ENGINE_SIZE_TABLE[ratio], res) ? res : '480p'
   return ENGINE_SIZE_TABLE[ratio][tier]
 }
 
@@ -140,6 +140,8 @@ export function buildPlanRequest(input: {
   seeds?: Readonly<Record<string, number>>
   /** W4157：影片 LoRA（每鏡一同送出）。 */
   loras?: readonly { name: string; weight: number }[]
+  /** W4301：每鏡 LoRA（自訂優先、否則由呼叫端回落全域）；有提供時取代上面的全域 loras；回傳空陣列＝這鏡不送 loras。 */
+  lorasFor?: (shot: DirectorShot) => readonly { name: string; weight: number }[]
   /** W4161：每鏡台詞（取角色＋情緒）。 */
   dialoguesFor?: (shot: DirectorShot) => readonly { roleSlot: number; text: string; emotion?: string }[]
   /** W4237 MV V2 視覺錨點：keyVisual 全片自動帶入每鏡圖片列尾端（鎖統一色調）；
@@ -183,6 +185,7 @@ export function buildPlanRequest(input: {
       const finalAudio = input.mvAnchors !== undefined && !singing
         ? audioRefs.filter((u) => !/mv_shot_\d+\.wav$/i.test(u.split(/[?#]/)[0]))
         : audioRefs
+      const shotLoras = input.lorasFor ? input.lorasFor(shot) : input.loras
       return {
         shot_no: shot.shot_no,
         prompt: input.promptFor?.(shot) || shot.visual || shot.narration,
@@ -192,7 +195,7 @@ export function buildPlanRequest(input: {
         ...(size ? { size } : {}),
         ...(refmod ? { refmod } : {}),
         ...(Number.isSafeInteger(input.seeds?.[shot.id]) ? { seed: input.seeds![shot.id] } : {}),
-        ...(input.loras?.length ? { loras: input.loras.map((l) => ({ name: l.name, weight: l.weight })) } : {}),
+        ...(shotLoras?.length ? { loras: shotLoras.map((l) => ({ name: l.name, weight: l.weight })) } : {}),
         // W4166：鏡位送中文（與 H3 prompt 同字），後端保底併入 prompt 時不會出現 close_up 這種鍵名。
         ...(shot.shotSize ? { shot_size: SHOT_SIZES[shot.shotSize] } : {}),
         ...(shot.cameraAngle ? { camera_angle: angleWord(shot.cameraAngle) } : {}),

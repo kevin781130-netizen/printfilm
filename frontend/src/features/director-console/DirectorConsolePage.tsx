@@ -10,7 +10,7 @@ import { asEmotion } from '../../lib/directorV7'
 import { engineKey, parseTtsAvailable, parseVoiceList, reconcileCastVoices, resolveVoice, voiceLabel, voicesForEngine, type Voice } from '../../lib/directorVoices'
 import { effectiveShotPrompt, skillPromptsOf, syncCameraPrefixToScript } from '../../lib/directorV8'
 import { parseSkillState } from '../../lib/directorSkill'
-import { VIEW_LABELS, applyGeneratedScript, loadSettings, parseGeneratedScript, parseLoraList, parseView, randomSeed, settingsKey, type DirectorSettings, type DirectorView } from '../../lib/directorV6'
+import { DEFAULT_SETTINGS, VIEW_LABELS, applyGeneratedScript, loadSettings, parseGeneratedScript, parseLoraList, parseView, randomSeed, settingsKey, type DirectorSettings, type DirectorView } from '../../lib/directorV6'
 import AppShell from '../../components/layout/AppShell'
 import {
   DEFAULT_DIRECTOR_VOICE,
@@ -31,7 +31,8 @@ import {
   type GateState,
   type WhiteboxConfirmation,
 } from '../../lib/directorConsole'
-import { DEFAULT_MODEL_OVERVIEW, selectModel, selectedIdsOf, toggleExtraModel, type ModelOverview } from '../../lib/modelOptions'
+import { describeSaveError, moduleSaveState, type SaveStep } from '../../lib/modelModuleSave'
+import { DEFAULT_MODEL_OVERVIEW, selectModel, toggleExtraModel, type ModelOverview } from '../../lib/modelOptions'
 import { buildDefaultBlockingSpec, specsEqual, type BlockingPreviewMeta } from '../../lib/blockingSpec'
 import { fetchBlockingVideoUrl, fetchLatestBlocking, requestBlockingPreview } from '../../api/blocking'
 import { createBatchGenerate } from '../../api/batchGenerate'
@@ -60,22 +61,25 @@ import LipsyncPanel from './LipsyncPanel'
 import ShotAssessmentPanel from './ShotAssessmentPanel'
 import PrepDrawer from './PrepDrawer'
 import ShotStage from './ShotStage'
+import { effectiveShotLoras, followGlobalLora, setCustomLoras, type ShotLoraOverrides } from '../../lib/directorShotLora'
 import GlobalBar from './GlobalBar'
 import BeatTablePanel from './BeatTablePanel'
 import CharGen from './CharGen'
 import { applyCameraChoice, applyGeneratedCharacter, blockoutFollowedFields, cameraForPrompt, planShotCamera, syncNarrationForBlockout, type CameraField } from '../../lib/directorV9'
 import SceneBible from './SceneBible'
-import { emptyScenes, placeSceneMedia, sameMedia, sceneSlotsOf, scenesFromStatus, type SceneSlot, type ShotScene } from '../../lib/directorV10'
+import { applyDialogueDurations, mediaForSend, wavSeconds } from '../../lib/directorAvSync'
+import { API_BASE } from '../../api/client'
+import { emptyScenes, placeSceneMedia, sameMedia, sceneDirection, sceneSlotsOf, scenesFromStatus, type SceneSlot, type ShotScene } from '../../lib/directorV10'
 import { AUTOSAVE_MS, SAVE_LABELS, buildWorkspaceSnapshot, parseWorkspace, withStatusVideos, type RestoredWorkspace, type SaveState } from '../../lib/directorV11'
 import ActorLibrary from './ActorLibrary'
-import { fetchBatchStatus, fetchBlockingClips, fetchDirectorLibraryAssets, saveActor, startBatchRender } from '../../api/directorAbsorb'
+import { cancelBatchRender, fetchBatchStatus, fetchBlockingClips, fetchDirectorLibraryAssets, saveActor, startBatchRender } from '../../api/directorAbsorb'
 import { BATCH_POLL_MS, applyActorToCast, applyBatchResults, batchNote, buildBatchRenderBody, isBatchFinal, type BatchJob } from '../../lib/directorV12'
 import CastRow from './CastRow'
 import CastLockPanel from './CastLockPanel'
 import BatchSummaryPanel from './BatchSummaryPanel'
 import WorkflowModePanel from './WorkflowModePanel'
 import { useGpuConfirm, regenErrorText } from './GpuConfirm'
-import { fetchTtsVoices, assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, generateDirectorScript, fetchDirectorSkill, fetchDirectorWorkspace, saveDirectorWorkspace, mvSliceVocal, type DirectorPlanResult, type MvAutoShotsResult } from '../../api/directorWorkflow'
+import { fetchTtsVoices, assembleDirector, fetchDirectorStatus, planDirectorShots, renderDirectorShots, createDialogueAudio, fetchDirectorLoras, fetchProjectLoras, saveProjectLoras, type ProjectLoras, generateDirectorScript, fetchDirectorSkill, fetchDirectorWorkspace, saveDirectorWorkspace, mvSliceVocal, type DirectorPlanResult, type MvAutoShotsResult } from '../../api/directorWorkflow'
 import { effectiveSelection, effectiveSelections } from '../../lib/modelOptions'
 import { MINIMAX_REF_DEFAULT, applyModeRhythm, buildPlanRequest, normalizeAudioMode, progressFromStatus, OUTPUT_MODES, shotsFromStatus, type DirectorStatus, type OutputMode } from '../../lib/directorWorkflow'
 import { addShot, fitCharacterRefs, markManual, mergeParsedShots, prefillShotParams, removeShot, type MediaItem, type ShotMediaMap } from '../../lib/shotMedia'
@@ -126,7 +130,6 @@ export default function DirectorConsolePage() {
   // 目前專案 id 的同步參照＋模型儲存請求守衛：專案切換後，舊專案的在途回應一律丟棄。
   const projectIdRef = useRef<number | null>(projectId)
   projectIdRef.current = projectId
-  const modelGuard = useRef(createScopedRequestGuard())
   const [shotsConfirmedFp, setShotsConfirmedFp] = useState<string | null>(null)
   const [whiteboxConfirmation, setWhiteboxConfirmation] = useState<WhiteboxConfirmation | null>(null)
   const [whiteboxRevision, setWhiteboxRevision] = useState(0)
@@ -152,7 +155,34 @@ export default function DirectorConsolePage() {
   const location = useLocation()
   const view: DirectorView = parseView(location.search)
   const [seeds, setSeeds] = useState<Record<string, number>>({})
+  // W4301：每鏡自訂 LoRA 覆蓋（沒有該鏡＝跟隨模型頁全域影片 LoRA）；隨工作台存檔／還原。
+  const [loraOverrides, setLoraOverrides] = useState<ShotLoraOverrides>({})
   const [settings, setSettingsRaw] = useState<DirectorSettings>(() => loadSettings(typeof localStorage === 'undefined' ? null : localStorage, null))
+  const [loraSave, setLoraSave] = useState<{ pid: number | null; saved: ProjectLoras | null; busy: boolean; error: boolean }>({ pid: null, saved: null, busy: true, error: false })
+  const loraRequest = useRef(0)
+  const savedDetailsRef = useRef<ProjectLoras | null>(null)
+  useEffect(() => {
+    const version = ++loraRequest.current
+    if (projectId == null) return
+    savedDetailsRef.current = null
+    setLoraSave({ pid: projectId, saved: null, busy: true, error: false })
+    fetchProjectLoras(projectId).then((saved) => {
+      if (loraRequest.current !== version) return
+      savedDetailsRef.current = saved
+      if (saved) setSettingsRaw((current) => ({ ...current, ...saved }))
+      setLoraSave({ pid: projectId, saved, busy: false, error: false })
+    }).catch(() => {
+      if (loraRequest.current === version) setLoraSave({ pid: projectId, saved: null, busy: false, error: true })
+    })
+    return () => { loraRequest.current++ }
+  }, [projectId])
+
+  const confirmedLoras = loraSave.pid === projectId ? loraSave.saved : null
+  const loraStatus = loraSave.pid !== projectId || loraSave.busy ? 'saving' : loraSave.error ? 'error' : 'dirty'
+  const [legacyOutput, setLegacyOutput] = useState<Pick<DirectorSettings, 'aspectRatio' | 'resolution'>>(
+    () => loadSettings(null, null))
+  const output = { aspectRatio: confirmedLoras?.aspectRatio ?? legacyOutput.aspectRatio,
+    resolution: confirmedLoras?.resolution ?? legacyOutput.resolution }
   const [loras, setLoras] = useState<{ image: string[]; video: string[]; status: 'loading' | 'ready' | 'error' }>({ image: [], video: [], status: 'loading' })
   const [strataBusy, setStrataBusy] = useState(false)
   const [strataNote, setStrataNote] = useState<{ text: string; error: boolean } | null>(null)
@@ -280,7 +310,8 @@ export default function DirectorConsolePage() {
   const progress = progressFromStatus(shots, dirStatus)
   const pickFile = (file: File) => acceptDirectorFile(projectId, file)
   // ───── W4184：長劇背景批次出片（GPU 確認 → batch-render → 每 2 秒輪詢 batch-status，逐鏡回填，完成或失敗即停）─────
-  const [batch, setBatch] = useState<{ busy: boolean; text: string; error: boolean } | null>(null)
+  const [batch, setBatch] = useState<{ busy: boolean; text: string; error: boolean; jobId?: string; cancelling?: boolean } | null>(null)
+  const pollFails = useRef(0)
   const batchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const stopBatch = () => { if (batchTimer.current) clearTimeout(batchTimer.current); batchTimer.current = null }
   useEffect(() => { stopBatch(); setBatch(null); return stopBatch }, [projectId])
@@ -293,23 +324,45 @@ export default function DirectorConsolePage() {
   const startBatch = (body: NonNullable<ReturnType<typeof buildBatchRenderBody>>, pid: number) => {
     const show = (job: BatchJob) => {
       setShots((cur) => applyBatchResults(cur, job.results))
-      setBatch({ busy: !isBatchFinal(job), text: batchNote(job), error: job.status === 'failed' })
+      setBatch({ busy: !isBatchFinal(job), text: batchNote(job), error: job.status === 'failed', jobId: job.job_id, cancelling: job.cancelRequested })
     }
+    const refreshStatus = () => { void fetchDirectorStatus(pid).then(setDirStatus).catch(() => undefined) }
+    // W4453：單次輪詢失敗不放棄（後端重啟／暫時忙碌），連續 3 次或任務已不存在才收尾並解鎖。
+    const giveUp = (text: string) => { batchTimer.current = null; setBatch((cur) => ({ busy: false, text, error: true, jobId: cur?.jobId })); refreshStatus() }
     const poll = (jobId: string) => {
       batchTimer.current = setTimeout(() => {
         fetchBatchStatus(jobId)
           .then((job) => {
+            pollFails.current = 0
             show(job)
-            if (isBatchFinal(job)) { batchTimer.current = null; void fetchDirectorStatus(pid).then(setDirStatus).catch(() => undefined) }
+            if (isBatchFinal(job)) { batchTimer.current = null; refreshStatus() }
             else poll(jobId)
           })
-          .catch(() => { batchTimer.current = null; setBatch({ busy: false, text: '批次進度查詢失敗，請稍後到成品區確認。', error: true }) })
+          .catch((e) => {
+            if ((e as { status?: number })?.status === 404) { giveUp('批次任務已不存在（後端可能已重啟），已完成的鏡頭保留在成品區。'); return }
+            pollFails.current += 1
+            if (pollFails.current >= 3) giveUp('無法取得批次進度（後端暫時無回應），請稍後到成品區確認已完成的鏡頭。')
+            else poll(jobId)
+          })
       }, BATCH_POLL_MS)
     }
+    pollFails.current = 0
     setBatch({ busy: true, text: '批次出片排隊中…', error: false })
     startBatchRender(pid, body)
       .then((job) => { show(job); if (!isBatchFinal(job)) poll(job.job_id) })
       .catch((e) => setBatch({ busy: false, text: `批次出片失敗：${(e as Error)?.message || '請稍後再試'}`, error: true }))
+  }
+  const cancelBatch = () => {
+    const jobId = batch?.jobId
+    if (!jobId || !batch?.busy || batch.cancelling) return
+    setBatch((cur) => (cur ? { ...cur, cancelling: true } : cur))
+    cancelBatchRender(jobId)
+      .then((job) => {
+        setShots((cur) => applyBatchResults(cur, job.results))
+        setBatch({ busy: !isBatchFinal(job), text: batchNote(job), error: false, jobId, cancelling: !isBatchFinal(job) })
+        if (isBatchFinal(job)) { stopBatch(); void fetchDirectorStatus(projectId ?? 0).then(setDirStatus).catch(() => undefined) }
+      })
+      .catch((e) => setBatch((cur) => (cur ? { ...cur, cancelling: false, text: `取消失敗：${(e as Error)?.message || '請稍後再試'}`, error: true } : cur)))
   }
   const runAssemble = () => {
     if (projectId == null) return
@@ -387,12 +440,14 @@ export default function DirectorConsolePage() {
           shots: list.map((row) => planShotCamera(row, shotMedia[row.id])), mode: outputMode, refCap,
           selectedModels: effectiveSelections(video).ids,
           allowedModels: video.options.filter((o) => o.available).map((o) => o.id),
-          characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode, shotMedia,
+          characterRefs: castUrls.filter((url) => url.startsWith("/static/")), extraRefs: [], projectId: projectId ?? undefined, refmod, noSubtitles, audioMode,
+          // W4377：送出的素材只含有出場角色的鎖臉圖＋已指派場景圖（MV 維持原樣）。
+          shotMedia: outputMode === 'mv' ? shotMedia : sendMediaMap(list),
           // W4223：模型頁選定的畫幅與解析度隨每鏡送引擎合法 size。
-          aspectRatio: settings.aspectRatio, resolution: settings.resolution,
+          aspectRatio: output.aspectRatio, resolution: output.resolution,
           // W4237：MV 視覺錨點——主視覺定調帶入每鏡圖片列尾端；歌手造型僅貼 🎤 對唱鏡。
           ...(outputMode === 'mv' ? { mvAnchors: { keyVisual: mvKeyVisual, singer: mvSinger, shotTypeOf: (sh: DirectorShot) => sh.mv?.shotType } } : {}),
-          promptFor: promptForShot, seeds, loras: settings.videoLoras, dialoguesFor: (sh) => (outputMode === 'mv' ? [] : dialogues[sh.id] ?? []),
+          promptFor: promptForShot, seeds, lorasFor: (sh) => effectiveShotLoras(sh.id, loraOverrides, confirmedLoras?.videoLoras ?? []), dialoguesFor: (sh) => (outputMode === 'mv' ? [] : dialogues[sh.id] ?? []),
         })
       : null
   }
@@ -471,7 +526,6 @@ export default function DirectorConsolePage() {
 
   // 切換專案時，三步確認閘門與模型面板同步重置（新專案不得沿用舊專案的確認狀態）。
   useEffect(() => {
-    modelGuard.current.invalidate(projectId)
     setTurnaroundIds([])
     setTurnaroundLocks({})
     setShotsConfirmedFp(null)
@@ -490,11 +544,17 @@ export default function DirectorConsolePage() {
     setInherit({})
     setMusicName('')
     setBlockingOverrides({})
+    setSavingModule(null)
+    setDraftCapabilities({})
+    setModuleErrors({})
+    // W4363：已儲存的專案畫幅/解析度優先；其餘以本機舊設定（localStorage）作缺省。
+    try { setLegacyOutput(loadSettings(typeof localStorage === 'undefined' ? null : localStorage, projectId)) } catch { setLegacyOutput(loadSettings(null, projectId)) }
     setModels(DEFAULT_MODEL_OVERVIEW)
     setModelStatus('fallback')
     setModelError(null)
     setShotMedia({})
     setSeeds({})
+    setLoraOverrides({})
     setStrataNote(null)
     try { setSettingsRaw(loadSettings(localStorage, projectId)) } catch { setSettingsRaw(loadSettings(null, projectId)) }
     setConfirmedShots({})
@@ -592,42 +652,89 @@ export default function DirectorConsolePage() {
     }
   }, [projectId, refreshTick])
 
-  /** 套用本機計算好的新選擇；後端可用時把整個複選清單（主模型在前）寫入專案同步。 */
+  const [draftCapabilities, setDraftCapabilities] = useState<Record<string, ModelOverview['capabilities'][number]>>({})
+  // W4364：失敗時存「哪一步、後端回了什麼」的完整說明，不用籠統的失敗字樣。
+  const [moduleErrors, setModuleErrors] = useState<Record<string, string | null>>({})
+  const [savingModule, setSavingModule] = useState<string | null>(null)
+  const draftModels = { ...models, capabilities: models.capabilities.map((cap) => draftCapabilities[cap.capability] ?? cap) }
+  const moduleDetails = (key: string): ProjectLoras => key === 'llm' ? { textModel: settings.textModel }
+    : key === 'image' ? { imageLoras: settings.imageLoras }
+    : key === 'video' ? { videoLoras: settings.videoLoras, aspectRatio: settings.aspectRatio, resolution: settings.resolution } : {}
+  const detailsMatch = (patch: ProjectLoras, saved: ProjectLoras | null) =>
+    Object.entries(patch).every(([key, value]) => JSON.stringify(value) === JSON.stringify(saved?.[key as keyof ProjectLoras]))
+  const idsFor = (overview: ModelOverview, key: string) => {
+    const cap = overview.capabilities.find((item) => item.capability === key)
+    return cap ? effectiveSelections(cap).ids : []
+  }
+  const moduleDefaults = (key: string): ProjectLoras => key === 'llm' ? { textModel: DEFAULT_SETTINGS.textModel }
+    : key === 'image' ? { imageLoras: DEFAULT_SETTINGS.imageLoras }
+    : key === 'video' ? { videoLoras: DEFAULT_SETTINGS.videoLoras, aspectRatio: DEFAULT_SETTINGS.aspectRatio, resolution: DEFAULT_SETTINGS.resolution } : {}
+  const moduleStatus = (key: string) => {
+    const patch = moduleDetails(key)
+    return moduleSaveState({
+      backendReady: modelStatus === 'ready' || modelStatus === 'saving',
+      saving: savingModule === key,
+      error: moduleErrors[key] ?? null,
+      draft: !!draftCapabilities[key],
+      selected: !!models.capabilities.find((cap) => cap.capability === key)?.selected,
+      detailsMatch: detailsMatch(patch, confirmedLoras),
+      detailsNeverSaved: Object.keys(patch).every((k) => confirmedLoras?.[k as keyof ProjectLoras] === undefined),
+      detailsAtDefault: detailsMatch(patch, moduleDefaults(key)),
+    })
+  }
+  const moduleError = (key: string) => moduleErrors[key] ?? null
   const applyModelChoice = (capability: string, local: ReturnType<typeof selectModel>) => {
-    if (!local.ok) {
-      setModelError(local.code === 'OPTION_UNAVAILABLE' ? '此模型目前不可用，無法選擇' : '無效的模型選項')
-      return
-    }
-    if (modelStatus !== 'ready' || !projectId) {
-      setModels(local.overview) // 後端不可用：僅本機預覽
-      return
-    }
-    const ids = selectedIdsOf(local.overview.capabilities.find((item) => item.capability === capability)!)
-    setModelStatus('saving')
-    const token = modelGuard.current.begin(projectId)
-    const stale = () => !modelGuard.current.isCurrent(token, projectIdRef.current)
-    void saveModelSelection(projectId, capability, ids, models.revision)
-      .then((overview) => {
-        if (stale()) return // 專案已切換或已有更新的請求：丟棄舊回應
-        setModels(overview)
-        setModelStatus('ready')
+    if (!local.ok) { setModelError(local.code === 'OPTION_UNAVAILABLE' ? '此模型目前不可用，無法選擇' : '無效的模型選項'); return }
+    const cap = local.overview.capabilities.find((item) => item.capability === capability)
+    if (cap) setDraftCapabilities((current) => ({ ...current, [capability]: cap }))
+  }
+  const saveModule = async (key: string) => {
+    if (!projectId || savingModule || modelStatus !== 'ready' || loraSave.busy) return
+    const pid = projectId
+    const stale = () => projectIdRef.current !== pid
+    const patch = moduleDetails(key)
+    const ids = idsFor(draftModels, key)
+    setSavingModule(key)
+    setModuleErrors((current) => ({ ...current, [key]: null }))
+    let step: SaveStep = 'model'
+    let modelWritten = false
+    let mismatch: string[] | undefined
+    try {
+      if (ids.length) { await saveModelSelection(pid, key, ids, models.revision); modelWritten = true }
+      step = 'details'
+      if (!detailsMatch(patch, confirmedLoras)) await saveProjectLoras(pid, patch)
+      step = 'readback'
+      const [overview, saved] = await Promise.all([fetchModelOptions(pid), fetchProjectLoras(pid)])
+      if (stale()) return
+      setModels(overview)
+      savedDetailsRef.current = saved
+      setLoraSave({ pid, saved, busy: false, error: false })
+      mismatch = [
+        ...(JSON.stringify(idsFor(overview, key)) !== JSON.stringify(ids) ? ['模型'] : []),
+        ...Object.keys(patch).filter((k) => JSON.stringify(patch[k as keyof ProjectLoras]) !== JSON.stringify(saved?.[k as keyof ProjectLoras])),
+      ]
+      if (mismatch.length) throw new Error('Readback mismatch')
+      setDraftCapabilities((current) => {
+        const next = { ...current }; delete next[key]; return next
       })
-      .catch(() => {
-        if (stale()) return
-        setModelError('儲存失敗，已保留原選擇')
-        setModelStatus('ready')
-      })
+    } catch (cause) {
+      if (!stale()) {
+        setModuleErrors((current) => ({ ...current, [key]: describeSaveError({ step, cause: step === 'readback' ? null : cause, modelWritten, mismatch }) }))
+        // Refresh the selection revision after a conflict or a partially successful write.
+        try {
+          const overview = await fetchModelOptions(pid)
+          if (!stale()) setModels(overview)
+        } catch { /* retry on the next explicit save */ }
+      }
+    } finally {
+      if (!stale()) setSavingModule(null)
+    }
   }
 
-  const onSelectModel = (capability: string, optionId: string) => {
-    setModelError(null)
-    applyModelChoice(capability, selectModel(models, capability, optionId))
-  }
-
-  const onToggleExtraModel = (capability: string, optionId: string) => {
-    setModelError(null)
-    applyModelChoice(capability, toggleExtraModel(models, capability, optionId))
-  }
+  const onSelectModel = (capability: string, optionId: string) =>
+    applyModelChoice(capability, selectModel(draftModels, capability, optionId))
+  const onToggleExtraModel = (capability: string, optionId: string) =>
+    applyModelChoice(capability, toggleExtraModel(draftModels, capability, optionId))
 
   useEffect(() => {
     // W4343：production 鏡頭預設就載入（不再受「進階」展開門檻遮擋），專案有真資料時腳本框直接顯示。
@@ -833,6 +940,7 @@ export default function DirectorConsolePage() {
     setConfirmedShots(r.confirmed)
     setInherit(r.inherit)
     setSeeds(r.seeds)
+    setLoraOverrides(r.loraOverrides)
     setSkillPrompts(r.skillPrompts)
     setShotScenes(r.shotScenes)
     // 場景素材先依還原的場景定稿重放一次，避免還原後再被場景效果改寫而誤觸存檔。
@@ -845,7 +953,9 @@ export default function DirectorConsolePage() {
     setMusicName(r.musicName)
     // W4219 漫劇 P1：還原 workspace.json 的輸出畫幅與解析度（無該欄位時不覆蓋，向後相容）。
     if (r.aspectRatio || r.resolution) {
-      setSettings({ ...settings, ...(r.aspectRatio ? { aspectRatio: r.aspectRatio } : {}), ...(r.resolution ? { resolution: r.resolution } : {}) })
+      const restored = { ...(r.aspectRatio ? { aspectRatio: r.aspectRatio } : {}), ...(r.resolution ? { resolution: r.resolution } : {}) }
+      setLegacyOutput((current) => ({ ...current, ...restored }))
+      setSettingsRaw((current) => ({ ...current, ...restored, ...(savedDetailsRef.current ?? {}) }))
     }
   }
   useEffect(() => {
@@ -876,7 +986,7 @@ export default function DirectorConsolePage() {
       }))
     }
   }, [dirStatus])
-  const snapshotJson = JSON.stringify(buildWorkspaceSnapshot({ idea: script, shots, dialogues, confirmed: confirmedShots, inherit, seeds, skillPrompts, shotScenes, cast, scenes, shotMedia, noSubtitles, musicUrl, musicName, aspectRatio: settings.aspectRatio, resolution: settings.resolution }))
+  const snapshotJson = JSON.stringify(buildWorkspaceSnapshot({ idea: script, shots, dialogues, confirmed: confirmedShots, inherit, seeds, loraOverrides, skillPrompts, shotScenes, cast, scenes, shotMedia, noSubtitles, musicUrl, musicName, aspectRatio: output.aspectRatio, resolution: output.resolution }))
   useEffect(() => {
     if (hydrated == null || hydrated !== projectId) return undefined
     if (baselineRef.current) { baselineRef.current = false; lastSavedRef.current = snapshotJson; return undefined } // 剛載入／還原：不回存
@@ -909,11 +1019,22 @@ export default function DirectorConsolePage() {
     setCast(r.cast)
     setVoiceNote(`語音模型已換，${r.changed.join('、')} 的聲線改成「${voiceList.voices[0].label}」，原鎖定已解除。`)
   }, [voiceList, cast, modelsSettled, ttsEngine])
+  // W4377：每鏡送出素材（提示詞的 <Picture n> 與 /plan 的 refs 用同一份，編號才對得上）。
+  function sendMediaFor(shot: DirectorShot): MediaItem[] {
+    const items = shotMedia[shot.id] ?? []
+    if (outputMode === 'mv') return [...items]
+    const presence = cast.filter((c) => c.enabled).map((c, i) => ({ slot: i + 1, name: c.name, urls: [c.head, c.sheet].filter(Boolean) as string[] }))
+    return mediaForSend(items, shot, { cast: presence, dialogues: dialogues[shot.id] ?? [], scenes, shotScene: shotScenes[shot.id] })
+  }
+  function sendMediaMap(list: readonly DirectorShot[]): ShotMediaMap {
+    return Object.fromEntries(list.map((sh) => [sh.id, sendMediaFor(sh)]))
+  }
   function h3ForShot(shot: DirectorShot) {
     return formatH3ShotPrompt({
-      shotNo: shot.shot_no, narration: shot.narration, media: shotMedia[shot.id] ?? [], cast: castRefs,
+      shotNo: shot.shot_no, narration: shot.narration, media: sendMediaFor(shot), cast: castRefs,
       dialogues: outputMode === 'mv' ? [] : dialogues[shot.id] ?? [], inheritPrev: !!inherit[shot.id] && shot.shot_no > 1,
       camera: cameraForPrompt(shot, shotMedia[shot.id]),
+      sceneDirection: outputMode === 'mv' ? null : sceneDirection(scenes, shotScenes[shot.id]),
       followBlockout: blockoutFollowedFields(shot, shotMedia[shot.id]).length === 3,
     })
   }
@@ -929,7 +1050,7 @@ export default function DirectorConsolePage() {
     setStrataNote(null)
     // 後端 GenerateScriptIn：characters 為字串陣列、extra=forbid（不可帶 project_id）。
     const characters = cast.filter((c) => c.enabled).map((c) => c.name)
-    generateDirectorScript({ idea, mode: outputMode, shot_count: shotCount, characters, text_base_url: settings.textBaseUrl, ...(settings.textModel.trim() ? { text_model: settings.textModel.trim() } : {}) })
+    generateDirectorScript({ idea, mode: outputMode, shot_count: shotCount, characters, text_base_url: settings.textBaseUrl, ...(confirmedLoras?.textModel?.trim() ? { text_model: confirmedLoras.textModel.trim() } : {}) })
       .then((raw) => {
         const gen = parseGeneratedScript(raw)
         if (!gen.length) throw new Error('empty')
@@ -941,6 +1062,7 @@ export default function DirectorConsolePage() {
         setShotMedia(fit ? fit.media : {})
         setInherit({})
             setSeeds({})
+            setLoraOverrides({})
         setConfirmedShots({})
         setDialogues(r.dialogues)
         setSkillPrompts(skillPromptsOf(raw, r.shots))
@@ -977,6 +1099,22 @@ export default function DirectorConsolePage() {
       return res.ok ? { ...cur, [id]: res.items } : cur
     })
   })
+  const manualDuration = useRef<Set<string>>(new Set())
+  const applyDialogueLengths = async (list: readonly DirectorShot[]) => {
+    const media = await new Promise<ShotMediaMap>((resolve) => setShotMedia((cur) => { queueMicrotask(() => resolve(cur)); return cur }))
+    const secs: Record<string, number> = {}
+    for (const sh of list) {
+      const wavs = (media[sh.id] ?? []).filter((it) => it.kind === 'audio' && it.url.startsWith('/static/') && it.dialogueSlot)
+      if (!wavs.length) continue
+      let total = 0
+      for (const it of wavs) {
+        try { total += wavSeconds(await (await fetch(API_BASE + it.url)).arrayBuffer()) ?? 0 } catch { /* 讀不到就不計 */ }
+      }
+      if (total > 0) secs[sh.id] = total
+    }
+    if (!Object.keys(secs).length) return
+    setShots((cur) => applyDialogueDurations(cur, secs, manualDuration.current))
+  }
   // W4166：自動拆鏡後逐句合成（依序、不並發），完成就放進該鏡音訊 1/2/3 並顯示簡短進度。
   const autoFillDialogueAudio = async (list: readonly DirectorShot[], lines: Record<string, readonly { roleSlot: RoleSlot; text: string; emotion?: string }[]>, head: string) => {
     const jobs = list.flatMap((sh) => (lines[sh.id] ?? []).filter((l) => l.text.trim()).map((l) => [sh, l] as const))
@@ -991,6 +1129,8 @@ export default function DirectorConsolePage() {
       if (!(await placeAudio(sh.id, res.item))) done += 1
       if (res.local) local += 1
     }
+    // W4377：鏡長預設＝該鏡台詞實際長度＋1.5 秒（5–15）；使用者手動改過秒數的鏡不動。
+    if (gen === autoAudioGen.current) await applyDialogueLengths(list)
     setStrataNote({ text: `${head}；台詞已入音訊 ${done}/${jobs.length}${local ? `（${local} 句後端未合成，先放本機占位，不會送去出片）` : ''}。`, error: false })
   }
   const commitLine = async (id: string, index: number) => {
@@ -1027,7 +1167,7 @@ export default function DirectorConsolePage() {
           </div>
         </header>
 
-        {view === 'models' ? <ModelsPage overview={models} status={modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} settings={settings} onSettings={setSettings} loras={loras} /> : <>
+        {view === 'models' ? <ModelsPage overview={draftModels} status={savingModule ? 'saving' : modelStatus} error={modelError} onSelect={onSelectModel} onToggleExtra={onToggleExtraModel} settings={settings} onSettings={setSettings} loras={loras} loraStatus={loraStatus} onSaveModule={projectId == null ? undefined : saveModule} moduleStatus={moduleStatus} moduleError={moduleError} savingAny={!!savingModule} /> : <>
         <div className="dc-v3-grid">
         <main className="dc-body" aria-label={view === 'mv' ? 'AI MV 工作區' : 'AI 短劇工作區'}>
           <section className="pf-card dc-adv-panel" aria-label="進階設定" hidden={!advOpen} data-testid="advanced-panel">
@@ -1124,7 +1264,7 @@ export default function DirectorConsolePage() {
             beats={beats}
             onGrammar={onGrammar}
             onCamera={onCamera}
-            onDuration={(id, durationSec) => patchShot(id, { durationSec })}
+            onDuration={(id, durationSec) => { manualDuration.current.add(id); patchShot(id, { durationSec }) }}
             onNarration={onNarration}
             onToggle={(id) => editShots(shots.map((row) => (row.id === id ? { ...row, selected: !row.selected } : row)))}
             onRemove={onRemoveShot}
@@ -1138,6 +1278,10 @@ export default function DirectorConsolePage() {
             onCommitLine={(id, i) => void commitLine(id, i)}
             inherit={inherit}
             onInherit={(id) => setInherit((cur) => ({ ...cur, [id]: !cur[id] }))}
+            loraNames={loras.video}
+            globalLoras={confirmedLoras?.videoLoras ?? []}
+            loraOverrides={loraOverrides}
+            onLoraOverride={(id, next) => setLoraOverrides((cur) => (next === null ? followGlobalLora(cur, id) : setCustomLoras(cur, id, next)))}
             seeds={seeds}
             onSeedToggle={(id) => setSeeds((cur) => { if (cur[id] !== undefined) { const { [id]: _drop, ...rest } = cur; void _drop; return rest } return { ...cur, [id]: randomSeed() } })}
             onSeed={(id, seed) => setSeeds((cur) => ({ ...cur, [id]: seed }))}
@@ -1173,6 +1317,8 @@ export default function DirectorConsolePage() {
           batchBusy={batch?.busy}
           batchNote={batch?.text}
           batchError={batch?.error}
+          onBatchCancel={cancelBatch}
+          batchCancelling={batch?.cancelling}
           assembleStatus={assembleStatus}
           assembleNote={assembleNote}
           canAssemble={!musicUrl.startsWith("blob:") && shots.some((s) => s.selected) && progress.generatedCount === shots.filter((s) => s.selected).length}

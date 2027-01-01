@@ -12,6 +12,9 @@ import {
 import type { ShotMediaMap, MediaItem } from '../../lib/shotMedia'
 import type { MediaLibraryItem } from '../../api/drama'
 import ShotMediaStrip from './ShotMediaStrip'
+import ShotLora from './ShotLora'
+import type { LoraPick } from '../../lib/directorV6'
+import type { ShotLoraOverrides } from '../../lib/directorShotLora'
 import { FOLLOW_BLOCKOUT, FOLLOW_BLOCKOUT_LABEL, FOLLOW_HINT, blockoutFollowedFields, cameraSelectValue, type CameraField } from '../../lib/directorV9'
 
 type GrammarPatch = Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cameraMovement' | 'beatId'>>
@@ -68,6 +71,11 @@ type Props = {
   onSliceVocal?: (id: string) => void
   /** W4237 MV V2：切片結果回饋（單鏡）。 */
   mvSliceNote?: { id: string; text: string; error: boolean } | null
+  /** W4301 每鏡 LoRA：可用影片 LoRA 清單、全域設定、每鏡覆蓋與變更回呼（next=null 恢復跟隨全域）；缺任一個就不顯示控制。 */
+  loraNames?: readonly string[]
+  globalLoras?: readonly LoraPick[]
+  loraOverrides?: ShotLoraOverrides
+  onLoraOverride?: (id: string, next: LoraPick[] | null) => void
 }
 
 const MV_SECTION_LABELS: Record<string, string> = { intro: '前奏', verse: '主歌', chorus: '副歌', outro: '尾奏' }
@@ -84,7 +92,7 @@ const mvTimecode = (sec: number) => {
 const isAuto = (shot: DirectorShot, field: string) => !shot.manualFields?.includes(field)
 
 /** 中央「分鏡主舞台」：兩欄寬敞分鏡卡網格；尾端 + 新增鏡頭，鏡數不設上限。 */
-export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, voiceInfo, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName, onLipsync, fetchLibraryAssets, onMvShotType, onSliceVocal, mvSliceNote }: Props) {
+export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, shots, media, onGrammar, onCamera, onDuration, onNarration, onToggle, onRemove, onAdd, onMedia, pick, mode, castCount, defaultVoice, voiceInfo, dialogues, onDialogues, onCommitLine, inherit, onInherit, seeds, onSeedToggle, onSeed, musicVideo, confirmed, onConfirm, onRegen, regenId, regenNote, promptFor, skillName, onLipsync, fetchLibraryAssets, onMvShotType, onSliceVocal, mvSliceNote, loraNames, globalLoras, loraOverrides, onLoraOverride }: Props) {
   const { minSec, maxSec } = OUTPUT_MODES[mode]
   return (
     <section className="dc-board" aria-label="分鏡主舞台" data-testid="shot-stage">
@@ -185,6 +193,9 @@ export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, sho
                 </>
               )
             })()}
+            {onLoraOverride && globalLoras && loraOverrides && (
+              <ShotLora shotId={shot.id} shotNo={shot.shot_no} names={loraNames ?? []} global={globalLoras} overrides={loraOverrides} onChange={onLoraOverride} />
+            )}
             <div className="dc-card-foot">
               <button type="button" className="dc-chip" data-testid="regen-shot" disabled={regenId !== null} onClick={() => onRegen(shot.id)}>
                 <RotateCcw size={14} aria-hidden /> {regenId === shot.id ? '重生成中…' : '重生成此鏡'}
