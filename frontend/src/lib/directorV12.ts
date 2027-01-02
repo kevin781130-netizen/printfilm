@@ -28,7 +28,7 @@ export const mvNote = (a: MvAnalysis) => `已偵測 ${a.bpm} BPM · ${Object.key
 
 // ── 2. 長劇背景批次出片 ──
 export const BATCH_POLL_MS = 2000
-export type BatchJob = { job_id: string; status: 'queued' | 'running' | 'done' | 'failed'; total: number; completed: number; current_shot: number | null; results: { shot_no: number; url: string }[]; error: string | null }
+export type BatchJob = { job_id: string; status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled'; total: number; completed: number; current_shot: number | null; results: { shot_no: number; url: string }[]; error: string | null; errorCode: string | null; cancelRequested: boolean }
 
 /** batch-render 本體＝PlanIn：plan 去掉 audio_mode（後端 extra=forbid）＋confirm_gpu。 */
 export function buildBatchRenderBody(req: DirectorPlanRequest | null): (Omit<DirectorPlanRequest, 'audio_mode'> & { confirm_gpu: true }) | null {
@@ -40,18 +40,22 @@ export function buildBatchRenderBody(req: DirectorPlanRequest | null): (Omit<Dir
 
 export function parseBatchJob(raw: unknown): BatchJob | null {
   const r = obj(raw)
-  if (!r || typeof r.job_id !== 'string' || !['queued', 'running', 'done', 'failed'].includes(r.status as string)) return null
+  if (!r || typeof r.job_id !== 'string' || !['queued', 'running', 'done', 'failed', 'cancelled'].includes(r.status as string)) return null
   const results = (Array.isArray(r.results) ? r.results : []).map(obj)
     .filter((x): x is Record<string, unknown> => !!x && Number.isInteger(x.shot_no) && isStatic(x.url))
     .map((x) => ({ shot_no: x.shot_no as number, url: x.url as string }))
   return {
     job_id: r.job_id, status: r.status as BatchJob['status'], total: num(r.total) ?? 0, completed: num(r.completed) ?? 0,
     current_shot: Number.isInteger(r.current_shot) ? (r.current_shot as number) : null, results, error: typeof r.error === 'string' ? r.error : null,
+    errorCode: typeof r.error_code === 'string' ? r.error_code : null, cancelRequested: r.cancel_requested === true,
   }
 }
-export const isBatchFinal = (j: Pick<BatchJob, 'status'>) => j.status === 'done' || j.status === 'failed'
+export const isBatchFinal = (j: Pick<BatchJob, 'status'>) => j.status === 'done' || j.status === 'failed' || j.status === 'cancelled'
 export function batchNote(j: BatchJob): string {
   if (j.status === 'done') return `批次出片完成 ${j.completed}/${j.total} 鏡`
+  if (j.status === 'cancelled') return `批次已取消（已完成 ${j.completed}/${j.total} 鏡，已出成品保留）`
+  if (j.status === 'failed' && j.errorCode === 'engine_unavailable') return `生成引擎無法連線，批次已停止（已完成 ${j.completed}/${j.total} 鏡）；請確認本機 tela 引擎已啟動後再重試。`
+  if (j.status === 'running' && j.cancelRequested) return `批次取消中…（已完成 ${j.completed}/${j.total} 鏡，目前這鏡結束或中止後停止）`
   if (j.status === 'failed') return `批次出片失敗（已完成 ${j.completed}/${j.total} 鏡${j.error ? `：${j.error}` : ''}）`
   return `批次出片 ${j.completed}/${j.total} 鏡…`
 }

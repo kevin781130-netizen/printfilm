@@ -191,3 +191,188 @@ def test_open_output_folder_rejects_redirected_directory_and_handles_launch_fail
     response = client.post(url)
     assert response.status_code == 500
     assert response.json()["detail"] == "無法開啟輸出資料夾，請確認檔案總管可用後再試。"
+
+
+# ---- W4453：批次取消與失敗分類 ----
+def _batch_data(n=3):
+    return {"mode": "short_drama", "models": ["minimax-h3"], "allowed_models": ["minimax-h3"], "confirm_gpu": True,
+            "shots": [{"shot_no": i, "prompt": f"shot {i}", "duration_s": 5} for i in range(1, n + 1)]}
+
+
+class _CancelTransport:
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self.cancel_calls = 0
+
+    def cancel(self):
+        self.cancel_calls += 1
+        self.cancelled.set()
+
+
+def _wait_status(client, job_url, wanted, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        job = client.get(job_url).json()
+        if job["status"] in wanted:
+            return job
+        time.sleep(0.01)
+    raise AssertionError(f"job never reached {wanted}: {job}")
+
+
+def test_cancel_running_batch_stops_after_inflight_shot_keeps_finished_results(client, monkeypatch):
+    transport = _CancelTransport()
+    started, order = threading.Event(), []
+
+    def fake(tr, plan):
+        order.append(plan.shot_no)
+        if plan.shot_no == 2:
+            started.set()
+            if not tr.cancelled.wait(5):
+                raise TimeoutError
+            raise workflow.tela.TelaCancelled("cancelled")
+        return b"video"
+
+    monkeypatch.setattr(workflow, "_client_factory", lambda: transport)
+    monkeypatch.setattr(workflow.tela, "render_shot", fake)
+    response = client.post(PREFIX + "/batch-render/2", json=_batch_data(3))
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    assert started.wait(3)
+    cancelled = client.post(PREFIX + f"/batch-cancel/{job_id}")
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["cancel_requested"] is True and cancelled.json()["status"] in ("running", "cancelled")
+    job = _wait_status(client, PREFIX + f"/batch-status/{job_id}", {"cancelled"})
+    assert transport.cancel_calls == 1
+    assert order == [1, 2], "shot 3 must never start"
+    assert job["completed"] == 1 and [r["shot_no"] for r in job["results"]] == [1]
+    assert job["current_shot"] is None and job["error"] is None
+
+
+def test_cancel_between_shots_never_starts_the_next_shot(client, monkeypatch):
+    gate, order = threading.Event(), []
+
+    def fake(tr, plan):
+        order.append(plan.shot_no)
+        if plan.shot_no == 1:
+            gate.wait(5)
+        return b"video"
+
+    monkeypatch.setattr(workflow, "_client_factory", object)  # transport without cancel(): flag-only path
+    monkeypatch.setattr(workflow.tela, "render_shot", fake)
+    job_id = client.post(PREFIX + "/batch-render/2", json=_batch_data(3)).json()["job_id"]
+    for _ in range(300):
+        if order:
+            break
+        time.sleep(0.01)
+    assert client.post(PREFIX + f"/batch-cancel/{job_id}").status_code == 200
+    gate.set()
+    job = _wait_status(client, PREFIX + f"/batch-status/{job_id}", {"cancelled", "done", "failed"})
+    assert job["status"] == "cancelled" and order == [1]
+    assert job["completed"] == 1
+
+
+def test_cancel_queued_batch_is_immediate_and_never_renders(client, monkeypatch):
+    gate, order = threading.Event(), []
+
+    def fake(tr, plan):
+        order.append((plan.shot_no, plan.body["prompt"]))
+        gate.wait(5)
+        return b"video"
+
+    monkeypatch.setattr(workflow, "_client_factory", object)
+    monkeypatch.setattr(workflow.tela, "render_shot", fake)
+    first = client.post(PREFIX + "/batch-render/2", json=_batch_data(1)).json()["job_id"]
+    for _ in range(300):
+        if order:
+            break
+        time.sleep(0.01)
+    queued_body = _batch_data(1)
+    queued_body["shots"][0]["prompt"] = "queued-only"
+    second = client.post(PREFIX + "/batch-render/2", json=queued_body).json()["job_id"]
+    assert client.get(PREFIX + f"/batch-status/{second}").json()["status"] == "queued"
+    out = client.post(PREFIX + f"/batch-cancel/{second}").json()
+    assert out["status"] == "cancelled"
+    gate.set()
+    _wait_status(client, PREFIX + f"/batch-status/{first}", {"done"})
+    time.sleep(0.1)
+    assert all(p != "queued-only" for _, p in order)
+    assert client.get(PREFIX + f"/batch-status/{second}").json()["status"] == "cancelled"
+
+
+def test_cancel_is_idempotent_scoped_and_404_for_unknown(client, monkeypatch):
+    monkeypatch.setattr(workflow, "_client_factory", object)
+    monkeypatch.setattr(workflow.tela, "render_shot", lambda tr, plan: b"video")
+    job_id = client.post(PREFIX + "/batch-render/2", json=_batch_data(1)).json()["job_id"]
+    _wait_status(client, PREFIX + f"/batch-status/{job_id}", {"done"})
+    again = client.post(PREFIX + f"/batch-cancel/{job_id}")
+    assert again.status_code == 200 and again.json()["status"] == "done"
+    assert client.post(PREFIX + "/batch-cancel/nope").status_code == 404
+    client.app.dependency_overrides[workflow.get_current_user] = lambda: SimpleNamespace(id=8, role="user")
+    assert client.post(PREFIX + f"/batch-cancel/{job_id}").status_code == 404
+
+
+def test_failed_batch_reports_engine_unavailable_vs_render_failed(client, monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(workflow, "_client_factory", object)
+
+    def refuse(tr, plan):
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(workflow.tela, "render_shot", refuse)
+    job_id = client.post(PREFIX + "/batch-render/2", json=_batch_data(1)).json()["job_id"]
+    job = _wait_status(client, PREFIX + f"/batch-status/{job_id}", {"failed"})
+    assert job["error_code"] == "engine_unavailable" and job["error"] == "Shot 1 failed"
+
+    def broken(tr, plan):
+        raise workflow.tela.TelaRenderError("tela CLI render failed: rc=1")
+
+    monkeypatch.setattr(workflow.tela, "render_shot", broken)
+    job_id = client.post(PREFIX + "/batch-render/2", json=_batch_data(1)).json()["job_id"]
+    job = _wait_status(client, PREFIX + f"/batch-status/{job_id}", {"failed"})
+    assert job["error_code"] == "render_failed"
+    assert "tela CLI" not in json.dumps(job), "no raw engine output leaks to the client"
+
+
+def test_cli_transport_cancel_kills_the_child_and_blocks_new_runs(tmp_path):
+    import sys
+    from app.services import tela_serve_client as tela
+
+    transport = tela.CliTransport(sys.executable, out_dir=str(tmp_path))
+    result = {}
+
+    def run():
+        result["p"] = transport._run_cancellable([sys.executable, "-c", "import time; time.sleep(60)"], capture_output=True)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    time.sleep(0.5)
+    began = time.time()
+    transport.cancel()
+    thread.join(10)
+    assert not thread.is_alive() and time.time() - began < 8
+    assert result["p"].returncode != 0
+    spied = []
+    guarded = tela.CliTransport("x.exe", out_dir=str(tmp_path), runner=lambda cmd, **k: spied.append(cmd))
+    guarded.cancel()
+    with pytest.raises(tela.TelaCancelled):
+        guarded.post("/v1/videos", {"prompt": "p", "frames": 24})
+    assert spied == [] and list(tmp_path.glob("*.mp4")) == []
+
+
+def test_cli_transport_removes_partial_output_when_cancelled_midway(tmp_path):
+    from pathlib import Path
+    from app.services import tela_serve_client as tela
+
+    holder = {}
+
+    def runner(cmd, **kwargs):
+        Path(cmd[cmd.index("-o") + 1]).write_bytes(b"x" * 10)
+        holder["t"].cancel()
+        return SimpleNamespace(returncode=1, stderr=b"killed")
+
+    transport = tela.CliTransport("x.exe", out_dir=str(tmp_path), runner=runner)
+    holder["t"] = transport
+    with pytest.raises(tela.TelaCancelled):
+        transport.post("/v1/videos", {"prompt": "p", "frames": 24})
+    assert list(tmp_path.glob("*.mp4")) == []

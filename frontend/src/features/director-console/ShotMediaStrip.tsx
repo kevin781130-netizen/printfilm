@@ -14,7 +14,7 @@ type Props = {
   items: MediaItem[]
   onChange: (items: MediaItem[]) => void
   /** W4184：讀取本專案 Blender 白模產物（影片列「帶入白模」）。 */
-  fetchBlocking?: () => Promise<BlockingClip[]>
+  fetchBlocking?: (shotNo: number) => Promise<BlockingClip[]>
   /** W4219 漫劇 P4：僅在有傳入時顯示「既有素材」按鈕；點擊才打 GET /api/drama/library-assets（預設零請求）。 */
   fetchLibraryAssets?: () => Promise<MediaLibraryItem[]>
 }
@@ -81,7 +81,7 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
     if (!fetchBlocking) return
     setBlockNote(null)
     setClips(null)
-    fetchBlocking().then((list) => { if (list.length) setClips(list); else setBlockNote('尚無 Blender 白模產物') }).catch(() => setBlockNote('讀取白模產物失敗，請稍後再試'))
+    fetchBlocking(shotNo).then((list) => { if (list.length) setClips(list); else setBlockNote('尚無 Blender 白模產物或小工具匯出') }).catch(() => setBlockNote('讀取白模產物失敗，請稍後再試'))
   }
   const applyClip = (clip: BlockingClip) => {
     const res = placeBlockingClip(itemsRef.current, clip)
@@ -133,7 +133,7 @@ export default function ShotMediaStrip({ shotNo, items, onChange, pick = localOn
             {clips.map((c) => <li key={c.url}><button type="button" className="dc-chip" data-testid="blocking-clip" title={c.url} onClick={() => applyClip(c)}>{c.name}</button></li>)}
           </ul>}
           {row.kind === 'video' && blockNote && <small className="dc-note" role="status" data-testid="blocking-note">{blockNote}</small>}
-          {row.kind === 'video' && !clips && !blockNote && <small className="dc-row-hint">影片 1 可放 Blender 白模走位</small>}
+          {row.kind === 'video' && !clips && !blockNote && <small className="dc-row-hint">影片 1 可放 Blender 白模走位或小工具匯出</small>}
         </div>
       ))}
       {libAssets && <ul className="dc-library-list" aria-label={`鏡 ${shotNo} 既有素材`} data-testid="library-list">

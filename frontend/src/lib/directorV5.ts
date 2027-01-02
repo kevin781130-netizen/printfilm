@@ -2,6 +2,7 @@
  * W4155 導演台 V5 黃金三角：獨立台詞→音訊 1/2/3、MiniMax-H3 逐鏡提示詞（防搶話、防白模材質污染、繼承上鏡尾幀）。
  * 全部是純函式。
  */
+import { stripShotTitle } from './directorAvSync.ts'
 import { canAdd, type MediaItem } from './shotMedia.ts'
 import { SCENE_GUARD, SCENE_WHITE_BG_GUARD } from './directorV10.ts'
 import { asEmotion, type Emotion } from './directorV7.ts'
@@ -48,6 +49,8 @@ export type H3ShotInput = {
   camera?: { shotSize?: ShotSize; cameraAngle?: CameraAngle; cameraMovement?: CameraMovement }
   /** W4173：鏡位跟隨影片 1（白模）時，改強調構圖、機位、運鏡嚴格跟隨 <Video 1>。 */
   followBlockout?: boolean
+  /** W4453：場景槽光影句（英文，見 directorV10.sceneDirection）；沒綁場景為 null／省略。 */
+  sceneDirection?: string | null
 }
 
 /** 依 MiniMax-H3 結構化格式把單鏡寫成提示詞，內建防搶話與防白模污染護欄。 */
@@ -56,10 +59,12 @@ export function formatH3ShotPrompt(input: H3ShotInput): string {
   const audios = input.media.filter((it) => it.kind === 'audio')
   const videos = input.media.filter((it) => it.kind === 'video')
   const pictureOf = (c: CastRef) => images.findIndex((it) => c.urls.includes(it.url)) + 1
-  const lines: string[] = [`[Shot ${input.shotNo}] ${syncCameraPrefixToScript(input.narration, {}).trim()}`]
+  // W4377：分鏡標題（「她已經知道：」）不進送引擎的提示詞，避免被畫成燒入字幕。
+  const lines: string[] = [`[Shot ${input.shotNo}] ${stripShotTitle(syncCameraPrefixToScript(input.narration, {}).trim(), input.cast.map((c) => c.name))}`]
   const cam = input.camera
   const camParts = cam ? [cam.shotSize && SHOT_DIRECTION[cam.shotSize], cam.cameraAngle && ANGLE_DIRECTION[cam.cameraAngle], cam.cameraMovement && MOVE_DIRECTION[cam.cameraMovement]].filter(Boolean) : []
   if (camParts.length) lines.push(`Camera: ${camParts.join(', ')}.`)
+  if (input.sceneDirection) lines.push(input.sceneDirection)
   images.forEach((it, i) => {
     // W4176：場景定稿空景（含光影標籤）＋防黏背景融合護欄
     if (it.origin === 'scene_auto') {

@@ -326,13 +326,14 @@ _MV_TARGET_BARS = {
 }
 _MV_CLAMP = {"slow": (3.0, 8.0), "normal": (2.0, 6.0), "fast": (1.5, 4.0)}
 _MV_ENERGY = {"intro": "low", "verse": "medium", "chorus": "high", "outro": "low"}
+# W4467：六句改英文（終審必修：最終提示詞不得含中文）；key 組合與語意不變。
 _MV_HINT = {
-    ("intro", "broll"): "前奏氛圍空鏡，緩慢推進建立主視覺色調",
-    ("outro", "broll"): "尾奏收束空鏡，淡出主視覺",
-    ("verse", "singing"): "主歌歌手對唱視角，貼合歌詞情緒",
-    ("verse", "broll"): "主歌純視覺空鏡，延伸場景敘事",
-    ("chorus", "singing"): "副歌高能對唱，節奏緊湊貼合節拍",
-    ("chorus", "broll"): "副歌高能視覺快閃，貼合節拍剪點",
+    ("intro", "broll"): "Intro ambience empty shot, slow push establishing the main visual tone",
+    ("outro", "broll"): "Outro closing empty shot, fading out the main visual",
+    ("verse", "singing"): "Verse singer duet perspective, matching the lyric emotion",
+    ("verse", "broll"): "Verse pure-visual empty shot, extending the scene narrative",
+    ("chorus", "singing"): "Chorus high-energy duet, tight rhythm locked to the beat",
+    ("chorus", "broll"): "Chorus high-energy visual flash, cuts locked to the beat",
 }
 
 
@@ -496,6 +497,40 @@ class WorkspaceIn(BaseModel):
     workspace: dict[str, Any]
 
 
+class ProjectLorasIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    imageLoras: list[LoraItem] | None = Field(default=None, max_length=64)
+    videoLoras: list[LoraItem] | None = Field(default=None, max_length=64)
+    textModel: str | None = Field(default=None, max_length=256)
+    aspectRatio: Literal["9:16", "16:9", "1:1"] | None = None
+    resolution: Literal["480p", "720p", "768p", "1080p"] | None = None
+
+
+@router.get("/lora-settings/{project_id}")
+async def get_project_loras(project_id: int, user: Any = Depends(get_current_user),
+                            db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    path = director_state.project_dir(STATIC_ROOT, project_id) / "lora_settings.json"
+    try:
+        return {"settings": json.loads(path.read_text(encoding="utf-8"))}
+    except FileNotFoundError:
+        return {"settings": None}
+
+
+@router.put("/lora-settings/{project_id}")
+async def put_project_loras(project_id: int, body: ProjectLorasIn, user: Any = Depends(get_current_user),
+                            db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await _authorize(user, db, project_id)
+    path = director_state.project_dir(STATIC_ROOT, project_id) / "lora_settings.json"
+    try:
+        previous = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        previous = {}
+    updated = {**previous, **body.model_dump(exclude_none=True)}
+    director_state.write_atomic(path, json.dumps(updated, ensure_ascii=False).encode("utf-8"))
+    return {"ok": True}
+
+
 @router.get("/workspace/{project_id}")
 async def get_workspace(project_id: int, user: Any = Depends(get_current_user),
                         db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
@@ -533,6 +568,26 @@ class GenerateCharacterIn(BaseModel):
     ref_image_url: str | None = None
 
 
+from app.services.comfy_still import ComfyStillError  # noqa: E402
+
+
+def _project_image_model(project_id: int) -> str | None:
+    """專案目前選的影像模型 id（單值或複選清單的主模型）；讀不到回 None（沿用 tela 預設）。"""
+    try:
+        from app.api.model_options import get_store
+        value = get_store().get(project_id)["selection"].get("image")
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    return value if isinstance(value, str) else None
+
+
+def _still_renderer_for(model_id: str | None):
+    from app.services import comfy_still
+    return comfy_still.make_still_renderer(model_id) if model_id in comfy_still.COMFY_STILL_MODELS else None
+
+
 @router.post("/generate-character/{project_id}")
 async def generate_character(project_id: int, body: GenerateCharacterIn,
                              user: Any = Depends(get_current_user),
@@ -553,8 +608,9 @@ async def generate_character(project_id: int, body: GenerateCharacterIn,
         await run_in_threadpool(
             tela.render_character, directory, body.role_slot, body.name, body.description,
             ref_image_path=ref_image_path,
+            still_renderer=_still_renderer_for(_project_image_model(project_id)),
         )
-    except (OSError, SyntaxError, tela.TelaRenderError) as exc:
+    except (OSError, SyntaxError, tela.TelaRenderError, ComfyStillError) as exc:
         raise HTTPException(status_code=502, detail="Character generation failed") from exc
     prefix = f"/static/generated/director/p{project_id}/role{body.role_slot}"
     return {"role_slot": body.role_slot, "name": body.name, "mode": generation_mode,
@@ -592,8 +648,9 @@ async def generate_scene(project_id: int, body: GenerateSceneIn,
         await run_in_threadpool(
             tela.render_scene, path, body.name, body.description, body.lighting, body.angle,
             ref_image_path=ref_image_path,
+            still_renderer=_still_renderer_for(_project_image_model(project_id)),
         )
-    except (OSError, SyntaxError, tela.TelaRenderError) as exc:
+    except (OSError, SyntaxError, tela.TelaRenderError, ComfyStillError) as exc:
         raise HTTPException(status_code=502, detail="Scene generation failed") from exc
     return {"scene_slot": body.scene_slot, "name": body.name, "angle": body.angle,
             "lighting": body.lighting, "mode": "i2i" if ref_image_path else "t2i",

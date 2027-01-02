@@ -4,7 +4,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { answerGpuConfirm } from './helpers/gpuConfirm.mjs'
-import { emptyScenes, scenesFromStatus, applyGeneratedScene, buildSceneGenBody, placeSceneMedia, sceneSlotsOf, SCENE_GUARD } from '../src/lib/directorV10.ts'
+import { emptyScenes, scenesFromStatus, applyGeneratedScene, buildSceneGenBody, placeSceneMedia, sceneSlotsOf, SCENE_GUARD, sceneDirection, LIGHTING_EN, LIGHTINGS } from '../src/lib/directorV10.ts'
 import { formatH3ShotPrompt } from '../src/lib/directorV5.ts'
 import { mediaToPlanRefs } from '../src/lib/shotMedia.ts'
 import { parseDirectorStatus } from '../src/lib/directorWorkflow.ts'
@@ -224,7 +224,8 @@ test('V10 分鏡選場景 1：場景圖自動放圖片列尾端（場景徽章�
     await click(h.dom, card.querySelector('[data-testid="regen-shot"]'))
     await wait()
     assert.equal(renders[0].shots[0].refs.at(-1), '/static/generated/director/p35/scene1_main.png')
-    assert.deepEqual(renders[0].shots[0].character_refs, ['/static/g/head.png'])
+    // W4377：範例鏡「賽車駛過舊街」沒有人物也沒台詞＝無人鏡，送出時不帶角色鎖臉圖（素材列仍顯示）。
+    assert.deepEqual(renders[0].shots[0].character_refs, [])
     await setValue(h.dom, sel, '0', 'change')
     await wait(50)
     assert.equal(card.querySelector('[data-testid="scene-badge"]'), null)
@@ -247,4 +248,53 @@ test('V10 自動拆鏡回 scene_slot：自動預填該鏡場景並放入場景�
     assert.equal(cards[1].querySelector('[data-testid="shot-scene"]').value, '0')
     assert.ok(cards[0].querySelector('[data-testid="scene-badge"]'))
   } finally { await h.cleanup() }
+})
+
+// ---- W4453：3 個場景槽的選取與帶入提示詞（光影不依賴場景圖是否已定稿）----
+test('sceneDirection：5 種光影都有英文句；無場景／不存在的槽／未知光影回 null；中文場景名不進提示詞', () => {
+  assert.deepEqual(Object.keys(LIGHTING_EN).sort(), [...LIGHTINGS].sort())
+  const all = emptyScenes()
+  for (const [i, l] of LIGHTINGS.entries()) {
+    const sc = [...all]; sc[0] = { ...sc[0], lighting: l, name: '便利店' }
+    const line = sceneDirection(sc, { slot: 1, reverse: false })
+    assert.equal(line, `Scene 1 lighting: ${LIGHTING_EN[l]}.`, l)
+    assert.doesNotMatch(line, /[\u3000-\u9fff]/)
+    void i
+  }
+  assert.equal(sceneDirection(all, { slot: 0, reverse: false }), null)
+  assert.equal(sceneDirection(all, undefined), null)
+  assert.equal(sceneDirection(all, { slot: 4, reverse: false }), null)
+  const odd = emptyScenes(); odd[1] = { ...odd[1], lighting: '不存在的光影' }
+  assert.equal(sceneDirection(odd, { slot: 2, reverse: false }), null)
+  const named = emptyScenes(); named[2] = { ...named[2], lighting: '自然日景', name: 'Bus stop' }
+  assert.equal(sceneDirection(named, { slot: 3, reverse: false }), 'Scene 3 lighting: natural daylight. Location: Bus stop.')
+})
+
+test('場景槽 1–3 各自綁鏡：每鏡帶入自己的場景圖（尾端）＋自己的光影句；場景未定稿也帶光影；提示詞無中文', () => {
+  const sc = emptyScenes()
+  sc[0] = { ...sc[0], name: '車內', lighting: '雨夜霓虹', main: '/static/s1.png' }
+  sc[1] = { ...sc[1], name: '公車站', lighting: '冷調夜景', main: '/static/s2.png' }
+  sc[2] = { ...sc[2], name: '黎明', lighting: '自然日景', main: '' } // 未定稿：沒有圖
+  const cast = [{ slot: 1, name: '甲', urls: ['/static/h1.png'] }]
+  const chars = [{ id: 'c1', kind: 'image', url: '/static/h1.png', origin: 'character_auto', label: '角色圖 1' }]
+  const out = {}
+  for (const slot of [1, 2, 3]) {
+    const pick = { slot, reverse: false }
+    const placed = placeSceneMedia(chars, sc, pick).items
+    const prompt = formatH3ShotPrompt({ shotNo: slot, narration: 'A quiet street.', media: placed, cast, dialogues: [], sceneDirection: sceneDirection(sc, pick) })
+    out[slot] = { urls: placed.filter((i) => i.kind === 'image').map((i) => i.url), prompt }
+  }
+  assert.deepEqual(out[1].urls, ['/static/h1.png', '/static/s1.png'])
+  assert.deepEqual(out[2].urls, ['/static/h1.png', '/static/s2.png'])
+  assert.deepEqual(out[3].urls, ['/static/h1.png'], '槽 3 未定稿＝不送圖')
+  assert.match(out[1].prompt, /Scene 1 lighting: rainy night with neon lights\./)
+  assert.match(out[2].prompt, /Scene 2 lighting: cool-toned night\./)
+  assert.match(out[3].prompt, /Scene 3 lighting: natural daylight\./)
+  for (const slot of [1, 2, 3]) {
+    assert.equal((out[slot].prompt.match(/lighting:/g) ?? []).length, 1)
+    assert.doesNotMatch(out[slot].prompt, /[\u3000-\u9fff]/)
+    assert.ok(out[slot].prompt.indexOf('Scene') > out[slot].prompt.indexOf('[Shot'))
+  }
+  const none = formatH3ShotPrompt({ shotNo: 9, narration: 'x', media: chars, cast, dialogues: [], sceneDirection: sceneDirection(sc, { slot: 0, reverse: false }) })
+  assert.doesNotMatch(none, /lighting:/)
 })

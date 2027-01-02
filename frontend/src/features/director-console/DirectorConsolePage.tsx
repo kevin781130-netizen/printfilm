@@ -34,7 +34,8 @@ import {
 import { describeSaveError, moduleSaveState, type SaveStep } from '../../lib/modelModuleSave'
 import { DEFAULT_MODEL_OVERVIEW, selectModel, toggleExtraModel, type ModelOverview } from '../../lib/modelOptions'
 import { specsEqual, type BlockingPreviewMeta } from '../../lib/blockingSpec'
-import { requestShotBlockingPreview, type BlockingStage } from '../../api/blocking'
+import { requestShotBlockingPreview, requestShotBlockingSpec, type BlockingStage } from '../../api/blocking'
+import { liveWhiteboxUrl } from '../../lib/liveWhitebox'
 import { createBatchGenerate } from '../../api/batchGenerate'
 import {
   buildBatchRequest,
@@ -965,6 +966,28 @@ export default function DirectorConsolePage() {
     }, AUTOSAVE_MS)
     return () => clearTimeout(timer)
   }, [snapshotJson, hydrated, projectId])
+  const openLiveWhitebox = async (shot: DirectorShot) => {
+    if (!projectId || hydrated !== projectId) throw new Error('請先載入專案')
+    const tab = window.open('about:blank', '_blank')
+    if (!tab) throw new Error('請允許彈出視窗，再開啟小工具')
+    tab.opener = null
+    const version = blockVersion
+    try {
+      const saved = await persistWorkspace(projectId, snapshotJson) as { workspace?: unknown } | null
+      if (!specsEqual(saved?.workspace, JSON.parse(snapshotJson))) throw new Error('工作台未成功儲存')
+      const result = await requestShotBlockingSpec(projectId, shot.id)
+      const stage = result.stages?.[0]
+      const current = await fetchDirectorWorkspace(projectId) as { workspace?: unknown } | null
+      if (projectIdRef.current !== projectId || blockVersionRef.current !== version ||
+          !specsEqual(current?.workspace, saved?.workspace) || stage?.shot_id !== shot.id) {
+        throw new Error('分鏡已變更，請重新開啟小工具')
+      }
+      tab.location.replace(liveWhiteboxUrl(result.spec, stage, shot.shot_no))
+    } catch (cause) {
+      tab.close()
+      throw cause
+    }
+  }
   const regenerateBlocking = () => {
     if (!projectId || hydrated !== projectId || blockStatus === 'loading' || !active.length) return
     const version = blockVersion
@@ -1259,7 +1282,7 @@ export default function DirectorConsolePage() {
             )}
           />
           <ShotStage
-            fetchBlocking={projectId != null ? () => fetchBlockingClips(projectId) : undefined}
+            fetchBlocking={projectId != null ? (shotNo) => fetchBlockingClips(projectId, shotNo) : undefined}
             fetchLibraryAssets={projectId != null ? () => fetchDirectorLibraryAssets() : undefined}
             pick={pickFile}
             mode={outputMode}
@@ -1372,6 +1395,7 @@ export default function DirectorConsolePage() {
             />
             <WhiteboxPreviewPanel
               shots={active}
+              onOpenLive={hydrated === projectId && projectId != null ? openLiveWhitebox : undefined}
               previewUrl={blockPreview?.url ?? null}
               previewCurrent={blockCurrent}
               stages={blockPreview?.stages ?? []}

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -56,6 +57,10 @@ class TelaRequestError(ValueError):
 
 class TelaRenderError(RuntimeError):
     """tela 出片失敗或逾時。"""
+
+
+class TelaCancelled(TelaRenderError):
+    """W4453：使用者取消批次，進行中的出片被中止（不是失敗，不留半成品）。"""
 
 
 @dataclass
@@ -303,13 +308,24 @@ class HttpTransport:
 
         self._base = base_url.rstrip("/")
         self._http = httpx.Client(timeout=timeout, trust_env=False)
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        """W4453：取消後下一次輪詢／請求即中止（tela serve 無取消 API，已送出的任務由引擎自行跑完）。"""
+        self._cancelled.set()
+
+    def _check(self) -> None:
+        if self._cancelled.is_set():
+            raise TelaCancelled("cancelled")
 
     def post(self, path: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
+        self._check()
         r = self._http.post(self._base + path, json=_to_tela_http_payload(path, body))
         r.raise_for_status()
         return r.json()
 
     def get_json(self, path: str) -> Mapping[str, Any]:
+        self._check()
         r = self._http.get(self._base + path)
         r.raise_for_status()
         return r.json()
@@ -349,7 +365,10 @@ class CliTransport:
                  tokenizer: str = CLI_DEFAULT_TOKENIZER, out_dir: str | None = None,
                  audio_merger: Callable[[Sequence[str], str], None] | None = None) -> None:
         self._exe = str(exe)
-        self._runner = runner or subprocess.run
+        self._runner = runner or self._run_cancellable
+        self._cancel_event = threading.Event()
+        self._proc: subprocess.Popen | None = None
+        self._proc_lock = threading.Lock()
         self._audio_merger = audio_merger or _merge_audio_refs
         self._steps = int(steps)
         self._models = str(models)
@@ -359,9 +378,40 @@ class CliTransport:
         self._files: dict[str, str] = {}
         self._lock = threading.Lock()
 
+    def _run_cancellable(self, cmd: Sequence[str], **_kwargs: Any) -> Any:
+        """subprocess.run 的可取消版：把子行程記下來，cancel() 可中止它；輸出照舊擷取。"""
+        proc = subprocess.Popen(list(cmd), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with self._proc_lock:
+            self._proc = proc
+            if self._cancel_event.is_set():
+                proc.kill()
+        try:
+            out, err = proc.communicate()
+        finally:
+            with self._proc_lock:
+                self._proc = None
+        return SimpleNamespace(returncode=proc.returncode, stdout=out, stderr=err)
+
+    def cancel(self) -> None:
+        """W4453：取消後不再接受新出片，並中止進行中的 tela 子行程。可重複呼叫。"""
+        self._cancel_event.set()
+        with self._proc_lock:
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+
+            def _force() -> None:
+                try:
+                    proc.wait(3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            threading.Thread(target=_force, daemon=True).start()
+
     def post(self, path: str, body: Mapping[str, Any]) -> Mapping[str, Any]:
         if path != "/v1/videos":
             raise TelaRenderError(f"CliTransport 不支援 {path}（CLI 模式無 inpaint）")
+        if self._cancel_event.is_set():
+            raise TelaCancelled("cancelled")
         prompt = str(body.get("prompt") or "").strip()
         if not prompt:
             raise TelaRenderError("prompt required")
@@ -395,6 +445,12 @@ class CliTransport:
                 if audios:
                     cmd += ["--ref", audios[0], "--audio", audios[0]]
                 p = self._runner(cmd, capture_output=True)
+            if self._cancel_event.is_set():
+                try:
+                    os.remove(out)
+                except OSError:
+                    pass
+                raise TelaCancelled("cancelled")
             rc = int(getattr(p, "returncode", 1))
             size = os.path.getsize(out) if os.path.isfile(out) else 0
         if rc != 0 or size < MIN_VIDEO_BYTES:
@@ -523,9 +579,13 @@ def _still_cli_args(negative: str, steps: int) -> list[str]:
 
 def render_character(directory: Path, role_slot: int, name: str, description: str,
                      *, ref_image_path: str | None = None, steps: int = CLI_DEFAULT_STEPS,
-                     runner: Callable[[list[str]], None] | None = None) -> None:
+                     runner: Callable[[list[str]], None] | None = None,
+                     still_renderer: Callable[[str, tuple[int, int], Path], None] | None = None) -> None:
     from PIL import Image
 
+    # W4355：still_renderer（ComfyUI/FineView）只做文生圖；有參考圖時不可默默換模型。
+    if still_renderer and ref_image_path:
+        raise TelaRenderError("Selected image model does not support reference images")
     run = runner or _run_character_cli
     common = _still_cli_args(NO_SUBTITLES_NEGATIVE, steps)
     directory.mkdir(parents=True, exist_ok=True)
@@ -545,7 +605,10 @@ def render_character(directory: Path, role_slot: int, name: str, description: st
              "as the reference, facing forward with the face clearly visible.", [*identity_refs, "--ref", str(sheet)]),
         ]
         for path, size, prompt, refs in renders:
-            run([*common, "--size", f"{size[0]}x{size[1]}", "--prompt", prompt, *refs, "-o", str(path)])
+            if still_renderer:
+                still_renderer(prompt, size, path)
+            else:
+                run([*common, "--size", f"{size[0]}x{size[1]}", "--prompt", prompt, *refs, "-o", str(path)])
             with Image.open(path) as image:
                 if image.format != "PNG" or image.size != size:
                     raise TelaRenderError("Unexpected character image format or dimensions")
@@ -558,9 +621,12 @@ def render_character(directory: Path, role_slot: int, name: str, description: st
 
 def render_scene(path: Path, name: str, description: str, lighting: str, angle: str,
                  *, ref_image_path: str | None = None, steps: int = CLI_DEFAULT_STEPS,
-                 runner: Callable[[list[str]], None] | None = None) -> None:
+                 runner: Callable[[list[str]], None] | None = None,
+                 still_renderer: Callable[[str, tuple[int, int], Path], None] | None = None) -> None:
     from PIL import Image
 
+    if still_renderer and ref_image_path:
+        raise TelaRenderError("Selected image model does not support reference images")
     run = runner or _run_character_cli
     negative = "person, people, human, crowd, subtitles, captions, text, watermark"
     view = "main establishing view" if angle == "main" else "reverse view of the same location"
@@ -570,7 +636,10 @@ def render_scene(path: Path, name: str, description: str, lighting: str, angle: 
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".scene_", dir=path.parent) as staging:
         output = Path(staging) / path.name
-        run([*_still_cli_args(negative, steps), "--size", "1536x1024", "--prompt", prompt, *refs, "-o", str(output)])
+        if still_renderer:
+            still_renderer(prompt, (1536, 1024), output)
+        else:
+            run([*_still_cli_args(negative, steps), "--size", "1536x1024", "--prompt", prompt, *refs, "-o", str(output)])
         with Image.open(output) as image:
             if image.format != "PNG" or image.size != (1536, 1024):
                 raise TelaRenderError("Unexpected scene image format or dimensions")

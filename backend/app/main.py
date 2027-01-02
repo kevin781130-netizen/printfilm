@@ -16,6 +16,7 @@ from app.api import director_absorb, director_workflow
 from app.director_core import wiring  # noqa: F401  # 匯入即安裝接線（api._default）
 from app.api.admin import router as admin_router
 from app.api.drama import router as drama_router
+from app.api.free_resources import router as free_resources_router
 from app.printfilm_studio.canvas.routes import router as printfilm_studio_canvas_router
 from app.printfilm_studio.model_library_routes import router as printfilm_studio_model_library_router
 from app.printfilm_studio.agent.routes import router as printfilm_studio_agent_router
@@ -189,6 +190,7 @@ app.mount("/static", _private_media.GuardedStaticFiles(directory=str(static_dir)
 app.include_router(auth.router, prefix="/api")
 from app.api import media_ref as _media_ref
 app.include_router(_media_ref.router, prefix="/api")
+app.include_router(free_resources_router, prefix="/api")
 app.include_router(capabilities.router, prefix="/api")
 app.include_router(templates.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")

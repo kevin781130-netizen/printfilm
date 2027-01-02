@@ -11,6 +11,11 @@ export type SceneAngle = 'main' | 'reverse'
 export type ShotScene = { slot: 0 | SceneSlotNo; reverse: boolean }
 
 export const LIGHTINGS = ['自然日景', '雨夜霓虹', '黃昏暖光', '室內暖燈', '冷調夜景'] as const
+/** W4453：光影預設的英文句——送引擎的提示詞一律英文（中文指令會被引擎當台詞念出）。 */
+export const LIGHTING_EN: Record<(typeof LIGHTINGS)[number], string> = {
+  自然日景: 'natural daylight', 雨夜霓虹: 'rainy night with neon lights', 黃昏暖光: 'warm dusk light',
+  室內暖燈: 'warm indoor lamp light', 冷調夜景: 'cool-toned night',
+}
 export const SCENE_ANGLES: { id: SceneAngle; label: string }[] = [{ id: 'main', label: '主景空景' }, { id: 'reverse', label: '反打次要角' }]
 export const SCENE_GUARD = 'Match the environment and lighting, including rim light, contact shadows, and shallow depth of field.'
 /** W4195：防白底護欄——有場景定稿圖時，近景／特寫仍須保留場景環境背景與光影，根治掉回灰白素底。 */
@@ -73,6 +78,15 @@ export function placeSceneMedia(items: readonly MediaItem[], scenes: readonly Sc
   const add: MediaItem[] = urls.slice(0, room).map((url, i) => ({ id: `scene-${scene.slot}-${i ? 'reverse' : 'main'}`, kind: 'image', url, origin: 'scene_auto', label: i ? `${label}・反打角` : label }))
   const images = rest.filter((it) => it.kind === 'image')
   return { items: [...images, ...add, ...rest.filter((it) => it.kind !== 'image')], dropped: urls.length - add.length }
+}
+
+/** W4453：分鏡綁了場景槽就把該場景的光影（與純英文地點名）寫進提示詞，不依賴場景圖是否已定稿；無綁定／未知光影回 null。 */
+export function sceneDirection(scenes: readonly SceneSlot[], pick: ShotScene | undefined): string | null {
+  const scene = pick && pick.slot ? scenes[pick.slot - 1] : undefined
+  const light = scene ? (LIGHTING_EN as Record<string, string>)[scene.lighting] : undefined
+  if (!scene || !light) return null
+  const place = /^[\x20-\x7e]+$/.test(scene.name.trim()) && scene.name.trim() ? ` Location: ${scene.name.trim()}.` : ''
+  return `Scene ${scene.slot} lighting: ${light}.${place}`
 }
 
 /** 同一份素材重放後是否不變（避免 effect 迴圈）。 */

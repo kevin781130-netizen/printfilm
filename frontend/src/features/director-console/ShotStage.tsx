@@ -1,3 +1,4 @@
+import { buildStoryboardMarkdown } from '../../lib/storyboardMarkdown'
 import type { PickDirectorFile } from './LocalFile'
 import type { BlockingClip } from '../../lib/directorV12'
 import type { SceneSlot, ShotScene } from '../../lib/directorV10'
@@ -21,7 +22,7 @@ type GrammarPatch = Partial<Pick<DirectorShot, 'shotSize' | 'cameraAngle' | 'cam
 
 type Props = {
   /** W4184：影片列「帶入白模」讀取本專案白模產物。 */
-  fetchBlocking?: () => Promise<BlockingClip[]>
+  fetchBlocking?: (shotNo: number) => Promise<BlockingClip[]>
   /** W4176：每鏡綁定場景（0＝無場景）與可用場景（有主景才可選）。 */
   sceneOf?: (id: string) => ShotScene
   scenes?: readonly SceneSlot[]
@@ -100,6 +101,22 @@ export default function ShotStage({ fetchBlocking, sceneOf, scenes, onScene, sho
         <h2>分鏡主舞台</h2>
         <p>腳本只寫劇情；鏡位、台詞情緒與護欄在出片時自動組進 H3 提示詞。</p>
       </div>
+        {mode === 'short_drama' && (
+          <button type="button" className="pf-btn pf-btn-ghost" disabled={!shots.some((shot) => shot.selected)} onClick={() => {
+            const markdown = buildStoryboardMarkdown(shots, (shot) => ({
+              scene: sceneOf?.(shot.id),
+              dialogue: dialogues[shot.id] ?? [],
+              media: media[shot.id] ?? [],
+              prompt: promptFor?.(shot),
+            }))
+            const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
+            const link = document.createElement('a')
+            link.href = url
+            link.download = 'VIDEO.md'
+            link.click()
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+          }}>下載分鏡 VIDEO.md</button>
+        )}
       <ol className="dc-shot-grid">
         {shots.map((shot) => (
           <li key={shot.id} className={shot.selected ? 'dc-shot-card' : 'dc-shot-card is-off'} data-testid="shot-card" data-shot-id={shot.id}>

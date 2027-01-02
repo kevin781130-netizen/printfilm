@@ -194,3 +194,16 @@ async def test_api_draft_then_confirmed_compile_and_failures_never_render(monkey
             assert response.status_code == 409
             assert response.json()["detail"]["code"] == "DIRECTOR_PLAN_STALE"
         assert len(calls) == 1
+
+
+def test_rationale_is_grounded_no_placeholder():
+    # W4634 ④/F1：rationale 不得带占位符「?」，且必須引用證據原文（RED：占位時期失敗）
+    ws = workspace()
+    plan = draft_director_plan(ws)
+    all_quotes = [ev["quote"] for ev in ws["director_source"]["evidence"].values()]
+    assert len(all_quotes) == 3
+    for shot in plan.plan.shots:
+        text = shot.rationale.text
+        assert "?" not in text, f"placeholder survived in rationale: {text!r}"
+        assert any(q in text for q in all_quotes), f"rationale lacks quoted evidence: {text!r}"
+        assert len(text) >= 8

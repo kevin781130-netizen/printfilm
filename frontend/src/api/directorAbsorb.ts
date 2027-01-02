@@ -45,6 +45,12 @@ export async function startBatchRender(projectId: number, body: unknown): Promis
   if (!r) throw shape()
   return r
 }
+/** W4453：取消批次（排隊中立即取消；進行中中止引擎、保留已完成鏡頭）。已結束的批次原樣回傳。 */
+export async function cancelBatchRender(jobId: string): Promise<BatchJob> {
+  const r = parseBatchJob(await request<unknown>(`/api/director-workflow/batch-cancel/${encodeURIComponent(jobId)}`, { method: 'POST' }))
+  if (!r) throw shape()
+  return r
+}
 export async function fetchBatchStatus(jobId: string): Promise<BatchJob> {
   const r = parseBatchJob(await request<unknown>(`/api/director-workflow/batch-status/${encodeURIComponent(jobId)}`))
   if (!r) throw shape()
@@ -69,8 +75,9 @@ export async function exportMaster(projectId: number): Promise<ExportMaster> {
   return r
 }
 
-export async function fetchBlockingClips(projectId: number): Promise<BlockingClip[]> {
-  return parseBlockingClips(await request<unknown>(`/api/director-workflow/blocking-clips/${pid(projectId)}`))
+export async function fetchBlockingClips(projectId: number, shotNo?: number): Promise<BlockingClip[]> {
+  const query = shotNo == null ? '' : `?shot_no=${encodeURIComponent(String(shotNo))}`
+  return parseBlockingClips(await request<unknown>(`/api/director-workflow/blocking-clips/${pid(projectId)}${query}`))
 }
 
 

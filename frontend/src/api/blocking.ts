@@ -40,6 +40,12 @@ export type BlockingStage = {
   shot_size: string; lens_mm: number; characters: string[]; focus: string | null
 }
 
+export async function requestShotBlockingSpec(projectId: number, shotId: string) {
+  return request<{ spec: BlockingSpec; stages: BlockingStage[] }>(
+    `${base(projectId)}/from-shots`, { method: 'POST', body: JSON.stringify({ shot_ids: [shotId], preview: false }) },
+  )
+}
+
 export async function requestShotBlockingPreview(projectId: number, shotIds: string[]) {
   const result = await request<{ spec?: BlockingSpec; stages?: BlockingStage[]; preview?: unknown }>(
     `${base(projectId)}/from-shots`, { method: 'POST', body: JSON.stringify({ shot_ids: shotIds, preview: true }) },

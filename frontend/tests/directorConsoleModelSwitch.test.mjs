@@ -35,6 +35,7 @@ test('late model-selection response from the previous project is discarded after
   globalThis.fetch = async (url, init) => {
     const u = String(url)
     const method = (init?.method ?? 'GET').toUpperCase()
+    if (/\/lora-settings\//.test(u)) return json({ settings: null })
     if (/\/api\/projects\/1\/model-options$/.test(u)) return json(overview(0, null))
     if (/\/api\/projects\/2\/model-options$/.test(u)) return json(overview(5, 'minimax-h3-ref2va'))
     if (/\/api\/projects\/1\/model-selection$/.test(u) && method === 'PUT') {
@@ -87,6 +88,8 @@ test('late model-selection response from the previous project is discarded after
     const video = () => doc.querySelector('select[data-capability="video"]')
     video().value = 'minimax-h3-fl2va'
     await act(async () => video().dispatchEvent(new dom.window.Event('change', { bubbles: true })))
+    assert.equal(puts.length, 0, 'W4363：切換只是草稿，未按儲存不送 PUT')
+    await act(async () => doc.querySelector('[data-testid="save-model-video"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })))
     assert.equal(puts.length, 1, 'PUT for project 1 must be in flight')
     assert.equal(doc.querySelector('[data-model-status]').getAttribute('data-model-status'), 'saving')
 

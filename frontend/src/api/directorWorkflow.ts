@@ -28,7 +28,9 @@ export type DirectorPlanResult = {
 export async function planDirectorShots(body: DirectorPlanRequest): Promise<DirectorPlanResult> {
   const send = (payload: DirectorPlanRequest) => request<DirectorPlanResult>('/api/director-workflow/plan', { method: 'POST', body: JSON.stringify(payload) })
   // 舊後端不認得 shot_size／emotions 或 no_subtitles／audio_mode／loras（422）：逐段拿掉重試，其餘錯誤照常拋出。
-  return withFallback([body, withoutV7Fields(body), withoutNewFields(body)], (p) => send(p as DirectorPlanRequest))
+  const variants = body.shots.some((shot) => shot.loras?.length)
+    ? [body, withoutV7Fields(body)] : [body, withoutV7Fields(body), withoutNewFields(body)]
+  return withFallback(variants, (p) => send(p as DirectorPlanRequest))
 }
 
 import { parseDirectorStatus, type DirectorStatus } from '../lib/directorWorkflow'
@@ -115,7 +117,9 @@ export async function renderDirectorShots(body: RenderRequest): Promise<unknown>
   const send = (payload: unknown) => request('/api/director-workflow/render', { method: 'POST', body: JSON.stringify(payload) })
   // 422 降級：先拿掉鏡位與情緒（prompt 已含），再拿掉 loras；prompt 與 seed 一律保留。
   const noLoras = { ...withoutV7Fields(body), shots: withoutV7Fields(body).shots.map(({ loras: _l, ...s }) => { void _l; return s }) }
-  return withFallback([body, withoutV7Fields(body), noLoras], send)
+  const variants = body.shots.some((shot) => shot.loras?.length)
+    ? [body, withoutV7Fields(body)] : [body, withoutV7Fields(body), noLoras]
+  return withFallback(variants, send)
 }
 
 /** 試聽：回傳音訊 blob；後端沒有此端點時拋錯，由呼叫端降級。 */
@@ -199,4 +203,16 @@ export function uploadDirectorSkill(file: File): Promise<unknown> {
 /** W4191：該 TTS 引擎支援的聲線（後端 W4190）。回原始 JSON，由 parseVoiceList 驗格式。 */
 export function fetchTtsVoices(engine: string, signal?: AbortSignal): Promise<unknown> {
   return request(`/api/director-workflow/tts-voices?engine=${encodeURIComponent(engine)}`, { signal })
+}
+
+
+export type ProjectLoras = Partial<Pick<import('../lib/directorV6').DirectorSettings, 'imageLoras' | 'videoLoras' | 'textModel' | 'aspectRatio' | 'resolution'>>
+
+export async function fetchProjectLoras(projectId: number): Promise<ProjectLoras | null> {
+  const result = await request<{ settings: ProjectLoras | null }>(`/api/director-workflow/lora-settings/${projectId}`)
+  return result.settings
+}
+
+export function saveProjectLoras(projectId: number, settings: ProjectLoras): Promise<unknown> {
+  return request(`/api/director-workflow/lora-settings/${projectId}`, { method: 'PUT', body: JSON.stringify(settings) })
 }

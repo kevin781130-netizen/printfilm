@@ -5,6 +5,7 @@ import { listStudioEngines, renderWithStudioEngine } from '../api/tools'
 import { buildCodeVideoHandoff, canRenderCodeVideo, EXAMPLE_SEGMENTS, formatTimecode, makeCodeVideoPreview, moveSegment, segmentStarts } from '../lib/codeVideoWorkbench'
 import type { CodeVideoEngine, CodeVideoVisual, ScienceSegment } from '../lib/codeVideoWorkbench'
 import CodeVideoShotsPanel from '../features/code-video/CodeVideoShotsPanel'
+import FreeResourcesPanel from '../features/code-video/FreeResourcesPanel'
 import './codeVideo.css'
 
 const engineNames = { remotion: 'Remotion', motion_canvas: 'Motion Canvas' }
@@ -244,5 +245,6 @@ export default function CodeVideoPage() {
     </section>}
     {/* W4371：逐鏡精修（僅 Remotion）：點鏡→靜幀→改時間點／相機→只重算該鏡→重新串接。 */}
     {engine === 'remotion' && <CodeVideoShotsPanel topic={topic} segments={segments} />}
+    <FreeResourcesPanel />
   </main>
 }

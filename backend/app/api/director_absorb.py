@@ -110,26 +110,53 @@ async def mv_analyze(body: MvAnalyzeIn, user: Any = Depends(get_current_user)):
         raise HTTPException(400, "Audio duration could not be read") from exc
 
 
+_batch_transports: dict[str, Any] = {}
+
+
+def _engine_unavailable(exc: BaseException) -> bool:
+    import httpx
+
+    return isinstance(exc, (httpx.TransportError, ConnectionError, FileNotFoundError, PermissionError))
+
+
 def _run_batch(job_id, root, project_id, plans, transport):
     with _batch_lock:
         job = _batch_jobs[job_id][2]
+        if job["status"] == "cancelled":  # W4453：排隊時就被取消，永不開跑
+            _batch_transports.pop(job_id, None)
+            return
         job["status"] = "running"
     try:
         for plan in plans:
             with _batch_lock:
+                if job["cancel_requested"]:
+                    break
                 job["current_shot"] = plan.shot_no
             data = tela.render_shot(transport, plan)
             url = director_state.save_shot(root, project_id, plan.shot_no, data)
             with _batch_lock:
                 job["results"].append({"shot_no": plan.shot_no, "url": url})
                 job["completed"] += 1
-    except Exception:
-        logger.exception("Director batch %s failed", job_id)
+    except Exception as exc:
         with _batch_lock:
-            job.update(status="failed", error=f"Shot {job['current_shot']} failed")
+            cancelled = job["cancel_requested"] and isinstance(exc, tela.TelaCancelled)
+        if cancelled:
+            with _batch_lock:
+                job.update(status="cancelled", current_shot=None)
+        else:
+            logger.exception("Director batch %s failed", job_id)
+            with _batch_lock:
+                job.update(status="failed", error=f"Shot {job['current_shot']} failed",
+                           error_code="engine_unavailable" if _engine_unavailable(exc) else "render_failed")
     else:
         with _batch_lock:
-            job.update(status="done", current_shot=None)
+            if job["cancel_requested"]:
+                job.update(status="cancelled", current_shot=None)
+            else:
+                job.update(status="done", current_shot=None)
+    finally:
+        with _batch_lock:
+            _batch_transports.pop(job_id, None)
 
 
 @router.post("/batch-render/{project_id}", status_code=202)
@@ -147,16 +174,49 @@ async def batch_render(project_id: int, body: workflow.PlanIn, user: Any = Depen
     root = STATIC_ROOT.resolve()
     job_id = uuid.uuid4().hex
     queued = {"job_id": job_id, "status": "queued", "total": len(plans), "completed": 0,
-              "current_shot": None, "results": [], "error": None}
+              "current_shot": None, "results": [], "error": None, "error_code": None,
+              "cancel_requested": False}
     with _batch_lock:
         if sum(row[2]["status"] in ("queued", "running") for row in _batch_jobs.values()) >= 8:
             raise HTTPException(429, "Batch queue is full")
         if len(_batch_jobs) >= 128:
-            oldest = next(key for key, row in _batch_jobs.items() if row[2]["status"] in ("done", "failed"))
+            oldest = next(key for key, row in _batch_jobs.items() if row[2]["status"] in ("done", "failed", "cancelled"))
             del _batch_jobs[oldest]
         _batch_jobs[job_id] = (user.id, project_id, deepcopy(queued))
+        _batch_transports[job_id] = transport
         _batch_worker.submit(_run_batch, job_id, root, project_id, plans, transport)
     return queued
+
+
+@router.post("/batch-cancel/{job_id}")
+async def batch_cancel(job_id: str, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """W4453：取消批次。排隊中＝立即 cancelled；進行中＝標記取消、中止引擎子行程，目前鏡不入庫、已完成的鏡頭保留、
+    後續鏡頭不再開跑；已結束的批次原樣回傳（冪等）。
+    限制（W4469 補揭露）：HTTP/tela-serve 模式引擎端無取消 API，已送出的那一鏡仍會跑完（取消只影響後續鏡與輪詢中止）；
+    只有 CLI 模式會殺 tela 子行程。"""
+    with _batch_lock:
+        row = _batch_jobs.get(job_id)
+        if row is None or row[0] != user.id:
+            raise HTTPException(404, "Batch job not found")
+        project_id = row[1]
+    await workflow._authorize(user, db, project_id)
+    transport = None
+    with _batch_lock:
+        job = row[2]
+        if job["status"] in ("queued", "running"):
+            job["cancel_requested"] = True
+            if job["status"] == "queued":
+                job.update(status="cancelled", current_shot=None)
+            else:
+                transport = _batch_transports.get(job_id)
+        snapshot = deepcopy(job)
+    cancel = getattr(transport, "cancel", None)
+    if callable(cancel):
+        try:
+            await run_in_threadpool(cancel)
+        except Exception:  # 取消只是盡力中止；旗標已設，批次會在目前鏡結束後停止
+            logger.exception("Director batch %s transport cancel failed", job_id)
+    return snapshot
 
 
 @router.get("/batch-status/{job_id}")
@@ -240,10 +300,10 @@ async def export_master(project_id: int, user: Any = Depends(get_current_user), 
 
 
 @router.get("/blocking-clips/{project_id}")
-async def blocking_clips(project_id: int, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def blocking_clips(project_id: int, user: Any = Depends(get_current_user), db: AsyncSession = Depends(get_db), shot_no: int | None = None):
     await workflow._authorize(user, db, project_id)
     source = blocking.get_service().project_root(project_id)
-    return await run_in_threadpool(media.blocking_clips, STATIC_ROOT.resolve(), project_id, source)
+    return await run_in_threadpool(media.blocking_clips, STATIC_ROOT.resolve(), project_id, source, shot_no)
 
 
 

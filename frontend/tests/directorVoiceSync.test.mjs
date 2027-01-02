@@ -129,6 +129,7 @@ test('頁面：模型頁選 Edge-TTS → 呼叫 tts-voices?engine=edge_tts，角
   const h = await harness(status(async (url, init) => {
     if (url.includes('/model-selection')) { selected = ['edge_tts']; return Response.json(modelBody(selected)) }
     if (url.includes('/model-options')) return Response.json(modelBody(selected))
+    if (url.includes('/lora-settings/')) return Response.json({ settings: null })
     if (url.includes('/tts-voices')) { asked.push(url); return new URL(url, 'http://x').searchParams.get('engine') === 'edge_tts' ? Response.json(EDGE_BACKEND) : new Response('{}', { status: 404 }) }
     return new Response('{}', { status: 404 })
   }))
@@ -142,6 +143,7 @@ test('頁面：模型頁選 Edge-TTS → 呼叫 tts-voices?engine=edge_tts，角
     await click(h.dom, document.querySelector('[data-testid="view-models"]'))
     await wait(100)
     await setValue(h.dom, document.querySelector('select[data-capability="tts"]'), 'edge_tts', 'change')
+    await click(h.dom, document.querySelector('[data-testid="save-model-tts"]'))  // W4363：模組需明確儲存
     await wait(150)
     await click(h.dom, document.querySelector('[data-testid="view-drama"]'))
     await wait(200)

@@ -15,6 +15,9 @@ type Props = {
   batchBusy?: boolean
   batchNote?: string | null
   batchError?: boolean
+  /** W4453：批次取消（進行中才顯示；取消已送出後停用避免重複點）。 */
+  onBatchCancel?: () => void
+  batchCancelling?: boolean
   assembleStatus: 'idle' | 'loading' | 'failed' | 'done'
   /** W4241：卡點組裝降級等簡短提示（組裝成片旁）。 */
   assembleNote?: string | null
@@ -50,6 +53,7 @@ export default function GlobalBar(p: Props) {
           {p.confirmLabel && <span className={p.confirmComplete ? 'dc-confirm-progress is-ok' : 'dc-confirm-progress'} data-testid="confirm-progress" title={p.confirmComplete ? '全部鏡頭已確認，可以組裝' : '建議逐鏡確認後再組裝'}>{p.confirmLabel}</span>}
           {p.batchNote && <span className={p.batchError ? 'dc-batch-note is-error' : 'dc-batch-note'} role="status" data-testid="batch-note">{p.batchNote}</span>}
           {p.assembleNote && <span className="dc-batch-note" role="status" data-testid="assemble-note">{p.assembleNote}</span>}
+          {p.batchBusy && p.onBatchCancel && <button type="button" className="pf-btn pf-btn-ghost" onClick={p.onBatchCancel} disabled={p.batchCancelling} data-testid="batch-cancel"><X size={16} aria-hidden /> {p.batchCancelling ? '取消中…' : '取消批次'}</button>}
           {p.onBatch && <button type="button" className="pf-btn pf-btn-ghost" onClick={p.onBatch} disabled={p.batchBusy} data-testid="batch-render"><Layers size={16} aria-hidden /> {p.batchBusy ? '批次出片中…' : '背景批次出片'}</button>}
           <button type="button" className="pf-btn pf-btn-lime" onClick={p.onAssemble} disabled={!p.canAssemble || p.assembleStatus === 'loading'} data-testid="assemble"><Film size={16} aria-hidden /> {p.assembleStatus === 'loading' ? '組裝中…' : '組裝成片'}</button>
           <button type="button" className="pf-btn pf-btn-ghost" aria-expanded={p.expanded} onClick={p.onToggleExpanded} data-testid="bar-toggle">

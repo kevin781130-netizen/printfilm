@@ -217,7 +217,7 @@ test('W4219 ②：守住 9 張圖片上限與 12 合計上限（滿額時給提�
 
 // ───────── W4223 ③：畫幅×解析度→引擎 size 實送每鏡 ─────────
 
-test('W4223 ③：engineSizeFor 九種組合＋768p 就近取 720p 層＋非法值回 9:16/480p', async () => {
+test('W4223 ③：engineSizeFor 九種組合＋768p 獨立層＋非法值回 9:16/480p', async () => {
   const h = await harness()
   try {
     const wf = await h.server.ssrLoadModule('/src/lib/directorWorkflow.ts')
@@ -230,7 +230,9 @@ test('W4223 ③：engineSizeFor 九種組合＋768p 就近取 720p 層＋非法�
     assert.equal(wf.engineSizeFor('1:1', '480p'), '512x512')
     assert.equal(wf.engineSizeFor('1:1', '720p'), '768x768')
     assert.equal(wf.engineSizeFor('1:1', '1080p'), '1024x1024')
-    assert.equal(wf.engineSizeFor('9:16', '768p'), '576x1024', '768p 就近取 720p 層')
+    assert.equal(wf.engineSizeFor('9:16', '768p'), '768x1376', 'W4379：768p 獨立一層，不再退成 576x1024')
+    assert.equal(wf.engineSizeFor('16:9', '768p'), '1376x768')
+    assert.equal(wf.engineSizeFor('1:1', '768p'), '768x768')
     assert.equal(wf.engineSizeFor('4:3', '9k'), '480x832', '非法畫幅與解析度回預設層')
     assert.equal(wf.engineSizeFor(undefined, undefined), '480x832')
   } finally { await h.cleanup() }

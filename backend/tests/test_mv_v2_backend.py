@@ -542,3 +542,16 @@ def test_assemble_endpoint_music_only_requires_music_url_and_durations(monkeypat
     # music_only 缺 shot_durations → 400（不得產出無聲片）
     assert client.post("/api/director-workflow/assemble", json={
         **base, "audio_mode": "music_only", "music_url": "/static/song.wav"}).status_code == 400
+
+
+def test_mv_hint_all_english_w4467():
+    """W4467 終審必修：_MV_HINT 六句全英文，CJK 數為 0（最終提示詞不得含中文）。"""
+    import re
+    cjk = re.compile(r"[\u3400-\u9fff]")
+    assert len(dw._MV_HINT) == 6, "六句 key 組合必須保留"
+    expected_keys = {("intro", "broll"), ("outro", "broll"), ("verse", "singing"),
+                     ("verse", "broll"), ("chorus", "singing"), ("chorus", "broll")}
+    assert set(dw._MV_HINT.keys()) == expected_keys, "key 組合不變"
+    for key, hint in dw._MV_HINT.items():
+        assert hint.strip(), f"{key} 不可空"
+        assert cjk.search(hint) is None, f"{key} 含中文：{hint}"

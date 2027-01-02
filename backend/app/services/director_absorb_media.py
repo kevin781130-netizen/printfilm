@@ -20,6 +20,27 @@ from app.services.blocking.runner import VIDEO_NAME
 _EXPORT_LOCK = threading.Lock()
 _BLOCKING_LOCK = threading.Lock()
 _MAX_BLOCKING_IMPORTS = 64
+_LIVE_WHITEBOX_EXPORTS = Path("D:/AI/tmp/L2_LIVE_PLAY/exports")
+_LIVE_WHITEBOX_NAME = re.compile(r"wbox_shot([1-9][0-9]*)_[0-9A-Za-z_-]+\.mp4")
+
+
+def _publish_live_clips(folder: Path, shot_no: int) -> None:
+    # Slice 2 writes wbox_shot<N>_<timestamp>.mp4 after encoding completes.
+    for path in sorted(_LIVE_WHITEBOX_EXPORTS.glob(f"wbox_shot{shot_no}_*.mp4"), reverse=True)[:_MAX_BLOCKING_IMPORTS]:
+        target = folder / path.name
+        if not _LIVE_WHITEBOX_NAME.fullmatch(path.name) or target.exists() or path.is_symlink():
+            continue
+        try:
+            if not path.is_file() or not path.stat().st_size or path.resolve().parent != _LIVE_WHITEBOX_EXPORTS.resolve():
+                continue
+            folder.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".blocking_", dir=folder) as staging:
+                copy = Path(staging) / target.name
+                shutil.copyfile(path, copy)
+                copy.replace(target)
+        except OSError:
+            # An unavailable local export must not hide Blender clips.
+            continue
 
 
 class MediaUnavailable(RuntimeError):
@@ -268,7 +289,7 @@ def _extract_end_frame(master: Path, staging: Path, frame_count: int) -> Path:
     return target
 
 
-def blocking_clips(root: Path, project_id: int, source: Path):
+def blocking_clips(root: Path, project_id: int, source: Path, shot_no: int | None = None):
     folder = state.project_dir(root, project_id) / "blocking"
     if not folder.resolve().is_relative_to(root):
         raise ValueError("Blocking folder escapes static root")
@@ -289,8 +310,13 @@ def blocking_clips(root: Path, project_id: int, source: Path):
                 shutil.copyfile(path, copy)
                 copy.replace(target)
             published += 1
+        if shot_no is not None:
+            _publish_live_clips(folder, shot_no)
     return [
         {"name": path.name, "url": state.static_url(project_id, "blocking", quote(path.name, safe=""))}
         for path in sorted(folder.glob("*.mp4"))
         if path.is_file() and path.resolve().is_relative_to(folder.resolve())
+        and (not path.name.startswith("wbox_shot") or
+             (shot_no is not None and path.name.startswith(f"wbox_shot{shot_no}_")
+              and _LIVE_WHITEBOX_NAME.fullmatch(path.name)))
     ]

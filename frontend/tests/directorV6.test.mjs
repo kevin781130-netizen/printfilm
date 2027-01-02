@@ -230,10 +230,11 @@ test('V6 單鏡重生成：送 H3 prompt（含鏡位）＋鎖定 seed＋影片 l
   const h = await harness(status((url, init) => {
     calls.push([url, init?.body])
     if (url.includes('/director-workflow/render')) return Response.json({ results: [] })
+    // W4361：影片 LoRA 以專案已儲存設定（後端回讀）派發，不再直接取 localStorage。
+    if (url.includes('/director-workflow/lora-settings/35')) return Response.json({ settings: { imageLoras: [], videoLoras: [{ name: 'film_grain', weight: 0.6 }] } })
     return new Response('{}', { status: 404 })
   }))
   try {
-    localStorage.setItem('pf-director-settings:35', JSON.stringify({ videoLoras: [{ name: 'film_grain', weight: 0.6 }] }))
     answerGpuConfirm(h.dom, () => true)
     await mountPage(h)
     const card = document.querySelector('[data-testid="shot-card"]')

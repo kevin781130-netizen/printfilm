@@ -48,11 +48,12 @@ async function mountPage(h, view = 'mv') {
 }
 
 // ── mock 資料 ──
+// W4467：mock 提示詞同步後端英文 _MV_HINT（最終提示詞不得含中文）。
 const MV_SHOTS = [
-  { shot_no: 1, start_s: 0, end_s: 4, duration_s: 4, section: 'intro', energy: 'low', shot_type: 'broll', prompt_hint: '前奏氛圍空鏡' },
-  { shot_no: 2, start_s: 4, end_s: 8, duration_s: 4, section: 'verse', energy: 'medium', shot_type: 'singing', prompt_hint: '主歌歌手對唱' },
-  { shot_no: 3, start_s: 8, end_s: 12, duration_s: 4, section: 'chorus', energy: 'high', shot_type: 'singing', prompt_hint: '副歌高能對唱' },
-  { shot_no: 4, start_s: 12, end_s: 16, duration_s: 4, section: 'outro', energy: 'low', shot_type: 'broll', prompt_hint: '尾奏收束空鏡' },
+  { shot_no: 1, start_s: 0, end_s: 4, duration_s: 4, section: 'intro', energy: 'low', shot_type: 'broll', prompt_hint: 'Intro ambience empty shot, slow push establishing the main visual tone' },
+  { shot_no: 2, start_s: 4, end_s: 8, duration_s: 4, section: 'verse', energy: 'medium', shot_type: 'singing', prompt_hint: 'Verse singer duet perspective, matching the lyric emotion' },
+  { shot_no: 3, start_s: 8, end_s: 12, duration_s: 4, section: 'chorus', energy: 'high', shot_type: 'singing', prompt_hint: 'Chorus high-energy duet, tight rhythm locked to the beat' },
+  { shot_no: 4, start_s: 12, end_s: 16, duration_s: 4, section: 'outro', energy: 'low', shot_type: 'broll', prompt_hint: 'Outro closing empty shot, fading out the main visual' },
 ]
 const statusBody = { generated: [1, 2, 3, 4], assembled_url: null, assembled_stale: false, character_refs: [], shots: [] }
 
@@ -321,5 +322,25 @@ test('W4241 ③b 真實資料錯誤（422 值錯）直接拋不吞不降級', as
     await wait(300)
     assert.equal(calls.assembleBodies.length, 1, '值錯不重送不降級')
     assert.equal(document.querySelector('[data-testid="assemble-note"]'), null, '值錯不顯示降級提示')
+  } finally { await h.cleanup() }
+})
+
+test('W4467 MV 鏡頭最終提示詞 CJK 數為 0', async () => {
+  // 最終提示詞由前端組出：applyMvShots 把 prompt_hint 放進 narration，再經 promptForShot（effectiveShotPrompt ∘ formatH3ShotPrompt）。
+  const h = await harness()
+  try {
+    const { formatH3ShotPrompt } = await h.server.ssrLoadModule('/src/lib/directorV5.ts')
+    const { effectiveShotPrompt } = await h.server.ssrLoadModule('/src/lib/directorV8.ts')
+    const cjk = (s) => (s.match(/[\u3400-\u9fff]/g) || []).length
+    const hints = MV_SHOTS.map((s) => s.prompt_hint).concat([
+      'Verse pure-visual empty shot, extending the scene narrative',
+      'Chorus high-energy visual flash, cuts locked to the beat',
+    ])
+    assert.equal(hints.length, 6, '六句 key 組合')
+    for (const [i, hint] of hints.entries()) {
+      const shot = { shotNo: i + 1, narration: hint, media: [], cast: [], dialogues: [], inheritPrev: false, camera: {} }
+      const p = effectiveShotPrompt(formatH3ShotPrompt(shot), { noSubtitles: true })
+      assert.equal(cjk(p), 0, '最終提示詞含中文：' + p)
+    }
   } finally { await h.cleanup() }
 })

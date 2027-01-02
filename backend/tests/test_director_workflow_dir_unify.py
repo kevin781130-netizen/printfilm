@@ -608,6 +608,32 @@ def test_tts_voices_available_probe(tmp_path, monkeypatch):
     monkeypatch.delenv("LOCAL_INDEXTTS2_BASE_URL", raising=False)
     assert client.get(url, params={"engine": "indextts2"}).json()["available"] is False
 
+def test_project_loras_round_trip_and_explicit_clear(tmp_path, monkeypatch):
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    url = "/api/director-workflow/lora-settings/2"
+    assert client.get(url).json() == {"settings": None}
+    prefs = {"imageLoras": [], "videoLoras": [{"name": "motion.safetensors", "weight": 0.75}]}
+    assert client.put(url, json=prefs).status_code == 200
+    assert client.get(url).json() == {"settings": prefs}
+    assert client.get(url[:-1] + "9").status_code == 404
+    assert client.put(url[:-1] + "9", json=prefs).status_code == 404
+    empty = {"imageLoras": [], "videoLoras": []}
+    assert client.put(url, json=empty).status_code == 200
+    assert client.get(url).json() == {"settings": empty}
+
+def test_model_settings_module_write_keeps_other_modules_and_rejects_credentials(tmp_path, monkeypatch):
+    client = make_client(tmp_path, monkeypatch, FakeDB({2: GENERAL_PROJECT}))
+    url = "/api/director-workflow/lora-settings/2"
+    old = {"imageLoras": [{"name": "still.safetensors", "weight": 0.5}], "videoLoras": []}
+    assert client.put(url, json=old).status_code == 200
+    video = {"videoLoras": [], "aspectRatio": "16:9", "resolution": "720p"}
+    assert client.put(url, json=video).status_code == 200
+    assert client.put(url, json={"textModel": "local-text"}).status_code == 200
+    assert client.put(url, json={"api_key": "fixture"}).status_code == 422
+    assert client.put(url, json={"resolution": "invalid"}).status_code == 422
+    assert client.get(url).json() == {"settings": {**old, **video, "textModel": "local-text"}}
+
+
 def test_qwen_legacy_labels_do_not_collapse_to_same_voice():
     from fastapi import HTTPException
 
