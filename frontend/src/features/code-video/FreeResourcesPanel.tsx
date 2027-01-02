@@ -3,7 +3,7 @@ import { API_BASE } from '../../api/client'
 import { attributionLines, resourceRows } from '../../lib/freeResources'
 import type { FreeResourceRow } from '../../lib/freeResources'
 
-type Registry = { sources?: unknown[]; attributionTemplates?: unknown[] } | null
+type Registry = { sources?: Array<Record<string, unknown>>; attributionTemplates?: Array<Record<string, unknown>> } | null
 
 export default function FreeResourcesPanel() {
   const [open, setOpen] = useState(false)
