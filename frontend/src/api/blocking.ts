@@ -5,6 +5,16 @@ import { parseBlockingMeta, specsEqual, type BlockingPreviewMeta, type BlockingS
 
 const request = createJsonRequester()
 
+export async function importSceneGlb(projectId: number, file: File) {
+  const body = new FormData()
+  body.append('file', file)
+  body.append('asset_id', `glb-${crypto.randomUUID()}`)
+  body.append('project_id', String(projectId))
+  return request<{ ok: boolean; validation?: { sha256: string; size_bytes: number } }>(
+    '/api/scene3d/import', { method: 'POST', body },
+  )
+}
+
 export class BlockingApiError extends Error {}
 
 const base = (projectId: number) => `/api/projects/${encodeURIComponent(String(projectId))}/blocking`

@@ -1394,6 +1394,7 @@ export default function DirectorConsolePage() {
               onDecide={(shotId, decision) => setBlockingOverrides((cur) => ({ ...cur, [shotId]: decision }))}
             />
             <WhiteboxPreviewPanel
+              projectId={projectId ?? undefined}
               shots={active}
               onOpenLive={hydrated === projectId && projectId != null ? openLiveWhitebox : undefined}
               previewUrl={blockPreview?.url ?? null}

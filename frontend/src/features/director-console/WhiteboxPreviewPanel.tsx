@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { importSceneGlb } from '../../api/blocking'
 import type { BlockingStage } from '../../api/blocking'
 import { Clapperboard, RefreshCw } from 'lucide-react'
 import type { DirectorShot, WhiteboxMode } from '../../lib/directorConsole'
 
 type Props = {
+  projectId?: number
   shots: DirectorShot[]
   stages?: BlockingStage[]
   canGenerate?: boolean
@@ -23,7 +25,25 @@ type Props = {
 }
 
 /** Step 2：Blender 白模走位預演。顯示白模預覽與各鏡運鏡摘要；確認前不得進入成片生成。 */
-export default function WhiteboxPreviewPanel({ shots, previewUrl, confirmed, confirmedMode, onRegenerate, onOpenLive, onConfirm, onConfirmSkip, status = 'idle', errorText = null, previewCurrent = false, stages = [], canGenerate = true }: Props) {
+export default function WhiteboxPreviewPanel({ projectId, shots, previewUrl, confirmed, confirmedMode, onRegenerate, onOpenLive, onConfirm, onConfirmSkip, status = 'idle', errorText = null, previewCurrent = false, stages = [], canGenerate = true }: Props) {
+  const glbInput = useRef<HTMLInputElement>(null)
+  const [glbBusy, setGlbBusy] = useState(false)
+  const [glbStatus, setGlbStatus] = useState('')
+  const uploadGlb = async (file: File) => {
+    if (projectId == null) return
+    setGlbBusy(true)
+    setGlbStatus('')
+    try {
+      const result = await importSceneGlb(projectId, file)
+      if (!result.ok || !result.validation) throw new Error('匯入回應不完整')
+      const { sha256, size_bytes } = result.validation
+      setGlbStatus(`OK · ${size_bytes} bytes · SHA-256 ${sha256}`)
+    } catch {
+      setGlbStatus('GLB 匯入失敗')
+    } finally {
+      setGlbBusy(false)
+    }
+  }
   const [engine, setEngine] = useState<'blender' | 'live'>('blender')
   const [shotId, setShotId] = useState('')
   const [opening, setOpening] = useState(false)
@@ -39,6 +59,18 @@ export default function WhiteboxPreviewPanel({ shots, previewUrl, confirmed, con
         <button type="button" className={engine === 'blender' ? 'pf-btn pf-btn-lime' : 'pf-btn pf-btn-ghost'} aria-pressed={engine === 'blender'} onClick={() => setEngine('blender')}>Blender</button>
         <button type="button" className={engine === 'live' ? 'pf-btn pf-btn-lime' : 'pf-btn pf-btn-ghost'} aria-pressed={engine === 'live'} onClick={() => setEngine('live')}>用小工具</button>
       </div>
+      {projectId != null && (
+        <div className="dc-whitebox-actions">
+          <input ref={glbInput} type="file" accept=".glb" hidden onChange={(event) => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (file) void uploadGlb(file)
+          }} />
+          <button type="button" className="pf-btn pf-btn-ghost" disabled={glbBusy}
+            onClick={() => glbInput.current?.click()}>{glbBusy ? '匯入中…' : '匯入 GLB'}</button>
+          {glbStatus && <p role="status" className="dc-hint" style={{ overflowWrap: 'anywhere' }}>{glbStatus}</p>}
+        </div>
+      )}
       {engine === 'live' ? (
         <div className="dc-whitebox-actions">
           <select aria-label="小工具分鏡" value={selected?.id ?? ''} onChange={(event) => setShotId(event.target.value)}>
