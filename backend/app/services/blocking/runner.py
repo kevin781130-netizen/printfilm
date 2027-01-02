@@ -6,7 +6,10 @@
 - 輸出目錄必須全新或為空；PNG 序列放 ``render/``，ffmpeg 封裝 ``blocking_preview.mp4``，再獨立解碼驗證幀數與 RGB 變異數。
 - 驗證：manifest.json 幀數＝round(duration_sec×24)、逐幀 PNG 存在且非零、
   逐幀平均亮度 > 門檻（非黑屏）、時長一致。任何一項不過即 ``BlockingRenderError``。
-- 純 stdlib（subprocess/json/os）；本模組不在 Blender 內执行，可被一般 Python import。
+- 純 stdlib（subprocess/json/os/tempfile/time）；本模組不在 Blender 內执行，可被一般 Python import。
+- W4782：manifest.json 由 Blender 脚本写於 ``<out_dir>/render/manifest.json``（每鏡一份、runner 回讀驗證）；
+  ``run_batch`` 另落盤彙總 ``<out_root>/batch_manifest.json``；``warmup_render`` 提供批次前暖機
+  （最小 dummy 渲染，absorb 首跑 llvmpipe/shader 与首次启动成本——W4768 實測：cold 301.7s vs warm 15.5s）。
 """
 from __future__ import annotations
 
@@ -14,6 +17,8 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -261,3 +266,98 @@ def run_blocking_preview(
         "min_frame_variance": min(variances),
         "manifest": manifest,
     }
+
+
+def warmup_spec() -> dict[str, Any]:
+    """暖機用最小 spec：0.25s（schema 下限）＝6 幀、靜態單相機、單角色。"""
+    return {
+        "fps": FPS,
+        "duration_sec": 0.25,
+        "scene": {"width_m": 4.0, "depth_m": 4.0},
+        "characters": [{"id": "warmup", "color": "#9a9a9a",
+                        "path": [{"frame": 0, "position": [0.0, 0.0], "yaw_deg": 0.0}]}],
+        "camera": {"lens_mm": 35.0,
+                   "path": [{"frame": 0, "position": [0.0, -6.0, 1.5],
+                             "yaw_deg": 0.0, "pitch_deg": 0.0}]},
+    }
+
+
+def warmup_render(blender_bin: str | None = None, *, timeout: float = DEFAULT_TIMEOUT_SEC,
+                  out_dir: str | Path | None = None) -> dict[str, Any]:
+    """暖機：以與正式渲染相同的 Blender 呼叫形態渲一段最小 dummy。
+
+    目的：真正冷機上首次 Blender 渲染的成本（llvmpipe/shader 初始化、首次启动；
+    W4768 實測 cold 301.7s vs 同內容 warm 15.5s）由 dummy 一次 absorbed，
+    批次内所有正式渲染命中暖缓存。只要求 Blender rc=0 且 render/manifest.json 存在；
+    不做 ffmpeg/解碼驗證（暖機不產出交付物）。out_dir 預設系統暫存、用後可刪。
+    """
+    blender = resolve_blender_bin(blender_bin)
+    validated = validate_spec(warmup_spec())  # fail-closed：暖機 spec 自身必須過驗證
+    dest = Path(out_dir) if out_dir is not None else Path(tempfile.mkdtemp(prefix="blocking-warmup-"))
+    dest.mkdir(parents=True, exist_ok=True)
+    spec_file = dest / "warmup_spec.json"
+    spec_file.write_text(json.dumps(validated, ensure_ascii=False, indent=2), encoding="utf-8")
+    render_dir = dest / "render"
+    command = [blender, "--background", "--factory-startup", "--disable-autoexec",
+               "--python", str(script_path()), "--", str(spec_file), str(render_dir)]
+    t0 = time.time()
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise BlockingRenderError("WARMUP_TIMEOUT", f"warmup Blender exceeded {timeout:.0f}s") from None
+    except OSError as exc:
+        raise BlockingRenderError("WARMUP_SPAWN_FAILED", type(exc).__name__) from None
+    elapsed = round(time.time() - t0, 1)
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
+        raise BlockingRenderError("WARMUP_FAILED",
+                                  f"exit {proc.returncode}: {' | '.join(tail)[:400] or 'no output'}")
+    manifest_file = render_dir / "manifest.json"
+    if not manifest_file.is_file():
+        raise BlockingRenderError("WARMUP_NO_MANIFEST", "warmup render finished but manifest.json absent")
+    return {"elapsed_sec": elapsed, "output_dir": str(dest), "blender": blender}
+
+
+def run_batch(specs: list[dict[str, Any]], out_root: str | Path, *,
+              blender_bin: str | None = None, ffmpeg_bin: str | None = None,
+              allowed_root: str | Path | None = None, warmup: bool = True,
+              timeout: float = DEFAULT_TIMEOUT_SEC) -> dict[str, Any]:
+    """批次逐鏡渲染：暖機（可選）→逐鏡 run_blocking_preview→彙總落盤。
+
+    specs：``[{"name": "shot1", "spec": {...}}, ...]``（name 作子目錄與彙總鍵）。
+    彙總 ``<out_root>/batch_manifest.json``：{warmup, shots:[{name, elapsed_sec, output_dir,
+    frame_count, duration_sec, manifest_path, fps, object_count, resolution, luminance_min/max/mean}]}。
+    每鏡 manifest 本體仍在各自 ``<out>/render/manifest.json``（Blender 脚本写、runner 驗證）。
+    """
+    root = Path(out_root)
+    root.mkdir(parents=True, exist_ok=True)
+    batch: dict[str, Any] = {"warmup": None, "shots": []}
+    if warmup:
+        w = warmup_render(blender_bin, timeout=timeout)
+        batch["warmup"] = w
+    for item in specs:
+        name = item.get("name")
+        if (not isinstance(name, str) or not name or ".." in Path(name).parts
+                or "/" in name or "\\" in name or ":" in name):
+            raise BlockingRenderError("BATCH_BAD_NAME", f"batch spec name invalid: {name!r}")
+        t0 = time.time()
+        res = run_blocking_preview(item["spec"], root / name, blender_bin=blender_bin,
+                                   ffmpeg_bin=ffmpeg_bin, allowed_root=allowed_root, timeout=timeout)
+        elapsed = round(time.time() - t0, 1)
+        m = res.get("manifest") or {}
+        lum = m.get("per_frame_mean_luminance") or []
+        batch["shots"].append({
+            "name": name, "elapsed_sec": elapsed, "output_dir": res["output_dir"],
+            "frame_count": res["frame_count"], "duration_sec": res["duration_sec"],
+            "manifest_path": str(Path(res["output_dir"]) / "render" / "manifest.json"),
+            "fps": m.get("fps"), "object_count": m.get("object_count"),
+            "resolution": m.get("resolution"),
+            "luminance_min": min(lum) if lum else None,
+            "luminance_max": max(lum) if lum else None,
+            "luminance_mean": round(sum(lum) / len(lum), 2) if lum else None,
+        })
+    batch_file = root / "batch_manifest.json"
+    batch_file.write_text(json.dumps(batch, ensure_ascii=False, indent=1), encoding="utf-8")
+    batch["batch_manifest"] = str(batch_file)
+    return batch
